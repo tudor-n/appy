@@ -55,6 +55,7 @@ class _Index:
         self.keys = [(self.norm_title[i], (self.norm_artists[i] or ('',))[0]) for i in range(len(tracks))]
         self.by_genre: dict[str, list[int]] = {}
         self.vibes = []
+        self.main_vibes = []  # its first artist's alone: what a seeded pick compares
         self.by_vibe: dict[str, list[int]] = {}
         self.by_playlist: dict[str, list[int]] = {}  # lowercased playlist name
         self.by_word: dict[str, list[int]] = {}  # whole words of playlist names
@@ -66,6 +67,7 @@ class _Index:
                     cache[a] = tags.vibes(a)
                 v |= cache[a]
             self.vibes.append(v)
+            self.main_vibes.append(cache[t.artists[0]] if t.artists else set())
             for name in v:
                 self.by_vibe.setdefault(name, []).append(i)
             for p in t.playlists:
@@ -207,12 +209,19 @@ class Picker:
         for v in requested:
             near |= NEIGHBOURS.get(v, set())
         if requested and seed is not None:
-            # carrying on from a song: first artists with all its vibes, then ones sharing one
-            # with nothing foreign (dark+sad -> mellow+sad, never Slayer's heavy); only then
-            # any shared vibe, its neighbours, his liked songs
+            # carrying on from a song: first other artists with all its vibes, then ones
+            # sharing one with nothing foreign (dark+sad -> mellow+sad, never Slayer's heavy)
+            # along with the seed's own artist (kept out of the first tier, or an artist alone
+            # with his vibe would play every other song); only then any shared vibe, its
+            # neighbours, his liked songs
             close = requested | near
-            same = [i for i, v in enumerate(idx.vibes) if v and requested <= v]
-            similar = [i for i, v in enumerate(idx.vibes) if v & requested and v <= close]
+
+            def by_seed_artist(i) -> bool:
+                return bool(seed_artists.intersection(idx.norm_artists[i]))
+            # by the song's own artist: a featured one doesn't make it close (Fort Minor feat. ...)
+            same = [i for i, v in enumerate(idx.main_vibes) if v and requested <= v and not by_seed_artist(i)]
+            similar = [i for i, v in enumerate(idx.main_vibes)
+                       if (v & requested and v <= close) or by_seed_artist(i)]
             tiers = [same, similar, tier(requested), tier(near - requested), idx.liked]
         elif requested:
             tiers = [tier(requested), tier(near - requested), idx.liked]

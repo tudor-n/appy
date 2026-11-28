@@ -437,16 +437,22 @@ class SimilarTaste:
         "Elbow": ({"dark", "sad"}, {"alt rock"}),           # ...and the seed's genre
         "Snow Patrol": ({"mellow", "sad"}, {"pop rock"}),    # a shared vibe, the rest next to it
         "Immortal Technique": ({"dark"}, {"hip hop"}),
+        "Death Cab for Cutie": ({"sad"}, {"indie rock"}),
+        "Fort Minor": ({"energetic", "nostalgic"}, {"hip hop"}),  # only on a song featuring Portishead
         "Slayer": ({"dark", "heavy"}, {"thrash metal"}),     # a shared vibe, and a foreign one
         "Nirvana": ({"heavy", "sad"}, {"grunge"}),
         "Tears for Fears": ({"dark", "nostalgic"}, {"new wave"}),
     }
 
-    def __init__(self, only=None):
-        names = only or list(self.VIBES)
+    def __init__(self, only=None, featuring=False):
+        names = only or [a for a in self.VIBES if a != "Fort Minor"]
         self._tracks = [Track(uri=f"spotify:track:{a.replace(' ', '')}{i}", title=f"{a} {i}",
                               artists=(a,), album="", album_uri="", liked=False, playlists=())
                         for a in names for i in range(3)]
+        if featuring:
+            self._tracks.append(Track(uri="spotify:track:feat", title="Red to Black",
+                                      artists=("Fort Minor", "Portishead"), album="", album_uri="",
+                                      liked=False, playlists=()))
 
     def tracks(self):
         return list(self._tracks)
@@ -464,7 +470,7 @@ class SimilarTaste:
 SEED_KP = Track(uri="spotify:track:karma", title="Karma Police", artists=("Radiohead",), album="",
                 album_uri="", liked=False, playlists=())
 TIER_1 = {"Portishead", "Elbow"}
-TIER_2 = {"Snow Patrol", "Immortal Technique"}
+TIER_2 = {"Snow Patrol", "Immortal Technique", "Death Cab for Cutie"}
 FOREIGN = {"Slayer", "Nirvana", "Tears for Fears"}
 
 
@@ -481,6 +487,32 @@ class SeedSimilarityTests(unittest.TestCase):
             picker, lib = self.picker(seed=rng)
             got = picker.pick({"dark", "sad"}, 1, seed=SEED_KP, exclude=lib.of("Radiohead"))
             self.assertLessEqual(self.artists(got), TIER_1, rng)
+
+    def test_the_seeds_own_artist_is_not_in_the_first_tier(self):
+        for rng in range(30):
+            picker, lib = self.picker(seed=rng)
+            got = picker.pick({"dark", "sad"}, 1, seed=SEED_KP)
+            self.assertLessEqual(self.artists(got), TIER_1, rng)
+
+    def test_a_seed_artist_alone_with_its_vibe_doesnt_take_over(self):
+        # Seen live: Radiohead is his only dark+sad artist; the radio was half Radiohead
+        lib = SimilarTaste(only=["Radiohead", *sorted(TIER_2)])
+        counts: dict[str, int] = {}
+        for rng in range(300):
+            picker, _ = self.picker(lib, seed=rng)
+            artist = picker.pick({"dark", "sad"}, 1, seed=SEED_KP)[0].artist
+            counts[artist] = counts.get(artist, 0) + 1
+        self.assertEqual(set(counts), {"Radiohead", *TIER_2})  # his songs are still in the mix
+        self.assertLessEqual(counts["Radiohead"], 300 // 2)
+        self.assertLessEqual(counts["Radiohead"], max(counts[a] for a in TIER_2) * 1.5)
+
+    def test_a_featured_artist_doesnt_make_a_song_close(self):
+        # Seen live: Red to Black (Fort Minor feat. ...) counted as all of Radiohead's vibes
+        # through a featured artist and was picked every time
+        lib = SimilarTaste(only=["Radiohead", *sorted(TIER_2)], featuring=True)
+        picked = [self.picker(lib, seed=rng)[0].pick({"dark", "sad"}, 1, seed=SEED_KP)[0].title
+                  for rng in range(60)]
+        self.assertNotIn("Red to Black", picked)  # Fort Minor's own vibes are foreign
 
     def test_a_seed_never_gets_a_foreign_vibe_while_a_close_one_is_left(self):
         # Karma Police then Slayer (seen live): dark is shared, heavy is foreign
