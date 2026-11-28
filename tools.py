@@ -9,6 +9,7 @@ import time
 import httpx
 
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
+from taste.playlists import _plain as plain_playlist_name
 from taste.vibes import only_vibes
 
 WMO_CODES = {
@@ -592,6 +593,12 @@ _FILLER_WORDS = re.compile(r"^(?:(?:me|a|an|new)(?:\s+|$))+", re.IGNORECASE)
 
 
 _SAYS_PLAYLIST = re.compile(r"\bplay\s*list\b")
+# Not an edit of one of his playlists: a new one ("add this to a new playlist called X",
+# "...to a new chill playlist", "...to my new one"), or a second request after it ("add this
+# to my gym playlist and make me a chill one"); the model sorts those out
+_NEW_PLAYLIST = re.compile(r"^(?:a\s+)?new$|^a\s+new\b|\bnew\s+(?:play\s*list|one)\b")
+_SECOND_REQUEST = re.compile(r"\b(?:and|then)\s+(?:then\s+)?(?:also\s+)?(?:make|create|build|play|put|start|"
+                             r"save|add|remove|take|delete|skip)\b")
 
 
 def _playlist_call(command: str, riff_state: Callable[[], str],
@@ -613,6 +620,8 @@ def _playlist_call(command: str, riff_state: Callable[[], str],
         return ForcedCall("music_playlist", args)
     for pattern, action in ((_PL_ADD, "add"), (_PL_REMOVE, "remove")):
         if (m := pattern.fullmatch(low)) and not _NOT_A_PLAYLIST.fullmatch(m.group("x")):
+            if _NEW_PLAYLIST.search(m.group("x")) or _SECOND_REQUEST.search(m.group("x")):
+                return None
             # "add this to my shopping list / notes / calendar" is a task or a note, not a
             # playlist: forced only when he said "playlist" or named one of his
             if not (_SAYS_PLAYLIST.search(low) or names_playlist(said(m))):
@@ -723,6 +732,17 @@ class ForcedCall:
     name: str
     fallback_args: dict
     pinned: tuple[str, ...] = ()
+
+    def pins(self, args: dict) -> bool:
+        """Whether the pinned args win over the model's `args` (its one call to this tool
+        that round): only for a call about the same playlist, one it names as Tudor did (as
+        playlist names compare) or not at all. "Chill Mix" is another request, left alone."""
+        if not self.pinned:
+            return False
+        theirs, said = args.get("name"), self.fallback_args.get("name")
+        if theirs in (None, "") or said in (None, ""):
+            return True
+        return plain_playlist_name(str(theirs)) == plain_playlist_name(str(said))
 
 
 def forced_call(user_text: str, recent_tools: frozenset[str],

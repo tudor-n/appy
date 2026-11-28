@@ -370,6 +370,29 @@ class MusicForcedCallTests(unittest.TestCase):
             with self.subTest(unpinned=text):
                 self.assertEqual(tools.forced_call(text, frozenset()).pinned, ())
 
+    def test_new_playlists_and_two_requests_are_not_forced_edits(self):
+        # re-review: these were forced as add (with the whole rest as the name), and the
+        # pin turned the model's create into an add, maybe into an existing playlist
+        for text in ("add this to my gym playlist and make me a chill one",
+                     "add this to my gym playlist and then make me a chill playlist",
+                     "add this to a new playlist called Winter Bench",
+                     "add this to a new playlist", "add this to a new chill playlist",
+                     "add it to my new one", "put this in a new one",
+                     "remove this from gym and play something chill"):
+            with self.subTest(text=text):
+                forced = self.forced(text)
+                self.assertFalse(forced and forced[1].get("action") in ("add", "remove"), forced)
+        # a name that merely has "and" in it still counts
+        self.assertEqual(self.forced("add it to the rock and shit playlist"),
+                         ("music_playlist", {"action": "add", "name": "rock and shit"}))
+
+    def test_pin_only_for_the_same_playlist(self):
+        force = tools.forced_call("add this to my qwerty bench test playlist", frozenset())
+        self.assertTrue(force.pins({"action": "create", "name": "Qwerty Bench Test"}))
+        self.assertTrue(force.pins({"action": "create", "name": "my Qwerty bench-test playlist"}))
+        self.assertTrue(force.pins({"action": "create"}))
+        self.assertFalse(force.pins({"action": "create", "name": "Chill Mix"}))
+
     def test_playlist_phrases(self):
         pl = lambda **args: ("music_playlist", args)  # noqa: E731
         cases = {

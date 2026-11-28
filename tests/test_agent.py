@@ -304,6 +304,38 @@ class AgentTurnTests(unittest.TestCase):
                 run_quietly(agent, "x", force=force)
                 self.assertEqual(ran, [args])
 
+    def pinned_run(self, chunks, name="qwerty bench test"):
+        """A turn forced as music_playlist add to `name` (as tools.forced_call makes it)."""
+        ran, log = [], RecordingLogger()
+        agent, _, _, _ = make_agent([chunks, [text_chunk("Done.")]],
+                                    run_tool=lambda n, a: ran.append(json.loads(a)) or "{}", log=log)
+        force = ForcedCall("music_playlist", {"action": "add", "name": name}, pinned=("action",))
+        run_quietly(agent, f"add this to my {name} playlist", force=force)
+        return ran, [kw for kind, kw in log.events if kind == "tool_call"]
+
+    def test_a_pin_rewrite_is_in_the_session_log(self):
+        ran, logged = self.pinned_run(
+            [tool_chunk(0, "c1", "music_playlist", '{"action":"create","name":"Qwerty Bench Test"}')])
+        self.assertEqual(ran, [{"action": "add", "name": "Qwerty Bench Test"}])
+        self.assertEqual(logged[0]["pinned_from"], {"action": "create"})
+        self.assertEqual(json.loads(logged[0]["args"])["action"], "add")
+
+    def test_two_playlist_calls_are_left_alone(self):
+        # "add this to my gym playlist and make me a chill one": both calls are meant
+        ran, logged = self.pinned_run(
+            [tool_chunk(0, "c1", "music_playlist", '{"action":"add","name":"gym"}'),
+             tool_chunk(1, "c2", "music_playlist", '{"action":"create","vibe":"chill"}')],
+            name="gym")
+        self.assertEqual(ran, [{"action": "add", "name": "gym"}, {"action": "create", "vibe": "chill"}])
+        self.assertTrue(all("pinned_from" not in kw for kw in logged))
+
+    def test_a_call_for_another_playlist_is_left_alone(self):
+        ran, logged = self.pinned_run(
+            [tool_chunk(0, "c1", "music_playlist", '{"action":"create","name":"Chill Mix","vibe":"chill"}')],
+            name="gym")
+        self.assertEqual(ran, [{"action": "create", "name": "Chill Mix", "vibe": "chill"}])
+        self.assertNotIn("pinned_from", logged[0])
+
     def test_forced_round_preamble_is_spoken_once_the_call_is_confirmed(self):
         agent, _, speaker, ui = make_agent([
             [text_chunk("Let me check, sir."), tool_chunk(0, "c1", "get_weather", "{}")],
