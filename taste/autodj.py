@@ -4,15 +4,16 @@ player. Silent: the card shows each new song.
 
 - `start`: a song (the seed, then 2 picks in its artist's vibe) or a vibe (3 picks) fills
   Appy Radio and plays it. A seed whose artist isn't tagged yet is tagged on a thread of
-  its own (a model call never runs on the turn); meanwhile the picker widens from the
-  seed's artist and genres.
+  its own, BACKGROUND_DELAY_S later (a model call never runs on the turn, nor while Appy
+  speaks its reply); meanwhile the picker widens from the seed's artist and genres.
 - `on_track_change` (the player watcher, on every new song on Appy's player): the song goes
   into this session's history and the picker's 2-hour rule; while the radio plays, picks
   are added so 2 are always ahead (not while the song is on repeat: that catches up on the
   first change after repeat is off), then songs played long ago are trimmed.
 - New songs (taste.discovery, when given): one in every DISCOVERY_EVERY songs lined up is
   one Tudor doesn't have yet, in the same vein, when one is ready: only from what discovery
-  has already found (fetched in the background at the start and whenever few are left), so a
+  has already found (fetched in the background, BACKGROUND_DELAY_S after the start and
+  whenever few are left, unless that auto-DJ is over by then), so a
   top-up never waits on the model or on Spotify's search. A new song keeps the artist rules
   over what played and what's lined up (Picker.fits) and his dislikes (Picker.is_disliked);
   when none fits, the picker's song goes there instead.
@@ -30,6 +31,7 @@ import threading
 import time
 
 from spotify import SpotifyError
+from taste.llm import run_later
 from taste.match import normalize
 from taste.vibes import map_words, playlist_words
 
@@ -45,17 +47,14 @@ DISCOVERY_EVERY = 5  # one new song in every 5 lined up, when one is ready
 DISCOVERY_LOW = 2  # fewer new songs than this left to use: find more in the background
 
 
-def _spawn(fn) -> None:
-    threading.Thread(target=fn, daemon=True, name="autodj-tag").start()
-
-
 class AutoDJ:
     def __init__(self, picker, radio, spotify, history, tags=None, library=None, llm=None,
-                 repeating=lambda: False, clock=time.time, sleep=time.sleep, spawn=_spawn,
+                 repeating=lambda: False, clock=time.time, sleep=time.sleep, spawn=run_later,
                  discovery=None):
         """`repeating()`: whether Appy's player has the song on repeat; `tags`: ArtistTags
         (the seed's vibe); `library` and `llm`: for turning words into vibes; `discovery`:
-        taste.discovery.Discovery, for a few new songs (None: his library only)."""
+        taste.discovery.Discovery, for a few new songs (None: his library only); `spawn(fn)`
+        runs model work later, off the turn (default: BACKGROUND_DELAY_S from now)."""
         self._picker = picker
         self._radio = radio
         self._spotify = spotify
@@ -76,7 +75,7 @@ class AutoDJ:
         self._started_at = 0.0
         self._paused_since: float | None = None
         self._last_uri: str | None = None
-        self._tagging: set[str] = set()
+        self._tagging: dict[str, int] = {}  # artist -> the session its tagging is for
         self._discovery = discovery
         self._found: dict[str, object] = {}  # uri -> Track: new songs lined up this session
         self._since_found = 0  # songs lined up since the last new one
@@ -108,7 +107,7 @@ class AutoDJ:
         vibes = set(vibes or ())
         if seed is not None:
             seed = (self._library.by_uri(seed.uri) if self._library is not None else None) or seed
-            vibes |= self._seed_vibes(seed)
+            vibes |= self._seed_vibes(seed, session)
             picks = self._picker.pick(vibes, AHEAD, seed=seed)
             first, upcoming = seed, picks
         else:
@@ -136,7 +135,7 @@ class AutoDJ:
                 self._found, self._since_found = {}, len(self._queued)
         print(f"[music] auto-DJ on ({', '.join(sorted(vibes)) or 'like ' + first.label}): "
               f"{first.label}, then {', '.join(t.label for t in upcoming)}", flush=True)
-        self._new_song(vibes, seed, [first.uri] + [t.uri for t in upcoming])  # finds some meanwhile
+        self._new_song(session, vibes, seed, [first.uri] + [t.uri for t in upcoming])  # finds some meanwhile
         return first
 
     def _in_order(self, device) -> None:
@@ -147,27 +146,45 @@ class AutoDJ:
         except Exception as e:
             print(f"[music] couldn't turn shuffle off: {type(e).__name__}: {e}", flush=True)
 
-    def _seed_vibes(self, seed) -> set[str]:
+    def _seed_vibes(self, seed, session: int) -> set[str]:
         if self._tags is None or not seed.artists:
             return set()
         artist = seed.artists[0]
         vibes = self._tags.vibes(artist)
         if not vibes and self._tags.missing([artist]):
             with self._lock:
-                if artist in self._tagging:
+                if self._tagging.get(artist) == session:
                     return vibes
-                self._tagging.add(artist)
-            self._spawn(lambda: self._tag(artist))
+                self._tagging[artist] = session  # an older session's tagging won't run
+            self._spawn(lambda: self._tag(artist, session))
         return vibes
 
-    def _tag(self, artist: str) -> None:
+    def _current(self, session: int) -> bool:
+        with self._lock:
+            return self._session == session
+
+    def _tag(self, artist: str, session: int) -> None:
+        """Later, off the turn; only if that auto-DJ session is still on."""
         try:
+            with self._lock:
+                if self._session != session or self._tagging.get(artist) != session:
+                    return
             self._tags.tag_missing([artist])
         except Exception as e:
             print(f"[music] couldn't tag {artist}: {type(e).__name__}: {e}", flush=True)
         finally:
             with self._lock:
-                self._tagging.discard(artist)
+                if self._tagging.get(artist) == session:
+                    del self._tagging[artist]
+
+    def _prefetch(self, session: int, vibes, seed) -> None:
+        """Later, off the turn: discovery looks for more new songs, if that session is
+        still on. Never raises."""
+        try:
+            if self._current(session):
+                self._discovery.prefetch(vibes, seed)
+        except Exception as e:
+            print(f"[music] auto-DJ: no new songs: {type(e).__name__}: {e}", flush=True)
 
     def stop(self, reason: str) -> None:
         with self._lock:
@@ -247,11 +264,12 @@ class AutoDJ:
         print(f"[music] auto-DJ dropped {len(gone)} disliked song(s)"
               + (f", added {', '.join(t.label for t in picks)}" if picks else ""), flush=True)
 
-    def _new_song(self, vibes, seed, queued, before=None):
+    def _new_song(self, session, vibes, seed, queued, before=None):
         """A new song (from what discovery already found) that may go right after `before`
         (URIs lined up ahead of it), or None; with `before` None, none is wanted yet. When
         fewer than DISCOVERY_LOW unused ones would be left, more are looked for in the
-        background. Never waits on the model or on search, never raises."""
+        background, BACKGROUND_DELAY_S later (dropped if `session` is over by then). Never
+        waits on the model or on search, never raises."""
         if self._discovery is None:
             return None
         try:
@@ -262,7 +280,8 @@ class AutoDJ:
             if before is not None:
                 song = next((t for t in left if self._picker.fits(t, after=before, exclude=queued)), None)
             if len(left) - (song is not None) < DISCOVERY_LOW:
-                self._discovery.prefetch(vibes, seed)
+                vibes = set(vibes)
+                self._spawn(lambda: self._prefetch(session, vibes, seed))
             return song
         except Exception as e:
             print(f"[music] auto-DJ: no new song: {type(e).__name__}: {e}", flush=True)
@@ -317,7 +336,8 @@ class AutoDJ:
             picks = self._picker.pick(vibes, need, seed=seed, exclude=queued, after=queued[pos + 1:])
             new = None
             if picks and since + len(picks) >= DISCOVERY_EVERY:
-                new = self._new_song(vibes, seed, queued, queued[pos + 1:] + [t.uri for t in picks[:-1]])
+                new = self._new_song(session, vibes, seed, queued,
+                                     queued[pos + 1:] + [t.uri for t in picks[:-1]])
                 if new is not None:
                     picks = picks[:-1] + [new]
             with self._lock:

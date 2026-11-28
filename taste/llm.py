@@ -2,6 +2,19 @@
 by the taste features. Background threads only, except with a short per-call `timeout`
 (vibes.map_words): never call it unbounded on a turn's path."""
 import json
+import threading
+
+# Model calls that can wait (a seed's tagging, discovery's prefetch, a new playlist's fill)
+# start this long after they're asked for: the turn that asked is still generating Appy's
+# reply on the same model server
+BACKGROUND_DELAY_S = 30.0
+
+
+def run_later(fn, delay: float = BACKGROUND_DELAY_S) -> None:
+    """Run `fn` on a daemon timer thread `delay` seconds from now."""
+    timer = threading.Timer(delay, fn)
+    timer.daemon = True
+    timer.start()
 
 
 class LLMError(Exception):

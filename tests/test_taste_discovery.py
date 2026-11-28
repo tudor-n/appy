@@ -5,6 +5,7 @@ import random
 import threading
 import time
 import unittest
+from unittest import mock
 
 from taste.autodj import AutoDJ
 from taste.discovery import Discovery
@@ -13,7 +14,8 @@ from taste.library import Track
 from taste.match import normalize
 from taste.note import MusicNote
 from taste.picker import MAX_IN_A_ROW, SPACING_MAX, SPACING_WINDOW, Picker
-from tests.test_taste_autodj import RADIO, AutoSpotify, Clock, FakeRadio, TwoArtists
+from taste.llm import BACKGROUND_DELAY_S
+from tests.test_taste_autodj import RADIO, AutoSpotify, Clock, FakeRadio, FakeTags, TwoArtists
 from tests.test_taste_picker import make, more_heavy
 from taste.playlists import _mix
 from tests.test_taste_playlists import PlaylistTestCase
@@ -318,7 +320,7 @@ class AutoDJDiscoveryTests(Quiet):
             self.picker.add_dislike(None, dislike)
         self.radio, sp = FakeRadio(), AutoSpotify()
         auto = AutoDJ(self.picker, self.radio, sp, History(), tags=lib, library=lib, clock=clock,
-                      sleep=lambda s: None, spawn=lambda fn: None, discovery=discovery)
+                      sleep=lambda s: None, spawn=lambda fn: fn(), discovery=discovery)
 
         def contents():
             _, first, upcoming, _ = self.radio.named("start")[0]
@@ -391,7 +393,7 @@ class AutoDJDiscoveryTests(Quiet):
         picker = Picker(lib, lib, rng=random.Random(3), clock=clock)
         radio, sp = FakeRadio(), AutoSpotify()
         auto = AutoDJ(picker, radio, sp, History(), tags=lib, library=lib, clock=clock,
-                      sleep=lambda s: None, spawn=lambda fn: None, discovery=discovery)
+                      sleep=lambda s: None, spawn=lambda fn: fn(), discovery=discovery)
         start = time.monotonic()
         auto.start(None, {"heavy"}, "appy-id")
         for i in range(8):
@@ -531,6 +533,103 @@ class PlaylistDiscoveryTests(PlaylistTestCase):
         picks = [new(100 + n) for n in range(7)]  # the picker found only 7 of 25
         out, k = _mix(picks, [new(n) for n in range(5)], 25)
         self.assertEqual((len(out), k), (8, 1))  # 2 of 9 would be over a fifth
+
+
+class FakeTimer:
+    """threading.Timer that only records what it was given."""
+    made: list = []
+
+    def __init__(self, delay, fn):
+        self.delay, self.fn, self.daemon, self.started = delay, fn, False, False
+        FakeTimer.made.append(self)
+
+    def start(self):
+        self.started = True
+
+
+class BackgroundDelayTests(Quiet):
+    """Model calls that can wait (the seed's tagging, discovery's prefetch, a new playlist's
+    fill) start BACKGROUND_DELAY_S after they're asked for: Appy is speaking his reply on the
+    same model server meanwhile. The auto-DJ's are dropped when its session is over by then."""
+
+    def setUp(self):
+        super().setUp()
+        FakeTimer.made = []
+        self.lib = TwoArtists({"X": 10, "Y": 10})
+        self.tags = FakeTags({"X": {"heavy"}, "Y": {"heavy"}})
+        self.discovery = FakeDiscovery([new(n) for n in range(5)])
+        self.spawned: list = []
+        clock = Clock(5000.0)
+        self.auto = AutoDJ(Picker(self.lib, self.lib, rng=random.Random(1), clock=clock), FakeRadio(),
+                           AutoSpotify(), History(), tags=self.tags, library=self.lib, clock=clock,
+                           sleep=lambda s: None, spawn=self.spawned.append, discovery=self.discovery)
+        self.stranger = Track(uri="spotify:track:S1", title="Some Song", artists=("Unknown Band",),
+                              album="", album_uri="", liked=False, playlists=())
+
+    def run_spawned(self):
+        todo, self.spawned[:] = list(self.spawned), []
+        for fn in todo:
+            fn()
+
+    def test_nothing_touches_the_model_within_the_turn(self):
+        self.auto.start(self.stranger, set(), "appy-id")
+        self.assertEqual((self.tags.tagged, self.discovery.prefetched), ([], []))
+        self.assertEqual(len(self.spawned), 2)  # the seed's tagging and the prefetch, for later
+        self.run_spawned()
+        self.assertEqual(self.tags.tagged, [["Unknown Band"]])
+        self.assertEqual(self.discovery.prefetched, [(set(), "spotify:track:S1")])
+
+    def test_a_stopped_session_does_not_run_its_work(self):
+        self.auto.start(self.stranger, set(), "appy-id")
+        self.auto.stop("Tudor asked for a playlist")
+        self.run_spawned()
+        self.assertEqual((self.tags.tagged, self.discovery.prefetched), ([], []))
+
+    def test_a_restart_runs_only_the_new_sessions_work(self):
+        self.auto.start(self.stranger, set(), "appy-id")
+        old = list(self.spawned)
+        self.spawned.clear()
+        self.auto.start(self.stranger, set(), "appy-id")  # the same untagged artist again
+        for fn in old:
+            fn()
+        self.assertEqual((self.tags.tagged, self.discovery.prefetched), ([], []))
+        self.run_spawned()
+        self.assertEqual(self.tags.tagged, [["Unknown Band"]])
+        self.assertEqual(len(self.discovery.prefetched), 1)
+
+    def test_the_auto_djs_work_runs_after_the_delay(self):
+        with mock.patch.object(threading, "Timer", FakeTimer):
+            auto = AutoDJ(Picker(self.lib, self.lib, rng=random.Random(1)), FakeRadio(), AutoSpotify(),
+                          History(), tags=self.tags, library=self.lib, sleep=lambda s: None,
+                          discovery=self.discovery)
+            auto.start(self.stranger, set(), "appy-id")
+        self.assertEqual([(t.delay, t.daemon, t.started) for t in FakeTimer.made],
+                         [(BACKGROUND_DELAY_S, True, True)] * 2)
+        self.assertEqual(BACKGROUND_DELAY_S, 30.0)
+        self.assertEqual((self.tags.tagged, self.discovery.prefetched), ([], []))
+        for t in FakeTimer.made:
+            t.fn()
+        self.assertEqual(self.tags.tagged, [["Unknown Band"]])
+        self.assertEqual(len(self.discovery.prefetched), 1)
+
+
+class PlaylistFillDelayTests(PlaylistTestCase):
+    def setUp(self):
+        super().setUp()
+        self.log = quiet(self)
+        FakeTimer.made = []
+
+    def test_the_fill_runs_after_the_delay(self):
+        finder = FakeFinder(found=[new(n) for n in range(5)])
+        with mock.patch.object(threading, "Timer", FakeTimer):
+            self.call(self.dj(discovery=finder), "create", vibe="chill", size=25)
+        self.assertEqual(finder.calls, [])  # nothing on the model within the turn
+        self.assertEqual([(t.delay, t.daemon, t.started) for t in FakeTimer.made],
+                         [(BACKGROUND_DELAY_S, True, True)])
+        pid = next(iter(self.sp.lists))
+        self.sp.lists[pid]["name"] = "Mine now"  # not cancelled: the fill checks the playlist itself
+        FakeTimer.made[0].fn()
+        self.assertEqual(finder.calls, [({"chill"}, 5, 20.0)])
 
 
 if __name__ == "__main__":

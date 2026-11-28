@@ -30,8 +30,8 @@ message Appy can say; results carry names, never URIs or IDs.
 
 The turn waits on this, so nothing here is unbounded: the vibe words are keywords first
 (the model only when none match, ≤3 s), the naming call runs alongside them and gets
-NAME_TIMEOUT, the picker and the discovery cache take milliseconds; discovery proper runs
-after the reply, on a thread of its own.
+NAME_TIMEOUT, the picker and the discovery cache take milliseconds; discovery proper (the
+fill) starts BACKGROUND_DELAY_S later, once the reply is out, on a thread of its own.
 """
 import datetime
 import html
@@ -44,6 +44,7 @@ from rapidfuzz import fuzz
 from spotify import SpotifyError
 from spotify_auth import NEED_SCOPE
 from taste.library import MADE_BY_APPY
+from taste.llm import run_later
 from taste.match import _fold, _words, normalize
 from taste.vibes import map_words, playlist_words
 
@@ -182,8 +183,7 @@ class Playlists:
         self._clock = clock
         self._name_timeout = name_timeout
         self._discovery = discovery  # taste.discovery.Discovery (None: his library only)
-        self._spawn = spawn or (lambda fn: threading.Thread(target=fn, daemon=True,
-                                                            name="playlist-fill").start())
+        self._spawn = spawn or run_later  # the fill: after the turn's reply (BACKGROUND_DELAY_S)
         self._lock = threading.Lock()
         self._turn = 0  # Tudor's messages so far (new_turn)
         # (playlist id, uri, song, asked at, in turn)
