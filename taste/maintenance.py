@@ -9,13 +9,15 @@ One daemon thread (`run`) wakes every TICK_S and does what's due (`step`):
 - the music note is read again every NOTE_EVERY_S (made first, if it's missing).
 A job that fails (Spotify unreachable at boot, the model down while tagging, the Mac down
 for the note) is tried again RETRY_S later, then twice as long each time up to
-MAX_BACKOFF_S; the others carry on. Never on a turn's path, never raises, and quiet: it
+MAX_BACKOFF_S; the others carry on. A build Spotify rate-limited (SpotifyRateLimited) waits
+at least until that block ends. Never on a turn's path, never raises, and quiet: it
 prints what changed, and a failure once (not every retry), nothing on a pass with nothing
 to do.
 """
 import threading
 import time
 
+from spotify import SpotifyRateLimited
 from taste.note import ensure_note
 
 TICK_S = 120.0
@@ -38,15 +40,17 @@ class _Job:
     def worked(self, now: float, again_in: float = 0.0) -> None:
         self.fails, self.next_at = 0, now + again_in
 
-    def failed(self, now: float) -> float:
-        """Back off; returns the wait."""
+    def failed(self, now: float, at_least: float = 0.0) -> float:
+        """Back off (for at least `at_least` seconds); returns the wait."""
         self.fails += 1
-        wait = min(RETRY_S * 2 ** (self.fails - 1), MAX_BACKOFF_S)
+        wait = max(min(RETRY_S * 2 ** (self.fails - 1), MAX_BACKOFF_S), at_least)
         self.next_at = now + wait
         return wait
 
 
 def _minutes(seconds: float) -> str:
+    if seconds >= 2 * 3600:  # a rate limit's wait
+        return f"{seconds / 3600:.1f} hours"
     m = max(1, round(seconds / 60))
     return f"{m} minute{'s' if m != 1 else ''}"
 
@@ -105,7 +109,8 @@ class Maintenance:
             try:
                 lib.build()
             except Exception as e:
-                wait = self._build.failed(now)
+                limited = isinstance(e, SpotifyRateLimited)
+                wait = self._build.failed(now, e.retry_in if limited else 0.0)
                 if self._build.fails == 1:
                     print(f"[music] couldn't index the library ({type(e).__name__}: {e}); "
                           f"trying again in {_minutes(wait)}", flush=True)

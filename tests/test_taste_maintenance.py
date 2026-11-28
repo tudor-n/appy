@@ -8,7 +8,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from spotify import SpotifyError
+from spotify import SpotifyError, SpotifyRateLimited
 from taste.library import Library
 from taste.maintenance import MAX_AGE_S, NOTE_EVERY_S, RETRY_S, Maintenance
 from taste.note import NoteReader
@@ -20,11 +20,14 @@ class FakeSpotify:
 
     def __init__(self, down=False):
         self.down, self.calls = down, 0
+        self.limited = None  # a SpotifyRateLimited every call raises
         self.liked = [{"uri": "spotify:track:1", "title": "Enter Sandman", "artists": ["Metallica"],
                        "album": "Metallica", "album_uri": "spotify:album:m"}]
 
     def _call(self):
         self.calls += 1
+        if self.limited is not None:
+            raise self.limited
         if self.down:
             raise SpotifyError("I can't reach Spotify right now.")
 
@@ -150,6 +153,39 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(self.matcher.refreshed, 1)
         self.assertEqual(self.tags.asked, [["Metallica"]])
         self.assertIn("couldn't index the library", self.log.getvalue())
+
+    def test_a_rate_limited_build_waits_until_the_block_ends(self):
+        # Finding: Spotify asked for ~15.8 h; the loop's 2-30 min backoff kept calling
+        Library(self.path, spotify=FakeSpotify(), clock=lambda: self.wall.t - 2 * MAX_AGE_S).build()
+        block = 56743.0
+        self.sp.limited = SpotifyRateLimited(self.wall.t + block, "playlists", now=self.wall.t)
+        m = self.loop()
+        m.step()
+        self.assertTrue(self.library.ready)  # the old index serves meanwhile
+        calls = self.sp.calls
+        for _ in range(10):
+            self.later(block / 10 - 1)
+            m.step()
+        self.assertEqual(self.sp.calls, calls)  # not asked again before the block ends
+        self.sp.limited = None
+        self.later(10)
+        m.step()
+        self.assertGreater(self.sp.calls, calls)
+        self.assertEqual(self.log.getvalue().count("couldn't index the library"), 1)
+        self.assertIn("slow down on playlists", self.log.getvalue())
+
+    def test_a_short_rate_limit_keeps_the_normal_backoff(self):
+        self.sp.limited = SpotifyRateLimited(self.wall.t + 5, "playlists", now=self.wall.t)
+        m = self.loop()
+        m.step()
+        calls = self.sp.calls
+        self.sp.limited = None
+        self.later(RETRY_S - 1)
+        m.step()
+        self.assertEqual(self.sp.calls, calls)
+        self.later(1)
+        m.step()
+        self.assertTrue(self.library.ready)
 
     def test_a_stale_mark_triggers_a_rebuild(self):
         m = self.loop()

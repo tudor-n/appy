@@ -19,6 +19,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from spotify import SpotifyRateLimited
+
 MADE_BY_APPY = "Made by Appy"
 DEFAULT_PATH = Path.home() / ".cache" / "appy" / "library.json"
 
@@ -140,7 +142,10 @@ class Library:
             raise
 
     def build(self) -> None:
-        """Fetch liked songs and every playlist from Spotify, then cache the merge."""
+        """Fetch liked songs and every playlist from Spotify, then cache the merge. A
+        playlist that can't be read is skipped; a rate limit stops the whole build
+        (SpotifyRateLimited), keeping the index and cache as they were: calling on for the
+        other playlists would only extend it."""
         sp = self._spotify
         with self._lock:
             generation = self._generation  # a mark_stale() from here on means build again
@@ -153,10 +158,11 @@ class Library:
             if playlist and playlist not in entry["playlists"]:
                 entry["playlists"].append(playlist)
 
+        listed = sp.my_playlists_full()  # first: blocked, it fails before the liked songs
         for s in sp.saved_tracks_full():
             add(s, True, None)
         playlists = []
-        for p in sp.my_playlists_full():
+        for p in listed:
             # Spotify sends descriptions HTML-escaped (radio.py and playlists.py read it alike)
             appys = html.unescape(p.get("description") or "").strip() == MADE_BY_APPY
             playlists.append({"name": p["name"], "uri": p["uri"], "id": p["id"],
@@ -165,6 +171,8 @@ class Library:
                 continue
             try:
                 found = sp.playlist_tracks(p["id"])
+            except SpotifyRateLimited:
+                raise
             except Exception as e:  # others' playlists 403; one bad list mustn't sink the index
                 print(f"[music] library: skipped {p['name']} ({type(e).__name__}: {e})")
                 continue

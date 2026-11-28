@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from spotify import Spotify, SpotifyError
+from spotify import Spotify, SpotifyError, SpotifyRateLimited
 from spotify_auth import SpotifyAuthError
 from taste.library import Library
 from tests.test_spotify import Api, FakeTokens
@@ -46,7 +46,7 @@ class LibraryTests(unittest.TestCase):
         api = Api(r)
         http = httpx.Client(transport=httpx.MockTransport(api),
                             base_url="https://api.spotify.com/v1")
-        sp = Spotify(FakeTokens(), http=http, sleep=lambda s: None)
+        sp = Spotify(FakeTokens(), http=http, sleep=lambda s: None, limits_path=None)
         return Library(self.path, spotify=sp, clock=lambda: self.now), api
 
     def test_build_merges_liked_and_playlists(self):
@@ -184,6 +184,7 @@ class LibraryTests(unittest.TestCase):
         lib.build()
         before = self.path.read_text()
         broken, _ = self.library({("GET", "/v1/me"): (200, {"id": "tudor"}),
+                                  ("GET", "/v1/me/playlists"): (200, {"items": [], "next": None}),
                                   ("GET", "/v1/me/tracks"): (503, None)})
         broken.load()
         with self.assertRaises(SpotifyError):
@@ -207,6 +208,35 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(sorted(t.uri for t in lib.tracks()), ["spotify:track:1", "spotify:track:2"])
         self.assertIn("[music] library: skipped Odd (", out.getvalue())
         self.assertEqual([p["name"] for p in lib.playlists()], ["Good", "Odd"])
+
+    def test_a_rate_limit_mid_build_aborts_and_keeps_the_old_index(self):
+        # Finding: a 429 on one playlist's items must stop the build, not skip that
+        # playlist and keep calling for the rest
+        lib, _ = self.library(routes([track(1)], [], {}))
+        lib.build()
+        before, built_at = self.path.read_text(), lib.built_at
+        r = routes([track(1), track(2)], [playlist("a", "Good"), playlist("b", "Limited"),
+                                          playlist("c", "After")],
+                   {"a": [{"track": track(3)}], "c": [{"track": track(4)}]})
+        r[("GET", "/v1/playlists/b/items")] = (429, {"error": {"status": 429}}, {"Retry-After": "3600"})
+        limited, api = self.library(r)
+        limited.load()
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SpotifyRateLimited):
+                limited.build()
+        self.assertEqual(self.path.read_text(), before)
+        self.assertEqual([t.uri for t in limited.tracks()], ["spotify:track:1"])
+        self.assertEqual(limited.built_at, built_at)
+        self.assertNotIn("/v1/playlists/c/items", [q.url.path for q in api.requests])
+
+    def test_a_blocked_playlist_list_asks_for_no_liked_songs(self):
+        # with playlists blocked, a build stops before paging every liked song
+        lib, api = self.library(routes([track(1)], [], {}))
+        lib._spotify.my_playlists_full = lambda: (_ for _ in ()).throw(
+            SpotifyRateLimited(self.now + 3600, "playlists", now=self.now))
+        with self.assertRaises(SpotifyRateLimited):
+            lib.build()
+        self.assertNotIn("/v1/me/tracks", [q.url.path for q in api.requests])
 
     def test_mark_stale_during_a_build_is_not_lost(self):
         lib, _ = self.library(routes([track(1)], [playlist("a", "Good")], {"a": []}))
@@ -247,7 +277,7 @@ class PlaylistTracksTests(unittest.TestCase):
         api = Api({("GET", "/v1/playlists/p/items"): page})
         http = httpx.Client(transport=httpx.MockTransport(api),
                             base_url="https://api.spotify.com/v1")
-        sp = Spotify(FakeTokens(), http=http, sleep=lambda s: None)
+        sp = Spotify(FakeTokens(), http=http, sleep=lambda s: None, limits_path=None)
         self.assertEqual([t["uri"] for t in sp.playlist_tracks("p")],
                          ["spotify:track:1", "spotify:track:2"])
 
