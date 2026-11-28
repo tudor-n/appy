@@ -138,7 +138,7 @@ def main():
 
         time.sleep(3)
         now = music.now_playing() or {}  # what music_dislike will resolve (the player's MPRIS)
-        print(f"       now playing {now.get('title')} by {artist}; radio artists {radio_artists()}", flush=True)
+        print(f"       now playing {now.get('title')} by {now.get('artist')}; radio artists {radio_artists()}", flush=True)
         art = json.loads(dj.music_dislike("artist"))
         artist = art.get("line", "").split('"')[1] if art.get("line", "").count('"') >= 2 else ""
         check(f"dislike artist {artist}: saved and skipped", art.get("skipped") is True, art)
@@ -170,8 +170,10 @@ def main():
                 riff.play()
             except RiffError:
                 pass
-    check("after Undo the song is pickable again",
-          pickable(tags.vibes("Radiohead"), seed.title, "Radiohead", rounds=80))
+    # (not by picking it: it just played, so the 2 h no-repeat rule keeps it out anyway)
+    check("after Undo the song isn't disliked any more",
+          not any(p.is_disliked(seed.title, ("Radiohead",)) for p in (playlist_picker, radio_picker)))
+    check("...nor the artist", not any(p.is_disliked("Some Song", (artist,)) for p in (playlist_picker, radio_picker)))
     print(f"\n{'ALL OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 

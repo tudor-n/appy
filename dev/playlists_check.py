@@ -136,6 +136,9 @@ def main():
         check("...and changes nothing yet",
               song.uri in {t["uri"] for t in sp.playlist_tracks(own["id"])})
         result = playlists.run("remove", name="qwerty bench test", confirm=True)
+        check("a yes in the same turn doesn't count", "confirm" in result, result)
+        playlists.new_turn()  # Tudor answers in his next message
+        result = playlists.run("remove", name="qwerty bench test", confirm=True)
         check("yes removes it", "removed" in result, result)
         check("...and it's gone", song.uri not in {t["uri"] for t in sp.playlist_tracks(own["id"])})
         result = playlists.run("add", name="qwerty bench test")
