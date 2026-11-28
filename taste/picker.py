@@ -238,9 +238,9 @@ class Picker:
             draw(pool, chosen, True, True)
             if len(chosen) >= n:
                 break
-        # still short: let one artist run past its share, then repeat recent songs, but only
+        # still short: first let one artist run past its share, only then repeat recent songs, and only
         # from the pool the vibe widened to (dislikes and exclude always hold)
-        for honour_recent, cap in ((False, True), (True, False), (False, False)):
+        for honour_recent, cap in ((True, False), (False, True), (False, False)):
             if len(chosen) >= n:
                 break
             draw(pool, chosen, honour_recent, cap)

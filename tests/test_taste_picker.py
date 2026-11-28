@@ -263,6 +263,20 @@ class FixRoundTests(unittest.TestCase):
         self.assertEqual(len(got), 6)
         self.assertEqual(sum(t.artist == "Solo" for t in got), 4)
 
+    def test_cap_gives_way_before_recent_songs_come_back(self):
+        rows = [("Solo", f"S{i}", {"chill"}, []) for i in range(10)]
+        rows += [("Other", "O1", {"chill"}, [])]
+        rows += [("Recent 1", "R1", {"chill"}, []), ("Recent 2", "R2", {"chill"}, [])]
+        for seed in range(10):
+            picker, lib, _ = synthetic(rows)
+            picker._rng = random.Random(seed)
+            for t in lib.tracks():
+                if t.artist.startswith("Recent"):
+                    picker.played(t.uri, NOW - 60)
+            got = picker.pick({"chill"}, 3)  # cap is 1 per artist: Solo + Other fill 2, the 3rd needs the cap lifted
+            self.assertEqual(len(got), 3)
+            self.assertFalse([t for t in got if t.artist.startswith("Recent")])
+
     def test_untagged_seed_still_uses_the_callers_vibes(self):
         picker, lib, tags = make()
         tags._tags.pop("scorpions")
