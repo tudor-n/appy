@@ -2,11 +2,15 @@
 Tudor's phone) show a real context with what's coming next.
 
 It is the playlist among Tudor's own named exactly `Appy Radio` with the description
-`Made by Appy`. Its id is kept in memory once found or made. Tudor may delete or rename it
-in Spotify at any time (Review Focus 3):
-- `ensure()` (and so every `start`) looks it up again in his playlist list: a deleted one
-  is gone from that list even though, as its owner, writes to it still work; a renamed
-  one is his now and left alone. Either way a new one is made.
+`Made by Appy`. Its id is kept in memory once found or made, and trusted for TRUST_S after
+the last find or create: listing all his playlists on every auto-DJ start helped get Appy
+rate-limited (seen live). Tudor may delete or rename it in Spotify at any time (Review
+Focus 3):
+- `ensure()` (and so `start`) looks it up again in his playlist list once that window is
+  over, or when asked (`refresh`): a deleted one is gone from that list even though, as its
+  owner, writes to it still work; a renamed one is his now and left alone. Either way a new
+  one is made. Within the window, a deleted one that still takes writes is used on.
+- When the list can't be read (rate-limited, Spotify down), a known id is used on.
 - a 404 on the remembered id (`append`, `trim`) finds it again by name, or makes it, and
   retries once. A 403 is an error, not a deletion: never a new playlist for it.
 - With several `Appy Radio`s (made elsewhere, or by an older version), the remembered one
@@ -29,6 +33,7 @@ KEEP = 50  # songs already played that stay in it
 # A playlist made a moment ago may not be in Spotify's list of his playlists yet: trust
 # the one just made for this long rather than make a second
 LIST_LAG_S = 60.0
+TRUST_S = 10 * 60.0
 
 
 def _gone(e: SpotifyError) -> bool:
@@ -47,6 +52,7 @@ class AppyRadio:
         self._id: str | None = None
         self._uri: str | None = None
         self._made_at: float | None = None
+        self._trusted_at: float | None = None  # last find or create of the id in use
         self._dead: set[str] = set()  # ids that 404'd: never picked again this run
 
     @property
@@ -68,9 +74,13 @@ class AppyRadio:
         # the one in use, else the first listed: the same choice every time
         return next((p for p in found if p["id"] == self._id), found[0] if found else None)
 
-    def ensure(self) -> dict:
-        """{id, uri} of Appy Radio, found among Tudor's playlists or made now."""
+    def ensure(self, refresh: bool = False) -> dict:
+        """{id, uri} of Appy Radio: the one in use if found or made in the last TRUST_S
+        (unless `refresh`), else found among Tudor's playlists or made now."""
         with self._lock:
+            if self._id and not refresh and self._trusted_at is not None \
+                    and self._clock() - self._trusted_at < TRUST_S:
+                return self._current()
             try:
                 found = self._find()
             except SpotifyError:
@@ -79,12 +89,14 @@ class AppyRadio:
                 raise
             if found:
                 self._id, self._uri = found["id"], found["uri"]
+                self._trusted_at = self._clock()
                 return self._current()
             just_made = self._made_at is not None and self._clock() - self._made_at < LIST_LAG_S
             if self._id and just_made:
                 return self._current()
             made = self._spotify.create_playlist(NAME, MADE_BY_APPY, public=False)
             self._id, self._uri, self._made_at = made["id"], made["uri"], self._clock()
+            self._trusted_at = self._made_at
             print("[music] made a new Appy Radio playlist", flush=True)
             self._library.mark_stale()
             return self._current()
@@ -102,7 +114,7 @@ class AppyRadio:
                 print(f"[music] Appy Radio went away ({e.status}); finding or making it again",
                       flush=True)
                 self._dead.add(pid)
-                self._id = self._uri = None
+                self._id = self._uri = self._trusted_at = None
                 return write(self.ensure()["id"])
 
     def start(self, seed, upcoming, device) -> None:

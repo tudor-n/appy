@@ -1,9 +1,9 @@
 """Appy Radio: the private playlist the auto-DJ plays from."""
 import unittest
 
-from spotify import SpotifyError
+from spotify import SpotifyError, SpotifyRateLimited
 from taste.library import Track
-from taste.radio import AppyRadio
+from taste.radio import TRUST_S, AppyRadio
 from tests.fakes import FakePlaylistSpotify, FakeStaleLibrary, capture_stdout
 
 
@@ -21,7 +21,11 @@ class RadioTests(unittest.TestCase):
         self.printed = capture_stdout(self)
         self.sp = FakePlaylistSpotify()
         self.lib = FakeStaleLibrary()
-        self.radio = AppyRadio(self.sp, self.lib)
+        self.now = 1000.0
+        self.radio = AppyRadio(self.sp, self.lib, clock=lambda: self.now)
+
+    def lists(self) -> int:
+        return sum(1 for c in self.sp.calls if c[0] == "my_playlists_full")
 
     def test_ensure_finds_existing(self):
         self.sp.add_list("Appy Radio", description="Made by Appy", owner="someone")  # not his
@@ -61,6 +65,7 @@ class RadioTests(unittest.TestCase):
         old = self.sp.add_list("Appy Radio", description="Made by Appy")
         self.radio.ensure()
         self.sp.delete(old, gone=False)
+        self.now += TRUST_S  # its id is trusted for TRUST_S after the last find
         self.radio.start(track(1), [track(2)], "dev")
         new = self.radio.ensure()["id"]
         self.assertNotEqual(new, old)
@@ -71,6 +76,7 @@ class RadioTests(unittest.TestCase):
         old = self.sp.add_list("Appy Radio", uris(9), description="Made by Appy")
         self.radio.ensure()
         self.sp.lists[old]["name"] = "Soldering"  # Tudor kept it as his own
+        self.now += TRUST_S
         self.radio.start(track(1), [], "dev")
         self.assertEqual(self.sp.uris(old), uris(9))
         self.assertEqual(len(self.sp.created()), 1)
@@ -171,14 +177,63 @@ class RadioTests(unittest.TestCase):
         # Spotify's playlist list can lag a moment behind a create
         rid = self.radio.ensure()["id"]
         self.sp.lists[rid]["followed"] = False
-        self.assertEqual(self.radio.ensure()["id"], rid)
+        self.assertEqual(self.radio.ensure(refresh=True)["id"], rid)
         self.assertEqual(len(self.sp.created()), 1)
 
     def test_list_failure_with_a_cached_id_keeps_it(self):
         rid = self.sp.add_list("Appy Radio", description="Made by Appy")
         self.radio.ensure()
         self.sp.fail_list = SpotifyError("I can't reach Spotify right now.")
+        self.now += TRUST_S
         self.assertEqual(self.radio.ensure()["id"], rid)
+        self.assertEqual(self.sp.created(), [])
+
+    def test_start_twice_within_trust_lists_once(self):
+        # Finding: every auto-DJ start listed all his playlists; a known id is trusted
+        rid = self.sp.add_list("Appy Radio", description="Made by Appy")
+        self.radio.start(track(1), [track(2)], "dev")
+        self.now += TRUST_S - 1
+        self.radio.start(track(3), [track(4)], "dev")
+        self.assertEqual(self.lists(), 1)
+        self.assertEqual(self.sp.uris(rid), uris(3, 4))
+        self.now += 1  # the window is over: looked up again
+        self.radio.start(track(5), [], "dev")
+        self.assertEqual(self.lists(), 2)
+
+    def test_a_create_starts_the_trust_window(self):
+        self.radio.start(track(1), [], "dev")
+        self.radio.start(track(2), [], "dev")
+        self.assertEqual(self.lists(), 1)
+        self.assertEqual(len(self.sp.created()), 1)
+
+    def test_ensure_refresh_looks_again(self):
+        self.sp.add_list("Appy Radio", description="Made by Appy")
+        self.radio.ensure()
+        self.radio.ensure(refresh=True)
+        self.assertEqual(self.lists(), 2)
+
+    def test_a_404_looks_again_inside_the_window(self):
+        old = self.sp.add_list("Appy Radio", description="Made by Appy")
+        self.radio.ensure()
+        self.sp.delete(old)
+        self.radio.append([track(1)])
+        self.assertEqual(self.lists(), 2)
+        self.assertEqual(len(self.sp.created()), 1)
+
+    def test_rate_limited_list_with_a_known_id_keeps_it(self):
+        rid = self.sp.add_list("Appy Radio", description="Made by Appy")
+        self.radio.ensure()
+        self.now += TRUST_S
+        self.sp.fail_list = SpotifyRateLimited(self.now + 3600, "playlists", now=self.now)
+        self.assertEqual(self.radio.ensure()["id"], rid)
+        self.radio.start(track(1), [], "dev")
+        self.assertEqual(self.sp.uris(rid), uris(1))
+        self.assertEqual(self.sp.created(), [])
+
+    def test_rate_limited_list_with_no_known_id_raises(self):
+        self.sp.fail_list = SpotifyRateLimited(self.now + 3600, "playlists", now=self.now)
+        with self.assertRaises(SpotifyRateLimited):
+            self.radio.ensure()
         self.assertEqual(self.sp.created(), [])
 
 
