@@ -296,26 +296,33 @@ class PlaylistWriteTests(unittest.TestCase):
         self.assertEqual(json.loads(api.requests[-1].content), {"uris": []})
 
     def test_currently_playing(self):
+        # GET /me/player: as currently-playing, plus the device it's on (music_dislike
+        # trusts it only on Appy's own player)
         body = {"is_playing": True, "progress_ms": 1234,
+                "device": {"id": "d1", "name": "Appy", "is_active": True},
                 "context": {"uri": "spotify:playlist:r"},
-                "item": {"type": "track", "uri": "spotify:track:h", "name": "Hello",
-                         "artists": [{"name": "Adele"}]}}
-        sp, _ = client({("GET", "/v1/me/player/currently-playing"): (200, body)})
+                "item": {"type": "track", "uri": "spotify:track:h", "name": "Under Pressure",
+                         "artists": [{"name": "Queen"}, {"name": "David Bowie"}],
+                         "album": {"name": "Hot Space"}}}
+        sp, _ = client({("GET", "/v1/me/player"): (200, body)})
         self.assertEqual(sp.currently_playing(),
                          {"uri": "spotify:track:h", "context_uri": "spotify:playlist:r",
-                          "progress_ms": 1234, "title": "Hello", "artist": "Adele"})
+                          "progress_ms": 1234, "title": "Under Pressure", "artist": "Queen",
+                          "artists": ["Queen", "David Bowie"], "album": "Hot Space",
+                          "device": "Appy"})
 
     def test_currently_playing_nothing(self):
         for status, body in ((204, None), (200, {"item": None, "context": None})):
             with self.subTest(status=status):
-                sp, _ = client({("GET", "/v1/me/player/currently-playing"): (status, body)})
+                sp, _ = client({("GET", "/v1/me/player"): (status, body)})
                 self.assertIsNone(sp.currently_playing())
 
     def test_currently_playing_without_a_context(self):
         body = {"progress_ms": 0, "context": None, "item": {"uri": "spotify:track:h", "name": "Hello"}}
-        sp, _ = client({("GET", "/v1/me/player/currently-playing"): (200, body)})
+        sp, _ = client({("GET", "/v1/me/player"): (200, body)})
         self.assertEqual(sp.currently_playing()["context_uri"], None)
         self.assertEqual(sp.currently_playing()["artist"], "")
+        self.assertEqual((sp.currently_playing()["device"], sp.currently_playing()["album"]), ("", ""))
 
     def test_insufficient_scope_asks_for_the_login(self):
         sp, _ = client({("POST", "/v1/playlists/p1/items"): (

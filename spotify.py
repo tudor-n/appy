@@ -230,15 +230,18 @@ class Spotify:
 
     def currently_playing(self) -> dict | None:
         """What Tudor's account is playing on any device: {uri, context_uri, progress_ms,
-        title, artist}, or None when nothing is."""
-        body = self._request("GET", "/me/player/currently-playing")
+        title, artist (the first), artists, album, device (its name, "" if unknown)}, or
+        None when nothing is. GET /me/player: currently-playing doesn't say the device."""
+        body = self._request("GET", "/me/player")
         item = (body or {}).get("item")
         if not item or not item.get("uri"):
             return None
         artists = [a.get("name", "") for a in item.get("artists") or [] if a]
         return {"uri": item["uri"], "context_uri": ((body.get("context") or {}).get("uri")) or None,
                 "progress_ms": int(body.get("progress_ms") or 0),
-                "title": item.get("name", ""), "artist": artists[0] if artists else ""}
+                "title": item.get("name", ""), "artist": artists[0] if artists else "",
+                "artists": artists, "album": (item.get("album") or {}).get("name", "") or "",
+                "device": (body.get("device") or {}).get("name", "") or ""}
 
     # playlists (Spotify moved these from /tracks to /items; /tracks now 403s)
 
