@@ -489,6 +489,38 @@ class DJRadioTests(AutoDJTestCase):
         self.assertEqual(result["vibe"], "chill")
         self.assertTrue(self.auto.active)
 
+    def lagging(self, *songs):
+        """Appy's player as seen live: the song before the play, then another old one
+        (never the radio's first song) while Spotify switches."""
+        class Lagging(FakeRiff):
+            def now_playing(self):
+                self.reads = getattr(self, "reads", 0) + 1
+                return dict(songs[min(self.reads, len(songs)) - 1])
+        return Lagging()
+
+    def test_vibe_play_names_the_first_radio_song_not_the_old_one(self):
+        # Seen live: "playing" was Metallica's song, title/artist the previous one (risy)
+        own = self.lagging({"title": "Prev", "artist": "Someone", "album": ""},
+                           {"title": "new year old me", "artist": "risy", "album": ""})
+        dj = self.dj(own)
+        raw = dj.play_music("something heavy", "vibe")
+        result = json.loads(raw)
+        self.assertEqual((result["playing"], result["title"], result["artist"]),
+                         ("Song 1 by Artist 1", "Song 1", "Artist 1"))
+        card = dj.music_card("play_music", raw)
+        self.assertEqual((card["title"], card["artist"]), ("Song 1", "Artist 1"))
+
+    def test_single_song_on_the_radio_names_that_song_not_the_old_one(self):
+        own = self.lagging({"title": "Prev", "artist": "Someone", "album": ""},
+                           {"title": "new year old me", "artist": "risy", "album": ""})
+        dj = self.dj(own)
+        raw = dj.play_music("hello", "track")
+        result = json.loads(raw)
+        self.assertTrue(self.radio.named("start"))
+        self.assertEqual((result["playing"], result["title"], result["artist"]),
+                         ("Hello by Adele", "Hello", "Adele"))
+        self.assertEqual(dj.music_card("play_music", raw)["title"], "Hello")
+
     def test_vibe_can_not_be_queued_or_empty(self):
         dj = self.dj()
         self.assertIn("error", json.loads(dj.play_music("chill", "vibe", queue=True)))

@@ -493,6 +493,21 @@ class PlayResultTests(DJTestCase):
         self.assertEqual((result["title"], result["artist"], result["context"]),
                          ("Ichiban", "B", "Japanese TikTok Songs"))
 
+    def test_a_song_is_never_paired_with_another_songs_title(self):
+        # the player moved off the old song, but to another stale one, not the hit
+        class Switching(FakeRiff):
+            def now_playing(self):
+                self.reads = getattr(self, "reads", 0) + 1
+                return {"title": "Old", "artist": "A", "album": ""} if self.reads == 1 else \
+                    {"title": "new year old me", "artist": "risy", "album": ""}
+
+        dj = self.dj(riff=Switching())
+        raw = dj.play_music("hello", "track")
+        result = json.loads(raw)
+        self.assertEqual((result["playing"], result["title"], result["artist"]),
+                         ("Hello by Adele", "Hello", "Adele"))
+        self.assertEqual(dj.music_card("play_music", raw)["title"], "Hello")
+
     def test_liked_and_album_have_a_context_but_tracks_dont(self):
         sp = FakeSpotify(search={"track": [HELLO], "album": [{"name": "25", "uri": "spotify:album:25",
                                                                "artist": "Adele"}]})

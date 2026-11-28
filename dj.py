@@ -166,9 +166,10 @@ class DJ:
                 return json.dumps({"playing": label, "queued": True})
             before = self._now()
             self._repeat_off()
-            if kind == "track" and self._on_radio(uri, hit, device):
-                pass  # the auto-DJ carries on after it
-            elif kind == "track" and hit.get("album_uri"):
+            if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
+                self._pause_others()  # the auto-DJ carries on after it
+                return json.dumps(self._radio_result(label, first))
+            if kind == "track" and hit.get("album_uri"):
                 self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
             elif kind == "track":
                 self.spotify.play(device, uris=[uri])
@@ -180,22 +181,30 @@ class DJ:
         except (SpotifyError, SpotifyAuthError, RiffError) as e:
             return _error(str(e))
 
-    def _on_radio(self, uri: str, hit: dict, device: str) -> bool:
-        """Start the song inside Appy Radio with the auto-DJ after it. False (nothing
-        played) when that can't be done: no auto-DJ, the library or its tags aren't ready,
-        nothing to pick, or the radio failed; then the song plays the old way."""
+    def _on_radio(self, uri: str, hit: dict, device: str) -> Track | None:
+        """Start the song inside Appy Radio with the auto-DJ after it: the Track it
+        starts with. None (nothing played) when that can't be done: no auto-DJ, the library
+        or its tags aren't ready, nothing to pick, or the radio failed; then the song plays
+        the old way."""
         if self._auto_dj is None:
-            return False
+            return None
         seed = Track(uri=uri, title=hit["name"], artists=(hit["artist"],) if hit.get("artist") else (),
                      album="", album_uri=hit.get("album_uri") or "", liked=False, playlists=())
         try:
-            return self._auto_dj.start(seed, set(), device) is not None
+            return self._auto_dj.start(seed, set(), device)
         except TasteNotReady:
             print("[music] taste not ready yet: playing the song on its own", flush=True)
         except Exception as e:  # never lose the song itself over the radio
             print(f"[music] Appy Radio failed ({type(e).__name__}: {e}); playing the song on its own",
                   flush=True)
-        return False
+        return None
+
+    @staticmethod
+    def _radio_result(label: str, first) -> dict:
+        """The play_music result for Appy Radio: the song it starts with is known, so it's
+        named as is. Appy's player can still show the old song for seconds (seen live: a
+        vibe play's card showed the song before it)."""
+        return {"playing": label, "queued": False, "title": first.title, "artist": first.artist}
 
     def _play_vibe(self, query: str, device: str) -> str:
         """"Something chill": 3 picks from Tudor's music start Appy Radio."""
@@ -203,7 +212,6 @@ class DJ:
             return _error("I can't pick music by vibe yet.")
         if not self._auto_dj.ready:  # at once: no model call for the words, no repeat change
             return _error(NOT_READY)
-        before = self._now()
         self._repeat_off()
         try:
             vibes = self._auto_dj.vibes_for(query)
@@ -218,9 +226,7 @@ class DJ:
         if first is None:
             return _error("I couldn't find anything like that in your music.")
         self._pause_others()
-        result = json.loads(self._started(first.label, before, {"name": first.title, "artist": first.artist}))
-        result["vibe"] = ", ".join(sorted(vibes))
-        return json.dumps(result)
+        return json.dumps({**self._radio_result(first.label, first), "vibe": ", ".join(sorted(vibes))})
 
     def _auto_dj_off(self, reason: str) -> None:
         if self._auto_dj is not None:
@@ -328,7 +334,8 @@ class DJ:
                  context: str | None = None) -> str:
         """The play_music result, naming the track the player actually started. A track
         that never changed from `before` is the old one still showing: left out, never
-        reported as the new one (seen live: a playlist reported the previous song)."""
+        reported as the new one (seen live: a playlist reported the previous song); for a
+        single song (`hit`), neither is one with another title: then it's the hit itself."""
         now = None
         waited = 0.0
         while waited < NOW_PLAYING_WAIT_S:
@@ -337,7 +344,10 @@ class DJ:
                 break
             self._sleep(0.25)
             waited += 0.25
-        if not (now and now != before):
+        changed = bool(now) and now != before
+        if changed and hit and normalize(now.get("title") or "") != normalize(hit["name"]):
+            changed = False  # another old song still showing, not the one asked for
+        if not changed:
             now = {"title": hit["name"], "artist": hit.get("artist", "")} if hit else None
         result = {"playing": label, "queued": False}
         if now:
