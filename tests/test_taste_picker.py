@@ -168,6 +168,7 @@ class PickerTests(unittest.TestCase):
         picker, lib, tags = make()
         picker.pick({"heavy"}, 3)
         tags._tags["radiohead"] = {"vibes": ["heavy"], "genres": []}
+        tags._version += 1  # what tag_missing does when it adds tags
         seen = set()
         for _ in range(80):
             seen |= {t.artist for t in picker.pick({"heavy"}, 8)}
@@ -205,6 +206,128 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+def synthetic(rows, liked=False):
+    """rows: (artist, title, vibes, playlists); a Picker over them with matching tags."""
+    lib = Library(Path("/nonexistent/x.json"))
+    tracks = [Track(f"spotify:track:{i}", title, (artist,), "A", "al", liked, tuple(pl))
+              for i, (artist, title, _v, pl) in enumerate(rows)]
+    lib._swap(1.0, tracks, [])
+    tags = ArtistTags(Path("/nonexistent/t.json"), library=lib)
+    tags._tags = {a.lower(): {"vibes": list(v), "genres": []} for a, _t, v, _p in rows}
+    return Picker(lib, tags, rng=random.Random(1), clock=Clock()), lib, tags
+
+
+class FixRoundTests(unittest.TestCase):
+    def test_last_resort_tops_up_and_keeps_dislikes(self):
+        picker, lib, _ = make(note=MusicNote(dislike_artists={"ozzy osbourne"}))
+        keep = {t.uri for t in lib.tracks() if t.artist in ("Metallica",)}
+        keep = set(sorted(keep)[:3])
+        for t in lib.tracks():
+            if t.uri not in keep:
+                picker.played(t.uri, NOW - 60)
+        got = picker.pick({"heavy"}, 10)
+        self.assertEqual(len(got), 10)
+        self.assertTrue(keep <= {t.uri for t in got})
+        self.assertNotIn("Ozzy Osbourne", {t.artist for t in got})
+
+    def test_last_resort_draws_from_the_widened_pool_only(self):
+        picker, lib, _ = make()
+        for t in lib.tracks():
+            picker.played(t.uri, NOW - 60)
+        got = picker.pick({"heavy"}, 100)
+        self.assertGreater(len(got), 5)
+        self.assertNotIn("Hello Euphoria", {t.title for t in got})  # not heavy-ish, not liked
+
+    def test_nothing_pickable_returns_empty(self):
+        picker, lib, _ = make()
+        everything = {t.uri for t in lib.tracks()}
+        self.assertEqual(picker.pick({"heavy"}, 5, exclude=everything), [])
+        picker, *_ = make(note=MusicNote(dislike_artists={a for t in lib.tracks() for a in t.artists}))
+        self.assertEqual(picker.pick({"heavy"}, 5), [])
+
+    def test_one_artist_is_capped_when_others_exist(self):
+        rows = [("Solo", f"S{i}", {"chill"}, []) for i in range(30)]
+        rows += [(f"Other {i}", f"O{i}", {"chill"}, []) for i in range(6)]
+        for seed in range(10):
+            picker, *_ = synthetic(rows)
+            picker._rng = random.Random(seed)
+            got = picker.pick({"chill"}, 9)
+            self.assertEqual(len(got), 9)
+            self.assertLessEqual(sum(t.artist == "Solo" for t in got), 3)
+
+    def test_cap_gives_way_when_the_pool_cannot_fill_otherwise(self):
+        rows = [("Solo", f"S{i}", {"chill"}, []) for i in range(10)]
+        rows += [("Other 1", "O1", {"chill"}, []), ("Other 2", "O2", {"chill"}, [])]
+        picker, *_ = synthetic(rows)
+        got = picker.pick({"chill"}, 6)  # cap is 2 per artist, which would give only 4
+        self.assertEqual(len(got), 6)
+        self.assertEqual(sum(t.artist == "Solo" for t in got), 4)
+
+    def test_untagged_seed_still_uses_the_callers_vibes(self):
+        picker, lib, tags = make()
+        tags._tags.pop("scorpions")
+        tags._version += 1
+        seed = by_title(lib, "No One Like You")
+        for _ in range(10):
+            got = picker.pick({"heavy"}, 4, seed=seed)
+            self.assertEqual(len(got), 4)
+            for t in got:
+                self.assertIn("heavy", set().union(*(tags.vibes(a) for a in t.artists)), t.label)
+
+    def test_seed_with_no_vibes_uses_same_genre(self):
+        picker, lib, tags = make()
+        tags._tags["metallica"] = {"vibes": [], "genres": ["metal"]}
+        tags._version += 1
+        seed = by_title(lib, "One")
+        for _ in range(20):
+            self.assertLessEqual({t.artist for t in picker.pick(set(), 2, seed=seed)},
+                                 {"Metallica", "Ozzy Osbourne"})
+
+    def test_other_versions_of_a_recent_song_stay_out(self):
+        picker, lib, _ = make()
+        picker.played(by_title(lib, "Whiplash - Remastered").uri, NOW - 3600)
+        for _ in range(60):
+            self.assertFalse([t for t in picker.pick({"heavy"}, 10) if t.title.startswith("Whiplash")])
+
+    def test_other_versions_of_the_seed_and_excluded_stay_out(self):
+        picker, lib, _ = make()
+        seed = by_title(lib, "Whiplash - Remastered")
+        for _ in range(60):
+            self.assertFalse([t for t in picker.pick(set(), 10, seed=seed) if t.title.startswith("Whiplash")])
+        ex = {by_title(lib, "Whiplash - Live").uri}
+        for _ in range(60):
+            self.assertFalse([t for t in picker.pick({"heavy"}, 10, exclude=ex) if t.title.startswith("Whiplash")])
+
+    def test_playlist_words_match_whole_words(self):
+        rows = [("A", "a1", {"focus"}, ["darkwave"]), ("B", "b1", {"focus"}, ["wave riders"])]
+        picker, lib, _ = synthetic(rows)
+        got = picker.pick({"wave"}, 5)
+        self.assertEqual([t.title for t in got], ["b1"])
+
+    def test_repeat_picks_do_no_per_artist_tag_lookups(self):
+        picker, lib, tags = make()
+        picker.pick({"heavy"}, 3)
+        calls = []
+        real = tags.vibes
+        tags.vibes = lambda a: calls.append(a) or real(a)
+        picker.pick({"heavy"}, 3)
+        self.assertEqual(calls, [])
+
+    def test_tag_version_moves_when_tags_are_added(self):
+        class LLM:
+            def complete_json(self, prompt, schema):
+                return {"artists": [{"name": "Zed", "vibes": ["chill"], "genres": []}]}
+        tags = ArtistTags(Path("/nonexistent/t.json"), llm=LLM())
+        tags._save = lambda: None
+        before = tags.version
+        tags.tag_missing(["Zed"])
+        self.assertNotEqual(tags.version, before)
+
+    def test_none_vibes_is_empty(self):
+        picker, *_ = make()
+        self.assertEqual(len(picker.pick(None, 3)), 3)
+
+
 class FakeLLM:
     def __init__(self, answer=None, error=None, block=None):
         self.calls, self.answer, self.error, self.block = [], answer, error, block
@@ -233,6 +356,12 @@ class VibeWordTests(unittest.TestCase):
                          {"winter"})
         self.assertEqual(map_words("heavy cruising", llm, playlist_words={"cruising"}),
                          {"heavy", "cruising"})
+
+    def test_work_out_is_energetic_not_focus(self):
+        llm = FakeLLM(error=AssertionError("must not be asked"))
+        self.assertEqual(map_words("music to work out to", llm), {"energetic"})
+        self.assertEqual(map_words("workout", llm), {"energetic"})
+        self.assertEqual(map_words("work music", llm), {"focus"})
 
     def test_llm_only_when_nothing_matched(self):
         llm = FakeLLM(answer={"vibes": ["focus", "chill", "bogus"]})

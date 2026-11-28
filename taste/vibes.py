@@ -20,7 +20,7 @@ SYNONYMS = {
     "running": "energetic", "pump": "energetic", "hype": "energetic", "happy": "upbeat",
     "cheerful": "upbeat", "fun": "upbeat", "study": "focus", "studying": "focus",
     "coding": "focus", "work": "focus", "concentrate": "focus", "concentration": "focus",
-    "sad": "sad", "melancholic": "sad", "melancholy": "sad", "cry": "sad", "crying": "sad",
+    "melancholic": "sad", "melancholy": "sad", "cry": "sad", "crying": "sad",
     "dancing": "party", "dance": "party", "club": "party", "love": "romantic",
     "soft": "mellow", "gentle": "mellow", "moody": "dark", "retro": "nostalgic",
     "throwback": "nostalgic", "groovy": "smooth", "sexy": "smooth",
@@ -69,7 +69,7 @@ def _ask(llm, text: str, timeout: float) -> set[str]:
 def map_words(text: str, llm=None, playlist_words: set[str] | frozenset = frozenset(),
               timeout: float = LLM_TIMEOUT) -> set[str]:
     found = set()
-    for w in _words(text):
+    for w in _words(re.sub(r"\bwork\s*out\b", "workout", text.lower())):
         if w in VIBES:
             found.add(w)
         elif w in SYNONYMS:

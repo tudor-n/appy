@@ -13,18 +13,21 @@ when that would leave nothing at all.
 or None. Per-track vibes are computed once per (library build, tag contents), so a pick is
 a few dictionary lookups plus the draw. Safe to call from several threads.
 """
+import math
 import random
 import threading
 import time
 
 from taste.match import normalize
 from taste.note import MusicNote
+from taste.vibes import _words
 
 NOT_READY = "I'm still learning your library, give me a minute."
 NO_REPEAT_SECONDS = 2 * 3600
 MAX_IN_A_ROW = 2
 NOTE_WEIGHT, LIKED_WEIGHT, PLAIN_WEIGHT = 4, 2, 1
 HISTORY_LIMIT = 500
+ARTIST_SHARE = 3  # at most ceil(n / 3) tracks by one artist per pick, while others exist
 
 _NONE = frozenset()
 _EDGES = [("chill", "mellow"), ("mellow", "smooth"), ("heavy", "energetic"), ("energetic", "dark"),
@@ -45,11 +48,15 @@ class _Index:
 
     def __init__(self, tracks, tags):
         self.tracks = tracks
+        self.keys = []  # (title, first artist), normalized: one song, whatever the version
         self.norm_artists = [tuple(normalize(a) for a in t.artists) for t in tracks]
         self.norm_title = [normalize(t.title) for t in tracks]
+        self.keys = [(self.norm_title[i], (self.norm_artists[i] or ('',))[0]) for i in range(len(tracks))]
+        self.by_genre: dict[str, list[int]] = {}
         self.vibes = []
         self.by_vibe: dict[str, list[int]] = {}
         self.by_playlist: dict[str, list[int]] = {}  # lowercased playlist name
+        self.by_word: dict[str, list[int]] = {}  # whole words of playlist names
         cache: dict[str, set[str]] = {}
         for i, t in enumerate(tracks):
             v: set[str] = set()
@@ -62,6 +69,11 @@ class _Index:
                 self.by_vibe.setdefault(name, []).append(i)
             for p in t.playlists:
                 self.by_playlist.setdefault(p.lower(), []).append(i)
+                for w in set(_words(p)):
+                    self.by_word.setdefault(w, []).append(i)
+            for a in t.artists:
+                for g in tags.genres(a):
+                    self.by_genre.setdefault(g, []).append(i)
         self.by_artist: dict[str, list[int]] = {}
         for i, arts in enumerate(self.norm_artists):
             for a in arts:
@@ -89,14 +101,16 @@ class Picker:
     # -- index --------------------------------------------------------------------------
 
     def _current_index(self) -> _Index:
+        built_at = self._library.built_at  # read first: a swap in between only costs a rebuild
         tracks = self._library.tracks()
-        artists = sorted({a for t in tracks for a in t.artists})
-        key = (self._library.built_at, len(tracks),
-               tuple((a, tuple(sorted(self._tags.vibes(a)))) for a in artists))
+        key = (built_at, len(tracks), self._tags.version)
         with self._lock:
-            if self._index is None or key != self._index_key:
-                self._index, self._index_key = _Index(tracks, self._tags), key
-            return self._index
+            if self._index is not None and key == self._index_key:
+                return self._index
+        built = _Index(tracks, self._tags)  # outside the lock: a turn and the DJ thread don't wait on it
+        with self._lock:
+            self._index, self._index_key = built, key
+        return built
 
     def _read_note(self) -> MusicNote:
         note = self._note() if callable(self._note) else self._note
@@ -105,6 +119,8 @@ class Picker:
     # -- picking ------------------------------------------------------------------------
 
     def pick(self, vibes, n: int, seed=None, exclude=()) -> list:
+        """Up to `n` tracks; fewer only when the library (after dislikes and `exclude`) runs
+        out, and [] when nothing at all is pickable: callers must handle []."""
         if not self._library.ready or not self._tags.ready:
             raise TasteNotReady(NOT_READY)
         if n <= 0:
@@ -114,14 +130,16 @@ class Picker:
         now = self._clock()
         exclude = set(exclude)
 
+        requested = {str(v).lower() for v in (vibes or ())}
         seed_artists: set[str] = set()
-        requested = {str(v).lower() for v in vibes}
+        seed_genres: set[str] = set()
         if seed is not None:
             exclude.add(seed.uri)
             seed_artists = {normalize(a) for a in seed.artists}
-            requested = set()
             for a in seed.artists:
                 requested |= self._tags.vibes(a)
+                seed_genres |= self._tags.genres(a)
+        exclude_keys = {idx.keys[idx.by_uri[u]] for u in exclude if u in idx.by_uri}
 
         n_artists = {v: {normalize(a) for a in names} for v, names in note.vibe_artists.items()}
         n_lists = {v: {p.lower() for p in names} for v, names in note.vibe_playlists.items()}
@@ -129,18 +147,18 @@ class Picker:
         dis_songs = {(normalize(t), normalize(a)) for t, a in note.dislike_songs}
 
         with self._lock:
-            recent = {u for u, at in self._history if now - at < NO_REPEAT_SECONDS}
-            last = [u for u, at in sorted(self._history, key=lambda h: h[1])
-                    if now - at < NO_REPEAT_SECONDS][-MAX_IN_A_ROW:]
+            history = sorted((h for h in self._history if now - h[1] < NO_REPEAT_SECONDS),
+                             key=lambda h: h[1])
             draw_rng = self._rng
-        lead = [idx.by_uri[u] for u in last if u in idx.by_uri]
-        run = [idx.norm_artists[i][0] if idx.norm_artists[i] else "" for i in lead]
+        recent_uris = {u for u, _ in history}
+        recent_keys = {idx.keys[idx.by_uri[u]] for u in recent_uris if u in idx.by_uri}
+        run = [idx.keys[idx.by_uri[u]][1] for u, _ in history if u in idx.by_uri]
         if seed is not None:
             run.append(normalize(seed.artist))
         run = run[-MAX_IN_A_ROW:]
 
         def banned(i) -> bool:
-            if idx.tracks[i].uri in exclude:
+            if idx.tracks[i].uri in exclude or idx.keys[i] in exclude_keys:
                 return True
             arts = idx.norm_artists[i]
             if dis_artists.intersection(arts):
@@ -148,69 +166,82 @@ class Picker:
             title = idx.norm_title[i]
             return any((title, a) in dis_songs for a in arts)
 
-        def preferred(i) -> bool:
-            t = idx.tracks[i]
-            arts = set(idx.norm_artists[i])
-            lists = {p.lower() for p in t.playlists}
-            for v in requested:
-                if arts & n_artists.get(v, _NONE) or lists & n_lists.get(v, _NONE):
-                    return True
-            return False
+        def is_recent(i) -> bool:
+            return idx.tracks[i].uri in recent_uris or idx.keys[i] in recent_keys
 
         def weight(i) -> int:
-            if seed_artists.intersection(idx.norm_artists[i]):
+            arts = idx.norm_artists[i]
+            if seed_artists.intersection(arts):
                 return PLAIN_WEIGHT
-            if preferred(i):
-                return NOTE_WEIGHT
+            lists = {p.lower() for p in idx.tracks[i].playlists}
+            for v in requested:
+                if n_artists.get(v, _NONE).intersection(arts) or n_lists.get(v, _NONE) & lists:
+                    return NOTE_WEIGHT
             return LIKED_WEIGHT if idx.tracks[i].liked else PLAIN_WEIGHT
 
         def tier(vs: set[str]) -> list[int]:
             found = set()
             for v in vs:
                 found.update(idx.by_vibe.get(v, ()))
-                for name, members in idx.by_playlist.items():
-                    if v in name if len(v) >= 4 else v in name.split():
-                        found.update(members)
-                for name in n_lists.get(v, _NONE):
+                found.update(idx.by_word.get(v, ()))
+                for name in n_lists.get(v, ()):
                     found.update(idx.by_playlist.get(name, ()))
-            for v in vs:
-                for a in n_artists.get(v, _NONE):
+                for a in n_artists.get(v, ()):
                     found.update(idx.by_artist.get(a, ()))
             return sorted(found)
 
         near = set()
         for v in requested:
             near |= NEIGHBOURS.get(v, set())
-        tiers = [tier(requested), tier(near - requested), idx.liked]
+        if requested:
+            tiers = [tier(requested), tier(near - requested), idx.liked]
+        else:  # nothing known about the vibe (an untagged seed): its artist, then its genres
+            same = set()
+            for a in seed_artists:
+                same.update(idx.by_artist.get(a, ()))
+            for g in seed_genres:
+                same.update(idx.by_genre.get(g, ()))
+            tiers = [sorted(same), idx.liked]
 
-        def draw(pool: list[int], chosen: list[int], honour_recent: bool) -> None:
-            seen_titles = {(idx.norm_title[i], idx.norm_artists[i][:1]) for i in chosen}
+        cap_n = max(1, math.ceil(n / ARTIST_SHARE))
+
+        def first(i) -> str:
+            return idx.keys[i][1]
+
+        def draw(pool, chosen, honour_recent, cap) -> None:
             taken = {idx.tracks[i].uri for i in chosen}
+            songs = {idx.keys[i] for i in chosen}
             usable = [i for i in pool if not banned(i) and idx.tracks[i].uri not in taken
-                      and not (honour_recent and idx.tracks[i].uri in recent)
-                      and (idx.norm_title[i], idx.norm_artists[i][:1]) not in seen_titles]
+                      and idx.keys[i] not in songs and not (honour_recent and is_recent(i))]
             weights = {i: weight(i) for i in usable}
-            tail = list(run) + [idx.norm_artists[i][0] if idx.norm_artists[i] else "" for i in chosen]
+            tail = run + [first(i) for i in chosen]
+            counts: dict[str, int] = {}
+            for i in chosen:
+                counts[first(i)] = counts.get(first(i), 0) + 1
             while len(chosen) < n and usable:
                 blocked = tail[-1] if len(tail) >= MAX_IN_A_ROW and len(set(tail[-MAX_IN_A_ROW:])) == 1 else None
-                ok = [i for i in usable
-                      if blocked is None or (idx.norm_artists[i][:1] or ("",))[0] != blocked]
+                ok = [i for i in usable if first(i) != blocked
+                      and not (cap and counts.get(first(i), 0) >= cap_n)]
                 if not ok:
                     return
                 with self._lock:
                     i = draw_rng.choices(ok, [weights[j] for j in ok])[0]
                 chosen.append(i)
-                key = (idx.norm_title[i], idx.norm_artists[i][:1])
-                usable = [j for j in usable if j != i and (idx.norm_title[j], idx.norm_artists[j][:1]) != key]
-                tail.append(idx.norm_artists[i][0] if idx.norm_artists[i] else "")
+                counts[first(i)] = counts.get(first(i), 0) + 1
+                tail.append(first(i))
+                usable = [j for j in usable if idx.keys[j] != idx.keys[i] and j != i]
 
         chosen: list[int] = []
         pool: list[int] = []
-        for t in tiers:
+        for t in tiers:  # widen only while short
             pool = sorted(set(pool) | set(t))
-            draw(pool, chosen, True)
+            draw(pool, chosen, True, True)
             if len(chosen) >= n:
                 break
-        if not chosen:  # nothing but recent songs left: repeating beats silence
-            draw(sorted(set(range(len(idx.tracks)))), chosen, False)
+        # still short: let one artist run past its share, then repeat recent songs, but only
+        # from the pool the vibe widened to (dislikes and exclude always hold)
+        for honour_recent, cap in ((False, True), (True, False), (False, False)):
+            if len(chosen) >= n:
+                break
+            draw(pool, chosen, honour_recent, cap)
         return [idx.tracks[i] for i in chosen]

@@ -82,6 +82,7 @@ class ArtistTags:
         self._library = library  # only for `ready`: how many artists should be tagged
         self._lock = threading.Lock()
         self._tags: dict[str, dict] = self._load()
+        self._version = 0  # bumped whenever the tags change, so readers can cache cheaply
 
     def _load(self) -> dict[str, dict]:
         try:
@@ -104,6 +105,10 @@ class ArtistTags:
             except OSError:
                 pass
             raise
+
+    @property
+    def version(self) -> int:
+        return self._version
 
     def vibes(self, artist: str) -> set[str]:
         with self._lock:
@@ -168,6 +173,7 @@ class ArtistTags:
             failed_in_a_row = 0
             with self._lock:
                 self._tags.update(found)
+                self._version += 1
                 self._save()
             done += len(found)
         return done
