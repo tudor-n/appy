@@ -1,18 +1,20 @@
 """Choosing songs from Tudor's library for a vibe, or to carry on from a seed song.
 
-Candidates are tracks whose artists carry a requested vibe (ArtistTags) or whose playlist
-names contain a requested word. Each is weighted x4 if his music note lists the artist
-(or playlist) for the vibe, x2 if he liked the song, else x1, divided by the square root of
-how many usable songs its artist has in the pool (an artist's share grows with the root of
-their song count, not with it), and drawn without replacement. Never picked: his dislikes,
-anything in `exclude`, anything played in the last two hours; no artist more than twice in
-a row, counting what was played just before (`played()`), so top-ups by the auto-DJ don't
-stack a third; and while other artists are usable, no more than 2 songs by one artist in any
-10 in a row, counting what was played, what's lined up and the picks. Too few candidates
-widens to neighbouring vibes, then to liked songs; then the per-pick share and the spacing
-give way, and the 2-hour rule is only dropped, as a last resort, when that would leave
-nothing at all (both song by song: only where nothing else fits). When only the artist just
-heard twice is left, one of their songs goes earlier in the pick if it fits there.
+Candidates are tracks whose main (first) artist carries a requested vibe (ArtistTags; all
+of its artists' vibes when the main one isn't tagged) or whose playlist names contain a
+requested word. Each is weighted x4 if his music note lists the artist (or playlist) for
+the vibe, x2 if he liked the song, else x1, divided by the square root of how many usable
+songs its artist has in the pool (an artist's share grows with the root of their song
+count, not with it), and drawn without replacement. Never picked: his dislikes, anything in
+`exclude`, anything played in the last two hours; no artist more than twice in a row,
+counting what was played just before (`played()`), so top-ups by the auto-DJ don't stack a
+third; and while other artists are usable, no more than 2 songs by one artist in any 10 in a
+row, counting what was played, what's lined up and the picks. Too few candidates widens to
+neighbouring vibes, then to songs that fit only through a featured artist, then to liked
+songs; then the per-pick share and the spacing give way, and the 2-hour rule is only
+dropped, as a last resort, when that would leave nothing at all (both song by song: only
+where nothing else fits). When only the artist just heard twice is left, one of their songs
+goes earlier in the pick if it fits there.
 
 Songs outside the library that Appy lines up (discoveries) are `remember`ed, so when they
 play or wait in the radio the 2-hour rule and the artist rules count them too; `fits` says
@@ -72,7 +74,11 @@ class _Index:
         self.by_genre: dict[str, list[int]] = {}
         self.vibes = []
         self.main_vibes = []  # its first artist's alone: what a seeded pick compares
+        # a song fits a vibe by its main (first) artist's vibes, or, when that artist isn't
+        # tagged, by all of its artists'; a vibe only a featured artist brings is weaker
+        # (Owl Nest's metalcore feat. a chill artist is no chill song)
         self.by_vibe: dict[str, list[int]] = {}
+        self.by_featured: dict[str, list[int]] = {}
         self.by_playlist: dict[str, list[int]] = {}  # lowercased playlist name
         self.by_word: dict[str, list[int]] = {}  # whole words of playlist names
         cache: dict[str, set[str]] = {}
@@ -83,9 +89,13 @@ class _Index:
                     cache[a] = tags.vibes(a)
                 v |= cache[a]
             self.vibes.append(v)
-            self.main_vibes.append(cache[t.artists[0]] if t.artists else set())
-            for name in v:
+            main = cache[t.artists[0]] if t.artists else set()
+            self.main_vibes.append(main)
+            fits = main or v
+            for name in fits:
                 self.by_vibe.setdefault(name, []).append(i)
+            for name in v - fits:
+                self.by_featured.setdefault(name, []).append(i)
             for p in t.playlists:
                 self.by_playlist.setdefault(p.lower(), []).append(i)
                 for w in set(_words(p)):
@@ -330,6 +340,9 @@ class Picker:
                     found.update(idx.by_artist.get(a, ()))
             return sorted(found)
 
+        def featured(vs: set[str]) -> list[int]:  # fits only through a featured artist
+            return sorted({i for v in vs for i in idx.by_featured.get(v, ())})
+
         near = set()
         for v in requested:
             near |= NEIGHBOURS.get(v, set())
@@ -347,9 +360,9 @@ class Picker:
             same = [i for i, v in enumerate(idx.main_vibes) if v and requested <= v and not by_seed_artist(i)]
             similar = [i for i, v in enumerate(idx.main_vibes)
                        if (v & requested and v <= close) or by_seed_artist(i)]
-            tiers = [same, similar, tier(requested), tier(near - requested), idx.liked]
+            tiers = [same, similar, tier(requested), tier(near - requested), featured(requested), idx.liked]
         elif requested:
-            tiers = [tier(requested), tier(near - requested), idx.liked]
+            tiers = [tier(requested), tier(near - requested), featured(requested), idx.liked]
         else:  # nothing known about the vibe (an untagged seed): its artist, then its genres
             same = set()
             for a in seed_artists:

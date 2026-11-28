@@ -725,3 +725,69 @@ class SessionDislikeTests(unittest.TestCase):
         mem.read = slow_read
         reader.refresh()
         self.assertNotIn("Ozzy Osbourne", self.artists(picker))
+
+
+class Featured:
+    """A library and its tags: six chill artists (2 songs each), a mellow one, a heavy band's
+    song featuring a chill artist, and an untagged artist's song featuring one."""
+    ready = True
+    built_at = 1.0
+    version = 1
+    TAGS = {**{f"Chill {k}": {"chill"} for k in range(6)}, "Mellow": {"mellow"},
+            "Owl Nest": {"heavy"}}
+
+    def __init__(self):
+        def t(uri, title, *artists):
+            return Track(f"spotify:track:{uri}", title, artists, "A", "al", False, ())
+        self._tracks = [t(f"c{k}{i}", f"Chill song {k}{i}", f"Chill {k}")
+                        for k in range(6) for i in range(2)]
+        self._tracks += [t(f"m{i}", f"Mellow song {i}", "Mellow") for i in range(2)]
+        self.heavy = t("owl", "medicine", "Owl Nest", "Chill 0")  # metalcore, feat. a chill one
+        self.untagged = t("nobody", "Duet", "Nobody Tagged", "Chill 1")
+        self._tracks += [self.heavy, self.untagged]
+
+    def tracks(self):
+        return list(self._tracks)
+
+    def playlists(self):
+        return []
+
+    def by_uri(self, uri):
+        return next((t for t in self._tracks if t.uri == uri), None)
+
+    def vibes(self, artist):
+        return set(self.TAGS.get(artist, ()))
+
+    def genres(self, artist):
+        return set()
+
+    def missing(self, artists):
+        return [a for a in artists if a not in self.TAGS]
+
+
+class MainArtistVibeTests(unittest.TestCase):
+    """Without a seed a song fits a vibe by its main artist's vibes; one that fits only
+    through a featured artist comes after the neighbours (seen live: Owl Nest's metalcore,
+    feat. a chill artist, in a chill playlist)."""
+
+    def pick(self, n, rng):
+        lib = Featured()
+        return lib, Picker(lib, lib, rng=random.Random(rng)).pick({"chill"}, n)
+
+    def test_a_featured_artist_does_not_make_a_song_chill(self):
+        for rng in range(30):
+            lib, got = self.pick(15, rng)  # 12 chill + the untagged duet + 2 mellow
+            self.assertEqual(len(got), 15)
+            self.assertNotIn(lib.heavy.uri, [t.uri for t in got], rng)
+
+    def test_it_comes_after_the_neighbours(self):
+        for rng in range(10):
+            lib, got = self.pick(16, rng)
+            self.assertIn(lib.heavy.uri, [t.uri for t in got], rng)
+
+    def test_an_untagged_main_artist_goes_by_its_featured_ones(self):
+        for rng in range(30):
+            lib, got = self.pick(13, rng)  # the direct tier alone: 12 chill + the duet
+            uris = [t.uri for t in got]
+            self.assertIn(lib.untagged.uri, uris, rng)
+            self.assertFalse({"spotify:track:m0", "spotify:track:m1", lib.heavy.uri} & set(uris))
