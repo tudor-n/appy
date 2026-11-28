@@ -100,7 +100,8 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
   Removing from one of your own playlists asks first, and only your answer in your next
   message counts; Appy's own (`Made by Appy`) he edits freely. Playlists other people made
   can't be changed. "Add this to my shopping list" or "...to my notes" is left to Appy to
-  understand, not taken for a playlist.
+  understand, not taken for a playlist. A new playlist never gets the name of one you
+  already have: Appy asks whether to add the song to that one instead.
 - **Auto-DJ**: after a single song ("play Karma Police") or a vibe ("play something
   heavy", "put on something chill", "play music for soldering at 2 am") Appy keeps playing
   by himself, songs from your library in that vibe, two always lined up. He stops adding
@@ -117,13 +118,16 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
 - **Misheard names**: the microphone turns "Heart-Shaped Box" into "heart shaped bucks".
   When what Appy heard is a close match for a song or artist in your library and Spotify's
   own search isn't sure, he plays the library one. Names that aren't in your library go to
-  Spotify's search unchanged.
+  Spotify's search unchanged. The same goes for a "vibe" that is really a misheard name
+  ("play some plenty" plays Plini).
 - **Repeat**: "put this on repeat" loops the song, "repeat the playlist" loops the
-  playlist or album, "stop repeating" turns it off. The music card shows a small loop mark.
+  playlist or album, "stop repeating" turns it off. Each shows the music card, with a small
+  loop mark while the song repeats.
 - **Not liking something**: "I don't like this song", "never play this again" or "I don't
   like this artist" saves it to your music note, skips it, and shows a chip with **Undo**.
   Appy only does this when you say it outright, and acts on whatever the active player
-  shows (so with Riff playing, it's Riff's song).
+  plays (so with Riff playing, it's Riff's song; on Appy's own player, what Spotify says
+  is playing there).
 - **Discovery**: up to a fifth of a playlist Appy makes is new to you: the local model
   suggests songs in the same vein, Spotify checks they exist, and anything you already have
   or dislike is dropped. This takes seconds, so the playlist is made straight away from
@@ -177,7 +181,7 @@ The music is turned down to a quarter while you talk to Appy and while he answer
 to `prompt.txt` (it's gitignored, so it isn't in the repo):
 
 ```
-Music: for anything about music use play_music, music_control, music_playlist or music_dislike. Say what actually started, from the tool result, in one short sentence. Never read out links or IDs. Never say you played, skipped, paused or changed the music unless you called the tool for it this turn; if Tudor says you got it wrong, call play_music again. Moods and genres ("something heavy", "chill music") are play_music kind vibe. After making a playlist, offer to play it. To remove a song from one of his own playlists, call music_playlist remove again with confirm true only after Tudor says yes. When a tool returns ask, ask Tudor exactly that. "I don't like this" is music_dislike; never guess what's playing or what he dislikes.
+Music: for anything about music use play_music, music_control, music_playlist or music_dislike. Say what actually started, from the tool result, in one short sentence. Never read out links or IDs. Never say you played, skipped, paused or changed the music unless you called the tool for it this turn; if Tudor says you got it wrong, call play_music again. Moods and genres ("something heavy", "chill music") are play_music kind vibe. After making a playlist, offer to play it. To remove a song from one of his own playlists, call music_playlist remove again with confirm true only after Tudor says yes. When a tool returns ask, ask Tudor exactly that. When a music tool returns an error, tell Tudor that reason plainly, without adding advice it didn't give. "I don't like this" is music_dislike; never guess what's playing or what he dislikes.
 ```
 
 While the mic can hear the speakers, music leaks into what Appy hears. A temporary
