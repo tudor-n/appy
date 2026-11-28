@@ -199,3 +199,6 @@ vibe mapping (one short call, or a keyword shortcut for the fixed vibe words).
 Exact weights and thresholds, the tagging prompt, the playlist-name prompt, module
 boundaries inside `taste/`, how the MPRIS track-change watch is shared with
 `ActivePlayer.watch`, and the consolidator prompt wording.
+
+## Live findings (taste)
+- Task 0 (repeat): Riff and spotifyd both set and read back MPRIS `LoopStatus` (`Track`, `Playlist`, `None`); no Web API fallback needed.
