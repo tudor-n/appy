@@ -104,8 +104,44 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
   songs when you play a playlist, album, artist or your liked songs, after 30 minutes
   paused, or when the music moves to Riff; a song on repeat gets no new ones after it.
   "queue X" still plays next, ahead of his picks.
-- **Appy Radio** is the private playlist Appy plays from when he picks the songs himself.
-  Delete or rename it in Spotify whenever you like: he makes a new one the next time.
+- **Appy Radio** is the private playlist Appy plays from when he picks the songs himself,
+  named `Appy Radio` with the description `Made by Appy`. He keeps two songs lined up after
+  the one playing, so the "next" button always has something. Delete or rename it in Spotify
+  whenever you like: he makes a new one the next time.
+- **Vibes**: "play something chill" or "something heavy" picks songs from your library by
+  the artists' tags (heavy, chill, smooth, focus, ...), which Appy's local model writes once
+  per artist. Free-form asks ("music for soldering at 2 am") are mapped to those tags.
+- **Misheard names**: the microphone turns "Heart-Shaped Box" into "heart shaped bucks".
+  When what Appy heard is a close match for a song or artist in your library and Spotify's
+  own search isn't sure, he plays the library one. Names that aren't in your library go to
+  Spotify's search unchanged.
+- **Repeat**: "put this on repeat" loops the song, "repeat the playlist" loops the
+  playlist or album, "stop repeating" turns it off. The music card shows a small loop mark.
+- **Not liking something**: "I don't like this song" or "never play this artist again"
+  saves it to your music note, skips it, and shows a chip with **Undo**. Appy only does this
+  when you say it outright, and acts on whatever the active player shows (so with Riff
+  playing, it's Riff's song).
+- **Discovery**: about one song in five (20%) in a playlist Appy makes is new to you: the
+  local model suggests songs in the same vein, Spotify checks they exist, and anything
+  you already have or dislike is dropped. This takes seconds, so the playlist is made
+  straight away from your own songs and the new ones are swapped in in the background.
+
+The music note: Appy keeps a `music` note in [long-term memory](#long-term-memory). Lines
+like `- Heavy: Owl Nest and Megadeth` (a vibe, then the artists you want more of) tilt
+the picks, and dislikes are written in this form, one per song or artist:
+
+```
+- Dislike: Tudor doesn't like "Paranoid Android" by "Radiohead".
+- Dislike: Tudor doesn't like "Sorority Noise".
+```
+
+Appy makes the note the first time he needs it. Edit or delete lines in the memory review
+panel like any other note, or just ask Appy to forget one; disliked songs and artists are never picked.
+
+Appy keeps an index of your library (liked songs, your playlists' songs, top artists)
+and the artist tags in `~/.cache/appy/library.json` and `~/.cache/appy/artist_tags.json`.
+They are rebuilt on their own when they're missing or stale, so deleting them is safe.
+Playlists someone else made can't be read, so their songs aren't in the index.
 
 Setup, once:
 
@@ -119,21 +155,18 @@ Setup, once:
    (saved to `~/.config/appy/spotify.json`), once for the background player (saved in
    `~/.cache/appy/spotifyd/`).
 
-When Appy gets a new Spotify permission (making and editing playlists was one), he says
-"I need one more Spotify permission: run appy spotify-login."; `appy spotify-login` then
-asks for it again in the browser.
+Making and editing playlists needs extra Spotify permissions. Without them Appy says
+"I need one more Spotify permission: run appy spotify-login."; run it again and it only
+repeats the Web API approval in the browser (the background player stays logged in).
 
 Spotify-made playlists (Discover Weekly, Daily Mixes, ...) can't be played: Spotify doesn't
 give new apps access to them.
 
-The music is turned down to a quarter while you talk to Appy and while he answers. Add this to
-`prompt.txt` (it's gitignored, so it isn't in the repo):
+The music is turned down to a quarter while you talk to Appy and while he answers. Add these
+to `prompt.txt` (it's gitignored, so it isn't in the repo):
 
 ```
-Music: for anything about music, use play_music, music_control or music_playlist. Say what actually
-started, from the tool result, in one short sentence. Never read out links or IDs. Never
-say you played, skipped, paused or changed the music unless you called the tool for it
-this turn; if Tudor says you got it wrong, call play_music again.
+Music: for anything about music use play_music, music_control, music_playlist or music_dislike. Say what actually started, from the tool result, in one short sentence. Never read out links or IDs. Never say you played, skipped, paused or changed the music unless you called the tool for it this turn; if Tudor says you got it wrong, call play_music again. Moods and genres ("something heavy", "chill music") are play_music kind vibe. After making a playlist, offer to play it. To remove a song from one of his own playlists, call music_playlist remove again with confirm true only after Tudor says yes. When a tool returns ask, ask Tudor exactly that. "I don't like this" is music_dislike; never guess what's playing or what he dislikes.
 ```
 
 While the mic can hear the speakers, music leaks into what Appy hears. A temporary
