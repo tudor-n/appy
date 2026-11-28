@@ -791,3 +791,46 @@ class MainArtistVibeTests(unittest.TestCase):
             uris = [t.uri for t in got]
             self.assertIn(lib.untagged.uri, uris, rng)
             self.assertFalse({"spotify:track:m0", "spotify:track:m1", lib.heavy.uri} & set(uris))
+
+
+class Widening(Featured):
+    """Chill is thin (2 artists, 2 songs each); then mellow, smooth and focus artists, 2 songs each."""
+    TAGS = {"Chill 0": {"chill"}, "Chill 1": {"chill"}, **{f"Mellow {k}": {"mellow"} for k in range(3)},
+            **{f"Smooth {k}": {"smooth"} for k in range(3)}, **{f"Focus {k}": {"focus"} for k in range(3)}}
+
+    def __init__(self):
+        self._tracks = [Track(f"spotify:track:{a.replace(' ', '')}-{i}", f"{a} song {i}", (a,), "A", "al",
+                              False, ()) for a in self.TAGS for i in range(2)]
+
+
+class NeighbourOrderTests(unittest.TestCase):
+    """Neighbours are directed and drawn one at a time, closest first (seen live: a chill
+    playlist widened into focus, which in his library is prog and djent)."""
+
+    def vibes_of(self, vibes, n, rng):
+        lib = Widening()
+        got = Picker(lib, lib, rng=random.Random(rng)).pick(vibes, n)
+        return [next(iter(lib.vibes(t.artist))) for t in got]
+
+    def test_chill_widens_to_mellow_then_smooth_never_focus(self):
+        for rng in range(20):
+            got = self.vibes_of({"chill"}, 10, rng)  # 4 chill + all 6 mellow
+            self.assertEqual(sorted(got), ["chill"] * 4 + ["mellow"] * 6, rng)
+            got = self.vibes_of({"chill"}, 16, rng)  # then all 6 smooth
+            self.assertEqual(got.count("smooth"), 6, rng)
+            self.assertNotIn("focus", got, rng)
+            self.assertNotIn("focus", self.vibes_of({"chill"}, 22, rng))  # nothing more: short, not focus
+
+    def test_focus_still_widens_to_chill(self):
+        for rng in range(10):
+            got = self.vibes_of({"focus"}, 10, rng)  # 6 focus, then chill
+            self.assertEqual(got.count("focus"), 6)
+            self.assertEqual(got.count("chill"), 4)
+
+    def test_neighbours_are_closest_first(self):
+        from taste.picker import NEIGHBOURS, _widened
+        self.assertEqual(NEIGHBOURS["chill"], ["mellow", "smooth"])
+        self.assertEqual(NEIGHBOURS["focus"], ["chill"])
+        self.assertEqual(_widened({"chill"}), ["mellow", "smooth"])
+        self.assertEqual(_widened({"chill", "sad"}), ["mellow", "smooth"])  # each closest, then next
+        self.assertEqual(_widened({"heavy", "upbeat"}), ["energetic", "party"])

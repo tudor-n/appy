@@ -10,10 +10,10 @@ count, not with it), and drawn without replacement. Never picked: his dislikes, 
 counting what was played just before (`played()`), so top-ups by the auto-DJ don't stack a
 third; and while other artists are usable, no more than 2 songs by one artist in any 10 in a
 row, counting what was played, what's lined up and the picks. Too few candidates widens to
-neighbouring vibes, then to songs that fit only through a featured artist, then to liked
-songs; then the per-pick share and the spacing give way, and the 2-hour rule is only
-dropped, as a last resort, when that would leave nothing at all (both song by song: only
-where nothing else fits). When only the artist just heard twice is left, one of their songs
+neighbouring vibes (NEIGHBOURS: one at a time, closest first), then to songs that fit only
+through a featured artist, then to liked songs; then the per-pick share and the spacing
+give way, and the 2-hour rule is only dropped, as a last resort, when that would leave
+nothing at all (both song by song: only where nothing else fits). When only the artist just heard twice is left, one of their songs
 goes earlier in the pick if it fits there.
 
 Songs outside the library that Appy lines up (discoveries) are `remember`ed, so when they
@@ -44,13 +44,34 @@ ARTIST_SHARE = 3  # at most ceil(n / 3) tracks by one artist per pick, while oth
 SPACING_MAX, SPACING_WINDOW = 2, 10  # at most 2 songs by one artist in any 10 in a row, while others exist
 
 _NONE = frozenset()
-_EDGES = [("chill", "mellow"), ("mellow", "smooth"), ("heavy", "energetic"), ("energetic", "dark"),
-          ("upbeat", "party"), ("party", "energetic"), ("sad", "mellow"), ("mellow", "nostalgic"),
-          ("focus", "chill"), ("romantic", "smooth"), ("smooth", "mellow")]
-NEIGHBOURS: dict[str, set[str]] = {}
-for _a, _b in _EDGES:
-    NEIGHBOURS.setdefault(_a, set()).add(_b)
-    NEIGHBOURS.setdefault(_b, set()).add(_a)
+# Where a vibe widens to when it runs short, closest first, each drawn as its own tier.
+# Directed: focus widens to chill, but chill never to focus (in his library focus is prog
+# and djent: Dream Theater, Animals As Leaders, Chon - wrong for chill, seen live).
+NEIGHBOURS: dict[str, list[str]] = {
+    "chill": ["mellow", "smooth"],
+    "mellow": ["chill", "smooth", "sad", "nostalgic"],
+    "smooth": ["mellow", "romantic"],
+    "heavy": ["energetic"],
+    "energetic": ["heavy", "dark", "party"],
+    "dark": ["energetic"],
+    "upbeat": ["party"],
+    "party": ["upbeat", "energetic"],
+    "sad": ["mellow"],
+    "nostalgic": ["mellow"],
+    "focus": ["chill"],
+    "romantic": ["smooth"],
+}
+
+
+def _widened(requested: set[str]) -> list[str]:
+    """The requested vibes' neighbours, in order: every vibe's closest first, then its next."""
+    out: list[str] = []
+    for rank in range(max((len(NEIGHBOURS.get(v, ())) for v in requested), default=0)):
+        for v in sorted(requested):
+            nb = NEIGHBOURS.get(v, [])
+            if rank < len(nb) and nb[rank] not in requested and nb[rank] not in out:
+                out.append(nb[rank])
+    return out
 
 
 def _key(track) -> tuple[str, str]:
@@ -343,9 +364,9 @@ class Picker:
         def featured(vs: set[str]) -> list[int]:  # fits only through a featured artist
             return sorted({i for v in vs for i in idx.by_featured.get(v, ())})
 
-        near = set()
-        for v in requested:
-            near |= NEIGHBOURS.get(v, set())
+        widened = _widened(requested)
+        near = set(widened)
+        neighbour_tiers = [tier({v}) for v in widened]  # one at a time, closest first
         if requested and seed is not None:
             # carrying on from a song: first other artists with all its vibes, then ones
             # sharing one with nothing foreign (dark+sad -> mellow+sad, never Slayer's heavy)
@@ -360,9 +381,9 @@ class Picker:
             same = [i for i, v in enumerate(idx.main_vibes) if v and requested <= v and not by_seed_artist(i)]
             similar = [i for i, v in enumerate(idx.main_vibes)
                        if (v & requested and v <= close) or by_seed_artist(i)]
-            tiers = [same, similar, tier(requested), tier(near - requested), featured(requested), idx.liked]
+            tiers = [same, similar, tier(requested), *neighbour_tiers, featured(requested), idx.liked]
         elif requested:
-            tiers = [tier(requested), tier(near - requested), featured(requested), idx.liked]
+            tiers = [tier(requested), *neighbour_tiers, featured(requested), idx.liked]
         else:  # nothing known about the vibe (an untagged seed): its artist, then its genres
             same = set()
             for a in seed_artists:
