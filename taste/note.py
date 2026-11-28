@@ -49,25 +49,83 @@ def _clean(text: str) -> str:
     return text.strip().strip("*_\"'“”").strip().rstrip(".").strip().strip("\"'“”").strip()
 
 
-def _dislike_items(rest: str, library_names) -> list[str]:
-    """"Hello by Adele and Creep by Radiohead" -> two items. Library names that hold an
-    "and" or "&" ("Simon & Garfunkel") are kept whole."""
+_QUOTED = re.compile(r"[\"\u201c]([^\"\u201c\u201d]*)[\"\u201d]")
+_SEPS = re.compile(r"(\s*(?:[,;]|\s&\s|\band\b)\s*)", re.I)
+
+
+def dislike_line(song: str | None, artist: str) -> str:
+    """The note line for a dislike, in the form `parse` reads back exactly. Names are quoted
+    so "and", "&" and commas inside them never split; double quotes inside a name become
+    single quotes."""
+    def q(name: str) -> str:
+        return '"' + re.sub(r"[\"\u201c\u201d]", "'", name).strip() + '"'
+    what = f"{q(song)} by {q(artist)}" if song else q(artist)
+    return f"- Dislike: Tudor doesn't like {what}."
+
+
+def _library_artist_set(library_artists) -> set[str]:
+    return {normalize(a) for a in library_artists}
+
+
+def _dislike_items(rest: str, library_names, library_artists) -> list[tuple[str, str | None]]:
+    """What a Dislike line says, as (name, None) for an artist or (title, artist) for a song.
+    Quoted names are whole. Otherwise "Hello by Adele and Creep by Radiohead" is two songs, a
+    piece with no "by" ahead of one that has it is part of that title ("Salt and Pepper by
+    X"), and bare names split on "and" only when every part is a library artist."""
     rest = rest.replace("\u2019", "'")
-    kept = {}
+    quoted: dict[str, str] = {}
+
+    def hide(m):
+        token = f"\x01{len(quoted)}\x01"
+        quoted[token] = m.group(1).strip()
+        return token
+    rest = _QUOTED.sub(hide, rest)
+    kept: dict[str, str] = {}  # library names with "&"/"and" in them stay whole
     for name in sorted({n for n in library_names if re.search(r"&|\band\b", n, re.I)},
                        key=len, reverse=True):
-        hit = re.search(re.escape(name), rest, re.I)
-        if hit:
+        if hit := re.search(re.escape(name), rest, re.I):
             token = f"\x00{len(kept)}\x00"
             kept[token] = hit.group(0)
             rest = rest[:hit.start()] + token + rest[hit.end():]
-    items = []
-    for item in _SPLIT.split(rest):
+
+    def restore(text: str, with_quoted: bool = True) -> str:
         for token, name in kept.items():
-            item = item.replace(token, name)
-        if item := _LEAD.sub("", item.strip()):
-            items.append(item)
-    return items
+            text = text.replace(token, name)
+        if with_quoted:
+            for token, name in quoted.items():
+                text = text.replace(token, name)
+        return text
+
+    parts = _SEPS.split(rest)  # piece, separator, piece, ...
+    frags = [(parts[i], parts[i + 1] if i + 1 < len(parts) else "") for i in range(0, len(parts), 2)]
+    out: list[tuple[str, str | None]] = []
+    pending: list[tuple[str, str]] = []
+    for frag, sep in frags:
+        pending.append((frag, sep))
+        if " by " in frag.lower():
+            text = "".join(f + (sp if k < len(pending) - 1 else "")
+                           for k, (f, sp) in enumerate(pending))
+            pending = []
+            text = _LEAD.sub("", text.strip())
+            i = text.lower().rindex(" by ")
+            title, artist = _clean(text[:i]), _clean(text[i + 4:])
+            if title and artist:
+                out.append((restore(title), restore(artist)))
+    bare = "".join(f + sp for f, sp in pending).strip()
+    known = _library_artist_set(library_artists)
+    for piece in re.split(r"\s*[,;]\s*", bare):
+        piece = _LEAD.sub("", piece.strip())
+        if not _clean(piece):
+            continue
+        names = [piece]
+        if "\x01" not in piece:
+            split = [restore(_clean(x), False) for x in re.split(r"\s+and\s+|\s+&\s+", piece, flags=re.I)]
+            if len(split) > 1 and all(normalize(x) in known for x in split):
+                names = split
+        for n in names:
+            if n := restore(_clean(n)):
+                out.append((n, None))
+    return out
 
 
 def parse(text: str, library) -> MusicNote:
@@ -87,15 +145,11 @@ def parse(text: str, library) -> MusicNote:
             label = label.strip().strip("*_ ").lower()
             if label in ("dislike", "dislikes"):
                 rest = _LEAD.sub("", rest.replace("\u2019", "'").strip())
-                for item in _dislike_items(rest, artists + titles):
-                    item = _LEAD.sub("", item)
-                    if " by " in item.lower():
-                        i = item.lower().rindex(" by ")
-                        title, artist = _clean(item[:i]), _clean(item[i + 4:])
-                        if title and artist:
-                            note.dislike_songs.add((title, artist))
-                    elif _clean(item):
-                        note.dislike_artists.add(_clean(item))
+                for first, second in _dislike_items(rest, artists + titles, artists):
+                    if second is None:
+                        note.dislike_artists.add(first)
+                    else:
+                        note.dislike_songs.add((first, second))
             elif label in _VIBE_LABELS:
                 if found := _found(rest, artists):
                     note.vibe_artists.setdefault(label, set()).update(found)

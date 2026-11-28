@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from taste.note import MusicNote, NoteReader, ensure_note, parse
+from taste.note import MusicNote, NoteReader, dislike_line, ensure_note, parse
 from tests.test_taste_match import fixture_library
 
 TEXT = """# Music
@@ -83,7 +83,7 @@ class NoteTests(unittest.TestCase):
         n = parse("- Dislike: Hello by Adele and Creep by Radiohead.", lib)
         self.assertEqual(n.dislike_songs, {("Hello", "Adele"), ("Creep", "Radiohead")})
         n = parse("- Dislikes: Nickelback and Creed.", lib)
-        self.assertEqual(n.dislike_artists, {"Nickelback", "Creed"})
+        self.assertEqual(n.dislike_artists, {"Nickelback and Creed"})  # not library artists: kept whole
         n = parse("- **Dislike:** Simon & Garfunkel, Florence and the Machine; Creed", lib)
         self.assertEqual(n.dislike_artists,
                          {"Simon & Garfunkel", "Florence and the Machine", "Creed"})
@@ -91,13 +91,44 @@ class NoteTests(unittest.TestCase):
         self.assertEqual(n.dislike_songs, {("Sound of Silence", "Simon & Garfunkel")})
         self.assertEqual(n.dislike_artists, {"Nickelback"})
 
+    def test_unquoted_titles_with_and_stay_whole(self):
+        lib = fixture_library()
+        n = parse("- Dislike: Tudor doesn't like Salt and Pepper by Some Band.", lib)
+        self.assertEqual((n.dislike_songs, n.dislike_artists), ({("Salt and Pepper", "Some Band")}, set()))
+        n = parse("- Dislike: Tudor doesn't like Me, Myself & I by G-Eazy.", lib)
+        self.assertEqual((n.dislike_songs, n.dislike_artists), ({("Me, Myself & I", "G-Eazy")}, set()))
+        n = parse("- Dislike: Tudor doesn't like Mumford and Sons.", lib)
+        self.assertEqual(n.dislike_artists, {"Mumford and Sons"})
+        n = parse("- Dislike: Metallica and Queen", lib)
+        self.assertEqual(n.dislike_artists, {"Metallica", "Queen"})
+
+    def test_quoted_names_are_atomic(self):
+        n = parse('- Dislike: Tudor doesn\'t like "Salt, and Pepper" by "Me & You".', StubLib([]))
+        self.assertEqual(n.dislike_songs, {("Salt, and Pepper", "Me & You")})
+        n = parse('- Dislike: Tudor doesn\'t like "Mumford and Sons".', StubLib([]))
+        self.assertEqual((n.dislike_songs, n.dislike_artists), (set(), {"Mumford and Sons"}))
+
+    def test_dislike_line_round_trips(self):
+        lib = StubLib(["Queen"])
+        for song, artist in (("Salt and Pepper", "Me & You"), ("Me, Myself & I", "G-Eazy"),
+                             ("Hello by Adele", "Dr. Dre; Co."), ('Say "Hi"', "Mumford and Sons")):
+            n = parse(dislike_line(song, artist), lib)
+            self.assertEqual(n.dislike_songs, {(song.replace('"', "'"), artist)})
+            self.assertEqual(n.dislike_artists, set())
+        n = parse(dislike_line(None, "Simon, and Garfunkel"), lib)
+        self.assertEqual((n.dislike_songs, n.dislike_artists), (set(), {"Simon, and Garfunkel"}))
+
+    def test_and_and_ampersand_match_in_the_picker_compare(self):
+        from taste.match import normalize
+        self.assertEqual(normalize("Mumford & Sons"), normalize("Mumford and Sons"))
+
     def test_dislike_leads(self):
         lib = StubLib([])
         for lead in ("Tudor doesn't like ", "I never listen to ", "I don't like ", "Tudor doesn\u2019t like "):
             n = parse(f"- Dislike: {lead}Hello by Adele.", lib)
             self.assertEqual(n.dislike_songs, {("Hello", "Adele")}, lead)
         self.assertEqual(parse("- Dislike: I don't like Nickelback and Creed.", lib).dislike_artists,
-                         {"Nickelback", "Creed"})
+                         {"Nickelback and Creed"})
 
     def test_ensure_note_creates_once(self):
         mem = FakeMemory()
