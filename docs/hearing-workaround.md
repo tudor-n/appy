@@ -48,12 +48,13 @@ talks, the raw mic is good enough until the ReSpeaker arrives.
 ## Removing it (once the ReSpeaker is in)
 
 1. In `.env`, set `MIC_DEVICE` to the ReSpeaker's source (or clear it), and delete
-   `APPY_MIC_HEARS_MUSIC`.
+   `APPY_MIC_HEARS_MUSIC` and `APPY_MUSIC_NEEDS_NAME`.
 2. Delete `hearing_workaround.py`, `tests/test_hearing_workaround.py` and this doc.
 3. Remove every remaining tagged spot (the grep above):
    - `hearing.py`: `over_cap`, the `utterance_cap` parameter and attribute, `cap`, and
      the capped block in `_vad_loop`
-   - `main.py`: the import, `utterance_cap=` and `strict_music=`
+   - `main.py`: the import, `utterance_cap=`, `strict_music=`, the "not for me" check
+     at the top of the turn loop, `replied_at` (both lines) and `import time`
    - `tools.py`: `STRICT_MUSIC_MAX_WORDS`, the `strict` parameter of `music_call` and its
      check, and the `strict_music` parameter of `forced_call`
    - `.env.example`
@@ -61,5 +62,6 @@ talks, the raw mic is good enough until the ReSpeaker arrives.
 4. Drop the pointer to this doc from `CLAUDE.md` and the README's Music section.
 5. Run the tests.
 
-**Keep:** ducking (`dj.Ducker`). Turning the music down while Tudor or Appy talks is part
+**Keep:** the leading "Happy" in `tools._MUSIC_PREFIX` (Whisper writes "Appy" that way
+with any mic), and ducking (`dj.Ducker`). Turning the music down while Tudor or Appy talks is part
 of DJ mode, not of this workaround.

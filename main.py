@@ -4,7 +4,7 @@ import os
 import queue
 import signal
 import threading
-import time
+import time  # HEARING-WORKAROUND(respeaker): only for replied_at
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -351,7 +351,8 @@ def main():
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 
     reason = "quit"
-    replied_at: float | None = None  # when Appy last finished speaking (time.monotonic)
+    # HEARING-WORKAROUND(respeaker): when Appy last finished speaking (time.monotonic)
+    replied_at: float | None = None
     try:
         while True:
             source, user_input = turn_queue.get()
@@ -396,7 +397,7 @@ def main():
                         strict_music=hearing_workaround.strict_music(source, music)),
                 )
                 speaker.wait()
-                replied_at = time.monotonic()
+                replied_at = time.monotonic()  # HEARING-WORKAROUND(respeaker)
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
