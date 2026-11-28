@@ -95,9 +95,12 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
   Device Selector (Preferences > Experimental Features).
 - **Playlists**: "make me a heavy playlist" (25 songs from your library for the vibe,
   private, named by Appy unless you name it, description `Made by Appy`), "save this as a
-  playlist" (what played this session, in order, each song once), "add this to my gym
-  playlist", "remove this from gym". Removing from one of your own playlists asks first;
-  Appy's own (`Made by Appy`) he edits freely. Playlists other people made can't be changed.
+  playlist" (what played this session on Appy's own player, in order, each song once: he
+  doesn't see what you play in Riff), "add this to my gym playlist", "remove this from gym".
+  Removing from one of your own playlists asks first, and only your answer in your next
+  message counts; Appy's own (`Made by Appy`) he edits freely. Playlists other people made
+  can't be changed. "Add this to my shopping list" or "...to my notes" is left to Appy to
+  understand, not taken for a playlist.
 - **Auto-DJ**: after a single song ("play Karma Police") or a vibe ("play something
   heavy", "put on something chill", "play music for soldering at 2 am") Appy keeps playing
   by himself, songs from your library in that vibe, two always lined up. He stops adding
@@ -117,14 +120,16 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
   Spotify's search unchanged.
 - **Repeat**: "put this on repeat" loops the song, "repeat the playlist" loops the
   playlist or album, "stop repeating" turns it off. The music card shows a small loop mark.
-- **Not liking something**: "I don't like this song" or "never play this artist again"
-  saves it to your music note, skips it, and shows a chip with **Undo**. Appy only does this
-  when you say it outright, and acts on whatever the active player shows (so with Riff
-  playing, it's Riff's song).
-- **Discovery**: about one song in five (20%) in a playlist Appy makes is new to you: the
-  local model suggests songs in the same vein, Spotify checks they exist, and anything
-  you already have or dislike is dropped. This takes seconds, so the playlist is made
-  straight away from your own songs and the new ones are swapped in in the background.
+- **Not liking something**: "I don't like this song", "never play this again" or "I don't
+  like this artist" saves it to your music note, skips it, and shows a chip with **Undo**.
+  Appy only does this when you say it outright, and acts on whatever the active player
+  shows (so with Riff playing, it's Riff's song).
+- **Discovery**: up to a fifth of a playlist Appy makes is new to you: the local model
+  suggests songs in the same vein, Spotify checks they exist, and anything you already have
+  or dislike is dropped. This takes seconds, so the playlist is made straight away from
+  your own songs and the new ones are swapped in in the background, about half a minute
+  later. The auto-DJ does the same: once it has found some, one song in every five it lines
+  up is new to you.
 
 The music note: Appy keeps a `music` note in [long-term memory](#long-term-memory). Lines
 like `- Heavy: Owl Nest and Megadeth` (a vibe, then the artists you want more of) tilt
@@ -135,13 +140,19 @@ the picks, and dislikes are written in this form, one per song or artist:
 - Dislike: Tudor doesn't like "Sorority Noise".
 ```
 
-Appy makes the note the first time he needs it. Edit or delete lines in the memory review
-panel like any other note, or just ask Appy to forget one; disliked songs and artists are never picked.
+Appy makes the note the first time he needs it. Disliked songs and artists are never
+picked. To take a dislike back, tap **Undo** on the chip right after, or ask Appy to forget
+it ("forget that I dislike Radiohead"); the memory review panel only shows what the
+consolidator proposes, so dislikes aren't edited there.
 
 Appy keeps an index of your library (liked songs, your playlists' songs, top artists)
 and the artist tags in `~/.cache/appy/library.json` and `~/.cache/appy/artist_tags.json`.
-They are rebuilt on their own when they're missing or stale, so deleting them is safe.
-Playlists someone else made can't be read, so their songs aren't in the index.
+A background check every couple of minutes keeps them fresh: the index is rebuilt when
+it's missing, older than a day, or Appy has just changed a playlist, new artists get
+tagged, and the music note is read again every 10 minutes. When Spotify, the model or the
+Mac is down at start, he tries again later (less often the longer it stays down), so
+deleting the files is safe. Playlists someone else made can't be read, so their songs
+aren't in the index.
 
 Setup, once:
 
