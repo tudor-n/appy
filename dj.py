@@ -4,7 +4,8 @@ now-playing card.
 Finding and starting music by name goes through the Spotify Web API (spotify.py), aimed
 at Appy's own background player (spotifyd, player.py), the Spotify Connect device "Appy";
 Riff can't be told to play a specific song. Transport, volume and "what's playing" go
-over MPRIS (riff.py) to whichever player is playing, his or Tudor's Riff (ActivePlayer).
+over MPRIS (riff.py) to whichever player is playing, his or Tudor's Riff (ActivePlayer);
+the song on Appy's own player is read from the Web API first (its MPRIS can lag).
 A single song or a vibe plays inside Appy Radio, where the auto-DJ (taste.autodj) carries
 on after it; anything else ends the auto-DJ. Tool results are JSON for the LLM and never
 contain Spotify URIs or device IDs.
@@ -452,6 +453,9 @@ class DJ:
             result = {"ok": True, "state": state}
             if action in LOOP_MODES:
                 result["repeat"] = REPEAT_WORDS[LOOP_MODES[action]]
+                # the song it's about, so the card (and its loop mark) shows
+                if state != "stopped" and (song := self._song_now()):
+                    result.update(title=song["title"], artist=song.get("artist", ""))
             return json.dumps(result)
         except (RiffError, ValueError, TypeError) as e:
             return _error(str(e) if isinstance(e, RiffError) else f"Bad value for {action}.")
@@ -462,10 +466,7 @@ class DJ:
         target = str(target or "song").strip().lower()
         if target not in ("song", "artist"):
             return _error("target is song or artist.")
-        try:
-            now = self.riff.now_playing()
-        except RiffError:
-            now = None
+        now = self._song_now()
         title = str((now or {}).get("title") or "").strip()
         artist = str((now or {}).get("artist") or "").strip()
         if not title or (target == "artist" and not artist):
@@ -504,11 +505,49 @@ class DJ:
         self.riff.set_volume(level)
 
     def _now_playing(self) -> str:
-        state = self.riff.status().lower()
-        now = self.riff.now_playing()
+        player = self._player()
+        state = player.status().lower()
+        now = self._song_now(player)
         if not now or state == "stopped":
             return _error("Nothing's playing in Riff.")
         return json.dumps({**now, "state": state, "repeat": self._repeat()})
+
+    def _player(self):
+        """The player music_control and music_dislike act on (ActivePlayer.current: the
+        one playing, else the one that played last). Raises RiffNotRunning."""
+        current = getattr(self.riff, "current", None)
+        return current() if current is not None else self.riff
+
+    def _song_now(self, player=None) -> dict | None:
+        """{title, artist, album} of what `player` (default: the active one) plays, or
+        None. On Appy's own player from the Web API when it reports his device: exact and
+        fresh (spotifyd's MPRIS was seen still on a song removed from a playlist after the
+        next one had started). Otherwise, and always for Riff (its MPRIS was seen ahead of
+        the Web API), from MPRIS."""
+        try:
+            player = player if player is not None else self._player()
+        except RiffError:
+            return None
+        if player is self._own and self.spotify is not None and (now := self._web_now()):
+            return now
+        try:
+            return player.now_playing()
+        except RiffError:
+            return None
+
+    def _web_now(self) -> dict | None:
+        """What the Web API says Appy's own player plays; None if it's down, says nothing,
+        or reports another device."""
+        try:
+            now = self.spotify.currently_playing()
+        except Exception as e:  # MPRIS is the fallback, never an error
+            print(f"[music] couldn't ask Spotify what's playing ({type(e).__name__}: {e}); "
+                  "using the player's own", flush=True)
+            return None
+        if not now or not now.get("title") or \
+                str(now.get("device") or "").strip().lower() != PLAYER_DEVICE_NAME.lower():
+            return None
+        return {"title": now["title"], "artist": now.get("artist") or "", "album": now.get("album") or ""}
 
     # the overlay's card
 
