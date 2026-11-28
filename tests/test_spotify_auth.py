@@ -6,6 +6,8 @@ import os
 import shutil
 import stat
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -217,6 +219,36 @@ class TokenStoreTests(unittest.TestCase):
 
     def test_no_login_means_every_scope_is_missing(self):
         self.assertEqual(self.store().missing_scopes(), set(SCOPES.split()))
+
+    def test_threads_on_an_expired_token_refresh_once(self):
+        """The watcher, discovery's searches, a fill and the turn can all ask at once: one
+        refresh with the stored refresh token, the others reuse its new token."""
+        self.write(access_token="old", refresh_token="R", expires_at=0, scope=SCOPES)
+        requests, lock = [], threading.Lock()
+
+        def token_endpoint(request):
+            with lock:
+                requests.append(request)
+                n = len(requests)
+            time.sleep(0.05)  # in flight long enough for the others to arrive
+            return httpx.Response(200, json={"access_token": f"new{n}", "refresh_token": f"R{n}",
+                                             "expires_in": 3600})
+
+        http = httpx.Client(transport=httpx.MockTransport(token_endpoint))
+        store = TokenStore(path=self.path, client_id="cid", http=http, clock=lambda: self.now)
+        start, got = threading.Barrier(8), []
+
+        def ask():
+            start.wait()
+            got.append(store.access_token())
+        threads = [threading.Thread(target=ask) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(got, ["new1"] * 8)
+        self.assertEqual(json.loads(self.path.read_text())["refresh_token"], "R1")
 
 
 class LoginTests(unittest.TestCase):

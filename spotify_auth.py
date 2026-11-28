@@ -10,6 +10,7 @@ import json
 import os
 import secrets
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -63,6 +64,9 @@ class TokenStore:
         self._clock = clock
         self._tokens: dict | None = None
         self._loaded = None  # _stamp() of the file the tokens in memory came from
+        # One refresh at a time: threads asking while it's in flight wait, then find the
+        # new token fresh (a second refresh would spend the same refresh token again)
+        self._lock = threading.RLock()
 
     def _stamp(self):
         """Which version of the token file is on disk (a login replaces it: new inode)."""
@@ -93,6 +97,10 @@ class TokenStore:
     def access_token(self) -> str:
         if not self.client_id:
             raise SpotifyAuthError(NOT_LOGGED_IN)
+        with self._lock:
+            return self._access_token()
+
+    def _access_token(self) -> str:
         for _ in range(2):  # once more if a new login lands while this one refreshes
             if self._changed_on_disk():
                 self.forget()  # the newer login wins over what's in memory
@@ -126,12 +134,14 @@ class TokenStore:
 
     def forget(self) -> None:
         """Drop the cached tokens; the next access_token() re-reads the file."""
-        self._tokens = None
+        with self._lock:
+            self._tokens = None
 
     def invalidate(self) -> None:
         """Make the next access_token() refresh (after a 401)."""
         try:
-            self._load()["expires_at"] = 0
+            with self._lock:
+                self._load()["expires_at"] = 0
         except SpotifyAuthError:
             pass  # nothing stored; access_token() will say so
 
@@ -139,7 +149,8 @@ class TokenStore:
         """The scopes the stored login was granted (Spotify sends them with every token);
         empty when there's no login, or one saved before scopes were kept."""
         try:
-            scope = self._load().get("scope")
+            with self._lock:
+                scope = self._load().get("scope")
         except SpotifyAuthError:
             return set()
         return set(scope.split()) if isinstance(scope, str) else set()
@@ -149,10 +160,11 @@ class TokenStore:
         `appy spotify-login` is needed when this isn't empty. Something missing is
         checked against the file again, so a login done while Appy runs counts at once."""
         wanted = set(SCOPES.split())
-        missing = wanted - self.granted_scopes()
-        if missing:
-            self.forget()
+        with self._lock:
             missing = wanted - self.granted_scopes()
+            if missing:
+                self.forget()
+                missing = wanted - self.granted_scopes()
         return missing
 
     def save(self, response: dict) -> bool:
@@ -160,6 +172,10 @@ class TokenStore:
         none. Never over a newer file than the one these tokens came from (a login that
         happened meanwhile): then nothing is written, the newer login is read on the next
         call, and this returns False."""
+        with self._lock:
+            return self._save(response)
+
+    def _save(self, response: dict) -> bool:
         if self._loaded is not None and self._stamp() != self._loaded:
             self.forget()
             return False
