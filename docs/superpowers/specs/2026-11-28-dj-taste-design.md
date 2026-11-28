@@ -19,8 +19,12 @@ Appy should know Tudor's taste and fall back on it whenever a request leaves roo
 - Goal: a taste core (library index + vibe tags + a "music" memory note) that every
   music feature uses.
 - Goal: the five features above, each usable on its own, built in phases.
-- Goal: Appy learns preferences into the "music" note through the existing consolidator
-  and review card (Tudor's preferred route), plus explicit "remember…".
+- Goal: Appy learns likes into the "music" note through the existing consolidator and
+  review card (Tudor's preferred route), plus explicit "remember…"; dislikes only when
+  Tudor says so ("I don't like this song/artist").
+- Goal (Tudor): the pillars are bulletproof: every phase is live-checked against the
+  real library and players before the next starts.
+- Non-goal (Tudor): learning from skips.
 - Non-goal: Spotify's "similar tracks", "related artists", audio features (energy,
   valence). New Web API apps can't use them (deprecated Nov 2024); vibe comes from the
   model's knowledge, the note and the library.
@@ -82,21 +86,20 @@ Appy should know Tudor's taste and fall back on it whenever a request leaves roo
   and playlists; names are found by matching against the library index (artist and
   playlist names), not by grammar. `Dislike (vibe):` applies only to that vibe;
   `Dislike:` applies everywhere. Other lines are context for the model only.
-- Learned by the consolidator (route + rewrite, proposals reviewed in the card): the
-  route prompt gains music guidance: durable taste only (what he asks for repeatedly,
-  corrections like "that's not heavy", explicit likes/dislikes, skip patterns). Plus
-  explicit `memory_remember(..., slug="music")`.
-- **Skips (Tudor: strict).** The laptop sees every track change on either player over
-  MPRIS, so skips by voice, in Riff, by media key or from the phone all count. A skip =
-  the track changed within 15 s of starting, not by reaching its end. The laptop keeps a
-  tally across sessions (`~/.cache/appy/skips.json`, by song and by artist) and only
-  when the same song, or the same artist, has been skipped like that **twice or more**
-  does it write a `music_signal {kind: "skipped", song, artist, count}` event to the
-  session log. `appy_memory/transcript.py` renders it as a line the consolidator sees
-  (Mac redeploy needed). Single skips never reach the consolidator, so music proposals
-  in the review card stay occasional.
-- The session log also records what played (`music_played {song, artist, by:
-  "tudor"|"appy"}`), so the consolidator sees silent auto-DJ picks and what Tudor kept.
+- **Likes** are learned the way all memory is today: the consolidator picks up what Tudor
+  says he likes from conversation ("Plini is my focus music"), as proposals in the review
+  card; plus explicit `memory_remember(..., slug="music")`. No consolidator changes and
+  no Mac redeploy: the note is seeded once with the labelled-bullet shape above, and
+  rewrites keep an existing note's format.
+- **Dislikes are explicit only (Tudor's call).** "I don't like this song / this artist /
+  this band", "I hate this song", "never play this again" → tool
+  `music_dislike(target: "song"|"artist")`: code resolves what's actually playing (title
+  and artist from the active player), saves `- Dislike: Tudor doesn't like <song> by
+  <artist>.` or `- Dislike: Tudor doesn't like <artist>.` to the music note right away
+  (an explicit remember: no review, the usual chat chip with Undo), adds it to the
+  picker's exclusions at once, and skips to the next song. Forced-call phrases cover the
+  wordings above (controls rule: only while something is playing). Nothing is learned
+  from skips.
 - The laptop reads it once at startup (`MemoryClient.read("music")`) and again after a
   memory change, parses the bullets into: per-vibe preferred artists/playlists, and
   dislikes (artists or songs). Unparseable lines are ignored, never fatal.
@@ -177,7 +180,7 @@ vibe mapping (one short call, or a keyword shortcut for the fixed vibe words).
 2. Vibe tags + picker.
 3. Playlists (scopes, create/save/add/remove) and Appy Radio.
 4. Vibe plays + auto-DJ on Appy Radio (continuation, top-up, stop rules).
-5. Music note: reading it into the picker, consolidator guidance, dislikes, skip signals.
+5. Music note: seeding it, reading it into the picker, explicit dislikes (`music_dislike`).
 6. Discovery mixed into auto-DJ and playlists.
 
 ## Calls made by Claude (correct any)
@@ -189,7 +192,6 @@ vibe mapping (one short call, or a keyword shortcut for the fixed vibe words).
 - Discovery ≈ 1 in 5 auto-DJ picks, ≈ 20% of a generated playlist.
 - No repeats within 2 hours; at most 2 in a row by one artist.
 - Generated playlists are private, 25 songs by default, marked "Made by Appy".
-- Skip = track changed within 15 s; only a repeat (same song or artist, ≥2, across sessions) reaches the consolidator (Tudor: strict).
 - Edits to Tudor's own playlists: add freely, remove after a yes/no (Tudor agreed).
 - Built on branch `feat/dj-taste`, stacked on `feat/dj-mode` (rebase after PR #20 merges).
 
