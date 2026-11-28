@@ -21,15 +21,17 @@ UTTERANCE_CAP_S = 15.0
 FOLLOW_UP_S = 8.0  # after Appy's reply, an answer to it needs no name
 FOLLOW_UP_GRACE_S = 1.0  # speech that began just as he finished still answers him
 
-_LEAD = r"^\W*(?:(?:hey|hi|ok(?:ay)?|so|yo)[,.!]?\s+)?"
-_ASKS = (r"what|what's|whats|play|skip|pause|stop|next|resume|turn|put|can|could|would|will|"
-         r"please|i|i'm|do|does|how|who|why|when|where|tell|make|add|remove|go\s+back|set|"
-         r"repeat|shuffle|louder|quieter|volume|lock|switch|thanks|thank|yes|no")
+_LEAD = r"^\W*(?:(?:hey|hi|ok(?:ay)?|yo)[,.!]?\s+)?"  # not "so": "so happy" is a lyric
+# what a request to him starts with
+_COMMANDS = (r"what|what's|whats|play|skip|pause|stop|next|resume|turn|put|can|could|would|"
+             r"will|please|do|does|how|who|why|when|where|tell|make|add|remove|go\s+back|set|"
+             r"repeat|shuffle|louder|quieter|volume|lock|switch|thanks|thank")
 # "Appy" (and how Whisper spells it) anywhere; "Happy" (a common word in songs) and "Abby"
-# only first, before what a request starts with, or last after a comma ("skip it, Happy")
+# only first, before what a request starts with (or "I", as in "I don't like this"), or
+# last, after a comma, at the end of a request ("skip it, Happy")
 _NAMED = re.compile(
-    rf"\b(?:appy|appie|apy)\b|{_LEAD}(?:happy|abby)[\s,.!:?]+(?:{_ASKS})\b|"
-    r",\s*(?:happy|abby)\W*$",
+    rf"\b(?:appy|appie|apy)\b|{_LEAD}(?:happy|abby)[\s,.!:?]+(?:{_COMMANDS}|i|i'm)\b|"
+    rf"^\W*(?:{_COMMANDS})\b[^,]*,\s*(?:happy|abby)\W*$",
     re.IGNORECASE,
 )
 

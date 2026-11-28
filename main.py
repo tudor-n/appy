@@ -214,12 +214,7 @@ def main():
     speaker = Speaker(on_audio=on_audio)
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
     # re-send the real state so the mascot doesn't stay stuck listening.
-    # HEARING-WORKAROUND(respeaker): when the latest speech began, and how many have, so a
-    # dropped turn is judged from when Tudor started talking and can't un-duck a newer one
-    heard = {"at": None, "count": 0}
-
     def on_speech_start():
-        heard["at"], heard["count"] = time.monotonic(), heard["count"] + 1
         status.heard_speech()
         ui.wake()
         ducker.hold("user")
@@ -344,7 +339,8 @@ def main():
                 turn_queue.put(("quit", ""))
                 break
             if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
-                turn_queue.put(("voice", spoken, heard["at"], heard["count"]))
+                turn_queue.put(("voice", spoken, getattr(spoken, "began", None),
+                                getattr(spoken, "utterance", None)))
 
     threading.Thread(target=_voice_forwarder, daemon=True).start()
     # Pre-heat the LLM server's KV cache in the background
@@ -374,7 +370,7 @@ def main():
                 None if replied_at is None or began is None else began - replied_at)
             if user_input and verdict == "drop":
                 print(f"[hearing] not for me (music playing, no \"Appy\"): {user_input!r}", flush=True)
-                if count == heard["count"]:  # nobody has started talking since
+                if count is not None and count == ear.utterance:  # nobody has started talking since
                     on_speech_discarded()
                 continue
             if source == "quit" or user_input.lower().strip(".!?") in QUIT_WORDS:

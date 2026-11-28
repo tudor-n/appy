@@ -131,6 +131,16 @@ def over_cap(chunks: int, cap_s: float | None) -> bool:
     return cap_s is not None and chunks * CHUNK_SIZE / SAMPLE_RATE >= cap_s
 
 
+class Heard(str):
+    """A transcript, plus (HEARING-WORKAROUND(respeaker)) when its own speech began
+    (time.monotonic, None if unknown) and its utterance number."""
+
+    def __new__(cls, text: str, began: float | None = None, utterance: int | None = None):
+        heard = super().__new__(cls, text)
+        heard.began, heard.utterance = began, utterance
+        return heard
+
+
 class Ear:
     def __init__(self, on_speech_start=None, on_speech_discarded=None, utterance_cap=None):
         """on_speech_start fires when speech begins; on_speech_discarded fires if that
@@ -155,6 +165,7 @@ class Ear:
         self.asr = WhisperModel(model_size, device=device, compute_type=compute)
 
         self.queue = queue.Queue()
+        self._starts: dict[int, float] = {}  # HEARING-WORKAROUND(respeaker): utterance -> began
         # Bumped at each speech start, so a slow transcription of an earlier utterance
         # can tell that the user has started talking again
         self._utterance = 0
@@ -271,7 +282,10 @@ class Ear:
                             checked_pause = False
                             buffer = list(ring_buffer)
                             self._utterance += 1
-                            # HEARING-WORKAROUND(respeaker)
+                            # HEARING-WORKAROUND(respeaker): when this one began, for Heard
+                            self._starts[self._utterance] = time.monotonic()
+                            for old in [u for u in self._starts if u < self._utterance - 20]:
+                                del self._starts[old]  # ones never transcribed (too short)
                             cap = self.utterance_cap() if self.utterance_cap else None
                             if self.on_speech_start:
                                 self.on_speech_start()
@@ -341,8 +355,9 @@ class Ear:
         except Exception as e:
             print(f"[hearing] transcription failed: {e}", flush=True)
             text = None
+        began = getattr(self, "_starts", {}).pop(utterance, None)  # HEARING-WORKAROUND(respeaker)
         if text is not None:
-            self.queue.put(text)
+            self.queue.put(Heard(text, began, utterance))
             return
         # Only reset the UI if nobody has started speaking since this utterance;
         # otherwise we'd knock a live "listening" state back to idle.
@@ -376,6 +391,11 @@ class Ear:
         if text is not None:
             print(f"[stt: {dt_ms:.0f}ms]")
         return text
+
+    @property
+    def utterance(self) -> int:
+        """How many utterances have begun so far (HEARING-WORKAROUND(respeaker))."""
+        return self._utterance
 
     def listen(self) -> str | None:
         try:

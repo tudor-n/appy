@@ -63,6 +63,18 @@ class DiscardCallbackTests(unittest.TestCase):
         self.assertEqual(ear.queue.get_nowait(), "hello there")
         self.assertEqual(self.discarded, 0)
 
+    def test_text_carries_when_its_own_speech_began(self):
+        # HEARING-WORKAROUND(respeaker): the next utterance often starts while Whisper is
+        # still on this one; the turn loop judges each by its own start, not the latest
+        ear = self.make_ear(lambda audio: "yes")
+        ear._starts = {1: 12.5, 2: 20.0}
+        ear._utterance = 2  # the next one has already begun
+        ear._transcribe(None, 1)
+        heard = ear.queue.get_nowait()
+        self.assertEqual((heard, heard.began, heard.utterance), ("yes", 12.5, 1))
+        self.assertEqual(ear.utterance, 2)
+        self.assertNotIn(1, ear._starts)  # nothing piles up
+
 
 @unittest.skipIf(filter_transcript is None, "hearing deps unavailable")
 class SelfHearingTests(unittest.TestCase):

@@ -62,7 +62,8 @@ class NameWhileMusicTests(unittest.TestCase):
         with self.env(APPY_MIC_HEARS_MUSIC="1"):
             for text in ["Oh, my God.", "Bravas!", "Fifi, Sibiu.", "skip", "Happy birthday to you",
                          "I'm so happy tonight", "Happy go lucky", "Happy is the man",
-                         "Happy, happy, joy"]:
+                         "Happy, happy, joy", "So happy, no", "I am so happy, happy",
+                         "Happy, no"]:
                 with self.subTest(text=text):
                     self.assertEqual(self.judge(text), "drop")
 
@@ -71,7 +72,8 @@ class NameWhileMusicTests(unittest.TestCase):
             for text in ["Appy, skip.", "Hey Appy, what's playing?", "Happy what's playing.",
                          "Hey happy, pause", "skip it, Appy", "OK Appy play Karma Police",
                          "Skip it, Happy.", "Happy? What is playing", "Hi Happy, skip",
-                         "Happy volume up", "Appie, pause", "Apy skip", "Abby, skip"]:
+                         "Happy volume up", "Appie, pause", "Apy skip", "Abby, skip",
+                         "Pause it, happy"]:
                 with self.subTest(text=text):
                     self.assertEqual(self.judge(text), "ok")
 
