@@ -26,6 +26,7 @@ NOT_READY = "I'm still learning your library, give me a minute."
 NO_REPEAT_SECONDS = 2 * 3600
 MAX_IN_A_ROW = 2
 NOTE_WEIGHT, LIKED_WEIGHT, PLAIN_WEIGHT = 4, 2, 1
+GENRE_FACTOR = 2  # with a seed: an artist sharing a genre with the seed's counts double
 HISTORY_LIMIT = 500
 ARTIST_SHARE = 3  # at most ceil(n / 3) tracks by one artist per pick, while others exist
 
@@ -174,10 +175,17 @@ class Picker:
         def is_recent(i) -> bool:
             return idx.tracks[i].uri in recent_uris or idx.keys[i] in recent_keys
 
+        genre_mates = set()  # songs by artists sharing a genre with the seed's
+        for g in seed_genres:
+            genre_mates.update(idx.by_genre.get(g, ()))
+
         def weight(i) -> int:
             arts = idx.norm_artists[i]
             if seed_artists.intersection(arts):
                 return PLAIN_WEIGHT
+            return base_weight(i, arts) * (GENRE_FACTOR if i in genre_mates else 1)
+
+        def base_weight(i, arts) -> int:
             lists = {p.lower() for p in idx.tracks[i].playlists}
             for v in requested:
                 if n_artists.get(v, _NONE).intersection(arts) or n_lists.get(v, _NONE) & lists:
@@ -198,7 +206,15 @@ class Picker:
         near = set()
         for v in requested:
             near |= NEIGHBOURS.get(v, set())
-        if requested:
+        if requested and seed is not None:
+            # carrying on from a song: first artists with all its vibes, then ones sharing one
+            # with nothing foreign (dark+sad -> mellow+sad, never Slayer's heavy); only then
+            # any shared vibe, its neighbours, his liked songs
+            close = requested | near
+            same = [i for i, v in enumerate(idx.vibes) if v and requested <= v]
+            similar = [i for i, v in enumerate(idx.vibes) if v & requested and v <= close]
+            tiers = [same, similar, tier(requested), tier(near - requested), idx.liked]
+        elif requested:
             tiers = [tier(requested), tier(near - requested), idx.liked]
         else:  # nothing known about the vibe (an untagged seed): its artist, then its genres
             same = set()

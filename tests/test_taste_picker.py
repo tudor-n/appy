@@ -426,5 +426,109 @@ class VibeWordTests(unittest.TestCase):
         self.assertNotIn("timeout", seen)
 
 
+class SimilarTaste:
+    """A small library and its tags for seeded picks: three songs per artist."""
+    ready = True
+    built_at = 1.0
+    version = 1
+    VIBES = {
+        "Radiohead": ({"dark", "sad"}, {"alt rock"}),       # the seed
+        "Portishead": ({"dark", "sad"}, {"trip hop"}),      # every seed vibe
+        "Elbow": ({"dark", "sad"}, {"alt rock"}),           # ...and the seed's genre
+        "Snow Patrol": ({"mellow", "sad"}, {"pop rock"}),    # a shared vibe, the rest next to it
+        "Immortal Technique": ({"dark"}, {"hip hop"}),
+        "Slayer": ({"dark", "heavy"}, {"thrash metal"}),     # a shared vibe, and a foreign one
+        "Nirvana": ({"heavy", "sad"}, {"grunge"}),
+        "Tears for Fears": ({"dark", "nostalgic"}, {"new wave"}),
+    }
+
+    def __init__(self, only=None):
+        names = only or list(self.VIBES)
+        self._tracks = [Track(uri=f"spotify:track:{a.replace(' ', '')}{i}", title=f"{a} {i}",
+                              artists=(a,), album="", album_uri="", liked=False, playlists=())
+                        for a in names for i in range(3)]
+
+    def tracks(self):
+        return list(self._tracks)
+
+    def vibes(self, artist):
+        return set(self.VIBES.get(artist, (set(), set()))[0])
+
+    def genres(self, artist):
+        return set(self.VIBES.get(artist, (set(), set()))[1])
+
+    def of(self, *artists):
+        return [t.uri for t in self._tracks if t.artist in artists]
+
+
+SEED_KP = Track(uri="spotify:track:karma", title="Karma Police", artists=("Radiohead",), album="",
+                album_uri="", liked=False, playlists=())
+TIER_1 = {"Portishead", "Elbow"}
+TIER_2 = {"Snow Patrol", "Immortal Technique"}
+FOREIGN = {"Slayer", "Nirvana", "Tears for Fears"}
+
+
+class SeedSimilarityTests(unittest.TestCase):
+    def picker(self, lib=None, seed=1):
+        lib = lib or SimilarTaste()
+        return Picker(lib, lib, rng=random.Random(seed), clock=Clock()), lib
+
+    def artists(self, picks):
+        return {t.artist for t in picks}
+
+    def test_all_the_seeds_vibes_come_first(self):
+        for rng in range(30):
+            picker, lib = self.picker(seed=rng)
+            got = picker.pick({"dark", "sad"}, 1, seed=SEED_KP, exclude=lib.of("Radiohead"))
+            self.assertLessEqual(self.artists(got), TIER_1, rng)
+
+    def test_a_seed_never_gets_a_foreign_vibe_while_a_close_one_is_left(self):
+        # Karma Police then Slayer (seen live): dark is shared, heavy is foreign
+        for rng in range(30):
+            picker, lib = self.picker(seed=rng)
+            got = picker.pick({"dark", "sad"}, 2, seed=SEED_KP, exclude=lib.of("Radiohead", *TIER_1))
+            self.assertEqual(len(got), 2)
+            self.assertLessEqual(self.artists(got), TIER_2, rng)
+
+    def test_tiers_fill_in_order(self):
+        picker, lib = self.picker()
+        got = picker.pick({"dark", "sad"}, 8, seed=SEED_KP, exclude=lib.of("Radiohead"))
+        artists = [t.artist for t in got]
+        self.assertEqual(len(got), 8)
+        self.assertEqual(sorted(artists[:6]), sorted(list(TIER_1) * 3))  # all of tier 1, then the next
+        self.assertLessEqual(set(artists[6:]), TIER_2)
+
+    def test_widens_past_the_close_artists_rather_than_nothing(self):
+        picker, lib = self.picker()
+        got = picker.pick({"dark", "sad"}, 2, seed=SEED_KP,
+                          exclude=lib.of("Radiohead", *TIER_1, *TIER_2))
+        self.assertEqual(len(got), 2)
+        self.assertLessEqual(self.artists(got), FOREIGN)
+
+    def test_the_seeds_genre_doubles_the_weight(self):
+        picker, lib = self.picker(seed=3)
+        hits = sum(picker.pick({"dark", "sad"}, 1, seed=SEED_KP, exclude=lib.of("Radiohead"))[0].artist == "Elbow"
+                   for _ in range(900))
+        self.assertGreater(hits, 540)  # 2:1 against Portishead: ~600 of 900
+        self.assertLess(hits, 660)
+
+    def test_explicit_vibes_with_a_seed_count_as_its_vibe(self):
+        picker, lib = self.picker()
+        stranger = Track(uri="spotify:track:x", title="X", artists=("Nobody",), album="", album_uri="",
+                         liked=False, playlists=())
+        for rng in range(20):
+            picker, lib = self.picker(seed=rng)
+            got = picker.pick({"dark", "sad"}, 1, seed=stranger, exclude=lib.of("Radiohead"))
+            self.assertLessEqual(self.artists(got), TIER_1)
+
+    def test_without_a_seed_any_shared_vibe_counts_as_before(self):
+        seen = set()
+        for rng in range(60):
+            picker, lib = self.picker(seed=rng)
+            seen |= self.artists(picker.pick({"dark"}, 1))
+        self.assertEqual(seen, {"Radiohead", "Portishead", "Elbow", "Immortal Technique", "Slayer",
+                                "Tears for Fears"})
+
+
 if __name__ == "__main__":
     unittest.main()
