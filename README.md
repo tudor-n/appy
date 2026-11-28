@@ -111,7 +111,7 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
 - **Appy Radio** is the private playlist Appy plays from when he picks the songs himself,
   named `Appy Radio` with the description `Made by Appy`. He keeps two songs lined up after
   the one playing, so the "next" button always has something. Delete or rename it in Spotify
-  whenever you like: he makes a new one the next time.
+  whenever you like: he makes a new one the next time he looks (at most every 10 minutes).
 - **Vibes**: "play something chill" or "something heavy" picks songs from your library by
   the artists' tags (heavy, chill, smooth, focus, ...), which Appy's local model writes once
   per artist. Free-form asks ("music for soldering at 2 am") are mapped to those tags.
@@ -134,6 +134,11 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
   your own songs and the new ones are swapped in in the background, about half a minute
   later. The auto-DJ does the same: once it has found some, one song in every five it lines
   up is new to you.
+- **Spotify's rate limits**: when Spotify says "too many requests" (it once asked for
+  almost 16 hours, for playlists only), Appy stops calling that part of Spotify (playlists,
+  search or playback) until the time it gave, also across restarts
+  (`~/.cache/appy/spotify_limits.json`), says when it ends ("until about 09:40"), and
+  leaves Appy Radio and your library index as they are until then.
 
 The music note: Appy keeps a `music` note in [long-term memory](#long-term-memory). Lines
 like `- Heavy: Owl Nest and Megadeth` (a vibe, then the artists you want more of) tilt
