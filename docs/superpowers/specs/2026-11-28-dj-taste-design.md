@@ -12,6 +12,8 @@ Appy should know Tudor's taste and fall back on it whenever a request leaves roo
   by basement"): Appy plays the closest thing in Tudor's music, not a random result.
 - Appy makes and edits playlists: "make me a heavy gym playlist", "save this as a
   playlist", "add this to my gym playlist".
+- Repeat as a proper option: "put this on repeat", "loop this song", "repeat the
+  playlist", "stop repeating".
 
 ## Goals / non-goals / anti-goals
 - Goal: a taste core (library index + vibe tags + a "music" memory note) that every
@@ -150,6 +152,18 @@ Appy should know Tudor's taste and fall back on it whenever a request leaves roo
   - Appy's playlists carry a marker in the description ("Made by Appy") so they can be
     told apart; the index refreshes after any edit.
 
+### 5b. Repeat
+- `music_control` gains `repeat_song`, `repeat_all`, `repeat_off`, set through MPRIS
+  `LoopStatus` (`Track`, `Playlist`, `None`) on the active player, so it works on Riff
+  and on Appy's player. `now_playing` reports the loop state; the card shows a small
+  loop mark while a song repeats.
+- Forced-call phrases: "repeat this (song)", "put it/this on repeat", "loop this (song)",
+  "repeat the playlist/album", "stop repeating", "turn off repeat" (controls rules: only
+  while a player is open).
+- Auto-DJ doesn't top up Appy Radio while the song repeats, and resumes when repeat is
+  turned off. Playing something new by name turns repeat off first, so a new request
+  isn't stuck looping.
+
 ### 6. Where things run
 All of it on the laptop, inside the Appy process (`taste/` package), except the note
 (Mac vault, via the existing memory client) and its learning (consolidator on the Mac).
@@ -158,6 +172,7 @@ server as Appy, on background threads, never during a live turn's critical path 
 vibe mapping (one short call, or a keyword shortcut for the fixed vibe words).
 
 ## Phases (each ships on its own)
+0. Repeat (small; MPRIS LoopStatus, forced phrases, card mark).
 1. Library index + mishearing fix.
 2. Vibe tags + picker.
 3. Playlists (scopes, create/save/add/remove) and Appy Radio.
