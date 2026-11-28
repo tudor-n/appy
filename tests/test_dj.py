@@ -396,6 +396,26 @@ class MusicControlTests(DJTestCase):
                 self.riff._loop = mode
                 self.assertEqual(self.run_tool(dj.music_control, "now_playing")["repeat"], repeat)
 
+    def test_now_playing_survives_a_player_without_loopstatus(self):
+        class NoLoop(FakeRiff):
+            def loop(self):
+                raise RiffError("no LoopStatus")
+
+        now = {"title": "Karma Police", "artist": "Radiohead", "album": "OK Computer"}
+        dj = self.dj(riff=NoLoop(now=now))
+        result = self.run_tool(dj.music_control, "now_playing")
+        self.assertEqual((result["title"], result["repeat"]), ("Karma Police", "off"))
+
+    def test_play_still_happens_when_turning_repeat_off_fails(self):
+        class NoLoop(FakeRiff):
+            def set_loop(self, mode):
+                raise RiffError("no LoopStatus")
+
+        riff = NoLoop(now={"title": "Hello", "artist": "Adele"})
+        result = self.run_tool(self.dj(riff=riff).play_music, "hello", "track")
+        self.assertEqual(result["title"], "Hello")
+        self.assertEqual(len(self.spotify_calls("play")), 1)
+
     def test_repeating_song(self):
         dj = self.dj()
         self.assertFalse(dj.repeating_song())

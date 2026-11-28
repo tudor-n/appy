@@ -87,7 +87,10 @@ class DJ:
             return False
 
     def _repeat(self) -> str:
-        return REPEAT_WORDS.get(self.riff.loop(), "off")
+        try:
+            return REPEAT_WORDS.get(self.riff.loop(), "off")
+        except RiffError:  # a player without LoopStatus still reports its track
+            return "off"
 
     # play_music
 
