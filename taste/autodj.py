@@ -33,7 +33,7 @@ import time
 from spotify import SpotifyError
 from taste.llm import run_later
 from taste.match import normalize
-from taste.vibes import map_words, playlist_words
+from taste.vibes import keyword_vibes, map_words, playlist_words
 
 AHEAD = 2  # picks always waiting after the song playing
 PAUSE_STOP_S = 30 * 60
@@ -96,9 +96,16 @@ class AutoDJ:
     def vibes_for(self, text: str) -> set[str]:
         """Tudor's words ("something for soldering") as vibes: keywords first, the model
         only when none match (at most a few seconds)."""
+        return map_words(text, llm=self._llm, playlist_words=self._playlist_words())
+
+    def keyword_vibes(self, text: str) -> set[str]:
+        """The vibes Tudor's words name by keyword alone (no model): empty when only the
+        model could make a vibe of them."""
+        return keyword_vibes(text, self._playlist_words())
+
+    def _playlist_words(self) -> set[str]:
         names = self._library.playlists() if self._library is not None else []
-        return map_words(text, llm=self._llm,
-                         playlist_words=playlist_words(p.get("name", "") for p in names))
+        return playlist_words(p.get("name", "") for p in names)
 
     # turns
 

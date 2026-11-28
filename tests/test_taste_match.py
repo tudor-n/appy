@@ -285,6 +285,61 @@ class CorrectRequestTests(MatchDJTestCase):
         self.assertEqual(result["playing"], "One by The Beatles")
 
 
+class VibeNamesHisMusicTests(MatchDJTestCase):
+    """The model sends a misheard name as a vibe ("play some plenty" is Plini): one of
+    his artists or songs, by the same rules as a name, plays that; real vibe words never
+    get that far, and a word that's neither is still mapped to a vibe."""
+
+    class LLM:
+        def __init__(self):
+            self.asked = []
+
+        def complete_json(self, prompt, schema, timeout=None):
+            self.asked.append(prompt)
+            return {"vibes": ["upbeat"]}
+
+    def vibe(self, query):
+        from taste.autodj import AutoDJ
+        from taste.history import History
+        from tests.test_taste_autodj import FakePicker, FakeRadio
+        self.riff, self.spotify = FakeRiff(), SearchSpotify()
+        self.picker, self.radio, self.llm = FakePicker(), FakeRadio(), self.LLM()
+        auto = AutoDJ(self.picker, self.radio, self.spotify, History(), library=self.library,
+                      llm=self.llm, spawn=lambda fn: None)
+        dj = DJ(self.riff, self.spotify, sleep=lambda s: None, matcher=Matcher(self.library),
+                auto_dj=auto)
+        return self.run_tool(dj.play_music, query, "vibe")
+
+    def test_a_misheard_artist_plays_that_artist(self):
+        result = self.vibe("plenty")
+        self.assertEqual(self.played(), "spotify:artist:plini")
+        self.assertEqual(result["playing"], "Plini")
+        self.assertIn("Plini", result["note"])
+        self.assertEqual((self.picker.calls, self.llm.asked), ([], []))  # no vibe at all
+
+    def test_a_misheard_song_plays_that_song(self):
+        result = self.vibe("call my bullies")
+        self.assertEqual(result["playing"], "Karma Police by Radiohead")
+        self.assertEqual(self.radio.named("start")[0][1], self.track_uri("Karma Police", "Radiohead"))
+        self.assertEqual(self.llm.asked, [])
+
+    def test_vibe_words_stay_vibes(self):
+        for query, vibes in (("chill", {"chill"}), ("something heavy", {"heavy"}),
+                             ("something for soldering", {"upbeat"})):
+            with self.subTest(query=query):
+                result = self.vibe(query)
+                self.assertEqual(self.picker.calls[0][0], vibes)
+                self.assertIn("vibe", result)
+                self.assertNotIn("note", result)
+
+    def test_a_name_outside_his_music_is_still_a_vibe(self):
+        # sounds as close to Plini as "plenty" does, but Spotify knows Blondie
+        result = self.vibe("blondie")
+        self.assertEqual(self.llm.asked and self.picker.calls[0][0], {"upbeat"})
+        self.assertEqual(result["vibe"], "upbeat")
+        self.assertNotIn("note", result)
+
+
 class NoLibraryTests(MatchDJTestCase):
     def test_no_library_falls_back_to_search(self):
         not_ready = Library(Path(tempfile.gettempdir()) / "appy-test-no-such-library.json")

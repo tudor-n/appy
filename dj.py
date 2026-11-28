@@ -158,28 +158,32 @@ class DJ:
             target = self._find(query, kind)
             if target is None:
                 return _error(f"I couldn't find {query} on Spotify.")
-            label, uri, hit, name = target
-            # what the card shows under the song: the playlist or album it's from
-            context = name if kind in ("playlist", "album") else None
-            if queue:
-                self.spotify.queue(uri, device)
-                return json.dumps({"playing": label, "queued": True})
-            before = self._now()
-            self._repeat_off()
-            if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
-                self._pause_others()  # the auto-DJ carries on after it
-                return json.dumps(self._radio_result(label, first))
-            if kind == "track" and hit.get("album_uri"):
-                self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
-            elif kind == "track":
-                self.spotify.play(device, uris=[uri])
-            else:
-                self.spotify.play(device, context_uri=uri)
-                self._auto_dj_off(f"Tudor asked for the {kind} {name}")
-            self._pause_others()
-            return self._started(label, before, hit, context)
+            return self._play_found(kind, target, device, queue)
         except (SpotifyError, SpotifyAuthError, RiffError) as e:
             return _error(str(e))
+
+    def _play_found(self, kind: str, target, device: str, queue: bool = False) -> str:
+        """Play (or queue) a _find result of `kind`."""
+        label, uri, hit, name = target
+        # what the card shows under the song: the playlist or album it's from
+        context = name if kind in ("playlist", "album") else None
+        if queue:
+            self.spotify.queue(uri, device)
+            return json.dumps({"playing": label, "queued": True})
+        before = self._now()
+        self._repeat_off()
+        if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
+            self._pause_others()  # the auto-DJ carries on after it
+            return json.dumps(self._radio_result(label, first))
+        if kind == "track" and hit.get("album_uri"):
+            self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
+        elif kind == "track":
+            self.spotify.play(device, uris=[uri])
+        else:
+            self.spotify.play(device, context_uri=uri)
+            self._auto_dj_off(f"Tudor asked for the {kind} {name}")
+        self._pause_others()
+        return self._started(label, before, hit, context)
 
     def _on_radio(self, uri: str, hit: dict, device: str) -> Track | None:
         """Start the song inside Appy Radio with the auto-DJ after it: the Track it
@@ -207,9 +211,17 @@ class DJ:
         return {"playing": label, "queued": False, "title": first.title, "artist": first.artist}
 
     def _play_vibe(self, query: str, device: str) -> str:
-        """"Something chill": 3 picks from Tudor's music start Appy Radio."""
+        """"Something chill": 3 picks from Tudor's music start Appy Radio. Words that
+        aren't vibe words but one of his artists or songs (the model sends a misheard name
+        as a vibe: "play some plenty" is Plini) play that instead."""
         if self._auto_dj is None:
             return _error("I can't pick music by vibe yet.")
+        if not self._auto_dj.keyword_vibes(query) and (named := self._library_named(query)):
+            kind, target = named
+            print(f'[music] vibe "{query}" is {target[0]} from the library: playing that', flush=True)
+            result = json.loads(self._play_found(kind, target, device))
+            result["note"] = f"{query} isn't a vibe: it's {target[0]}, from your music, so I played that."
+            return json.dumps(result)
         if not self._auto_dj.ready:  # at once: no model call for the words, no repeat change
             return _error(NOT_READY)
         self._repeat_off()
@@ -262,6 +274,25 @@ class DJ:
                       f'({mine[1]:.0f})', flush=True)
                 return found
         return self._from_hit(hits[0], kind) if hits else None
+
+    def _library_named(self, query: str) -> tuple[str, tuple] | None:
+        """(kind, _find result) when `query` is one of Tudor's artists or songs by
+        _find's rules (near exactly, or a mishearing Spotify has no better answer for);
+        else None: then it's a vibe after all."""
+        found = [(m[1], kind, m[0]) for kind in ("artist", "track")
+                 if (m := self._library_match(query, kind))]
+        for score, kind, match in sorted(found, key=lambda f: -f[0]):
+            if score < LIBRARY_MISHEARD:
+                break
+            if score < LIBRARY_SURE:
+                if not can_be_misheard(query):
+                    continue
+                hits = self.spotify.search(query, kind)
+                if hits and self._hit_score(query, hits[0]) >= SPOTIFY_SURE:
+                    continue  # a real name, just not his
+            if target := self._from_library(kind, match):
+                return kind, target
+        return None
 
     def _library_match(self, query: str, kind: str):
         """The library's closest (track or artist, score), or None: no library, not
