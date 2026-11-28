@@ -363,7 +363,7 @@ class RealPickerTopUpTests(unittest.TestCase):
                     self.assertGreaterEqual(len(artists), 30)
                     for i in range(len(artists) - 9):
                         window = artists[i:i + 10]
-                        self.assertLessEqual(max(window.count(a) for a in set(window)), 3, artists)
+                        self.assertLessEqual(max(window.count(a) for a in set(window)), 2, artists)
 
 
 class HistoryTests(AutoDJTestCase):

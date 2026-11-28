@@ -7,7 +7,7 @@ how many usable songs its artist has in the pool (an artist's share grows with t
 their song count, not with it), and drawn without replacement. Never picked: his dislikes,
 anything in `exclude`, anything played in the last two hours; no artist more than twice in
 a row, counting what was played just before (`played()`), so top-ups by the auto-DJ don't
-stack a third; and while other artists are usable, no more than 3 songs by one artist in any
+stack a third; and while other artists are usable, no more than 2 songs by one artist in any
 10 in a row, counting what was played, what's lined up and the picks. Too few candidates
 widens to neighbouring vibes, then to liked songs; then the per-pick share and the spacing
 give way, and the 2-hour rule is only dropped, as a last resort, when that would leave
@@ -34,7 +34,7 @@ NOTE_WEIGHT, LIKED_WEIGHT, PLAIN_WEIGHT = 4, 2, 1
 GENRE_FACTOR = 2  # with a seed: an artist sharing a genre with the seed's counts double
 HISTORY_LIMIT = 500
 ARTIST_SHARE = 3  # at most ceil(n / 3) tracks by one artist per pick, while others exist
-SPACING_MAX, SPACING_WINDOW = 3, 10  # at most 3 songs by one artist in any 10 in a row, while others exist
+SPACING_MAX, SPACING_WINDOW = 2, 10  # at most 2 songs by one artist in any 10 in a row, while others exist
 
 _NONE = frozenset()
 _EDGES = [("chill", "mellow"), ("mellow", "smooth"), ("heavy", "energetic"), ("energetic", "dark"),
@@ -245,7 +245,7 @@ class Picker:
             return idx.keys[i][1]
 
         def spaced(a, at, seq) -> bool:
-            """Artist `a` at seq[at] keeps the spacing: no 10 in a row around it with more than 3 of `a`."""
+            """Artist `a` at seq[at] keeps the spacing: no 10 in a row around it with more than 2 of `a`."""
             return all(seq[s:s + SPACING_WINDOW].count(a) <= SPACING_MAX
                        for s in range(max(0, at - SPACING_WINDOW + 1), at + 1))
 

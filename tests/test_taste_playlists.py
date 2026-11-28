@@ -14,7 +14,7 @@ from taste.playlists import Playlists
 from taste.tags import ArtistTags
 from tests.fakes import FakePlaylistSpotify, FakeStaleLibrary
 from tests.test_dj import FakeRiff, assert_no_ids
-from tests.test_taste_picker import Clock, make
+from tests.test_taste_picker import Clock, make, more_heavy
 
 SANDMAN = "spotify:track:5sICkBXVmaCQk5aISGR3x1"  # Enter Sandman by Metallica, in the fixture
 NEED_SCOPE = "I need one more Spotify permission: run appy spotify-login."
@@ -74,14 +74,14 @@ class PlaylistTestCase(unittest.TestCase):
 
 class CreateTests(PlaylistTestCase):
     def test_create_vibe_playlist(self):
+        more_heavy(self.lib._library, self.tags)  # so 10 spaced songs can all be heavy
         dj = self.dj()
-        # 9: the fixture's heavy songs are by 5 artists, and no artist has more than 3 in any 10
-        got = self.call(dj, "create", vibe="heavy", size=9)
-        self.assertEqual(got, {"created": "Heavy Hitters", "count": 9})
+        got = self.call(dj, "create", vibe="heavy", size=10)
+        self.assertEqual(got, {"created": "Heavy Hitters", "count": 10})
         self.assertEqual(self.sp.created(), [("create_playlist", "Heavy Hitters", "Made by Appy", False)])
         made = self.new_lists()[0]
-        self.assertEqual(len(made["uris"]), 9)
-        self.assertEqual(len(set(made["uris"])), 9)
+        self.assertEqual(len(made["uris"]), 10)
+        self.assertEqual(len(set(made["uris"])), 10)
         for uri in made["uris"]:
             t = self.lib.by_uri(uri)
             self.assertTrue(any("heavy" in self.tags.vibes(a) for a in t.artists), t.label)
