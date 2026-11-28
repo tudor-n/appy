@@ -1,0 +1,227 @@
+"""The auto-DJ: after a single song or a vibe Tudor asked for, Appy keeps playing by
+himself, in that vibe, from Tudor's music, inside Appy Radio (taste.radio) on his own
+player. Silent: the card shows each new song.
+
+- `start`: a song (the seed, then 2 picks in its artist's vibe) or a vibe (3 picks) fills
+  Appy Radio and plays it. A seed whose artist isn't tagged yet is tagged on a thread of
+  its own (a model call never runs on the turn); meanwhile the picker widens from the
+  seed's artist and genres.
+- `on_track_change` (the player watcher, on every new song on Appy's player): the song goes
+  into this session's history and the picker's 2-hour rule; while the radio plays, picks
+  are added so 2 are always ahead (not while the song is on repeat: that catches up on the
+  first change after repeat is off), then songs played long ago are trimmed.
+- It stops (the radio just plays out what's in it) when Tudor plays something that isn't a
+  single song or a vibe (the DJ calls `stop`), when Appy's player has been paused for over
+  30 minutes (also after "stop the music"), when playback moves to Riff (`tick`), or when
+  something other than Appy Radio plays on Appy's player.
+
+Turns call `start` and `stop`; the watcher thread calls `on_track_change` and `tick`. One
+lock guards the state. A top-up picks outside it, then checks under it that no turn
+restarted or stopped the radio meanwhile, and holds it for the one append, so a new song's
+radio never gets the old one's picks.
+"""
+import threading
+import time
+
+from spotify import SpotifyError
+from taste.vibes import map_words, playlist_words
+
+AHEAD = 2  # picks always waiting after the song playing
+PAUSE_STOP_S = 30 * 60
+# Right after a start Riff may still be playing for a moment (the DJ pauses it next), and
+# Appy's player takes a second to begin: not "moved to Riff"
+RIFF_GRACE_S = 10.0
+QUEUED_LIMIT = 200  # radio songs remembered (for "never twice"); the 2-hour rule does the rest
+# Spotify's "what's playing" can lag the player by a moment after a change
+CATCH_UP_TRIES, CATCH_UP_WAIT_S = 3, 1.0
+
+
+def _spawn(fn) -> None:
+    threading.Thread(target=fn, daemon=True, name="autodj-tag").start()
+
+
+class AutoDJ:
+    def __init__(self, picker, radio, spotify, history, tags=None, library=None, llm=None,
+                 repeating=lambda: False, clock=time.time, sleep=time.sleep, spawn=_spawn):
+        """`repeating()`: whether Appy's player has the song on repeat; `tags`: ArtistTags
+        (the seed's vibe); `library` and `llm`: for turning words into vibes."""
+        self._picker = picker
+        self._radio = radio
+        self._spotify = spotify
+        self._history = history
+        self._tags = tags
+        self._library = library
+        self._llm = llm
+        self._repeating = repeating
+        self._clock = clock
+        self._sleep = sleep
+        self._spawn = spawn
+        self._lock = threading.Lock()
+        self._active = False
+        self._session = 0  # bumped by every start and stop: a top-up for an older one is dropped
+        self._seed = None
+        self._vibes: set[str] = set()
+        self._queued: list[str] = []  # what's in Appy Radio since the start, in order
+        self._started_at = 0.0
+        self._paused_since: float | None = None
+        self._last_uri: str | None = None
+        self._tagging: set[str] = set()
+
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._active
+
+    def vibes_for(self, text: str) -> set[str]:
+        """Tudor's words ("something for soldering") as vibes: keywords first, the model
+        only when none match (at most a few seconds)."""
+        names = self._library.playlists() if self._library is not None else []
+        return map_words(text, llm=self._llm,
+                         playlist_words=playlist_words(p.get("name", "") for p in names))
+
+    # turns
+
+    def start(self, seed, vibes, device):
+        """Fill Appy Radio and play it on `device`: `seed` (a Track, or anything with its
+        uri/title/artists) then 2 picks in its vibe, or with no seed 3 picks for `vibes`.
+        Returns the Track it starts with, or None when nothing could be picked (nothing
+        changed then). Raises TasteNotReady, and SpotifyError for a seed (a vibe's picks
+        play on their own if the radio fails). Any earlier auto-DJ is over either way."""
+        with self._lock:
+            self._session += 1
+            session = self._session
+            self._active = False
+        vibes = set(vibes or ())
+        if seed is not None:
+            seed = (self._library.by_uri(seed.uri) if self._library is not None else None) or seed
+            vibes |= self._seed_vibes(seed)
+            picks = self._picker.pick(vibes, AHEAD, seed=seed)
+            first, upcoming = seed, picks
+        else:
+            picks = self._picker.pick(vibes, AHEAD + 1)
+            first, upcoming = (picks[0], picks[1:]) if picks else (None, [])
+        if not picks:
+            return None
+        try:
+            self._radio.start(first, upcoming, device)
+        except SpotifyError as e:
+            if seed is not None:
+                raise
+            print(f"[music] Appy Radio failed ({e}); playing the picks on their own", flush=True)
+            self._spotify.play(device, uris=[t.uri for t in picks])
+            return first
+        with self._lock:
+            if self._session == session:
+                self._active = True
+                self._seed, self._vibes = seed, vibes
+                self._queued = [first.uri] + [t.uri for t in upcoming]
+                self._started_at = self._clock()
+                self._paused_since = None
+        print(f"[music] auto-DJ on ({', '.join(sorted(vibes)) or 'like ' + first.label}): "
+              f"{first.label}, then {', '.join(t.label for t in upcoming)}", flush=True)
+        return first
+
+    def _seed_vibes(self, seed) -> set[str]:
+        if self._tags is None or not seed.artists:
+            return set()
+        artist = seed.artists[0]
+        vibes = self._tags.vibes(artist)
+        if not vibes and self._tags.missing([artist]):
+            with self._lock:
+                if artist in self._tagging:
+                    return vibes
+                self._tagging.add(artist)
+            self._spawn(lambda: self._tag(artist))
+        return vibes
+
+    def _tag(self, artist: str) -> None:
+        try:
+            self._tags.tag_missing([artist])
+        except Exception as e:
+            print(f"[music] couldn't tag {artist}: {type(e).__name__}: {e}", flush=True)
+        finally:
+            with self._lock:
+                self._tagging.discard(artist)
+
+    def stop(self, reason: str) -> None:
+        with self._lock:
+            self._stop(reason)
+
+    def _stop(self, reason: str) -> None:
+        """With the lock held."""
+        if self._active:
+            self._active = False
+            self._session += 1
+            print(f"[music] auto-DJ off: {reason}", flush=True)
+
+    # the player watcher
+
+    def tick(self, own_playing: bool, riff_playing: bool) -> None:
+        """Every few seconds: the pause and Riff stop rules."""
+        with self._lock:
+            if not self._active:
+                return
+            now = self._clock()
+            if riff_playing and not own_playing and now - self._started_at > RIFF_GRACE_S:
+                self._stop("playback moved to Riff")
+            elif own_playing:
+                self._paused_since = None
+            elif self._paused_since is None:
+                self._paused_since = now
+            elif now - self._paused_since > PAUSE_STOP_S:
+                self._stop("paused for over 30 minutes")
+
+    def on_track_change(self, expected: dict | None = None) -> dict | None:
+        """A new song on Appy's player (`expected`: its MPRIS title/artist, to wait for
+        Spotify to catch up). Returns {title, artist} when the radio moved on to one of its
+        own next songs (for the card), else None. Never raises: it runs on the watcher."""
+        try:
+            return self._on_track_change(expected)
+        except Exception as e:
+            print(f"[music] auto-DJ: {type(e).__name__}: {e}", flush=True)
+            return None
+
+    def _now_playing(self, expected: dict | None) -> dict | None:
+        now = self._spotify.currently_playing()
+        for _ in range(CATCH_UP_TRIES - 1):
+            if not expected or (now and now.get("title") == expected.get("title")):
+                break
+            self._sleep(CATCH_UP_WAIT_S)
+            now = self._spotify.currently_playing()
+        return now
+
+    def _on_track_change(self, expected: dict | None) -> dict | None:
+        now = self._now_playing(expected)
+        if not now or not now.get("uri"):
+            return None
+        uri, at = now["uri"], self._clock()
+        with self._lock:
+            new_song = uri != self._last_uri
+            self._last_uri = uri
+        if new_song:
+            self._history.add(uri, at)
+            self._picker.played(uri, at)
+        with self._lock:
+            if not self._active:
+                return None
+            context = now.get("context_uri")
+            if uri not in self._queued and context in (None, self._radio.context_uri):
+                return None  # a song Tudor queued, playing ahead of the radio
+            if context != self._radio.context_uri:
+                self._stop("something else is playing")
+                return None
+            session, seed, vibes, queued = self._session, self._seed, set(self._vibes), list(self._queued)
+        pos = len(queued) - 1 - queued[::-1].index(uri)
+        card = {"title": now.get("title", ""), "artist": now.get("artist", "")} if pos else None
+        need = AHEAD - (len(queued) - 1 - pos)
+        if need > 0 and not self._repeating():
+            picks = self._picker.pick(vibes, need, seed=seed, exclude=queued)
+            with self._lock:
+                if self._session != session:  # restarted or stopped while picking
+                    return None
+                if picks:
+                    self._radio.append(picks)
+                    self._queued = (self._queued + [t.uri for t in picks])[-QUEUED_LIMIT:]
+                    print(f"[music] auto-DJ added {', '.join(t.label for t in picks)}", flush=True)
+        self._radio.trim()
+        return card

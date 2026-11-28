@@ -1,0 +1,447 @@
+"""The auto-DJ: Appy Radio carries on after a song or a vibe, from Tudor's taste."""
+import contextlib
+import io
+import json
+import unittest
+
+from dj import DJ
+from spotify import SpotifyError
+from taste.autodj import PAUSE_STOP_S, RIFF_GRACE_S, AutoDJ
+from taste.history import History
+from taste.library import Track
+from taste.picker import NOT_READY, TasteNotReady
+from tests.test_dj import HELLO, FakeRiff, FakeSpotify, assert_no_ids
+
+RADIO = "spotify:playlist:radio"
+
+
+def track(n, title=None, artist=None) -> Track:
+    return Track(uri=f"spotify:track:t{n}", title=title or f"Song {n}",
+                 artists=(artist or f"Artist {n}",), album="", album_uri="", liked=False,
+                 playlists=())
+
+
+SEED = track(0, "Karma Police", "Radiohead")
+POOL = [track(n) for n in range(1, 30)]
+
+
+class FakeRadio:
+    context_uri = RADIO
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.fail: Exception | None = None
+
+    def start(self, seed, upcoming, device):
+        self.calls.append(("start", seed.uri, [t.uri for t in upcoming], device))
+        if self.fail:
+            raise self.fail
+
+    def append(self, tracks):
+        self.calls.append(("append", [t.uri for t in tracks]))
+
+    def trim(self, keep=50):
+        self.calls.append(("trim",))
+        return 0
+
+    def named(self, name):
+        return [c for c in self.calls if c[0] == name]
+
+
+class FakePicker:
+    def __init__(self, pool=POOL, ready=True):
+        self.pool = list(pool)
+        self.ready = ready
+        self.calls: list[tuple] = []
+        self.played_calls: list[tuple] = []
+        self.during_pick = None  # runs inside pick(): what a turn does meanwhile
+
+    def pick(self, vibes, n, seed=None, exclude=()):
+        self.calls.append((set(vibes), n, seed.uri if seed else None, set(exclude)))
+        if not self.ready:
+            raise TasteNotReady(NOT_READY)
+        if self.during_pick:
+            hook, self.during_pick = self.during_pick, None
+            hook()
+        skip = set(exclude) | ({seed.uri} if seed else set())
+        return [t for t in self.pool if t.uri not in skip][:n]
+
+    def played(self, uri, at):
+        self.played_calls.append((uri, at))
+
+
+class FakeTags:
+    def __init__(self, vibes=None):
+        self._vibes = vibes if vibes is not None else {"Radiohead": {"dark", "sad"}}
+        self.tagged: list[list[str]] = []
+
+    def vibes(self, artist):
+        return set(self._vibes.get(artist, ()))
+
+    def missing(self, artists):
+        return [a for a in artists if a not in self._vibes]
+
+    def tag_missing(self, artists):
+        self.tagged.append(list(artists))
+        return 0
+
+
+class AutoSpotify(FakeSpotify):
+    """test_dj's FakeSpotify plus what Spotify says is playing."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.now: dict | None = None
+
+    def currently_playing(self):
+        return dict(self.now) if self.now else None
+
+
+class Clock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class AutoDJTestCase(unittest.TestCase):
+    def setUp(self):
+        self.log = io.StringIO()  # the [music] lines
+        quiet = contextlib.redirect_stdout(self.log)
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+        self.radio = FakeRadio()
+        self.picker = FakePicker()
+        self.sp = AutoSpotify(search={"track": [HELLO]})
+        self.history = History()
+        self.tags = FakeTags()
+        self.clock = Clock()
+        self.repeat = False
+        self.spawned: list = []
+        self.slept: list = []
+        self.auto = AutoDJ(self.picker, self.radio, self.sp, self.history, tags=self.tags,
+                           repeating=lambda: self.repeat, clock=self.clock,
+                           sleep=self.slept.append, spawn=self.spawned.append)
+
+    def now(self, t: Track, context=RADIO):
+        self.sp.now = {"uri": t.uri, "context_uri": context, "title": t.title,
+                       "artist": t.artist, "progress_ms": 0}
+
+    def change_to(self, t: Track, context=RADIO):
+        self.now(t, context)
+        return self.auto.on_track_change()
+
+
+class StartTests(AutoDJTestCase):
+    def test_single_song_seeds_radio_with_two_ahead(self):
+        started = self.auto.start(SEED, set(), "appy-id")
+        self.assertEqual(started, SEED)
+        self.assertEqual(self.radio.calls, [("start", SEED.uri, [POOL[0].uri, POOL[1].uri], "appy-id")])
+        vibes, n, seed, _ = self.picker.calls[0]
+        self.assertEqual((vibes, n, seed), ({"dark", "sad"}, 2, SEED.uri))  # the seed's vibe
+        self.assertTrue(self.auto.active)
+        self.assertEqual(self.spawned, [])  # Radiohead is tagged: nothing to do
+
+    def test_vibe_play_starts_radio(self):
+        started = self.auto.start(None, {"chill"}, "appy-id")
+        self.assertEqual(started, POOL[0])
+        self.assertEqual(self.radio.calls, [("start", POOL[0].uri, [POOL[1].uri, POOL[2].uri], "appy-id")])
+        self.assertEqual(self.picker.calls[0][:3], ({"chill"}, 3, None))
+        self.assertTrue(self.auto.active)
+
+    def test_untagged_seed_is_tagged_off_the_turn(self):
+        stranger = track(99, "Some Song", "Unknown Band")
+        self.auto.start(stranger, set(), "appy-id")
+        self.assertEqual(self.picker.calls[0][:3], (set(), 2, stranger.uri))  # the picker widens
+        self.assertEqual(self.tags.tagged, [])  # not on the turn's path...
+        self.assertEqual(len(self.spawned), 1)
+        self.spawned[0]()  # ...but on a thread of its own
+        self.assertEqual(self.tags.tagged, [["Unknown Band"]])
+        self.assertTrue(self.auto.active)
+
+    def test_nothing_to_pick_leaves_it_off(self):
+        self.picker.pool = []
+        self.assertIsNone(self.auto.start(SEED, set(), "appy-id"))
+        self.assertIsNone(self.auto.start(None, {"chill"}, "appy-id"))
+        self.assertEqual(self.radio.calls, [])
+        self.assertFalse(self.auto.active)
+
+    def test_failures_leave_it_off(self):
+        self.auto.start(SEED, set(), "appy-id")
+        self.radio.fail = SpotifyError("Spotify didn't answer.")
+        with self.assertRaises(SpotifyError):
+            self.auto.start(SEED, set(), "appy-id")
+        self.assertFalse(self.auto.active)
+        self.picker.ready = False
+        with self.assertRaises(TasteNotReady):
+            self.auto.start(SEED, set(), "appy-id")
+        self.assertFalse(self.auto.active)
+
+    def test_new_song_restarts_with_new_seed(self):
+        self.auto.start(SEED, set(), "appy-id")
+        other = track(50, "Hello", "Adele")
+        self.picker.pool = [track(n) for n in range(60, 70)]
+        self.auto.start(other, set(), "appy-id")
+        self.assertEqual(self.radio.named("start")[-1],
+                         ("start", other.uri, ["spotify:track:t60", "spotify:track:t61"], "appy-id"))
+        self.change_to(self.picker.pool[0])  # one ahead: one more, from the new seed
+        vibes, n, seed, exclude = self.picker.calls[-1]
+        self.assertEqual((n, seed), (1, other.uri))
+        self.assertEqual(exclude, {other.uri, "spotify:track:t60", "spotify:track:t61"})
+        self.assertEqual(self.radio.named("append"), [("append", ["spotify:track:t62"])])
+
+
+class TopUpTests(AutoDJTestCase):
+    def test_top_up_keeps_two_ahead(self):
+        self.auto.start(SEED, set(), "appy-id")
+        self.assertIsNone(self.change_to(SEED))  # the seed: two ahead already, card shown by the tool
+        self.assertEqual(self.radio.named("append"), [])
+        card = self.change_to(POOL[0])
+        self.assertEqual(card, {"title": "Song 1", "artist": "Artist 1"})  # the card's next song
+        self.assertEqual(self.radio.named("append"), [("append", [POOL[2].uri])])
+        _, n, seed, exclude = self.picker.calls[-1]
+        self.assertEqual((n, seed), (1, SEED.uri))  # still the seed's vibe
+        self.assertEqual(exclude, {SEED.uri, POOL[0].uri, POOL[1].uri})  # never twice in the radio
+        self.change_to(POOL[1])
+        self.assertEqual(self.radio.named("append")[-1], ("append", [POOL[3].uri]))
+        self.assertGreaterEqual(len(self.radio.named("trim")), 2)  # played ones beyond the last 50 go
+
+    def test_skipping_ahead_tops_up_more(self):
+        self.auto.start(None, {"heavy"}, "appy-id")
+        self.change_to(POOL[2])  # jumped to the last one: two more
+        self.assertEqual(self.radio.named("append"), [("append", [POOL[3].uri, POOL[4].uri])])
+        self.assertEqual(self.picker.calls[-1][:3], ({"heavy"}, 2, None))
+
+    def test_no_top_up_while_repeating_song(self):
+        self.auto.start(SEED, set(), "appy-id")
+        self.repeat = True
+        self.change_to(POOL[1])  # skipped to the last pick while the song repeats
+        self.assertEqual(self.radio.named("append"), [])
+        self.assertTrue(self.auto.active)
+        self.repeat = False  # repeat off: the next change catches up
+        self.change_to(POOL[1])
+        self.assertEqual(self.radio.named("append"), [("append", [POOL[2].uri, POOL[3].uri])])
+
+    def test_waits_for_spotify_to_catch_up_with_the_player(self):
+        self.auto.start(SEED, set(), "appy-id")
+        reports = [SEED, SEED, POOL[0]]  # Spotify still says the old song at first
+        self.sp.currently_playing = lambda: {"uri": (t := reports.pop(0)).uri, "context_uri": RADIO,
+                                             "title": t.title, "artist": t.artist}
+        card = self.auto.on_track_change({"title": "Song 1", "artist": "Artist 1", "album": ""})
+        self.assertEqual(card, {"title": "Song 1", "artist": "Artist 1"})
+        self.assertEqual(len(self.slept), 2)
+        self.assertEqual(self.radio.named("append"), [("append", [POOL[2].uri])])
+
+    def test_song_not_from_the_radio_is_left_alone(self):
+        # e.g. a song Tudor queued plays ahead of the radio
+        self.auto.start(SEED, set(), "appy-id")
+        self.change_to(track(77))
+        self.change_to(track(78), context=None)  # Spotify may give a queued song no context
+        self.assertEqual(self.radio.named("append"), [])
+        self.assertTrue(self.auto.active)
+        self.assertEqual(self.history.unique(), [track(77).uri, track(78).uri])
+
+    def test_top_up_for_a_replaced_session_is_dropped(self):
+        # A turn starts a new song while the watcher is picking for the old one
+        self.auto.start(SEED, set(), "appy-id")
+        other = track(50)
+        self.picker.during_pick = lambda: self.auto.start(other, set(), "appy-id")
+        self.change_to(POOL[1])
+        self.assertEqual(self.radio.named("append"), [])
+        self.assertEqual(self.radio.named("start")[-1][1], other.uri)
+
+    def test_watcher_errors_are_swallowed(self):
+        self.auto.start(SEED, set(), "appy-id")
+
+        def broken():
+            raise SpotifyError("Spotify didn't answer.")
+        self.sp.currently_playing = broken
+        self.assertIsNone(self.auto.on_track_change())
+        self.now(POOL[1])
+        self.radio.append = lambda tracks: (_ for _ in ()).throw(SpotifyError("nope"))
+        del self.sp.currently_playing
+        self.assertIsNone(self.auto.on_track_change())
+
+
+class HistoryTests(AutoDJTestCase):
+    def test_history_feeds_session_and_picker(self):
+        # every song on Appy's player counts, auto-DJ or not (his gym playlist too)
+        self.change_to(track(5), context="spotify:playlist:gym")
+        self.clock.t = 1200.0
+        self.change_to(track(6), context="spotify:playlist:gym")
+        self.change_to(track(6), context="spotify:playlist:gym")  # the same song still: once
+        self.assertEqual(self.history.unique(), ["spotify:track:t5", "spotify:track:t6"])
+        self.assertEqual(self.picker.played_calls,
+                         [("spotify:track:t5", 1000.0), ("spotify:track:t6", 1200.0)])
+        self.assertFalse(self.auto.active)
+        self.assertEqual(self.radio.calls, [])
+
+
+class StopRuleTests(AutoDJTestCase):
+    def dj(self, own=None):
+        self.own = own or FakeRiff(now={"title": "Karma Police", "artist": "Radiohead"})
+        self.sp._search = {"track": [HELLO],
+                           "album": [{"name": "25", "uri": "spotify:album:25", "artist": "Adele"}],
+                           "artist": [{"name": "Adele", "uri": "spotify:artist:adele"}]}
+        self.sp._playlists = [{"name": "gym", "uri": "spotify:playlist:gym"}]
+        return DJ(self.own, self.sp, sleep=lambda s: None, auto_dj=self.auto)
+
+    def test_each_stop_rule(self):
+        plays = {"playlist": ("gym", "playlist"), "album": ("25", "album"),
+                 "artist": ("adele", "artist"), "liked": ("", "liked")}
+        for name, (query, kind) in plays.items():
+            with self.subTest(play=name):
+                dj = self.dj()
+                self.auto.start(SEED, set(), "appy-id")
+                raw = dj.play_music(query, kind)
+                assert_no_ids(self, raw)
+                self.assertNotIn("error", json.loads(raw))
+                self.assertFalse(self.auto.active)
+
+        with self.subTest("queueing a song keeps it going"):
+            dj = self.dj()
+            self.auto.start(SEED, set(), "appy-id")
+            dj.play_music("hello", "track", queue=True)
+            self.assertTrue(self.auto.active)
+
+        with self.subTest("paused for more than 30 minutes"):
+            self.auto.start(SEED, set(), "appy-id")
+            self.auto.tick(own_playing=False, riff_playing=False)
+            self.clock.t += PAUSE_STOP_S
+            self.auto.tick(own_playing=False, riff_playing=False)
+            self.assertTrue(self.auto.active)
+            self.clock.t += 1
+            self.auto.tick(own_playing=False, riff_playing=False)
+            self.assertFalse(self.auto.active)
+
+        with self.subTest("playing again resets the pause"):
+            self.auto.start(SEED, set(), "appy-id")
+            self.auto.tick(own_playing=False, riff_playing=False)
+            self.clock.t += PAUSE_STOP_S - 60
+            self.auto.tick(own_playing=True, riff_playing=False)
+            self.auto.tick(own_playing=False, riff_playing=False)
+            self.clock.t += PAUSE_STOP_S - 60
+            self.auto.tick(own_playing=False, riff_playing=False)
+            self.assertTrue(self.auto.active)
+
+        with self.subTest("stop the music, then 30 minutes"):
+            dj = self.dj()
+            self.auto.start(SEED, set(), "appy-id")
+            self.assertTrue(json.loads(dj.music_control("pause"))["ok"])
+            self.auto.tick(own_playing=self.own.is_playing(), riff_playing=False)
+            self.assertTrue(self.auto.active)  # a pause alone doesn't end the radio
+            self.clock.t += PAUSE_STOP_S + 1
+            self.auto.tick(own_playing=self.own.is_playing(), riff_playing=False)
+            self.assertFalse(self.auto.active)
+
+        with self.subTest("playback moved to Riff"):
+            self.auto.start(SEED, set(), "appy-id")
+            self.auto.tick(own_playing=False, riff_playing=True)  # Riff not paused yet, Appy's not started
+            self.assertTrue(self.auto.active)
+            self.clock.t += RIFF_GRACE_S + 1
+            self.auto.tick(own_playing=False, riff_playing=True)
+            self.assertFalse(self.auto.active)
+
+        with self.subTest("Appy Radio no longer the context"):
+            self.auto.start(SEED, set(), "appy-id")
+            self.change_to(track(8), context="spotify:album:other")
+            self.assertFalse(self.auto.active)
+            self.change_to(POOL[1])  # back on the radio by hand: still off, no top-up
+            self.assertEqual(self.radio.named("append"), [])
+
+        with self.subTest("stopped: ticks and changes do nothing"):
+            self.radio.calls.clear()
+            self.auto.stop("test")
+            self.auto.tick(own_playing=False, riff_playing=True)
+            self.change_to(POOL[1])
+            self.assertEqual(self.radio.calls, [])
+
+
+class DJRadioTests(AutoDJTestCase):
+    def dj(self, own=None):
+        self.own = own or FakeRiff(now={"title": "Hello", "artist": "Adele"})
+        return DJ(self.own, self.sp, sleep=lambda s: None, auto_dj=self.auto)
+
+    def plays(self):
+        return [c for c in self.sp.calls if c[0] == "play"]
+
+    def test_single_song_plays_inside_the_radio(self):
+        raw = self.dj().play_music("hello", "track")
+        assert_no_ids(self, raw)
+        result = json.loads(raw)
+        self.assertEqual(self.radio.named("start"), [("start", HELLO["uri"], [POOL[0].uri, POOL[1].uri], "appy-id")])
+        self.assertEqual(self.plays(), [])  # no album takeover
+        self.assertEqual((result["playing"], result["title"], result["artist"]),
+                         ("Hello by Adele", "Hello", "Adele"))
+        self.assertTrue(self.auto.active)
+
+    def test_vibe_play(self):
+        self.own = FakeRiff(now={"title": "Song 1", "artist": "Artist 1"})
+        raw = self.dj(self.own).play_music("something chill", "vibe")
+        assert_no_ids(self, raw)
+        result = json.loads(raw)
+        self.assertEqual(self.picker.calls[0][:3], ({"chill"}, 3, None))
+        self.assertEqual(self.radio.named("start")[0][1], POOL[0].uri)
+        self.assertEqual((result["title"], result["artist"]), ("Song 1", "Artist 1"))
+        self.assertEqual(result["vibe"], "chill")
+        self.assertTrue(self.auto.active)
+
+    def test_vibe_can_not_be_queued_or_empty(self):
+        dj = self.dj()
+        self.assertIn("error", json.loads(dj.play_music("chill", "vibe", queue=True)))
+        self.assertIn("error", json.loads(dj.play_music("", "vibe")))
+        self.assertEqual(self.radio.calls, [])
+
+    def test_not_ready_falls_back_to_plain_play(self):
+        # Review Focus 1: the index or tags aren't built yet
+        self.picker.ready = False
+        dj = self.dj()
+        raw = dj.play_music("hello", "track")
+        assert_no_ids(self, raw)
+        self.assertEqual(self.plays(), [("play", "appy-id", "spotify:album:25", None, HELLO["uri"])])
+        self.assertEqual(json.loads(raw)["title"], "Hello")
+        self.assertFalse(self.auto.active)
+        raw = dj.play_music("something chill", "vibe")
+        assert_no_ids(self, raw)
+        self.assertEqual(json.loads(raw), {"error": NOT_READY})
+        self.assertEqual(len(self.plays()), 1)
+
+    def test_nothing_picked_plays_the_song_alone(self):
+        self.picker.pool = []
+        dj = self.dj()
+        dj.play_music("hello", "track")
+        self.assertEqual(self.plays(), [("play", "appy-id", "spotify:album:25", None, HELLO["uri"])])
+        result = json.loads(dj.play_music("chill", "vibe"))
+        self.assertIn("error", result)
+        self.assertFalse(self.auto.active)
+
+    def test_radio_failure_falls_back_to_plain_play(self):
+        self.radio.fail = SpotifyError("Spotify didn't answer.")
+        dj = self.dj()
+        dj.play_music("hello", "track")
+        self.assertEqual(self.plays(), [("play", "appy-id", "spotify:album:25", None, HELLO["uri"])])
+        raw = dj.play_music("chill", "vibe")  # the picks themselves, without the radio
+        assert_no_ids(self, raw)
+        self.assertEqual(self.plays()[-1], ("play", "appy-id", None, [t.uri for t in POOL[:3]]))
+        self.assertFalse(self.auto.active)
+
+    def test_anything_unexpected_still_plays(self):
+        def boom(*a, **k):
+            raise RuntimeError("bug")
+        self.auto.start = boom
+        dj = self.dj()
+        raw = dj.play_music("hello", "track")
+        self.assertEqual(self.plays(), [("play", "appy-id", "spotify:album:25", None, HELLO["uri"])])
+        self.assertNotIn("error", json.loads(raw))
+        raw = dj.play_music("chill", "vibe")
+        self.assertIn("error", json.loads(raw))
+        assert_no_ids(self, raw)
+
+    def test_vibe_without_auto_dj_is_an_error(self):
+        dj = DJ(FakeRiff(), self.sp, sleep=lambda s: None)
+        self.assertIn("error", json.loads(dj.play_music("chill", "vibe")))
+
+
+if __name__ == "__main__":
+    unittest.main()

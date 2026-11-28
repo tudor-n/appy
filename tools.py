@@ -9,6 +9,7 @@ import time
 import httpx
 
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
+from taste.vibes import keyword_vibes
 
 WMO_CODES = {
     0: "clear sky",
@@ -112,13 +113,15 @@ TOOL_SCHEMAS = [
             "description": (
                 "Play or queue music in Riff (Spotify). kind: track (default), artist, "
                 "album, playlist (Tudor's own playlists first), liked (his liked songs; no "
-                "query needed). queue=true adds one song to the queue instead of playing it "
-                "now. Tell Tudor what actually started, from the result."
+                "query needed), vibe (songs from his music that sound like the query, e.g. "
+                "'heavy', 'chill' or 'soldering at 2am'). After a track or a vibe Appy keeps "
+                "playing similar songs by himself. queue=true adds one song to the queue "
+                "instead of playing it now. Tell Tudor what actually started, from the result."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "What to search for, e.g. 'Karma Police' or 'gym'."},
+                    "query": {"type": "string", "description": "What to search for, e.g. 'Karma Police' or 'gym'; for a vibe, Tudor's words for it."},
                     "kind": {"type": "string", "enum": list(PLAY_KINDS)},
                     "queue": {"type": "boolean"},
                 },
@@ -511,6 +514,13 @@ _MUSIC_CONTROLS = [
 ]
 _PLAY_LIKED = re.compile(r"play\s+(?:my\s+)?(?:liked\s+songs|likes|favou?rites)|"
                          r"play\s+(?:some\s+)?music|play\s+something|play\s+me\s+(?:a\s+song|something)")
+# Tudor's taste picks (kind vibe): "play something heavy", "play music for soldering" are
+# always a vibe (the model maps free words); "play some X music" and "put on something X"
+# only when X names one ("some Metallica songs" is an artist, "put on something warm" isn't music)
+_VIBE_ANY = re.compile(r"play\s+something\s+(?!(?:by|different|else|like)\b)(?P<x>.+)|"
+                       r"(?:play|put\s+on)\s+(?:some\s+)?music\s+for\s+(?P<y>.+)")
+_VIBE_NAMED = re.compile(r"(?:play|put\s+on)\s+some\s+(?P<x>.+?)\s+(?:music|songs|stuff|tunes)|"
+                         r"put\s+on\s+something\s+(?P<y>.+)")
 _PLAY_PLAYLIST = re.compile(r"play\s+(?:my|the)\s+(?P<x>.+?)\s+playlist")
 _PLAY_ARTIST = re.compile(r"play\s+(?:(?:some\s+)?music\s+by|(?:a\s+)?songs?\s+by|"
                           r"something(?:\s+(?:different|else))?\s+by|some)\s+(?P<x>.+)")
@@ -572,6 +582,17 @@ def _playlist_call(command: str, riff_state: Callable[[], str]) -> "ForcedCall |
     return None
 
 
+def _vibe_words(command: str, low: str) -> str | None:
+    """What Tudor said the music should be like, for a vibe request; else None."""
+    for pattern, named in ((_VIBE_ANY, False), (_VIBE_NAMED, True)):
+        if m := pattern.fullmatch(low):
+            group = "x" if m.group("x") else "y"
+            words = command[m.start(group):m.end(group)].strip()
+            if not named or keyword_vibes(words):
+                return words
+    return None
+
+
 # HEARING-WORKAROUND(respeaker): while the mic hears music, only short commands count
 STRICT_MUSIC_MAX_WORDS = 6
 
@@ -606,6 +627,8 @@ def music_call(user_text: str, strict: bool = False,
         return None
     if _PLAY_LIKED.fullmatch(low):
         return ForcedCall("play_music", {"kind": "liked"})
+    if vibe := _vibe_words(command, low):
+        return ForcedCall("play_music", {"query": vibe, "kind": "vibe"})
     for pattern, kind in ((_PLAY_PLAYLIST, "playlist"), (_PLAY_ARTIST, "artist")):
         if m := pattern.fullmatch(low):
             return ForcedCall("play_music", {"query": command[m.start("x"):m.end("x")], "kind": kind})

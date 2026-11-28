@@ -66,8 +66,8 @@ def _ask(llm, text: str, timeout: float) -> set[str]:
     return {v for v in items if v in VIBES}
 
 
-def map_words(text: str, llm=None, playlist_words: set[str] | frozenset = frozenset(),
-              timeout: float = LLM_TIMEOUT) -> set[str]:
+def keyword_vibes(text: str, playlist_words: set[str] | frozenset = frozenset()) -> set[str]:
+    """The vibes the words themselves name (vibe names, synonyms, playlist words); no model."""
     found = set()
     for w in _words(re.sub(r"\bwork\s*out\b", "workout", text.lower())):
         if w in VIBES:
@@ -76,7 +76,12 @@ def map_words(text: str, llm=None, playlist_words: set[str] | frozenset = frozen
             found.add(SYNONYMS[w])
         elif w in playlist_words:
             found.add(w)
-    if found:
+    return found
+
+
+def map_words(text: str, llm=None, playlist_words: set[str] | frozenset = frozenset(),
+              timeout: float = LLM_TIMEOUT) -> set[str]:
+    if found := keyword_vibes(text, playlist_words):
         return found
     if llm is None:
         return set(FALLBACK)

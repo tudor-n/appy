@@ -5,7 +5,9 @@ Finding and starting music by name goes through the Spotify Web API (spotify.py)
 at Appy's own background player (spotifyd, player.py), the Spotify Connect device "Appy";
 Riff can't be told to play a specific song. Transport, volume and "what's playing" go
 over MPRIS (riff.py) to whichever player is playing, his or Tudor's Riff (ActivePlayer).
-Tool results are JSON for the LLM and never contain Spotify URIs or device IDs.
+A single song or a vibe plays inside Appy Radio, where the auto-DJ (taste.autodj) carries
+on after it; anything else ends the auto-DJ. Tool results are JSON for the LLM and never
+contain Spotify URIs or device IDs.
 """
 import json
 import queue
@@ -17,12 +19,13 @@ from player import DEVICE_NAME
 from riff import Riff, RiffError, RiffNotRunning
 from spotify import Spotify, SpotifyError
 from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
+from taste.library import Track
 from taste.match import Matcher, can_be_misheard, normalize, text_score
 from taste.picker import TasteNotReady
 from taste.playlists import ACTIONS as PLAYLIST_ACTIONS
 from taste.playlists import PlaylistError
 
-PLAY_KINDS = ("track", "artist", "album", "playlist", "liked")
+PLAY_KINDS = ("track", "artist", "album", "playlist", "liked", "vibe")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
                    "set_volume", "shuffle_on", "shuffle_off", "now_playing",
                    "repeat_song", "repeat_all", "repeat_off")
@@ -61,11 +64,12 @@ class DJ:
                  pause_others: Callable[[], None] = lambda: None,
                  own_player=None,
                  start_player: Callable[[], bool] = lambda: False,
-                 matcher: Matcher | None = None, playlists=None):
+                 matcher: Matcher | None = None, playlists=None, auto_dj=None):
         """`riff`: the MPRIS side (an ActivePlayer in main); `player_running()`: whether
         the background player process is up (no point waiting for its device if not);
         `matcher`: Tudor's library, for names Whisper misheard (None: Spotify only);
-        `playlists`: a taste.playlists.Playlists for music_playlist (None: not set up)."""
+        `playlists`: a taste.playlists.Playlists for music_playlist (None: not set up);
+        `auto_dj`: a taste.autodj.AutoDJ (None: songs play the old way, no vibes)."""
         self.riff = riff
         self._player_running = player_running
         self._start_player = start_player  # brings spotifyd back if it died mid-session
@@ -77,6 +81,7 @@ class DJ:
         self.spotify = spotify
         self._matcher = matcher
         self._playlists = playlists
+        self._auto_dj = auto_dj
         self._sleep = sleep
         self._volume_hook: Callable[[float], bool] | None = None
         self._volume_source: Callable[[], float | None] | None = None
@@ -127,6 +132,8 @@ class DJ:
                 return _error("My music player isn't running.")
             if kind == "liked":
                 return self._play_liked(device)
+            if kind == "vibe":
+                return self._play_vibe(query, device)
             target = self._find(query, kind)
             if target is None:
                 return _error(f"I couldn't find {query} on Spotify.")
@@ -138,16 +145,63 @@ class DJ:
                 return json.dumps({"playing": label, "queued": True})
             before = self._now()
             self._repeat_off()
-            if kind == "track" and hit.get("album_uri"):
+            if kind == "track" and self._on_radio(uri, hit, device):
+                pass  # the auto-DJ carries on after it
+            elif kind == "track" and hit.get("album_uri"):
                 self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
             elif kind == "track":
                 self.spotify.play(device, uris=[uri])
             else:
                 self.spotify.play(device, context_uri=uri)
+                self._auto_dj_off(f"Tudor asked for the {kind} {name}")
             self._pause_others()
             return self._started(label, before, hit, context)
         except (SpotifyError, SpotifyAuthError, RiffError) as e:
             return _error(str(e))
+
+    def _on_radio(self, uri: str, hit: dict, device: str) -> bool:
+        """Start the song inside Appy Radio with the auto-DJ after it. False (nothing
+        played) when that can't be done: no auto-DJ, the library or its tags aren't ready,
+        nothing to pick, or the radio failed; then the song plays the old way."""
+        if self._auto_dj is None:
+            return False
+        seed = Track(uri=uri, title=hit["name"], artists=(hit["artist"],) if hit.get("artist") else (),
+                     album="", album_uri=hit.get("album_uri") or "", liked=False, playlists=())
+        try:
+            return self._auto_dj.start(seed, set(), device) is not None
+        except TasteNotReady:
+            print("[music] taste not ready yet: playing the song on its own", flush=True)
+        except Exception as e:  # never lose the song itself over the radio
+            print(f"[music] Appy Radio failed ({type(e).__name__}: {e}); playing the song on its own",
+                  flush=True)
+        return False
+
+    def _play_vibe(self, query: str, device: str) -> str:
+        """"Something chill": 3 picks from Tudor's music start Appy Radio."""
+        if self._auto_dj is None:
+            return _error("I can't pick music by vibe yet.")
+        before = self._now()
+        self._repeat_off()
+        try:
+            vibes = self._auto_dj.vibes_for(query)
+            first = self._auto_dj.start(None, vibes, device)
+        except TasteNotReady as e:
+            return _error(str(e))
+        except (SpotifyError, SpotifyAuthError):
+            raise
+        except Exception as e:  # never a traceback for the model to read out
+            print(f"[music] vibe play failed: {type(e).__name__}: {e}", flush=True)
+            return _error("Something went wrong picking that music.")
+        if first is None:
+            return _error("I couldn't find anything like that in your music.")
+        self._pause_others()
+        result = json.loads(self._started(first.label, before, {"name": first.title, "artist": first.artist}))
+        result["vibe"] = ", ".join(sorted(vibes))
+        return json.dumps(result)
+
+    def _auto_dj_off(self, reason: str) -> None:
+        if self._auto_dj is not None:
+            self._auto_dj.stop(reason)
 
     def _player_device(self) -> str | None:
         for attempt in range(DEVICE_POLLS):
@@ -230,6 +284,7 @@ class DJ:
                 return _error("You don't have any liked songs yet.")
             self.spotify.play(device, uris=uris)
             self.spotify.shuffle(True, device)
+        self._auto_dj_off("Tudor asked for his liked songs")
         self._pause_others()
         return self._started("your liked songs", before, None, "Liked Songs")
 

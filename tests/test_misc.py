@@ -396,6 +396,36 @@ class MusicForcedCallTests(unittest.TestCase):
         self.assertEqual(self.forced("make me a heavy playlist"), pl(action="create", vibe="heavy"))
         self.assertEqual(self.forced("save this as a playlist"), pl(action="save_session"))
 
+    def test_vibe_phrases(self):
+        vibe = lambda q: ("play_music", {"query": q, "kind": "vibe"})  # noqa: E731
+        play = lambda **args: ("play_music", args)  # noqa: E731
+        cases = {
+            "play something heavy": vibe("heavy"),
+            "put on something chill": vibe("chill"),
+            "play me some smooth music": vibe("smooth"),
+            "play me something chill": vibe("chill"),
+            "Appy, play something for soldering at 2 am.": vibe("for soldering at 2 am"),
+            "can you put on some chill songs": vibe("chill"),
+            "play some heavy stuff": vibe("heavy"),
+            "play some music for coding": vibe("coding"),
+            "play music for a rainy day": vibe("a rainy day"),
+            # not vibes: an artist, a song, plain music
+            "play something by Daft Punk": play(query="Daft Punk", kind="artist"),
+            "play something else by Metallica": play(query="Metallica", kind="artist"),
+            "play some Radiohead": play(query="Radiohead", kind="artist"),
+            "play some Metallica songs": play(query="Metallica songs", kind="artist"),
+            "play some music by Queen": play(query="Queen", kind="artist"),
+            "play something": play(kind="liked"),
+            "play some music": play(kind="liked"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+        self.assertIsNone(self.forced("play something different"))
+        self.assertIsNone(self.forced("put on something warm"))  # clothes, not music
+        tools.set_dj(StateDJ("closed"))  # starting music needs no open player
+        self.assertEqual(self.forced("play something heavy"), vibe("heavy"))
+
     def test_play_me_phrasings(self):
         # Seen live: "play me some Prince", "play me something different by Prince"
         play = lambda **args: ("play_music", args)  # noqa: E731
@@ -641,7 +671,7 @@ class DJToolTests(unittest.TestCase):
         self.assertIn("music_control", names)
         play = next(s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "play_music")
         self.assertEqual(play["function"]["parameters"]["properties"]["kind"]["enum"],
-                         ["track", "artist", "album", "playlist", "liked"])
+                         ["track", "artist", "album", "playlist", "liked", "vibe"])
         control = next(s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "music_control")
         self.assertEqual(control["function"]["parameters"]["properties"]["action"]["enum"],
                          ["pause", "resume", "next", "previous", "volume_up", "volume_down",

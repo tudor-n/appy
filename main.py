@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import queue
@@ -24,12 +25,14 @@ from spotify import Spotify
 from spotify_auth import TokenStore
 from session_log import SessionLogger, default_logs_dir
 from status import StatusTracker
+from taste.autodj import AutoDJ
 from taste.history import History
 from taste.library import Library
 from taste.llm import JsonLLM
 from taste.match import Matcher
 from taste.picker import Picker
 from taste.playlists import Playlists
+from taste.radio import AppyRadio
 from taste.tags import ArtistTags
 from voice import Speaker
 from ui_bridge import UiBridge, VALID_EFFORTS
@@ -128,7 +131,6 @@ def main():
     riff = Riff()
     appy_player = SpotifydPlayer(pid=background.pid)  # his own instance only
     music = ActivePlayer([appy_player, riff])
-    music.watch()  # so "resume" follows what Tudor last played, also by hand in Riff
 
     def pause_riff():
         """Appy's player took over; Spotify doesn't stop Riff by itself."""
@@ -146,10 +148,40 @@ def main():
     history = History()  # what played this session (fed by the auto-DJ's watcher)
     playlists = Playlists(spotify, library, Picker(library, tags), history,
                           llm=taste_llm) if spotify else None
+
+    def own_repeating() -> bool:
+        try:
+            return appy_player.loop() == "Track"
+        except RiffError:
+            return False
+    # after a single song or a vibe, Appy keeps playing by himself on his own player
+    # (its own picker: what played in the last 2 hours isn't picked again, but may still go
+    # into a new playlist)
+    auto_dj = AutoDJ(Picker(library, tags), AppyRadio(spotify, library), spotify, history, tags=tags,
+                     library=library, llm=taste_llm, repeating=own_repeating) if spotify else None
     dj = DJ(music, spotify, player_running=background.running, pause_others=pause_riff,
             own_player=appy_player, start_player=restart_player, matcher=matcher,
-            playlists=playlists)
+            playlists=playlists, auto_dj=auto_dj)
     tools.set_dj(dj)
+
+    def on_track_change(player, now: dict):
+        """A new song on a player (the watcher thread): Appy's own songs go into the
+        session's history, and the auto-DJ keeps Appy Radio two songs ahead; the card
+        shows each song the radio moves on to."""
+        if player is not appy_player or auto_dj is None:
+            return
+        if moved_on := auto_dj.on_track_change(now):
+            card = dj.music_card("play_music", json.dumps({"playing": moved_on["title"], "queued": False,
+                                                           **moved_on}))
+            if card:
+                ui.widget(card)
+
+    def on_player_tick():
+        if auto_dj is not None:  # the pause and moved-to-Riff stop rules
+            auto_dj.tick(own_playing=appy_player.is_playing(), riff_playing=riff.is_playing())
+
+    # so "resume" follows what Tudor last played (also by hand in Riff), and for the auto-DJ
+    music.watch(on_track_change=on_track_change, on_tick=on_player_tick)
     # Riff goes quiet while Tudor talks to Appy and while Appy answers
     # The saved volumes live on disk while ducked, so a crash can't leave the music down
     ducker = Ducker(music, state_file=Path.home() / ".cache" / "appy" / "ducked.json")

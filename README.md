@@ -98,6 +98,12 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
   playlist" (what played this session, in order, each song once), "add this to my gym
   playlist", "remove this from gym". Removing from one of your own playlists asks first;
   Appy's own (`Made by Appy`) he edits freely. Playlists other people made can't be changed.
+- **Auto-DJ**: after a single song ("play Karma Police") or a vibe ("play something
+  heavy", "put on something chill", "play music for soldering at 2 am") Appy keeps playing
+  by himself, songs from your library in that vibe, two always lined up. He stops adding
+  songs when you play a playlist, album, artist or your liked songs, after 30 minutes
+  paused, or when the music moves to Riff; a song on repeat gets no new ones after it.
+  "queue X" still plays next, ahead of his picks.
 - **Appy Radio** is the private playlist Appy plays from when he picks the songs himself.
   Delete or rename it in Spotify whenever you like: he makes a new one the next time.
 
