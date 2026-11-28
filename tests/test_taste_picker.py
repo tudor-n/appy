@@ -277,6 +277,14 @@ class FixRoundTests(unittest.TestCase):
             self.assertEqual(len(got), 3)
             self.assertFalse([t for t in got if t.artist.startswith("Recent")])
 
+    def test_recent_song_returns_only_when_nothing_else_can_fill(self):
+        rows = [("Solo", f"S{i}", {"chill"}, []) for i in range(5)] + [("Recent", "R1", {"chill"}, [])]
+        picker, lib, _ = synthetic(rows)
+        picker.played(by_title(lib, "R1").uri, NOW - 60)
+        got = picker.pick({"chill"}, 3)  # two Solo in a row is the most; the third must be the recent one
+        self.assertEqual(len(got), 3)
+        self.assertEqual([t.title for t in got].count("R1"), 1)
+
     def test_untagged_seed_still_uses_the_callers_vibes(self):
         picker, lib, tags = make()
         tags._tags.pop("scorpions")
