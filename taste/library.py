@@ -9,6 +9,7 @@ sees a half-built index. `mark_stale()` (Appy edited a playlist) makes it due ag
 when it lands while a build is running: a generation counter says whether the index
 in memory was built after the last mark.
 """
+import html
 import json
 import os
 import tempfile
@@ -156,7 +157,8 @@ class Library:
             add(s, True, None)
         playlists = []
         for p in sp.my_playlists_full():
-            appys = p["description"] == MADE_BY_APPY
+            # Spotify sends descriptions HTML-escaped (radio.py and playlists.py read it alike)
+            appys = html.unescape(p.get("description") or "").strip() == MADE_BY_APPY
             playlists.append({"name": p["name"], "uri": p["uri"], "id": p["id"],
                               "owner_is_tudor": p["owner_id"] == me, "made_by_appy": appys})
             if appys:  # Appy Radio and the playlists Appy made: his picks, not Tudor's taste

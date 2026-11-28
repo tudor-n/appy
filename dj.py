@@ -22,7 +22,7 @@ from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
 from taste.library import Track
 from taste.note import dislike_line
 from taste.match import Matcher, can_be_misheard, normalize, text_score
-from taste.picker import TasteNotReady
+from taste.picker import NOT_READY, TasteNotReady
 from taste.playlists import ACTIONS as PLAYLIST_ACTIONS
 from taste.playlists import PlaylistError
 
@@ -201,6 +201,8 @@ class DJ:
         """"Something chill": 3 picks from Tudor's music start Appy Radio."""
         if self._auto_dj is None:
             return _error("I can't pick music by vibe yet.")
+        if not self._auto_dj.ready:  # at once: no model call for the words, no repeat change
+            return _error(NOT_READY)
         before = self._now()
         self._repeat_off()
         try:

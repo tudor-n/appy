@@ -8,7 +8,8 @@
   FILL_FROM (so none in a playlist that short): the count stays, and what may already be
   playing is left alone. The fill only touches the playlist if it's still there, under the
   same name, made by Appy.
-- save_session: what played this session (taste.history), in order, each song once.
+- save_session: what played this session on Appy's own player (taste.history; Riff isn't
+  tracked), in order, each song once.
 - add: the song playing now, to one of his playlists named (about) what he said.
 - remove: the song playing now, from one of them. From a playlist Appy didn't make, only
   after Tudor said yes: the first call returns {"confirm": "Remove X from Y?"} and changes
@@ -335,7 +336,8 @@ class Playlists:
     def _save_session(self, name: str) -> dict:
         uris = [u for u in self._history.unique() if u.startswith("spotify:track:")]
         if not uris:
-            raise PlaylistError("Nothing's played this session yet.")
+            # the history only has what Appy's own player played (Riff isn't tracked)
+            raise PlaylistError("I only keep track of what plays on my own player, and nothing has yet.")
         day = datetime.datetime.fromtimestamp(self._clock())
         return self._make(name or f"Session {day.day} {day:%b}", uris)
 

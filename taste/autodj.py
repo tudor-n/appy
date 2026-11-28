@@ -85,6 +85,14 @@ class AutoDJ:
         with self._lock:
             return self._active
 
+    @property
+    def ready(self) -> bool:
+        """Whether a start can pick yet (else it raises TasteNotReady). Never raises."""
+        try:
+            return bool(self._picker.ready)
+        except Exception:
+            return False
+
     def vibes_for(self, text: str) -> set[str]:
         """Tudor's words ("something for soldering") as vibes: keywords first, the model
         only when none match (at most a few seconds)."""

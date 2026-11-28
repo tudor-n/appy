@@ -137,6 +137,16 @@ class LibraryTests(unittest.TestCase):
                                  "Theirs": (False, False)})
         self.assertEqual(lib.playlists()[0]["id"], "a")
 
+    def test_made_by_appy_is_read_like_the_radio_and_playlists_read_it(self):
+        # Spotify sends descriptions HTML-escaped; radio.py and playlists.py unescape and strip
+        lib, api = self.library(routes([], [
+            playlist("a", "Heavy Hitters", description="Made by&#32;Appy "),
+            playlist("b", "Mine", description="Made by Appy &amp; Tudor")],
+            {"a": [{"track": track(5)}], "b": []}))
+        lib.build()
+        self.assertEqual([p["made_by_appy"] for p in lib.playlists()], [True, False])
+        self.assertEqual(lib.tracks(), [])  # Appy's own: no tracks taken from it
+
     def test_appys_own_playlists_add_no_tracks(self):
         # Ruling R1: Appy Radio and generated playlists are kept by name (play/add/remove
         # them) but their songs aren't Tudor's taste: they stay out of the index

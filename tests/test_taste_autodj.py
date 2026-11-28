@@ -509,6 +509,18 @@ class DJRadioTests(AutoDJTestCase):
         self.assertEqual(json.loads(raw), {"error": NOT_READY})
         self.assertEqual(len(self.plays()), 1)
 
+    def test_not_ready_vibe_says_so_at_once_and_changes_nothing(self):
+        # no model call to map the words (up to 3 s) and no repeat change before saying so
+        self.picker.ready = False
+        mapped = []
+        self.auto.vibes_for = lambda text: mapped.append(text) or {"chill"}
+        dj = self.dj()
+        raw = dj.play_music("music for soldering", "vibe")
+        self.assertEqual(json.loads(raw), {"error": NOT_READY})
+        self.assertEqual(mapped, [])
+        self.assertEqual([c for c in self.own.calls if c[0] == "set_loop"], [])
+        self.assertEqual((self.radio.calls, self.plays()), ([], []))
+
     def test_nothing_picked_plays_the_song_alone(self):
         self.picker.pool = []
         dj = self.dj()

@@ -215,6 +215,11 @@ class Picker:
         except Exception:
             return True  # unsure: then it's an artist, and titles stay open
 
+    @property
+    def ready(self) -> bool:
+        """Whether it can pick: the library is indexed and its artists (mostly) tagged."""
+        return bool(self._library.ready and self._tags.ready)
+
     def fits(self, track, after=(), exclude=()) -> bool:
         """Whether `track` (any song, in his library or not) may play right after what was
         played and `after` (URIs lined up, in order): it's none of those, nor in `exclude`

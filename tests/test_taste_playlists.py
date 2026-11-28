@@ -186,8 +186,10 @@ class SaveSessionTests(PlaylistTestCase):
         self.assertEqual(got["count"], 1)
 
     def test_nothing_played_yet(self):
+        # the history only has what played on Appy's own player: Riff's songs aren't in it
         got = self.call(self.dj(), "save_session")
-        self.assertIn("error", got)
+        self.assertEqual(got, {"error": "I only keep track of what plays on my own player, "
+                                        "and nothing has yet."})
         self.assertEqual(self.sp.created(), [])
 
 
