@@ -1,4 +1,5 @@
-"""Appy's DJ: the play_music and music_control tools, and the now-playing card.
+"""Appy's DJ: the play_music, music_control and music_playlist tools, and the
+now-playing card.
 
 Finding and starting music by name goes through the Spotify Web API (spotify.py), aimed
 at Appy's own background player (spotifyd, player.py), the Spotify Connect device "Appy";
@@ -17,6 +18,9 @@ from riff import Riff, RiffError, RiffNotRunning
 from spotify import Spotify, SpotifyError
 from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
 from taste.match import Matcher, can_be_misheard, normalize, text_score
+from taste.picker import TasteNotReady
+from taste.playlists import ACTIONS as PLAYLIST_ACTIONS
+from taste.playlists import PlaylistError
 
 PLAY_KINDS = ("track", "artist", "album", "playlist", "liked")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
@@ -57,10 +61,11 @@ class DJ:
                  pause_others: Callable[[], None] = lambda: None,
                  own_player=None,
                  start_player: Callable[[], bool] = lambda: False,
-                 matcher: Matcher | None = None):
+                 matcher: Matcher | None = None, playlists=None):
         """`riff`: the MPRIS side (an ActivePlayer in main); `player_running()`: whether
         the background player process is up (no point waiting for its device if not);
-        `matcher`: Tudor's library, for names Whisper misheard (None: Spotify only)."""
+        `matcher`: Tudor's library, for names Whisper misheard (None: Spotify only);
+        `playlists`: a taste.playlists.Playlists for music_playlist (None: not set up)."""
         self.riff = riff
         self._player_running = player_running
         self._start_player = start_player  # brings spotifyd back if it died mid-session
@@ -71,6 +76,7 @@ class DJ:
         self._own = own_player
         self.spotify = spotify
         self._matcher = matcher
+        self._playlists = playlists
         self._sleep = sleep
         self._volume_hook: Callable[[float], bool] | None = None
         self._volume_source: Callable[[], float | None] | None = None
@@ -261,6 +267,26 @@ class DJ:
         if context:
             result["context"] = context
         return json.dumps(result)
+
+    # music_playlist
+
+    def music_playlist(self, action: str = "", name: str = "", vibe: str = "",
+                       size=25, confirm=False) -> str:
+        action = str(action or "").strip().lower()
+        if action not in PLAYLIST_ACTIONS:
+            return _error(f"Unknown action {action}; use one of {', '.join(PLAYLIST_ACTIONS)}.")
+        if self.spotify is None:
+            return _error(NOT_LOGGED_IN)
+        if self._playlists is None:
+            return _error("Playlists aren't set up yet.")
+        yes = confirm is True or str(confirm).strip().lower() in ("true", "yes", "1")
+        try:
+            return json.dumps(self._playlists.run(action, name=name, vibe=vibe, size=size, confirm=yes))
+        except (PlaylistError, SpotifyError, SpotifyAuthError, TasteNotReady) as e:
+            return _error(str(e))
+        except Exception as e:  # never a traceback for the model to read out
+            print(f"[music] music_playlist {action} failed: {type(e).__name__}: {e}", flush=True)
+            return _error("Something went wrong with that playlist.")
 
     # music_control
 

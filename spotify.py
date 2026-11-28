@@ -8,34 +8,43 @@ import time
 
 import httpx
 
-from spotify_auth import SpotifyAuthError, TokenStore
+from spotify_auth import NEED_SCOPE, SpotifyAuthError, TokenStore
 
 API = "https://api.spotify.com/v1"
 SEARCH_KINDS = ("track", "artist", "album", "playlist")
+PLAYLIST_BATCH = 100  # most URIs one playlist write takes
 
 
 class SpotifyError(Exception):
-    """A Web API call failed; the message is fit to say out loud."""
+    """A Web API call failed; the message is fit to say out loud. `status` is the HTTP
+    status when Spotify answered (None for a network failure)."""
+
+    def __init__(self, message: str = "", status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def _error(response: httpx.Response) -> SpotifyError:
     try:
         err = response.json().get("error") or {}
-    except ValueError:
+    except (ValueError, AttributeError):
         err = {}
     reason = err.get("reason") if isinstance(err, dict) else None
+    message = str(err.get("message") or "") if isinstance(err, dict) else ""
     status = response.status_code
     if status == 403 and reason == "PREMIUM_REQUIRED":
-        return SpotifyError("Spotify needs Premium for that.")
+        return SpotifyError("Spotify needs Premium for that.", status)
+    if status == 403 and "scope" in message.lower():  # "Insufficient client scope"
+        return SpotifyError(NEED_SCOPE, status)
     if status == 403:
-        return SpotifyError("Spotify won't let me play that one.")
+        return SpotifyError("Spotify won't let me play that one.", status)
     if status == 404 and reason == "NO_ACTIVE_DEVICE":
-        return SpotifyError("Riff isn't showing up on Spotify.")
+        return SpotifyError("Riff isn't showing up on Spotify.", status)
     if status == 404:
-        return SpotifyError("Spotify couldn't find that.")
+        return SpotifyError("Spotify couldn't find that.", status)
     if status == 429:
-        return SpotifyError("Spotify's rate-limiting me, try again in a moment.")
-    return SpotifyError(f"Spotify had a problem ({status}).")
+        return SpotifyError("Spotify's rate-limiting me, try again in a moment.", status)
+    return SpotifyError(f"Spotify had a problem ({status}).", status)
 
 
 class Spotify:
@@ -45,6 +54,10 @@ class Spotify:
         self._http = http or httpx.Client(base_url=API, timeout=8.0)
         self._sleep = sleep
         self._user_id: str | None = None
+        # Which playlist-create path works on this account ("/me/playlists", else the
+        # older "/users/{id}/playlists"), learned on the first create; logged for live checks
+        self.create_endpoint: str | None = None
+        self._legacy_remove = False  # DELETE .../items wanted the old {"tracks": [...]} body
 
     def _request(self, method: str, path: str, **kwargs) -> dict | None:
         refreshed = retried = False
@@ -209,6 +222,79 @@ class Spotify:
 
     def queue(self, uri: str, device_id: str | None) -> None:
         self._request("POST", "/me/player/queue", params={"uri": uri, **self._device(device_id)})
+
+    def currently_playing(self) -> dict | None:
+        """What Tudor's account is playing on any device: {uri, context_uri, progress_ms,
+        title, artist}, or None when nothing is."""
+        body = self._request("GET", "/me/player/currently-playing")
+        item = (body or {}).get("item")
+        if not item or not item.get("uri"):
+            return None
+        artists = [a.get("name", "") for a in item.get("artists") or [] if a]
+        return {"uri": item["uri"], "context_uri": ((body.get("context") or {}).get("uri")) or None,
+                "progress_ms": int(body.get("progress_ms") or 0),
+                "title": item.get("name", ""), "artist": artists[0] if artists else ""}
+
+    # playlists (Spotify moved these from /tracks to /items; /tracks now 403s)
+
+    def granted_scopes(self) -> set[str]:
+        return self._tokens.granted_scopes()
+
+    def missing_scopes(self) -> set[str]:
+        return self._tokens.missing_scopes()
+
+    def create_playlist(self, name: str, description: str, public: bool = False) -> dict:
+        """A new playlist of Tudor's: {id, uri}. POST /me/playlists, or, if this account
+        doesn't have that (404/405), POST /users/{id}/playlists; the one that worked is
+        used from then on (`create_endpoint`)."""
+        body = {"name": name, "description": description, "public": bool(public)}
+        path = self.create_endpoint or "/me/playlists"
+        try:
+            made = self._request("POST", path, json=body)
+        except SpotifyError as e:
+            if self.create_endpoint or e.status not in (404, 405):
+                raise
+            path = f"/users/{self.user_id()}/playlists"
+            made = self._request("POST", path, json=body)
+        if self.create_endpoint != path:
+            self.create_endpoint = path
+            print(f"[music] playlists are created with POST {path}", flush=True)
+        if not (made or {}).get("id") or not made.get("uri"):
+            raise SpotifyError("Spotify didn't make the playlist.")
+        return {"id": made["id"], "uri": made["uri"]}
+
+    def add_to_playlist(self, playlist_id: str, uris: list[str]) -> None:
+        uris = list(uris)
+        for i in range(0, len(uris), PLAYLIST_BATCH):
+            self._request("POST", f"/playlists/{playlist_id}/items",
+                          json={"uris": uris[i:i + PLAYLIST_BATCH]})
+
+    @staticmethod
+    def _remove_body(uris: list[str], legacy: bool) -> dict:
+        """DELETE /playlists/{id}/items takes {"items": [{"uri": ...}]}; the retired
+        /tracks endpoint took {"tracks": [...]}, kept in case /items still wants it."""
+        return {"tracks" if legacy else "items": [{"uri": u} for u in uris]}
+
+    def remove_from_playlist(self, playlist_id: str, uris: list[str]) -> None:
+        """Remove every copy of each URI."""
+        uris = list(uris)
+        for i in range(0, len(uris), PLAYLIST_BATCH):
+            batch = uris[i:i + PLAYLIST_BATCH]
+            path = f"/playlists/{playlist_id}/items"
+            try:
+                self._request("DELETE", path, json=self._remove_body(batch, self._legacy_remove))
+            except SpotifyError as e:
+                if self._legacy_remove or e.status != 400:
+                    raise
+                self._request("DELETE", path, json=self._remove_body(batch, True))
+                self._legacy_remove = True
+                print("[music] playlist removes use the old {\"tracks\": ...} body", flush=True)
+
+    def replace_playlist(self, playlist_id: str, uris: list[str]) -> None:
+        """Make the playlist exactly `uris` (in order); [] empties it."""
+        uris = list(uris)
+        self._request("PUT", f"/playlists/{playlist_id}/items", json={"uris": uris[:PLAYLIST_BATCH]})
+        self.add_to_playlist(playlist_id, uris[PLAYLIST_BATCH:])
 
     def shuffle(self, on: bool, device_id: str | None) -> None:
         self._request("PUT", "/me/player/shuffle",

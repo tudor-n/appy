@@ -123,6 +123,18 @@ HELLO = {"name": "Hello", "uri": "spotify:track:hello", "artist": "Adele",
          "album_uri": "spotify:album:25"}
 
 
+def assert_no_ids(test: unittest.TestCase, raw: str, ids=()) -> None:
+    """A tool result (play_music, music_control, music_playlist) never carries a Spotify
+    URI, the player's device ID or any of `ids` (e.g. the test's playlist IDs)."""
+    test.assertNotIn("spotify:", raw)
+    test.assertNotIn("appy-id", raw)
+    for value in json.loads(raw).values():
+        for i in ids:
+            test.assertNotEqual(value, i)
+            if isinstance(value, str):
+                test.assertNotRegex(value, rf"\b{i}\b")
+
+
 class DJTestCase(unittest.TestCase):
     def setUp(self):
         self.results: list[str] = []
@@ -139,8 +151,7 @@ class DJTestCase(unittest.TestCase):
 
     def tearDown(self):
         for raw in self.results:  # tool results never carry Spotify URIs or IDs
-            self.assertNotIn("spotify:", raw)
-            self.assertNotIn("appy-id", raw)
+            assert_no_ids(self, raw)
 
     def spotify_calls(self, name):
         return [c for c in self.spotify.calls if c[0] == name]

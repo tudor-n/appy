@@ -89,3 +89,109 @@ def usage_chunk(prompt_tokens: int, completion_tokens: int):
 def completion(text: str):
     """A non-streamed chat completion response."""
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+
+
+class FakePlaylistSpotify:
+    """Tudor's Spotify playlists in memory, as spotify.Spotify's playlist calls see them.
+
+    Tudor is user "tudor". A playlist Tudor deleted is gone from his list and 404s;
+    other users' playlists can be listed (he follows them) but 403 on reads and writes.
+    `now` is what currently_playing() returns; `missing` the scopes the login lacks."""
+
+    def __init__(self, now=None, missing=()):
+        self.lists: dict[str, dict] = {}
+        self.calls: list[tuple] = []
+        self.now = now
+        self.missing = set(missing)
+        self.fail_list = None  # an exception my_playlists_full raises
+        self._ids = 0
+
+    def add_list(self, name, uris=(), description="", owner="tudor") -> str:
+        self._ids += 1
+        pid = f"pl{self._ids}"
+        self.lists[pid] = {"name": name, "description": description, "owner_id": owner,
+                           "uris": list(uris), "followed": True, "public": True}
+        return pid
+
+    def delete(self, pid, gone=True) -> None:
+        """Tudor deletes it in Spotify: off his list; `gone` makes it 404 as well."""
+        self.lists[pid]["followed"] = False
+        if gone:
+            self.lists[pid]["gone"] = True
+
+    def uris(self, pid) -> list[str]:
+        return list(self.lists[pid]["uris"])
+
+    def created(self) -> list[tuple]:
+        return [c for c in self.calls if c[0] == "create_playlist"]
+
+    def _get(self, pid, write=False):
+        from spotify import SpotifyError
+        p = self.lists.get(pid)
+        if p is None or p.get("gone"):
+            raise SpotifyError("Spotify couldn't find that.", status=404)
+        if p["owner_id"] != "tudor":
+            raise SpotifyError("Spotify won't let me play that one.", status=403)
+        return p
+
+    def user_id(self):
+        return "tudor"
+
+    def missing_scopes(self):
+        return set(self.missing)
+
+    def my_playlists_full(self):
+        self.calls.append(("my_playlists_full",))
+        if self.fail_list:
+            raise self.fail_list
+        return [{"id": pid, "name": p["name"], "uri": f"spotify:playlist:{pid}",
+                 "owner_id": p["owner_id"], "description": p["description"]}
+                for pid, p in self.lists.items() if p["followed"]]
+
+    def playlist_tracks(self, pid):
+        self.calls.append(("playlist_tracks", pid))
+        return [{"uri": u, "title": u, "artists": [], "album": "", "album_uri": ""}
+                for u in self._get(pid)["uris"]]
+
+    def create_playlist(self, name, description, public=False):
+        self.calls.append(("create_playlist", name, description, public))
+        pid = self.add_list(name, description=description)
+        self.lists[pid]["public"] = public
+        return {"id": pid, "uri": f"spotify:playlist:{pid}"}
+
+    def add_to_playlist(self, pid, uris):
+        self.calls.append(("add_to_playlist", pid, list(uris)))
+        self._get(pid, write=True)["uris"].extend(uris)
+
+    def remove_from_playlist(self, pid, uris):
+        self.calls.append(("remove_from_playlist", pid, list(uris)))
+        p = self._get(pid, write=True)
+        p["uris"] = [u for u in p["uris"] if u not in set(uris)]
+
+    def replace_playlist(self, pid, uris):
+        self.calls.append(("replace_playlist", pid, list(uris)))
+        self._get(pid, write=True)["uris"] = list(uris)
+
+    def currently_playing(self):
+        self.calls.append(("currently_playing",))
+        return dict(self.now) if self.now else None
+
+    def play(self, device_id, context_uri=None, uris=None, offset_uri=None):
+        self.calls.append(("play", device_id, context_uri, uris, offset_uri))
+
+
+class FakeStaleLibrary:
+    """Counts mark_stale() calls (and doesn't pass them on: a real Library would
+    rewrite its cache file, the test fixture); everything else goes to `library`."""
+
+    def __init__(self, library=None):
+        self._library = library
+        self.stale = 0
+
+    def mark_stale(self):
+        self.stale += 1
+
+    def __getattr__(self, name):
+        if self._library is None:
+            raise AttributeError(name)
+        return getattr(self._library, name)

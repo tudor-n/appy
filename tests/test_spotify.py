@@ -199,6 +199,130 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(tokens.forgotten, 1)  # re-read the file next time
 
 
+class PlaylistWriteTests(unittest.TestCase):
+    """Spotify retired /playlists/{id}/tracks (403 for everything, seen live): items it is."""
+
+    def test_create_playlist_on_me(self):
+        sp, api = client({("POST", "/v1/me/playlists"): (201, {"id": "p1", "uri": "spotify:playlist:p1",
+                                                               "name": "Heavy"})})
+        self.assertEqual(sp.create_playlist("Heavy", "Made by Appy"),
+                         {"id": "p1", "uri": "spotify:playlist:p1"})
+        self.assertEqual(json.loads(api.requests[0].content),
+                         {"name": "Heavy", "description": "Made by Appy", "public": False})
+        self.assertEqual(sp.create_endpoint, "/me/playlists")
+
+    def test_create_falls_back_to_the_user_path_once(self):
+        for status in (404, 405):
+            with self.subTest(status=status):
+                sp, api = client({("POST", "/v1/me/playlists"): (status, {"error": {"status": status}}),
+                                  ("GET", "/v1/me"): (200, {"id": "tudor"}),
+                                  ("POST", "/v1/users/tudor/playlists"): (201, {"id": "p2", "uri": "spotify:playlist:p2"})})
+                self.assertEqual(sp.create_playlist("A", "Made by Appy", public=True)["id"], "p2")
+                self.assertEqual(json.loads(api.requests[-1].content)["public"], True)
+                self.assertEqual(sp.create_endpoint, "/users/tudor/playlists")
+                sp.create_playlist("B", "Made by Appy")  # straight to the one that works
+                self.assertEqual([r.url.path for r in api.requests],
+                                 ["/v1/me/playlists", "/v1/me", "/v1/users/tudor/playlists",
+                                  "/v1/users/tudor/playlists"])
+
+    def test_create_other_errors_are_not_retried(self):
+        sp, api = client({("POST", "/v1/me/playlists"): (403, {"error": {"status": 403}})})
+        with self.assertRaises(SpotifyError):
+            sp.create_playlist("A", "Made by Appy")
+        self.assertEqual(len(api.requests), 1)
+
+    def test_create_without_an_id_is_an_error(self):
+        sp, _ = client({("POST", "/v1/me/playlists"): (201, {})})
+        with self.assertRaises(SpotifyError):
+            sp.create_playlist("A", "Made by Appy")
+
+    def test_add_posts_items_in_hundreds(self):
+        sp, api = client({("POST", "/v1/playlists/p1/items"): (201, {"snapshot_id": "s"})})
+        uris = [f"spotify:track:{i}" for i in range(150)]
+        sp.add_to_playlist("p1", uris)
+        self.assertEqual([json.loads(r.content) for r in api.requests],
+                         [{"uris": uris[:100]}, {"uris": uris[100:]}])
+        sp.add_to_playlist("p1", [])
+        self.assertEqual(len(api.requests), 2)
+
+    def test_remove_deletes_items(self):
+        sp, api = client({("DELETE", "/v1/playlists/p1/items"): (200, {"snapshot_id": "s"})})
+        sp.remove_from_playlist("p1", ["spotify:track:a", "spotify:track:b"])
+        self.assertEqual(json.loads(api.requests[0].content),
+                         {"items": [{"uri": "spotify:track:a"}, {"uri": "spotify:track:b"}]})
+
+    def test_remove_falls_back_to_the_old_body_once(self):
+        def handler(req):
+            body = json.loads(req.content)
+            return (200, {"snapshot_id": "s"}) if "tracks" in body else (400, {"error": {"status": 400}})
+
+        sp, api = client({("DELETE", "/v1/playlists/p1/items"): handler})
+        sp.remove_from_playlist("p1", ["spotify:track:a"])
+        sp.remove_from_playlist("p1", ["spotify:track:b"])
+        self.assertEqual([json.loads(r.content) for r in api.requests],
+                         [{"items": [{"uri": "spotify:track:a"}]}, {"tracks": [{"uri": "spotify:track:a"}]},
+                          {"tracks": [{"uri": "spotify:track:b"}]}])
+
+    def test_remove_still_failing_raises(self):
+        sp, _ = client({("DELETE", "/v1/playlists/p1/items"): (400, {"error": {"status": 400}})})
+        with self.assertRaises(SpotifyError):
+            sp.remove_from_playlist("p1", ["spotify:track:a"])
+
+    def test_replace_puts_the_first_hundred_then_adds(self):
+        sp, api = client({("PUT", "/v1/playlists/p1/items"): (200, {"snapshot_id": "s"}),
+                          ("POST", "/v1/playlists/p1/items"): (201, {"snapshot_id": "s"})})
+        uris = [f"spotify:track:{i}" for i in range(120)]
+        sp.replace_playlist("p1", uris)
+        self.assertEqual([(r.method, json.loads(r.content)) for r in api.requests],
+                         [("PUT", {"uris": uris[:100]}), ("POST", {"uris": uris[100:]})])
+        sp.replace_playlist("p1", [])  # empties it
+        self.assertEqual(json.loads(api.requests[-1].content), {"uris": []})
+
+    def test_currently_playing(self):
+        body = {"is_playing": True, "progress_ms": 1234,
+                "context": {"uri": "spotify:playlist:r"},
+                "item": {"type": "track", "uri": "spotify:track:h", "name": "Hello",
+                         "artists": [{"name": "Adele"}]}}
+        sp, _ = client({("GET", "/v1/me/player/currently-playing"): (200, body)})
+        self.assertEqual(sp.currently_playing(),
+                         {"uri": "spotify:track:h", "context_uri": "spotify:playlist:r",
+                          "progress_ms": 1234, "title": "Hello", "artist": "Adele"})
+
+    def test_currently_playing_nothing(self):
+        for status, body in ((204, None), (200, {"item": None, "context": None})):
+            with self.subTest(status=status):
+                sp, _ = client({("GET", "/v1/me/player/currently-playing"): (status, body)})
+                self.assertIsNone(sp.currently_playing())
+
+    def test_currently_playing_without_a_context(self):
+        body = {"progress_ms": 0, "context": None, "item": {"uri": "spotify:track:h", "name": "Hello"}}
+        sp, _ = client({("GET", "/v1/me/player/currently-playing"): (200, body)})
+        self.assertEqual(sp.currently_playing()["context_uri"], None)
+        self.assertEqual(sp.currently_playing()["artist"], "")
+
+    def test_insufficient_scope_asks_for_the_login(self):
+        sp, _ = client({("POST", "/v1/playlists/p1/items"): (
+            403, {"error": {"status": 403, "message": "Insufficient client scope"}})})
+        with self.assertRaises(SpotifyError) as ctx:
+            sp.add_to_playlist("p1", ["spotify:track:a"])
+        self.assertEqual(str(ctx.exception), "I need one more Spotify permission: run appy spotify-login.")
+        self.assertEqual(ctx.exception.status, 403)
+
+    def test_errors_carry_the_status(self):
+        sp, _ = client({("POST", "/v1/playlists/p1/items"): (404, {"error": {"status": 404}})})
+        with self.assertRaises(SpotifyError) as ctx:
+            sp.add_to_playlist("p1", ["spotify:track:a"])
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_scopes_come_from_the_token_store(self):
+        tokens = FakeTokens()
+        tokens.granted_scopes = lambda: {"a"}
+        tokens.missing_scopes = lambda: {"b"}
+        sp, _ = client({}, tokens)
+        self.assertEqual(sp.granted_scopes(), {"a"})
+        self.assertEqual(sp.missing_scopes(), {"b"})
+
+
 class ErrorMappingTests(unittest.TestCase):
     def check(self, status, body, expected, path=("PUT", "/v1/me/player/play"), **play):
         sp, _ = client({path: (status, body)})

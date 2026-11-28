@@ -8,7 +8,7 @@ from typing import Callable
 import time
 import httpx
 
-from dj import CONTROL_ACTIONS, PLAY_KINDS
+from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
 
 WMO_CODES = {
     0: "clear sky",
@@ -140,6 +140,31 @@ TOOL_SCHEMAS = [
                 "properties": {
                     "action": {"type": "string", "enum": list(CONTROL_ACTIONS)},
                     "value": {"type": "number", "minimum": 0, "maximum": 100},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "music_playlist",
+            "description": (
+                "Make or change Tudor's Spotify playlists. create: a new playlist for a vibe "
+                "(vibe: his words, e.g. 'heavy' or 'soldering at 2am'; name only if he gave "
+                "one; size default 25); then offer to play it. save_session: the songs played "
+                "this session as a playlist. add / remove: the song playing now, to or from "
+                "the playlist called name. When remove answers with confirm, ask Tudor that "
+                "question and call again with confirm: true only after Tudor says yes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": list(PLAYLIST_ACTIONS)},
+                    "name": {"type": "string", "description": "The playlist's name, as Tudor said it."},
+                    "vibe": {"type": "string", "description": "What the new playlist should sound like."},
+                    "size": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "confirm": {"type": "boolean"},
                 },
                 "required": ["action"],
             },
@@ -348,6 +373,13 @@ def music_control(action: str = "", value: float | None = None) -> str:
     return _dj.music_control(action=action, value=value) if _dj else _NO_DJ
 
 
+def music_playlist(action: str = "", name: str = "", vibe: str = "", size: int = 25,
+                   confirm: bool = False) -> str:
+    if not _dj:
+        return _NO_DJ
+    return _dj.music_playlist(action=action, name=name, vibe=vibe, size=size, confirm=confirm)
+
+
 # How Appy talks: "banter" (default) or "focus". Kept here rather than in the system
 # prompt, which must stay byte-for-byte the same all run (KV cache); every user message
 # carries the mode in its stamp instead (see turn_stamp).
@@ -393,6 +425,7 @@ TOOL_MAP = {
     "set_mode": set_mode,
     "play_music": play_music,
     "music_control": music_control,
+    "music_playlist": music_playlist,
 }
 
 # Words that make a message unmistakably about the weather. Deliberately excludes
@@ -495,6 +528,44 @@ _NOT_MUSIC = re.compile(
     r"\briddles?\b|\bquiz\b|\bi\s+spy\b|\btic\s*-?\s*tac\s*-?\s*toe\b|\bcards\b|\bdumb\b|"
     r"^play\s+(?:a\s+|an\s+)?(?:round|around|along|it\s+cool|it\s+safe|nice|fair)\b"
 )
+# Playlist commands (music_playlist). Making one needs no player; adding or removing "this"
+# means the song playing now, so only while a player is open. "add this to my queue" is
+# the queue, and the liked songs aren't a playlist.
+_THIS = r"(?:this|it|that|this\s+(?:song|track|one)|the\s+(?:song|track))"
+_PL_CREATE = re.compile(r"(?:make|create|build)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?"
+                        r"(?:(?P<x>.+?)\s+playlist|playlist\s+(?:of|with|for)\s+(?P<y>.+))")
+_PL_SAVE = re.compile(r"save\s+(?:this(?:\s+session)?|these(?:\s+songs)?|the\s+session|"
+                      r"what\s+(?:we|i)(?:'ve|\s+have)?\s+(?:been\s+)?(?:listened\s+to|listening\s+to|played|heard))"
+                      r"\s+(?:as|to|into)\s+(?:a\s+)?(?:new\s+)?playlist(?:\s+called\s+(?P<x>.+))?")
+_PL_ADD = re.compile(rf"add\s+{_THIS}\s+to\s+(?:my\s+|the\s+)?(?P<x>.+?)(?:\s+playlist)?")
+_PL_REMOVE = re.compile(rf"(?:remove|take|delete)\s+{_THIS}\s+(?:from|off|out\s+of)\s+"
+                        rf"(?:my\s+|the\s+)?(?P<x>.+?)(?:\s+playlist)?")
+_NOT_A_PLAYLIST = re.compile(r"queue|liked\s+songs|likes|favou?rites|library|a|(?:a\s+)?(?:play)?lists?")
+_FILLER_WORDS = re.compile(r"^(?:(?:me|a|an|new)(?:\s+|$))+", re.IGNORECASE)
+
+
+def _playlist_call(command: str, riff_state: Callable[[], str]) -> "ForcedCall | None":
+    low = command.lower()
+
+    def said(m, group="x"):
+        return command[m.start(group):m.end(group)].strip()
+
+    if m := _PL_CREATE.fullmatch(low):
+        vibe = _FILLER_WORDS.sub("", said(m, "x" if m.group("x") else "y"))  # "make me a playlist"
+        return ForcedCall("music_playlist", {"action": "create", "vibe": vibe}) if vibe else None
+    if m := _PL_SAVE.fullmatch(low):
+        args = {"action": "save_session"}
+        if m.group("x"):
+            args["name"] = said(m)
+        return ForcedCall("music_playlist", args)
+    for pattern, action in ((_PL_ADD, "add"), (_PL_REMOVE, "remove")):
+        if (m := pattern.fullmatch(low)) and not _NOT_A_PLAYLIST.fullmatch(m.group("x")):
+            if riff_state() == "closed":
+                return None
+            return ForcedCall("music_playlist", {"action": action, "name": said(m)})
+    return None
+
+
 # HEARING-WORKAROUND(respeaker): while the mic hears music, only short commands count
 STRICT_MUSIC_MAX_WORDS = 6
 
@@ -518,6 +589,8 @@ def music_call(user_text: str, strict: bool = False,
             if state == "playing" or (when == "running" and state != "closed"):
                 return ForcedCall("music_control", {"action": action})
             return None
+    if playlist := _playlist_call(command, riff_state):
+        return playlist
     if _NOT_MUSIC.search(low):
         return None
     if m := _PLAY_ME.match(low):

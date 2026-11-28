@@ -24,9 +24,12 @@ from spotify import Spotify
 from spotify_auth import TokenStore
 from session_log import SessionLogger, default_logs_dir
 from status import StatusTracker
+from taste.history import History
 from taste.library import Library
 from taste.llm import JsonLLM
 from taste.match import Matcher
+from taste.picker import Picker
+from taste.playlists import Playlists
 from taste.tags import ArtistTags
 from voice import Speaker
 from ui_bridge import UiBridge, VALID_EFFORTS
@@ -137,10 +140,15 @@ def main():
 
     spotify = Spotify(TokenStore()) if os.getenv("SPOTIFY_CLIENT_ID", "").strip() else None
     library = Library(spotify=spotify)
-    tags = ArtistTags(llm=JsonLLM(client, os.getenv("MODEL", "google/gemma-4-26b-a4b")), library=library)
+    taste_llm = JsonLLM(client, os.getenv("MODEL", "google/gemma-4-26b-a4b"))
+    tags = ArtistTags(llm=taste_llm, library=library)
     matcher = Matcher(library)  # names Whisper misheard -> the closest in his library
+    history = History()  # what played this session (fed by the auto-DJ's watcher)
+    playlists = Playlists(spotify, library, Picker(library, tags), history,
+                          llm=taste_llm) if spotify else None
     dj = DJ(music, spotify, player_running=background.running, pause_others=pause_riff,
-            own_player=appy_player, start_player=restart_player, matcher=matcher)
+            own_player=appy_player, start_player=restart_player, matcher=matcher,
+            playlists=playlists)
     tools.set_dj(dj)
     # Riff goes quiet while Tudor talks to Appy and while Appy answers
     # The saved volumes live on disk while ducked, so a crash can't leave the music down

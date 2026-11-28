@@ -355,6 +355,43 @@ class MusicForcedCallTests(unittest.TestCase):
             with self.subTest(closed=text):
                 self.assertIsNone(self.forced(text))
 
+    def test_playlist_phrases(self):
+        pl = lambda **args: ("music_playlist", args)  # noqa: E731
+        cases = {
+            "make me a heavy playlist": pl(action="create", vibe="heavy"),
+            "Appy, make a chill playlist.": pl(action="create", vibe="chill"),
+            "can you create a new workout playlist": pl(action="create", vibe="workout"),
+            "make me a playlist for soldering": pl(action="create", vibe="soldering"),
+            "make a playlist of sad songs": pl(action="create", vibe="sad songs"),
+            "save this as a playlist": pl(action="save_session"),
+            "save this session as a playlist": pl(action="save_session"),
+            "save these songs to a playlist": pl(action="save_session"),
+            "save this as a playlist called Friday Bench": pl(action="save_session", name="Friday Bench"),
+            "add this to my Gym playlist": pl(action="add", name="Gym"),
+            "add this song to Late Night Coding": pl(action="add", name="Late Night Coding"),
+            "add it to the rock and shit playlist": pl(action="add", name="rock and shit"),
+            "remove this from Gym": pl(action="remove", name="Gym"),
+            "take this song off my gym playlist": pl(action="remove", name="gym"),
+            "remove this song from my Heavy Hitters playlist": pl(action="remove", name="Heavy Hitters"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+        # the queue and the liked songs aren't playlists
+        self.assertEqual(self.forced("add this to my queue"),
+                         ("play_music", {"query": "this", "kind": "track", "queue": True}))
+        self.assertIsNone(self.forced("add this to my liked songs"))
+        self.assertIsNone(self.forced("add this to a playlist"))  # which one: the model asks
+        self.assertIsNone(self.forced("add this to my playlist"))
+        self.assertIsNone(self.forced("make me a playlist"))  # what kind: the model asks
+        self.assertIsNone(self.forced("I made a playlist for the gym"))
+        # editing needs something playing in a player that's open; making one doesn't
+        tools.set_dj(StateDJ("closed"))
+        self.assertIsNone(self.forced("add this to my Gym playlist"))
+        self.assertIsNone(self.forced("remove this from Gym"))
+        self.assertEqual(self.forced("make me a heavy playlist"), pl(action="create", vibe="heavy"))
+        self.assertEqual(self.forced("save this as a playlist"), pl(action="save_session"))
+
     def test_play_me_phrasings(self):
         # Seen live: "play me some Prince", "play me something different by Prince"
         play = lambda **args: ("play_music", args)  # noqa: E731
@@ -609,6 +646,33 @@ class DJToolTests(unittest.TestCase):
 
     def test_music_control_results_go_stale(self):
         self.assertIn("music_control", tools.STALE_TOOLS)
+
+    def test_music_playlist_routes_to_the_dj(self):
+        calls = []
+
+        class FakeDJ:
+            def music_playlist(self, action="", name="", vibe="", size=25, confirm=False):
+                calls.append((action, name, vibe, size, confirm))
+                return "{}"
+
+        tools.set_dj(FakeDJ())
+        tools.run_tool("music_playlist", json.dumps({"action": "remove", "name": "gym", "confirm": True}))
+        tools.run_tool("music_playlist", json.dumps({"action": "create", "vibe": "heavy", "size": 10}))
+        self.assertEqual(calls, [("remove", "gym", "", 25, True), ("create", "", "heavy", 10, False)])
+        tools.set_dj(None)
+        self.assertEqual(json.loads(tools.run_tool("music_playlist", "{}")), {"error": "Music isn't set up."})
+
+    def test_music_playlist_schema(self):
+        schema = next(s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "music_playlist")
+        props = schema["function"]["parameters"]["properties"]
+        self.assertEqual(props["action"]["enum"], ["create", "save_session", "add", "remove"])
+        self.assertEqual(set(props), {"action", "name", "vibe", "size", "confirm"})
+        self.assertEqual(schema["function"]["parameters"]["required"], ["action"])
+        text = schema["function"]["description"]
+        self.assertIn("confirm: true only after Tudor says yes", text)
+        self.assertIn("offer to play it", text)
+        # its confirm question has to stay in the history for the yes to make sense
+        self.assertNotIn("music_playlist", tools.STALE_TOOLS)
 
 
 class ModeTests(unittest.TestCase):

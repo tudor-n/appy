@@ -2,7 +2,8 @@
 
 1. The Web API (search, playlists, starting songs): opens Spotify's consent page, catches
    the redirect on 127.0.0.1:8898 and saves the refresh token to
-   ~/.config/appy/spotify.json (readable only by you). Skipped if that login still works.
+   ~/.config/appy/spotify.json (readable only by you). Skipped if that login still works
+   and has every permission Appy asks for (run it again after Appy asks for a new one).
 2. Appy's background player (spotifyd, player.py): `spotifyd authenticate`, another
    browser approval, saved in its cache.
 """
@@ -28,10 +29,18 @@ def main() -> int:
     if not client_id:
         print("Set SPOTIFY_CLIENT_ID in .env first (see README, 'Music').")
         return 1
+    store = TokenStore(client_id=client_id)
     try:
-        TokenStore(client_id=client_id).access_token()
-        print("Spotify Web API: already logged in.")
+        store.access_token()
+        missing = store.missing_scopes()  # read after access_token: a refresh reports them
     except SpotifyAuthError:
+        missing = None
+    if missing == set():
+        print("Spotify Web API: already logged in.")
+    else:
+        if missing:
+            print("Spotify Web API: Appy needs a new permission "
+                  f"({', '.join(sorted(missing))}); approve it in the browser.")
         if web_api_login(client_id) != 0:
             return 1
     player = BackgroundPlayer()

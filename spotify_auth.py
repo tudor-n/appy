@@ -20,13 +20,15 @@ import httpx
 TOKEN_PATH = Path.home() / ".config" / "appy" / "spotify.json"
 REDIRECT_URI = "http://127.0.0.1:8898/callback"
 SCOPES = ("user-read-playback-state user-modify-playback-state "
-          "user-read-currently-playing playlist-read-private user-library-read")
+          "user-read-currently-playing playlist-read-private user-library-read "
+          "playlist-modify-private playlist-modify-public")
 AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 # Refresh this long before the access token actually expires
 EXPIRY_MARGIN_S = 60
 
 NOT_LOGGED_IN = "Spotify isn't logged in. Run appy spotify-login."
+NEED_SCOPE = "I need one more Spotify permission: run appy spotify-login."
 
 
 class SpotifyAuthError(Exception):
@@ -107,14 +109,31 @@ class TokenStore:
         except SpotifyAuthError:
             pass  # nothing stored; access_token() will say so
 
+    def granted_scopes(self) -> set[str]:
+        """The scopes the stored login was granted (Spotify sends them with every token);
+        empty when there's no login, or one saved before scopes were kept."""
+        try:
+            scope = self._load().get("scope")
+        except SpotifyAuthError:
+            return set()
+        return set(scope.split()) if isinstance(scope, str) else set()
+
+    def missing_scopes(self) -> set[str]:
+        """What Appy asks for (SCOPES) that the stored login doesn't have: a new
+        `appy spotify-login` is needed when this isn't empty."""
+        return set(SCOPES.split()) - self.granted_scopes()
+
     def save(self, response: dict) -> None:
-        """Store a token response; keep the old refresh token if it brought none."""
+        """Store a token response; keep the old refresh token (and scope) if it brought none."""
         old = self._tokens or {}
         self._tokens = {
             "access_token": response["access_token"],
             "refresh_token": response.get("refresh_token") or old.get("refresh_token"),
             "expires_at": self._clock() + float(response.get("expires_in", 3600)),
         }
+        scope = response.get("scope") if isinstance(response.get("scope"), str) else old.get("scope")
+        if scope is not None:
+            self._tokens["scope"] = scope
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".spotify-")
         try:

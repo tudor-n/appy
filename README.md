@@ -93,6 +93,13 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
   playing: Appy's, or [Riff](https://flathub.org/apps/dev.diegovsky.Riff) when you've put
   something on yourself. To move Appy's music into Riff, pick "This Device" in Riff's
   Device Selector (Preferences > Experimental Features).
+- **Playlists**: "make me a heavy playlist" (25 songs from your library for the vibe,
+  private, named by Appy unless you name it, description `Made by Appy`), "save this as a
+  playlist" (what played this session, in order, each song once), "add this to my gym
+  playlist", "remove this from gym". Removing from one of your own playlists asks first;
+  Appy's own (`Made by Appy`) he edits freely. Playlists other people made can't be changed.
+- **Appy Radio** is the private playlist Appy plays from when he picks the songs himself.
+  Delete or rename it in Spotify whenever you like: he makes a new one the next time.
 
 Setup, once:
 
@@ -106,6 +113,10 @@ Setup, once:
    (saved to `~/.config/appy/spotify.json`), once for the background player (saved in
    `~/.cache/appy/spotifyd/`).
 
+When Appy gets a new Spotify permission (making and editing playlists was one), he says
+"I need one more Spotify permission: run appy spotify-login."; `appy spotify-login` then
+asks for it again in the browser.
+
 Spotify-made playlists (Discover Weekly, Daily Mixes, ...) can't be played: Spotify doesn't
 give new apps access to them.
 
@@ -113,7 +124,7 @@ The music is turned down to a quarter while you talk to Appy and while he answer
 `prompt.txt` (it's gitignored, so it isn't in the repo):
 
 ```
-Music: for anything about music, use play_music or music_control. Say what actually
+Music: for anything about music, use play_music, music_control or music_playlist. Say what actually
 started, from the tool result, in one short sentence. Never read out links or IDs. Never
 say you played, skipped, paused or changed the music unless you called the tool for it
 this turn; if Tudor says you got it wrong, call play_music again.

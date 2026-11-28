@@ -57,7 +57,7 @@ class PkceTests(unittest.TestCase):
         self.assertEqual(REDIRECT_URI, "http://127.0.0.1:8898/callback")
         self.assertEqual(SCOPES, "user-read-playback-state user-modify-playback-state "
                                  "user-read-currently-playing playlist-read-private "
-                                 "user-library-read")
+                                 "user-library-read playlist-modify-private playlist-modify-public")
 
 
 class TokenStoreTests(unittest.TestCase):
@@ -147,6 +147,99 @@ class TokenStoreTests(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text()),
                          {"access_token": "A", "refresh_token": "R", "expires_at": self.now + 3600})
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
+
+
+    def test_missing_scopes_detected(self):
+        old = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
+               "playlist-read-private user-library-read")
+        store = self.store()
+        store.save({"access_token": "A", "refresh_token": "R", "expires_in": 3600, "scope": old})
+        self.assertEqual(store.granted_scopes(), set(old.split()))
+        self.assertEqual(store.missing_scopes(), {"playlist-modify-private", "playlist-modify-public"})
+        store.save({"access_token": "B", "expires_in": 3600, "scope": SCOPES})
+        self.assertEqual(store.missing_scopes(), set())
+        # what's on disk is what a restart sees
+        self.assertEqual(TokenStore(path=self.path, client_id="cid").missing_scopes(), set())
+
+    def test_refresh_without_a_scope_keeps_the_old_one(self):
+        self.write(access_token="old", refresh_token="R", expires_at=0, scope=SCOPES)
+        store = self.store((200, {"access_token": "new", "expires_in": 3600}))
+        store.access_token()
+        self.assertEqual(store.missing_scopes(), set())
+        self.assertEqual(json.loads(self.path.read_text())["scope"], SCOPES)
+
+    def test_refresh_reports_the_real_scope(self):
+        self.write(access_token="old", refresh_token="R", expires_at=0)  # a login from before scopes were kept
+        store = self.store((200, {"access_token": "new", "expires_in": 3600,
+                                  "scope": "user-library-read playlist-modify-private"}))
+        self.assertIn("playlist-modify-public", store.missing_scopes())  # unknown: assume missing
+        store.access_token()
+        self.assertEqual(store.granted_scopes(), {"user-library-read", "playlist-modify-private"})
+
+    def test_no_login_means_every_scope_is_missing(self):
+        self.assertEqual(self.store().missing_scopes(), set(SCOPES.split()))
+
+
+class LoginTests(unittest.TestCase):
+    """`appy spotify-login` re-runs the Web API login when the stored one lacks a scope."""
+
+    def run_main(self, works=True, missing=()):
+        import spotify_login
+
+        runs = []
+
+        class Store:
+            def __init__(self, client_id=None):
+                pass
+
+            def access_token(self):
+                if not works:
+                    raise SpotifyAuthError("nope")
+                return "A"
+
+            def missing_scopes(self):
+                return set(missing)
+
+        class Player:
+            binary = "spotifyd"
+
+            def authenticate(self):
+                return True
+
+        patches = {"TokenStore": Store, "BackgroundPlayer": Player,
+                   "web_api_login": lambda cid: runs.append(cid) or 0,
+                   "load_dotenv": lambda *a, **k: None}
+        saved = {k: getattr(spotify_login, k) for k in patches}
+        old_env = os.environ.get("SPOTIFY_CLIENT_ID")
+        os.environ["SPOTIFY_CLIENT_ID"] = "cid"
+        try:
+            for k, v in patches.items():
+                setattr(spotify_login, k, v)
+            import contextlib
+            import io
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = spotify_login.main()
+        finally:
+            for k, v in saved.items():
+                setattr(spotify_login, k, v)
+            if old_env is None:
+                os.environ.pop("SPOTIFY_CLIENT_ID", None)
+            else:
+                os.environ["SPOTIFY_CLIENT_ID"] = old_env
+        return code, runs, out.getvalue()
+
+    def test_skips_when_logged_in_with_every_scope(self):
+        code, runs, out = self.run_main()
+        self.assertEqual((code, runs), (0, []))
+        self.assertIn("already logged in", out)
+
+    def test_reruns_when_a_scope_is_missing(self):
+        code, runs, out = self.run_main(missing={"playlist-modify-private"})
+        self.assertEqual((code, runs), (0, ["cid"]))
+        self.assertIn("permission", out)
+
+    def test_runs_when_not_logged_in(self):
+        self.assertEqual(self.run_main(works=False)[:2], (0, ["cid"]))
 
 
 if __name__ == "__main__":
