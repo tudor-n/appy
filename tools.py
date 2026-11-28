@@ -9,7 +9,7 @@ import time
 import httpx
 
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
-from taste.vibes import keyword_vibes
+from taste.vibes import only_vibes
 
 WMO_CODES = {
     0: "clear sky",
@@ -515,12 +515,16 @@ _MUSIC_CONTROLS = [
 _PLAY_LIKED = re.compile(r"play\s+(?:my\s+)?(?:liked\s+songs|likes|favou?rites)|"
                          r"play\s+(?:some\s+)?music|play\s+something|play\s+me\s+(?:a\s+song|something)")
 # Tudor's taste picks (kind vibe): "play something heavy", "play music for soldering" are
-# always a vibe (the model maps free words); "play some X music" and "put on something X"
-# only when X names one ("some Metallica songs" is an artist, "put on something warm" isn't music)
+# a vibe in any words (the model maps free words); "play some X music" and "put on
+# something X" only when X is vibe words alone ("some Metallica songs" and "some Dark
+# Tranquillity songs" are artists, "put on something warm" isn't music). Never a vibe: words
+# that name one of his artists, or point at a source ("heavy by Metallica", "from OK
+# Computer", "off the new album"): those are a song, an album or an artist.
 _VIBE_ANY = re.compile(r"play\s+something\s+(?!(?:by|different|else|like)\b)(?P<x>.+)|"
                        r"(?:play|put\s+on)\s+(?:some\s+)?music\s+for\s+(?P<y>.+)")
 _VIBE_NAMED = re.compile(r"(?:play|put\s+on)\s+some\s+(?P<x>.+?)\s+(?:music|songs|stuff|tunes)|"
                          r"put\s+on\s+something\s+(?P<y>.+)")
+_VIBE_SOURCE = re.compile(r"\b(?:by|from|off|of)\b")
 _PLAY_PLAYLIST = re.compile(r"play\s+(?:my|the)\s+(?P<x>.+?)\s+playlist")
 _PLAY_ARTIST = re.compile(r"play\s+(?:(?:some\s+)?music\s+by|(?:a\s+)?songs?\s+by|"
                           r"something(?:\s+(?:different|else))?\s+by|some)\s+(?P<x>.+)")
@@ -582,14 +586,15 @@ def _playlist_call(command: str, riff_state: Callable[[], str]) -> "ForcedCall |
     return None
 
 
-def _vibe_words(command: str, low: str) -> str | None:
+def _vibe_words(command: str, low: str, names_artist: Callable[[str], bool]) -> str | None:
     """What Tudor said the music should be like, for a vibe request; else None."""
     for pattern, named in ((_VIBE_ANY, False), (_VIBE_NAMED, True)):
         if m := pattern.fullmatch(low):
             group = "x" if m.group("x") else "y"
             words = command[m.start(group):m.end(group)].strip()
-            if not named or keyword_vibes(words):
-                return words
+            if _VIBE_SOURCE.search(words.lower()) or (named and not only_vibes(words)):
+                return None
+            return None if names_artist(words) else words
     return None
 
 
@@ -598,9 +603,11 @@ STRICT_MUSIC_MAX_WORDS = 6
 
 
 def music_call(user_text: str, strict: bool = False,
-               riff_state: Callable[[], str] = lambda: "playing") -> "ForcedCall | None":
+               riff_state: Callable[[], str] = lambda: "playing",
+               names_artist: Callable[[str], bool] = lambda words: False) -> "ForcedCall | None":
     """The music tool a clear command must call, or None. `riff_state()` ("closed",
-    "paused", "playing") is only asked when a control matches. `strict` (the mic hears
+    "paused", "playing") is only asked when a control matches; `names_artist(words)`
+    (one of Tudor's artists?) only for what looks like a vibe. `strict` (the mic hears
     the music) also requires a short message, so a sung lyric doesn't skip the song."""
     text = user_text.replace("’", "'").strip()
     if strict and len(text.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
@@ -627,7 +634,7 @@ def music_call(user_text: str, strict: bool = False,
         return None
     if _PLAY_LIKED.fullmatch(low):
         return ForcedCall("play_music", {"kind": "liked"})
-    if vibe := _vibe_words(command, low):
+    if vibe := _vibe_words(command, low, names_artist):
         return ForcedCall("play_music", {"query": vibe, "kind": "vibe"})
     for pattern, kind in ((_PLAY_PLAYLIST, "playlist"), (_PLAY_ARTIST, "artist")):
         if m := pattern.fullmatch(low):
@@ -690,7 +697,9 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
         what = _FORGET_TRAILER.sub("", forget.group("what")).strip()
         return ForcedCall("memory_forget", {"slug": "core", "text": what})
     if _dj is not None and (music := music_call(user_text, strict=strict_music,
-                                                riff_state=_dj.riff_state)):
+                                                riff_state=_dj.riff_state,
+                                                names_artist=getattr(_dj, "names_artist",
+                                                                     lambda words: False))):
         return music
     weather = bool(_WEATHER_WORDS.search(user_text)) or (
         "get_weather" in recent_tools and bool(_TIME_FOLLOW_UP.search(user_text))

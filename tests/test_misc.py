@@ -423,6 +423,22 @@ class MusicForcedCallTests(unittest.TestCase):
                 self.assertEqual(self.forced(text), expected)
         self.assertIsNone(self.forced("play something different"))
         self.assertIsNone(self.forced("put on something warm"))  # clothes, not music
+        # a source after the vibe words, or a name with a vibe word in it: not a vibe
+        not_vibes = {
+            "play something heavy by Metallica": play(query="something heavy by Metallica", kind="track"),
+            "play something from OK Computer": play(query="something from OK Computer", kind="track"),
+            "play something off the new album": play(query="something off the new album", kind="track"),
+            "play some Dark Tranquillity songs": play(query="Dark Tranquillity songs", kind="artist"),
+            "put on some music of the eighties": None,
+        }
+        for text, expected in not_vibes.items():
+            with self.subTest(not_vibe=text):
+                self.assertEqual(self.forced(text), expected)
+        artists = StateDJ("playing")
+        artists.names_artist = lambda words: words.lower() == "nirvana"  # one of his artists
+        tools.set_dj(artists)
+        self.assertEqual(self.forced("play something Nirvana"), play(query="something Nirvana", kind="track"))
+        self.assertEqual(self.forced("play something heavy"), vibe("heavy"))
         tools.set_dj(StateDJ("closed"))  # starting music needs no open player
         self.assertEqual(self.forced("play something heavy"), vibe("heavy"))
 

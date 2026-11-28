@@ -79,6 +79,19 @@ def keyword_vibes(text: str, playlist_words: set[str] | frozenset = frozenset())
     return found
 
 
+_VIBE_FILLER = {"and", "or", "really", "very", "super", "more", "bit", "little", "a", "nice", "good",
+                "kinda", "pretty", "real"}
+
+
+def only_vibes(text: str) -> set[str]:
+    """The vibes, when every word of `text` is a vibe word (or a filler like "really"), so
+    a name that merely contains one ("Dark Tranquillity") isn't taken for a vibe; else {}."""
+    words = _words(re.sub(r"\bwork\s*out\b", "workout", text.lower()))
+    if any(w not in VIBES and w not in SYNONYMS and w not in _VIBE_FILLER for w in words):
+        return set()
+    return keyword_vibes(text)
+
+
 def map_words(text: str, llm=None, playlist_words: set[str] | frozenset = frozenset(),
               timeout: float = LLM_TIMEOUT) -> set[str]:
     if found := keyword_vibes(text, playlist_words):

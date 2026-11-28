@@ -118,9 +118,12 @@ class Picker:
 
     # -- picking ------------------------------------------------------------------------
 
-    def pick(self, vibes, n: int, seed=None, exclude=()) -> list:
+    def pick(self, vibes, n: int, seed=None, exclude=(), after=None) -> list:
         """Up to `n` tracks; fewer only when the library (after dislikes and `exclude`) runs
-        out, and [] when nothing at all is pickable: callers must handle []."""
+        out, and [] when nothing at all is pickable: callers must handle []. The picks follow
+        what was played, then `after` (URIs already lined up to play, e.g. Appy Radio's songs
+        ahead) if given, else the seed: the in-a-row rule counts from there. With `after`
+        the seed still gives the vibe and the weights."""
         if not self._library.ready or not self._tags.ready:
             raise TasteNotReady(NOT_READY)
         if n <= 0:
@@ -153,7 +156,9 @@ class Picker:
         recent_uris = {u for u, _ in history}
         recent_keys = {idx.keys[idx.by_uri[u]] for u in recent_uris if u in idx.by_uri}
         run = [idx.keys[idx.by_uri[u]][1] for u, _ in history if u in idx.by_uri]
-        if seed is not None:
+        if after is not None:
+            run += [idx.keys[idx.by_uri[u]][1] for u in after if u in idx.by_uri]
+        elif seed is not None:
             run.append(normalize(seed.artist))
         run = run[-MAX_IN_A_ROW:]
 

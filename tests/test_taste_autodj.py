@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import random
 import unittest
 
 from dj import DJ
@@ -9,7 +10,7 @@ from spotify import SpotifyError
 from taste.autodj import PAUSE_STOP_S, RIFF_GRACE_S, AutoDJ
 from taste.history import History
 from taste.library import Track
-from taste.picker import NOT_READY, TasteNotReady
+from taste.picker import NOT_READY, Picker, TasteNotReady
 from tests.test_dj import HELLO, FakeRiff, FakeSpotify, assert_no_ids
 
 RADIO = "spotify:playlist:radio"
@@ -56,8 +57,9 @@ class FakePicker:
         self.played_calls: list[tuple] = []
         self.during_pick = None  # runs inside pick(): what a turn does meanwhile
 
-    def pick(self, vibes, n, seed=None, exclude=()):
+    def pick(self, vibes, n, seed=None, exclude=(), after=None):
         self.calls.append((set(vibes), n, seed.uri if seed else None, set(exclude)))
+        self.after = after
         if not self.ready:
             raise TasteNotReady(NOT_READY)
         if self.during_pick:
@@ -148,6 +150,17 @@ class StartTests(AutoDJTestCase):
         self.assertEqual(started, POOL[0])
         self.assertEqual(self.radio.calls, [("start", POOL[0].uri, [POOL[1].uri, POOL[2].uri], "appy-id")])
         self.assertEqual(self.picker.calls[0][:3], ({"chill"}, 3, None))
+        self.assertTrue(self.auto.active)
+
+    def test_radio_plays_in_order(self):
+        # shuffle left on (by "shuffle on", or the liked-songs fallback) would scramble it
+        self.auto.start(SEED, set(), "appy-id")
+        self.assertEqual([c for c in self.sp.calls if c[0] == "shuffle"], [("shuffle", False, "appy-id")])
+
+        def refused(on, device_id):
+            raise SpotifyError("Spotify didn't answer.")
+        self.sp.shuffle = refused  # best effort: the radio still plays
+        self.assertEqual(self.auto.start(None, {"chill"}, "appy-id"), POOL[0])
         self.assertTrue(self.auto.active)
 
     def test_untagged_seed_is_tagged_off_the_turn(self):
@@ -262,6 +275,80 @@ class TopUpTests(AutoDJTestCase):
         self.radio.append = lambda tracks: (_ for _ in ()).throw(SpotifyError("nope"))
         del self.sp.currently_playing
         self.assertIsNone(self.auto.on_track_change())
+
+
+class TwoArtists:
+    """A library of two heavy artists, ten songs each, for the real picker."""
+    ready = True
+    built_at = 1.0
+    version = 1
+
+    def __init__(self):
+        self._tracks = [Track(uri=f"spotify:track:{a}{i}", title=f"{a} song {i}", artists=(a,),
+                              album="", album_uri="", liked=False, playlists=())
+                        for a in ("X", "Y") for i in range(10)]
+
+    def tracks(self):
+        return list(self._tracks)
+
+    def by_uri(self, uri):
+        return next((t for t in self._tracks if t.uri == uri), None)
+
+    def playlists(self):
+        return []
+
+    # the ArtistTags side
+    def vibes(self, artist):
+        return {"heavy"}
+
+    def genres(self, artist):
+        return set()
+
+    def missing(self, artists):
+        return []
+
+
+class RealPickerTopUpTests(unittest.TestCase):
+    def play_through(self, rng_seed, seed_song) -> list[str]:
+        """The artists in Appy Radio, in order, after its first 12 songs played in turn."""
+        lib = TwoArtists()
+        clock = Clock(5000.0)
+        picker = Picker(lib, lib, rng=random.Random(rng_seed), clock=clock)
+        radio, sp = FakeRadio(), AutoSpotify()
+        auto = AutoDJ(picker, radio, sp, History(), tags=lib, library=lib, clock=clock,
+                      sleep=lambda s: None, spawn=lambda fn: None)
+
+        def contents():
+            _, first, upcoming, _ = radio.named("start")[0]
+            return [first] + upcoming + [u for c in radio.named("append") for u in c[1]]
+        with contextlib.redirect_stdout(io.StringIO()):
+            if seed_song:
+                auto.start(lib.by_uri("spotify:track:X0"), set(), "appy-id")
+            else:
+                auto.start(None, {"heavy"}, "appy-id")
+            for i in range(12):
+                clock.t += 200
+                sp.now = {"uri": contents()[i], "context_uri": RADIO, "title": "", "artist": ""}
+                auto.on_track_change()
+        return [lib.by_uri(u).artist for u in contents()]
+
+    def test_picker_counts_the_songs_lined_up(self):
+        lib = TwoArtists()
+        for rng_seed in range(20):
+            picker = Picker(lib, lib, rng=random.Random(rng_seed))
+            got = picker.pick({"heavy"}, 1, seed=lib.by_uri("spotify:track:Y0"),
+                              after=["spotify:track:X1", "spotify:track:X2"])
+            self.assertEqual(got[0].artist, "Y")  # the seed played long ago: not the run's end
+
+    def test_top_ups_never_make_three_in_a_row(self):
+        for seed_song in (True, False):
+            for rng_seed in range(40):
+                with self.subTest(seed_song=seed_song, rng=rng_seed):
+                    artists = self.play_through(rng_seed, seed_song)
+                    self.assertGreaterEqual(len(artists), 14)
+                    runs = ["".join(artists[i:i + 3]) for i in range(len(artists) - 2)]
+                    self.assertNotIn("XXX", runs, artists)
+                    self.assertNotIn("YYY", runs, artists)
 
 
 class HistoryTests(AutoDJTestCase):
@@ -437,6 +524,15 @@ class DJRadioTests(AutoDJTestCase):
         raw = dj.play_music("chill", "vibe")
         self.assertIn("error", json.loads(raw))
         assert_no_ids(self, raw)
+
+    def test_names_artist_uses_the_library(self):
+        class Matcher:
+            def best(self, query, kind):
+                return ("Nirvana", 100.0) if query.lower() == "nirvana" else ("Nirvana", 40.0)
+        dj = DJ(FakeRiff(), self.sp, sleep=lambda s: None, matcher=Matcher())
+        self.assertTrue(dj.names_artist("nirvana"))
+        self.assertFalse(dj.names_artist("heavy"))
+        self.assertFalse(DJ(FakeRiff(), self.sp).names_artist("nirvana"))  # no library: never
 
     def test_vibe_without_auto_dj_is_an_error(self):
         dj = DJ(FakeRiff(), self.sp, sleep=lambda s: None)

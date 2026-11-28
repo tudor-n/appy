@@ -109,7 +109,9 @@ class AutoDJ:
                 raise
             print(f"[music] Appy Radio failed ({e}); playing the picks on their own", flush=True)
             self._spotify.play(device, uris=[t.uri for t in picks])
+            self._in_order(device)
             return first
+        self._in_order(device)
         with self._lock:
             if self._session == session:
                 self._active = True
@@ -120,6 +122,14 @@ class AutoDJ:
         print(f"[music] auto-DJ on ({', '.join(sorted(vibes)) or 'like ' + first.label}): "
               f"{first.label}, then {', '.join(t.label for t in upcoming)}", flush=True)
         return first
+
+    def _in_order(self, device) -> None:
+        """Shuffle off: a shuffled radio would make "two ahead" and the trim meaningless.
+        Best effort: the music is already playing."""
+        try:
+            self._spotify.shuffle(False, device)
+        except Exception as e:
+            print(f"[music] couldn't turn shuffle off: {type(e).__name__}: {e}", flush=True)
 
     def _seed_vibes(self, seed) -> set[str]:
         if self._tags is None or not seed.artists:
@@ -215,7 +225,8 @@ class AutoDJ:
         card = {"title": now.get("title", ""), "artist": now.get("artist", "")} if pos else None
         need = AHEAD - (len(queued) - 1 - pos)
         if need > 0 and not self._repeating():
-            picks = self._picker.pick(vibes, need, seed=seed, exclude=queued)
+            # after what's lined up: no third song by one artist in a row
+            picks = self._picker.pick(vibes, need, seed=seed, exclude=queued, after=queued[pos + 1:])
             with self._lock:
                 if self._session != session:  # restarted or stopped while picking
                     return None

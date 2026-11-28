@@ -94,6 +94,12 @@ class DJ:
         self._volume_hook = fn
         self._volume_source = current
 
+    def names_artist(self, words: str) -> bool:
+        """Whether `words` are (nearly exactly) one of Tudor's artists; for tools.forced_call,
+        so "play something Nirvana" isn't taken for a vibe."""
+        match = self._library_match(words, "artist")
+        return bool(match) and match[1] >= LIBRARY_SURE
+
     def riff_state(self) -> str:
         """"closed", "paused" (open, not playing) or "playing"; for tools.forced_call."""
         if not self.riff.is_running():
