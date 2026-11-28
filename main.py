@@ -20,6 +20,7 @@ from hearing import Ear
 from memory_client import MemoryClient, system_prompt
 from memory_review import MemoryReview
 from note_attach import NoteAttacher
+from taste.note import NoteReader, ensure_note
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
 from spotify import Spotify
 from spotify_auth import TokenStore
@@ -146,7 +147,9 @@ def main():
     tags = ArtistTags(llm=taste_llm, library=library)
     matcher = Matcher(library)  # names Whisper misheard -> the closest in his library
     history = History()  # what played this session (fed by the auto-DJ's watcher)
-    playlists = Playlists(spotify, library, Picker(library, tags), history,
+    # his music note (in long-term memory) shapes both pickers; the memory client joins below
+    note_reader = NoteReader(None, library)
+    playlists = Playlists(spotify, library, Picker(library, tags, note=note_reader), history,
                           llm=taste_llm) if spotify else None
 
     def own_repeating() -> bool:
@@ -157,7 +160,7 @@ def main():
     # after a single song or a vibe, Appy keeps playing by himself on his own player
     # (its own picker: what played in the last 2 hours isn't picked again, but may still go
     # into a new playlist)
-    auto_dj = AutoDJ(Picker(library, tags), AppyRadio(spotify, library), spotify, history, tags=tags,
+    auto_dj = AutoDJ(Picker(library, tags, note=note_reader), AppyRadio(spotify, library), spotify, history, tags=tags,
                      library=library, llm=taste_llm, repeating=own_repeating) if spotify else None
     dj = DJ(music, spotify, player_running=background.running, pause_others=pause_riff,
             own_player=appy_player, start_player=restart_player, matcher=matcher,
@@ -259,6 +262,8 @@ def main():
         if attacher and name in ("memory_remember", "memory_forget"):
             # a new or changed note: re-read the index off the turn's thread
             threading.Thread(target=attacher.refresh, daemon=True).start()
+        if name in ("memory_remember", "memory_forget"):  # the music note may have changed
+            threading.Thread(target=note_reader.refresh, daemon=True).start()
 
     model = os.getenv("MODEL", "google/gemma-4-26b-a4b")
     log = SessionLogger(default_logs_dir())
@@ -269,6 +274,12 @@ def main():
     # during the run reach Appy as a note on his next message (Agent.note_memory_change).
     memory = MemoryClient.from_env(log.session_id)
     tools.set_memory(memory)
+    note_reader.memory = memory
+    if memory:  # make sure the music note exists and read it, off the boot path
+        def _start_note():
+            ensure_note(memory)
+            note_reader.refresh()
+        threading.Thread(target=_start_note, daemon=True).start()
     context = memory.context() if memory else None
     if context is not None:
         notes = len(context["index"].splitlines())
@@ -316,6 +327,7 @@ def main():
         agent.note_memory_change(line)
         if attacher:
             attacher.refresh()
+        threading.Thread(target=note_reader.refresh, daemon=True).start()
     if memory:  # the overlay's review panel for what the consolidator learned
         review_box["review"] = MemoryReview(memory, ui.memory_proposals, ui.memory_committed,
                                             emit_error=ui.memory_error,
