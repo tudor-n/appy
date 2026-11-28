@@ -25,6 +25,7 @@ from spotify_auth import TokenStore
 from session_log import SessionLogger, default_logs_dir
 from status import StatusTracker
 from taste.library import Library
+from taste.match import Matcher
 from voice import Speaker
 from ui_bridge import UiBridge, VALID_EFFORTS
 
@@ -133,8 +134,10 @@ def main():
             pass
 
     spotify = Spotify(TokenStore()) if os.getenv("SPOTIFY_CLIENT_ID", "").strip() else None
+    library = Library(spotify=spotify)
+    matcher = Matcher(library)  # names Whisper misheard -> the closest in his library
     dj = DJ(music, spotify, player_running=background.running, pause_others=pause_riff,
-            own_player=appy_player, start_player=restart_player)
+            own_player=appy_player, start_player=restart_player, matcher=matcher)
     tools.set_dj(dj)
     # Riff goes quiet while Tudor talks to Appy and while Appy answers
     # The saved volumes live on disk while ducked, so a crash can't leave the music down
@@ -179,12 +182,12 @@ def main():
             return
         ear.set_hotwords(", ".join(names))
         print(f"[music] Whisper knows {len(names)} artist/playlist names")
-    library = Library(spotify=spotify)
 
     def build_library():
         """Index liked songs and playlists for the DJ features; never blocks boot."""
         try:
             library.ensure_fresh()
+            matcher.refresh()  # so the first play doesn't pay for it
         except Exception as e:
             print(f"[music] couldn't index the library: {e}")
             return

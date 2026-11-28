@@ -1,0 +1,698 @@
+{
+ "_comment": "41 real tracks from Tudor's library index (2026-11-28), plus the 5 marked \"added\": true, which aren't in his library but are what today's real mishearings were of (fake URIs). Same shape as the Library cache.",
+ "built_at": 1764300000.0,
+ "playlists": [
+  {
+   "name": "60s cruising",
+   "uri": "spotify:playlist:5B28xf0F59x6QdMZVLnS28",
+   "id": "5B28xf0F59x6QdMZVLnS28",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "cruising 80s",
+   "uri": "spotify:playlist:1gFTRHaxtpdwIMwnCp0NSP",
+   "id": "1gFTRHaxtpdwIMwnCp0NSP",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "the cream of the milk bro",
+   "uri": "spotify:playlist:0806kwNtPnZaz5iUHZK3CJ",
+   "id": "0806kwNtPnZaz5iUHZK3CJ",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "VULF",
+   "uri": "spotify:playlist:3rNssO3ENyQNGcl026Y3NY",
+   "id": "3rNssO3ENyQNGcl026Y3NY",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "definitive jams of the past 10 milleniums",
+   "uri": "spotify:playlist:55PYRwulBPWNGdAZopysbh",
+   "id": "55PYRwulBPWNGdAZopysbh",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "emo and shit",
+   "uri": "spotify:playlist:7y8J0GYieQiaqrneMDwDfz",
+   "id": "7y8J0GYieQiaqrneMDwDfz",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "SDAUISAdUSAUSDahusAUHDJa",
+   "uri": "spotify:playlist:257AgBNYbWFXeodbPqTTeU",
+   "id": "257AgBNYbWFXeodbPqTTeU",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "prog and shit",
+   "uri": "spotify:playlist:3bERaCWyF5Njr7w49qPzZs",
+   "id": "3bERaCWyF5Njr7w49qPzZs",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "Plini",
+   "uri": "spotify:playlist:3JZmHEvP7Sj2aao5zM0FeO",
+   "id": "3JZmHEvP7Sj2aao5zM0FeO",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "Metallica",
+   "uri": "spotify:playlist:0LuhitYsnwHci1EKVpI8ti",
+   "id": "0LuhitYsnwHci1EKVpI8ti",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "Gary Moore",
+   "uri": "spotify:playlist:5gIWGi6SPaBDTwFBwlqThA",
+   "id": "5gIWGi6SPaBDTwFBwlqThA",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "idk",
+   "uri": "spotify:playlist:0VWAJB8k7LyXLnpVCXXPgx",
+   "id": "0VWAJB8k7LyXLnpVCXXPgx",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "Queen – Innuendo (2011 Remaster)",
+   "uri": "spotify:playlist:0Eh7qFxo4eLKdu0QWr6Ys7",
+   "id": "0Eh7qFxo4eLKdu0QWr6Ys7",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  },
+  {
+   "name": "rock and shit",
+   "uri": "spotify:playlist:1ZsgkiWm334C5RqvtdeakK",
+   "id": "1ZsgkiWm334C5RqvtdeakK",
+   "owner_is_tudor": true,
+   "made_by_appy": false
+  }
+ ],
+ "tracks": [
+  {
+   "uri": "spotify:track:5sICkBXVmaCQk5aISGR3x1",
+   "title": "Enter Sandman",
+   "artists": [
+    "Metallica"
+   ],
+   "album": "Metallica",
+   "album_uri": "spotify:album:2Kh43m04B1UkVcpcRa1Zug",
+   "liked": false,
+   "playlists": [
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:0nLiqZ6A27jJri2VCalIUs",
+   "title": "Nothing Else Matters",
+   "artists": [
+    "Metallica"
+   ],
+   "album": "Metallica",
+   "album_uri": "spotify:album:2Kh43m04B1UkVcpcRa1Zug",
+   "liked": false,
+   "playlists": [
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:5IX4TbIR5mMHGE4wiWwKW0",
+   "title": "One",
+   "artists": [
+    "Metallica"
+   ],
+   "album": "...And Justice For All",
+   "album_uri": "spotify:album:6Eycw3dwcDMEFSqkUvLQ7g",
+   "liked": true,
+   "playlists": [
+    "Metallica",
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:38fIaph07Kd8ZIN6l17ZJs",
+   "title": "Whiplash - Remastered",
+   "artists": [
+    "Metallica"
+   ],
+   "album": "Kill 'Em All (Remastered)",
+   "album_uri": "spotify:album:1aGapZGHBovnmhwqVNI6JZ",
+   "liked": true,
+   "playlists": [
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:3cYAfiZP6YFR9SztE2vQ2L",
+   "title": "Whiplash - Live At The Espace Balard, Paris, France / February 9th, 1984",
+   "artists": [
+    "Metallica"
+   ],
+   "album": "Kill 'Em All (Deluxe / Remastered)",
+   "album_uri": "spotify:album:3m69LQokz6DaKB3yw4BH6n",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:0DnGfA1r8pAssJCuq4ojla",
+   "title": "Still Got The Blues",
+   "artists": [
+    "Gary Moore"
+   ],
+   "album": "Still Got The Blues",
+   "album_uri": "spotify:album:5yrouz3mmUWSsCufl1tLUJ",
+   "liked": false,
+   "playlists": [
+    "Gary Moore",
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:6z4VNjyxLfRXRx23gzl51x",
+   "title": "Parisienne Walkways",
+   "artists": [
+    "Gary Moore",
+    "Phil Lynott"
+   ],
+   "album": "Back On The Streets (Expanded Edition)",
+   "album_uri": "spotify:album:4MhYmImJG6tKPgzRHxFfUm",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:6c9cObBiAPVoByc3hJa7bC",
+   "title": "Atlas",
+   "artists": [
+    "Plini"
+   ],
+   "album": "Singles (2012-2014)",
+   "album_uri": "spotify:album:72YVnYqfxjrneesHS9STny",
+   "liked": true,
+   "playlists": [
+    "prog and shit",
+    "Plini"
+   ]
+  },
+  {
+   "uri": "spotify:track:6C4xm7RiZV8Ib6u9OzWHRs",
+   "title": "Moonflower",
+   "artists": [
+    "Plini"
+   ],
+   "album": "Singles (2012-2014)",
+   "album_uri": "spotify:album:72YVnYqfxjrneesHS9STny",
+   "liked": true,
+   "playlists": [
+    "SDAUISAdUSAUSDahusAUHDJa",
+    "Plini"
+   ]
+  },
+  {
+   "uri": "spotify:track:5TMFFxlhGg0QifObzfCbUq",
+   "title": "Paper Moon",
+   "artists": [
+    "Plini"
+   ],
+   "album": "The End of Everything",
+   "album_uri": "spotify:album:4avUvHtLyVDMlhEnIZhTdX",
+   "liked": true,
+   "playlists": [
+    "prog and shit",
+    "Plini"
+   ]
+  },
+  {
+   "uri": "spotify:track:10odSvMUn94qjDoAdVldFZ",
+   "title": "Heart",
+   "artists": [
+    "Plini"
+   ],
+   "album": "Other Things",
+   "album_uri": "spotify:album:47ADDM8tsPDQ3eJGhkuL6N",
+   "liked": true,
+   "playlists": [
+    "prog and shit",
+    "Plini"
+   ]
+  },
+  {
+   "uri": "spotify:track:7EI0LzrtgucQujRzDd0D3m",
+   "title": "Salt + Charcoal",
+   "artists": [
+    "Plini"
+   ],
+   "album": "Sunhead",
+   "album_uri": "spotify:album:5XGGmGk4hqRcpKMEeXwL7z",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:634A7WP6MPVkFJrSV1KnGm",
+   "title": "Flâneur",
+   "artists": [
+    "Plini",
+    "Anomalie"
+   ],
+   "album": "Sunhead",
+   "album_uri": "spotify:album:5XGGmGk4hqRcpKMEeXwL7z",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:4KqQfcx8RM9liPiHEvEJNg",
+   "title": "Tarred & Feathered",
+   "artists": [
+    "Plini"
+   ],
+   "album": "Sweet Nothings",
+   "album_uri": "spotify:album:2FMIJwbrW4HK5MOVManHCY",
+   "liked": true,
+   "playlists": [
+    "prog and shit",
+    "Plini"
+   ]
+  },
+  {
+   "uri": "spotify:track:6LgJvl0Xdtc73RJ1mmpotq",
+   "title": "Paranoid Android",
+   "artists": [
+    "Radiohead"
+   ],
+   "album": "OK Computer",
+   "album_uri": "spotify:album:6dVIqQ8qmQ5GBnJ9shOYGE",
+   "liked": false,
+   "playlists": [
+    "definitive jams of the past 10 milleniums"
+   ]
+  },
+  {
+   "uri": "spotify:track:10nyNJ6zNy2YVYLrcwLccB",
+   "title": "No Surprises",
+   "artists": [
+    "Radiohead"
+   ],
+   "album": "OK Computer",
+   "album_uri": "spotify:album:6dVIqQ8qmQ5GBnJ9shOYGE",
+   "liked": false,
+   "playlists": [
+    "definitive jams of the past 10 milleniums"
+   ]
+  },
+  {
+   "uri": "spotify:track:2IMfuEenQrhhCEWYBC8ZUb",
+   "title": "Hello Euphoria",
+   "artists": [
+    "Turnover"
+   ],
+   "album": "Peripheral Vision",
+   "album_uri": "spotify:album:0KruT6dkmYULduBmT23Svn",
+   "liked": false,
+   "playlists": [
+    "emo and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:6NSqWUNBOBVAsFaSsBRNj4",
+   "title": "No Halo",
+   "artists": [
+    "Sorority Noise"
+   ],
+   "album": "You're Not as _____ as You Think",
+   "album_uri": "spotify:album:0GgOMrodZvYmJeBpxIWUIi",
+   "liked": false,
+   "playlists": [
+    "emo and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:5Z2XYk7B4PR5WgD3BUVuJi",
+   "title": "Car",
+   "artists": [
+    "Sorority Noise"
+   ],
+   "album": "You're Not as _____ as You Think",
+   "album_uri": "spotify:album:0GgOMrodZvYmJeBpxIWUIi",
+   "liked": true,
+   "playlists": [
+    "emo and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:3JuoK1nqUFlPtwjw4rYmza",
+   "title": "My Love",
+   "artists": [
+    "Modern Baseball"
+   ],
+   "album": "The Nameless Ranger",
+   "album_uri": "spotify:album:5yVXSY4LHQdlwq44yuyRa3",
+   "liked": false,
+   "playlists": [
+    "emo and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:3wfujdbamR3Z46F4xav7LM",
+   "title": "Drive",
+   "artists": [
+    "The Cars"
+   ],
+   "album": "Heartbeat City",
+   "album_uri": "spotify:album:5ycnwHGkzOlTuMOI3Zh4iO",
+   "liked": false,
+   "playlists": [
+    "cruising 80s"
+   ]
+  },
+  {
+   "uri": "spotify:track:74irxdVWstNlEQjsvArITq",
+   "title": "Crazy",
+   "artists": [
+    "Aerosmith"
+   ],
+   "album": "Get A Grip",
+   "album_uri": "spotify:album:1tuM8yBePaekEruGsH2J79",
+   "liked": false,
+   "playlists": [
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:1ZZCkUToFBOEwjssB1hzU4",
+   "title": "Smooth",
+   "artists": [
+    "D'Angelo"
+   ],
+   "album": "Brown Sugar",
+   "album_uri": "spotify:album:4HTVABUq8amDUxBv3zJbX4",
+   "liked": false,
+   "playlists": [
+    "the cream of the milk bro"
+   ]
+  },
+  {
+   "uri": "spotify:track:4oPNN7syJYSjzDhRerF966",
+   "title": "Untitled (How Does It Feel)",
+   "artists": [
+    "D'Angelo"
+   ],
+   "album": "Voodoo",
+   "album_uri": "spotify:album:2lO9yuuIDgBpSJzxTh3ai8",
+   "liked": false,
+   "playlists": [
+    "the cream of the milk bro"
+   ]
+  },
+  {
+   "uri": "spotify:track:1Hv1VTm8zeOeybub15mA2R",
+   "title": "Smooth Operator - Single Version",
+   "artists": [
+    "Sade"
+   ],
+   "album": "The Best of Sade",
+   "album_uri": "spotify:album:3uSWaQxJAdm5MWKQkQJNoK",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:6OsefWNJtsWqO7myze1HEX",
+   "title": "Money (That's What I Want) - Single Version / Mono",
+   "artists": [
+    "Barrett Strong"
+   ],
+   "album": "The Collection",
+   "album_uri": "spotify:album:0ZjG7lMUm7k920ZgEL2pmi",
+   "liked": false,
+   "playlists": [
+    "60s cruising"
+   ]
+  },
+  {
+   "uri": "spotify:track:3fH4KjXFYMmljxrcGrbPj9",
+   "title": "Don't You (Forget About Me)",
+   "artists": [
+    "Simple Minds"
+   ],
+   "album": "Once Upon A Time (Super Deluxe)",
+   "album_uri": "spotify:album:4YimfceN1R0nOS9CefIFhm",
+   "liked": false,
+   "playlists": [
+    "cruising 80s"
+   ]
+  },
+  {
+   "uri": "spotify:track:50qma2LfxTfAILyNlZEnpP",
+   "title": "Sweet Child O' Mine",
+   "artists": [
+    "Guns N' Roses"
+   ],
+   "album": "Appetite For Destruction (Super Deluxe Edition)",
+   "album_uri": "spotify:album:3edmYBHOTxfz8NxJE1QmTP",
+   "liked": false,
+   "playlists": [
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:0q1ByjLW37myF8yUwSst5j",
+   "title": "Nightrain",
+   "artists": [
+    "Guns N' Roses"
+   ],
+   "album": "Appetite For Destruction (Super Deluxe Edition)",
+   "album_uri": "spotify:album:3edmYBHOTxfz8NxJE1QmTP",
+   "liked": false,
+   "playlists": [
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:47lTPyaMSPD9epD0mwr0Tz",
+   "title": "Mr. Brownstone",
+   "artists": [
+    "Guns N' Roses"
+   ],
+   "album": "Appetite For Destruction (Super Deluxe Edition)",
+   "album_uri": "spotify:album:3edmYBHOTxfz8NxJE1QmTP",
+   "liked": false,
+   "playlists": [
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:3YRCqOhFifThpSRFJ1VWFM",
+   "title": "November Rain",
+   "artists": [
+    "Guns N' Roses"
+   ],
+   "album": "Use Your Illusion I",
+   "album_uri": "spotify:album:0CxPbTRARqKUYighiEY9Sz",
+   "liked": false,
+   "playlists": [
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:2308VPPaMh7Q3AX1Zap99A",
+   "title": "Rock 'N' Roll Damnation",
+   "artists": [
+    "AC/DC"
+   ],
+   "album": "Powerage",
+   "album_uri": "spotify:album:4iMaHsHqTg3rwOtRa5wEbm",
+   "liked": false,
+   "playlists": [
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:21LDnCDpGk717CR3iLMhxc",
+   "title": "Red to Black (feat. Kenna, Jonah Matranga & Styles of Beyond)",
+   "artists": [
+    "Fort Minor",
+    "Kenna",
+    "Jonah Matranga",
+    "Styles Of Beyond"
+   ],
+   "album": "The Rising Tied",
+   "album_uri": "spotify:album:5v4Vx9loqMQCS3J7OmP9pa",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:3A4cpTBPaIQdtPFb5JxtaX",
+   "title": "Slow Jamz",
+   "artists": [
+    "Twista",
+    "Kanye West",
+    "Jamie Foxx"
+   ],
+   "album": "The College Dropout",
+   "album_uri": "spotify:album:4Uv86qWpGTxf7fU7lG5X6F",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:4u7EnebtmKWzUH433cf5Qv",
+   "title": "Bohemian Rhapsody - Remastered 2011",
+   "artists": [
+    "Queen"
+   ],
+   "album": "A Night At The Opera (2011 Remaster)",
+   "album_uri": "spotify:album:1GbtB4zTqAsyfZEsm1RZfx",
+   "liked": false,
+   "playlists": [
+    "idk",
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:0BzhS74ByIVlyz8BedHaYi",
+   "title": "Innuendo - Remastered 2011",
+   "artists": [
+    "Queen"
+   ],
+   "album": "Innuendo (2011 Remaster)",
+   "album_uri": "spotify:album:5kffKW0sSLo6tkLg1veUGC",
+   "liked": false,
+   "playlists": [
+    "idk",
+    "Queen – Innuendo (2011 Remaster)"
+   ]
+  },
+  {
+   "uri": "spotify:track:1o0nAjgZwMDK9TI4TTUSNn",
+   "title": "LAX",
+   "artists": [
+    "Vulfpeck",
+    "Joey Dosik"
+   ],
+   "album": "The Joy of Music, The Job of Real Estate",
+   "album_uri": "spotify:album:0woDg8EWf32yL9I5bhrGSD",
+   "liked": false,
+   "playlists": [
+    "VULF",
+    "definitive jams of the past 10 milleniums"
+   ]
+  },
+  {
+   "uri": "spotify:track:5fFptnb75JZltrujkf3msm",
+   "title": "Hip Hop Police - Main",
+   "artists": [
+    "Chamillionaire",
+    "Slick Rick"
+   ],
+   "album": "Ultimate Victory",
+   "album_uri": "spotify:album:00Fsfn43McS1VgbFKhhBVR",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:41sGGCCoHI2GLV9qadX80A",
+   "title": "Baby Come Back",
+   "artists": [
+    "Player"
+   ],
+   "album": "Player",
+   "album_uri": "spotify:album:1uZ7slfpVTucDk922Btj5B",
+   "liked": true,
+   "playlists": [
+    "cruising 80s"
+   ]
+  },
+  {
+   "uri": "spotify:track:239yM7BAQ2CkNc61ogPGXo",
+   "title": "Shot in the Dark",
+   "artists": [
+    "John Mayer"
+   ],
+   "album": "Sob Rock",
+   "album_uri": "spotify:album:2JmfwvRDitJlTUoLCkp61z",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:31dqpLUModJWNbxrXu6TWd",
+   "title": "Shot in the Dark",
+   "artists": [
+    "Ozzy Osbourne"
+   ],
+   "album": "The Ultimate Sin",
+   "album_uri": "spotify:album:2IPIumpbhrtBvjyzIgGE9j",
+   "liked": true,
+   "playlists": []
+  },
+  {
+   "uri": "spotify:track:fixture-karma-police",
+   "title": "Karma Police",
+   "artists": [
+    "Radiohead"
+   ],
+   "album": "OK Computer",
+   "album_uri": "spotify:album:fixture-karma-police",
+   "liked": true,
+   "playlists": [],
+   "added": true
+  },
+  {
+   "uri": "spotify:track:fixture-covet",
+   "title": "Covet",
+   "artists": [
+    "Basement"
+   ],
+   "album": "Promise Everything",
+   "album_uri": "spotify:album:fixture-covet",
+   "liked": true,
+   "playlists": [],
+   "added": true
+  },
+  {
+   "uri": "spotify:track:fixture-purple-rain",
+   "title": "Purple Rain",
+   "artists": [
+    "Prince"
+   ],
+   "album": "Purple Rain",
+   "album_uri": "spotify:album:fixture-purple-rain",
+   "liked": true,
+   "playlists": [],
+   "added": true
+  },
+  {
+   "uri": "spotify:track:fixture-kiss",
+   "title": "Kiss",
+   "artists": [
+    "Prince"
+   ],
+   "album": "Parade",
+   "album_uri": "spotify:album:fixture-kiss",
+   "liked": true,
+   "playlists": [],
+   "added": true
+  },
+  {
+   "uri": "spotify:track:fixture-no-one-like-you",
+   "title": "No One Like You",
+   "artists": [
+    "Scorpions"
+   ],
+   "album": "Blackout",
+   "album_uri": "spotify:album:fixture-no-one-like-you",
+   "liked": true,
+   "playlists": [],
+   "added": true
+  }
+ ]
+}

@@ -1,0 +1,381 @@
+"""The mishearing fix: play_music prefers the closest-sounding thing in Tudor's music,
+without "correcting" real requests for songs outside it.
+
+The fake Spotify answers are what real Spotify search returned for Tudor's account
+(2026-11-28), so the decision is tested against the hits it really has to beat.
+"""
+import contextlib
+import io
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from dj import DJ
+from taste.library import Library
+from taste.match import Matcher, normalize, phonetic
+from tests.test_dj import DJTestCase, FakeRiff, FakeSpotify
+
+FIXTURE = Path(__file__).parent / "fixtures" / "library_small.json"
+
+
+def fixture_library(path=FIXTURE) -> Library:
+    lib = Library(path)
+    assert lib.load(), f"couldn't load {path}"
+    return lib
+
+
+def song(name, artist, uri=None):
+    slug = name.lower().replace(" ", "-")
+    return {"name": name, "artist": artist, "uri": uri or f"spotify:track:sp-{slug}",
+            "album_uri": f"spotify:album:sp-{slug}"}
+
+
+def artist(name):
+    return {"name": name, "uri": f"spotify:artist:{name.lower().replace(' ', '-')}"}
+
+
+# What Spotify's search really answered, top hit first
+SEARCHES = {
+    ("call my bullies", "track"): [song("Someone To Call My Lover", "Janet Jackson"),
+                                   song("Black Hole Sun", "Soundgarden")],
+    ("car my police", "track"): [song("Policeman", "Eva Simons"),
+                                 song("Call The Police", "G-Girls")],
+    ("pranks", "artist"): [artist("Prankstar"), artist("Jung Kook"), artist("Pranksters")],
+    ("Prince", "artist"): [artist("Prince"), artist("Oscar")],
+    ("hovet by basement", "track"): [song("Covet", "Basement"), song("BASEMENT", "LetiBlu")],
+    ("kissed by prince", "track"): [song("Kiss", "Prince"), song("Kiss from a Rose", "Seal")],
+    ("yellow by coldplay", "track"): [song("Yellow", "Coldplay"),
+                                      song("Yellow by Coldplay", "Project Mork")],
+    ("hello by adele", "track"): [song("Hello", "Adele"),
+                                  song("Hello (made popular by Adele) [backing version]", "Party Tyme")],
+    ("hello", "track"): [song("Hello", "Lionel Richie"), song("Hello", "Adele")],
+    ("yellow", "track"): [song("Yellow", "Coldplay"), song("Yellow Ledbetter", "Pearl Jam")],
+    ("enter sand man", "track"): [song("Enter Sandman - Remastered 2021", "Metallica")],
+    ("gary more", "artist"): [artist("Gary Moore"), artist("Gary Hoey")],
+    ("plenty", "artist"): [artist("Mr Plenty"), artist("Plenty")],
+    ("Plini", "artist"): [artist("Plínio Profeta"), artist("Plini")],
+    ("paper man", "track"): [song("Paper Man", "Ray LaMontagne"), song("Paper Planes", "M.I.A.")],
+    ("keys", "track"): [song("Keys to the Kingdom", "Linkin Park"), song("Love", "Keyshia Cole")],
+    ("karma police by pierce the veil", "track"): [song("Karma Police", "Pierce The Veil")],
+    ("hurt", "track"): [song("Hurt", "Johnny Cash"), song("Never Hurt Again", "Mint Condition")],
+    ("halo", "track"): [song("Halo", "Beyoncé"), song("Halo", "Depeche Mode")],
+    ("blondie", "artist"): [artist("Blondie"), artist("Michael Sembello")],
+    ("drive slow", "track"): [song("Drive Slow", "Kanye West")],
+    ("mr brightside", "track"): [song("Mr. Brightside", "The Killers")],
+    ("in the end", "track"): [song("In the End", "Linkin Park")],
+    ("clocks", "track"): [song("Clocks", "Coldplay"), song("Viva La Vida", "Coldplay")],
+    ("love", "track"): [song("Love Struck Baby", "Stevie Ray Vaughan"),
+                        song("Love Hungry Man", "AC/DC")],
+    ("night train", "track"): [song("Nightrain", "Guns N' Roses", "spotify:track:sp-gnr")],
+    ("moonflower", "track"): [song("Moonflower", "Jade Monet")],
+    ("atlas by plini", "track"): [song("Atlas, Rise!", "Metallica")],
+}
+
+
+class SearchSpotify(FakeSpotify):
+    """Answers each (query, kind) the way real Spotify did; unknown ones find nothing."""
+
+    def __init__(self, searches=SEARCHES, **kwargs):
+        super().__init__(**kwargs)
+        self._by_query = searches
+
+    def search(self, query, kind, limit=5):
+        self.calls.append(("search", query, kind))
+        return self._by_query.get((query, kind), [])
+
+
+class MatchDJTestCase(DJTestCase):
+    def setUp(self):
+        super().setUp()
+        self.library = fixture_library()
+        self.log = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def dj(self, riff=None, spotify="default", library="default"):
+        self.riff = riff or FakeRiff()
+        self.spotify = SearchSpotify() if spotify == "default" else spotify
+        lib = self.library if library == "default" else library
+        return DJ(self.riff, self.spotify, sleep=lambda s: None,
+                  matcher=Matcher(lib) if lib is not None else None)
+
+    def play(self, query, kind="track", **kw) -> dict:
+        return self.run_tool(self.dj(**kw).play_music, query, kind)
+
+    def played(self):
+        plays = self.spotify_calls("play")
+        self.assertEqual(len(plays), 1, plays)
+        _, _, context, uris, *offset = plays[0]
+        return offset[0] if offset else (context or uris[0])
+
+    def track_uri(self, title, artist_name):
+        return next(t.uri for t in self.library.tracks()
+                    if t.title == title and t.artist == artist_name)
+
+
+class MishearingTests(MatchDJTestCase):
+    def test_real_mishearings_are_fixed(self):
+        cases = [
+            ("call my bullies", "track", "Karma Police by Radiohead"),
+            ("car my police", "track", "Karma Police by Radiohead"),
+            ("pranks", "artist", "Prince"),
+            ("hovet by basement", "track", "Covet by Basement"),
+            ("kissed by prince", "track", "Kiss by Prince"),
+        ]
+        for query, kind, expected in cases:
+            with self.subTest(query=query):
+                self.assertEqual(self.play(query, kind)["playing"], expected)
+
+    def test_mishearing_plays_his_copy_from_its_album(self):
+        self.play("call my bullies")
+        uri = self.track_uri("Karma Police", "Radiohead")
+        self.assertEqual(self.spotify_calls("play"),
+                         [("play", "appy-id", "spotify:album:fixture-karma-police", None, uri)])
+
+    def test_a_mishearing_is_logged(self):
+        self.play("call my bullies")
+        self.assertIn('heard "call my bullies": playing Karma Police by Radiohead from the library',
+                      self.log.getvalue())
+
+    def test_misheard_artist_plays_that_artist_on_spotify(self):
+        self.play("pranks", "artist")
+        self.assertEqual(self.played(), "spotify:artist:prince")
+
+    def test_misheard_title_with_a_useless_spotify_answer(self):
+        sp = SearchSpotify({("hovet by basement", "track"): [song("BASEMENT", "LetiBlu")]})
+        result = self.play("hovet by basement", spotify=sp)
+        self.assertEqual(result["playing"], "Covet by Basement")
+        self.assertEqual(self.played(), self.track_uri("Covet", "Basement"))
+
+    def test_misheard_library_entries(self):
+        cases = [
+            ("enter sand man", "track", "Enter Sandman by Metallica"),
+            ("gary more", "artist", "Gary Moore"),
+            ("plenty", "artist", "Plini"),
+            ("sweet child of mine", "track", "Sweet Child O' Mine by Guns N' Roses"),
+        ]
+        for query, kind, expected in cases:
+            with self.subTest(query=query):
+                self.assertEqual(self.play(query, kind)["playing"], expected)
+
+    def test_library_artist_resolves_to_the_exact_spotify_artist(self):
+        # Spotify ranks "Plínio Profeta" above Plini for the bare name
+        self.play("plenty", "artist")
+        self.assertEqual(self.played(), "spotify:artist:plini")
+
+    def test_queueing_a_mishearing_queues_his_copy(self):
+        dj = self.dj()
+        result = self.run_tool(dj.play_music, "car my police", "track", queue=True)
+        self.assertEqual(self.spotify_calls("queue"),
+                         [("queue", self.track_uri("Karma Police", "Radiohead"), "appy-id")])
+        self.assertEqual(result["playing"], "Karma Police by Radiohead")
+
+
+class CorrectRequestTests(MatchDJTestCase):
+    def test_correct_requests_are_left_alone(self):
+        cases = [
+            ("yellow by coldplay", "track", "Yellow by Coldplay"),
+            ("hello by adele", "track", "Hello by Adele"),
+            ("hello", "track", "Hello by Lionel Richie"),  # not Hello Euphoria
+            ("yellow", "track", "Yellow by Coldplay"),
+        ]
+        for query, kind, expected in cases:
+            with self.subTest(query=query):
+                self.assertEqual(self.play(query, kind)["playing"], expected)
+
+    def test_near_collisions_with_his_music_are_left_alone(self):
+        cases = [
+            # sounds exactly like Plini's Paper Moon: sound alone never skips Spotify
+            ("paper man", "track", "Paper Man by Ray LaMontagne"),
+            # "keys" and "kiss" are the same two sounds; too short to call it a mishearing
+            ("keys", "track", "Keys to the Kingdom by Linkin Park"),
+            # the right title by another artist isn't his Radiohead copy
+            ("karma police by pierce the veil", "track", "Karma Police by Pierce The Veil"),
+            ("hurt", "track", "Hurt by Johnny Cash"),  # not Plini's Heart
+            ("halo", "track", "Halo by Beyoncé"),  # not No Halo
+            ("blondie", "artist", "Blondie"),  # sounds as close to Plini as "plenty" does
+            ("drive slow", "track", "Drive Slow by Kanye West"),  # not Drive
+            ("mr brightside", "track", "Mr. Brightside by The Killers"),  # not Mr. Brownstone
+            ("in the end", "track", "In the End by Linkin Park"),  # not Innuendo
+            ("clocks", "track", "Clocks by Coldplay"),  # not LAX
+            ("love", "track", "Love Struck Baby by Stevie Ray Vaughan"),  # not My Love
+        ]
+        for query, kind, expected in cases:
+            with self.subTest(query=query):
+                self.assertEqual(self.play(query, kind)["playing"], expected)
+
+    def test_a_near_library_title_still_asks_spotify(self):
+        # "night train" is 90 against Nightrain: close, but not sure enough to skip search
+        result = self.play("night train")
+        self.assertEqual(self.spotify_calls("search"), [("search", "night train", "track")])
+        self.assertEqual(result["playing"], "Nightrain by Guns N' Roses")
+
+    def test_exact_library_hit_skips_search(self):
+        cases = [
+            ("moonflower", "Moonflower", "Plini"),  # Spotify's top hit is Jade Monet's
+            ("atlas by plini", "Atlas", "Plini"),  # Spotify's is Metallica's Atlas, Rise!
+            ("Karma Police", "Karma Police", "Radiohead"),
+            ("karma police radiohead", "Karma Police", "Radiohead"),
+            ("no one like you", "No One Like You", "Scorpions"),
+        ]
+        for query, title, artist_name in cases:
+            with self.subTest(query=query):
+                result = self.play(query)
+                self.assertEqual(self.spotify_calls("search"), [])
+                self.assertEqual(result["playing"], f"{title} by {artist_name}")
+                self.assertEqual(self.played(), self.track_uri(title, artist_name))
+
+    def test_exact_library_artist_skips_the_fuzzy_search(self):
+        self.play("plini", "artist")
+        self.assertEqual(self.spotify_calls("search"), [("search", "Plini", "artist")])
+        self.assertEqual(self.played(), "spotify:artist:plini")
+
+    def test_plain_version_wins_over_a_live_one(self):
+        self.play("whiplash")
+        self.assertEqual(self.played(), self.track_uri("Whiplash - Remastered", "Metallica"))
+
+    def test_albums_and_playlists_never_use_the_library(self):
+        sp = SearchSpotify({("one", "album"): [{"name": "One", "uri": "spotify:album:beatles1",
+                                                "artist": "The Beatles"}]})
+        result = self.play("one", "album", spotify=sp)
+        self.assertEqual(result["playing"], "One by The Beatles")
+
+
+class NoLibraryTests(MatchDJTestCase):
+    def test_no_library_falls_back_to_search(self):
+        not_ready = Library(Path(tempfile.gettempdir()) / "appy-test-no-such-library.json")
+        for library in (not_ready, None):
+            with self.subTest(library=library):
+                result = self.play("call my bullies", library=library)
+                self.assertEqual(self.spotify_calls("search"),
+                                 [("search", "call my bullies", "track")])
+                self.assertEqual(result["playing"], "Someone To Call My Lover by Janet Jackson")
+
+    def test_no_library_and_no_hits_is_still_an_error(self):
+        not_ready = Library(Path(tempfile.gettempdir()) / "appy-test-no-such-library.json")
+        result = self.play("zzqx", library=not_ready)
+        self.assertIn("zzqx", result["error"])
+
+    def test_nothing_close_anywhere_is_an_error(self):
+        result = self.play("zzqx nonsense")
+        self.assertIn("zzqx nonsense", result["error"])
+        self.assertEqual(self.spotify_calls("play"), [])
+
+
+class NormalizeTests(unittest.TestCase):
+    def test_strips_featured_artists(self):
+        self.assertEqual(normalize("Red to Black (feat. Kenna, Jonah Matranga & Styles of Beyond)"),
+                         "red to black")
+        self.assertEqual(normalize("Slow Jamz ft. Kanye West"), "slow jamz")
+        self.assertEqual(normalize("Slow Jamz feat. Kanye West"), "slow jamz")
+        self.assertEqual(normalize("Little Feat"), "little feat")
+
+    def test_strips_versions(self):
+        self.assertEqual(normalize("Bohemian Rhapsody - Remastered 2011"), "bohemian rhapsody")
+        self.assertEqual(normalize("Lithium (Live)"), "lithium")
+        self.assertEqual(normalize("Nevermind [Deluxe]"), "nevermind")
+        self.assertEqual(normalize("Smooth Operator - Single Version"), "smooth operator")
+        self.assertEqual(normalize("Whiplash - Live At The Espace Balard, Paris, France / "
+                                   "February 9th, 1984"), "whiplash")
+        self.assertEqual(normalize("Talking In Your Sleep (2023 Remaster)"), "talking in your sleep")
+
+    def test_keeps_dashes_that_are_part_of_the_title(self):
+        self.assertEqual(normalize('Metropolis - Part I: "The Miracle and the Sleeper"'),
+                         "metropolis part i the miracle and the sleeper")
+
+    def test_apostrophes_accents_and_ampersands(self):
+        self.assertEqual(normalize("Sweet Child O’ Mine"), "sweet child o mine")
+        self.assertEqual(normalize("Sweet Child O' Mine"), "sweet child o mine")
+        self.assertEqual(normalize("Flâneur"), "flaneur")
+        self.assertEqual(normalize("Beyoncé"), "beyonce")
+        self.assertEqual(normalize("Tarred & Feathered"), "tarred and feathered")
+        self.assertEqual(normalize("Salt + Charcoal"), "salt and charcoal")
+        self.assertEqual(normalize("Rock 'N' Roll Damnation"), "rock and roll damnation")
+        self.assertEqual(normalize("Guns N' Roses"), normalize("guns and roses"))
+
+    def test_brackets_go_unless_kept(self):
+        self.assertEqual(normalize("Don't You (Forget About Me)"), "dont you")
+        self.assertEqual(normalize("Don't You (Forget About Me)", keep_brackets=True),
+                         "dont you forget about me")
+        self.assertEqual(normalize("Lithium (Live)", keep_brackets=True), "lithium")
+
+
+class PhoneticTests(unittest.TestCase):
+    def test_sounds_alike_codes_alike(self):
+        self.assertEqual(phonetic("Gary Moore"), phonetic("gary more"))
+        self.assertEqual(phonetic("Karma Police").replace(" ", ""),
+                         phonetic("car my police").replace(" ", ""))
+        self.assertEqual(phonetic("Prince"), "PRNS")
+
+    def test_numbers_sound_like_themselves(self):
+        self.assertEqual(phonetic("1612"), "1612")
+
+
+class MatcherTests(unittest.TestCase):
+    def test_best_track_and_artist(self):
+        m = Matcher(fixture_library())
+        track, score = m.best("call my bullies", "track")
+        self.assertEqual(track.label, "Karma Police by Radiohead")
+        self.assertGreaterEqual(score, 80)
+        name, score = m.best("pranks", "artist")
+        self.assertEqual(name, "Prince")
+
+    def test_featured_artists_count(self):
+        m = Matcher(fixture_library())
+        track, score = m.best("slow jamz by kanye west", "track")
+        self.assertEqual(track.title, "Slow Jamz")
+        self.assertGreaterEqual(score, 95)
+
+    def test_title_in_brackets_counts(self):
+        track, score = Matcher(fixture_library()).best("forget about me", "track")
+        self.assertEqual(track.title, "Don't You (Forget About Me)")
+        self.assertGreaterEqual(score, 80)
+
+    def test_not_ready_is_none(self):
+        m = Matcher(Library(Path(tempfile.gettempdir()) / "appy-test-no-such-library.json"))
+        self.assertIsNone(m.best("karma police", "track"))
+
+    def test_follows_a_rebuilt_library(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "library.json"
+            data = json.loads(FIXTURE.read_text())
+            path.write_text(json.dumps(data))
+            lib = fixture_library(path)
+            m = Matcher(lib)
+            self.assertNotEqual(m.best("wonderwall", "track")[0].title, "Wonderwall")
+            data["built_at"] += 86400
+            data["tracks"].append({"uri": "spotify:track:ww", "title": "Wonderwall",
+                                   "artists": ["Oasis"], "album": "Morning Glory",
+                                   "album_uri": "spotify:album:mg", "liked": True,
+                                   "playlists": []})
+            path.write_text(json.dumps(data))
+            self.assertTrue(lib.load())
+            self.assertEqual(m.best("wonderwall", "track"), (lib.by_uri("spotify:track:ww"), 100))
+
+    def test_fast_on_a_full_size_library(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = json.loads(FIXTURE.read_text())
+            base = data["tracks"]
+            data["tracks"] = [{**t, "uri": f"{t['uri']}-{i}", "title": f"{t['title']} {word}"}
+                              for i, word in enumerate(["", "Again", "Reprise", "Blue", "Night",
+                                                        "Two", "Home", "Gold", "Fire", "Road",
+                                                        "Rain", "Light", "Heart", "Dream",
+                                                        "Ghost", "Stone", "Wild", "Echo"])
+                              for t in base]
+            self.assertGreater(len(data["tracks"]), 800)
+            path = Path(d) / "library.json"
+            path.write_text(json.dumps(data))
+            m = Matcher(fixture_library(path))
+            m.best("warm up", "track")  # builds the index
+            queries = ["call my bullies", "pranks", "hovet by basement", "yellow by coldplay",
+                       "enter sand man", "no one like you scorpions"] * 5
+            start = time.perf_counter()
+            for q in queries:
+                m.best(q, "track")
+                m.best(q, "artist")
+            per_query = (time.perf_counter() - start) / (2 * len(queries))
+            self.assertLess(per_query, 0.050)
+
+
+if __name__ == "__main__":
+    unittest.main()

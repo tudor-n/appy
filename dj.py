@@ -16,6 +16,7 @@ from player import DEVICE_NAME
 from riff import Riff, RiffError, RiffNotRunning
 from spotify import Spotify, SpotifyError
 from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
+from taste.match import Matcher, normalize, text_score
 
 PLAY_KINDS = ("track", "artist", "album", "playlist", "liked")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
@@ -30,6 +31,11 @@ VOLUME_STEP = 0.15
 DEVICE_POLLS = 5  # spotifyd may still be connecting: look this many times, 1 s apart
 NOW_PLAYING_WAIT_S = 4.0  # a playlist can take >2 s to load on spotifyd (seen live)
 LIKED_FALLBACK = 100
+# Whisper mishears names over music; a track or artist is looked for in Tudor's library
+# too (scores 0-100 from taste.match, which also say how a name sounds):
+LIBRARY_SURE = 95  # his library has (nearly) exactly this: play his, skip the search
+SPOTIFY_SURE = 90  # else Spotify's top hit is what was asked for: a real request
+LIBRARY_MISHEARD = 80  # else his closest-sounding song or artist: it was misheard
 CARD_STATES = ("playing", "paused")  # the `state` values of the music card
 # How far the music goes down while someone talks. Riff and spotifyd map MPRIS volume
 # logarithmically over ~60 dB, so a step (not a fraction) is a fixed loudness drop:
@@ -50,9 +56,11 @@ class DJ:
                  player_running: Callable[[], bool] = lambda: True,
                  pause_others: Callable[[], None] = lambda: None,
                  own_player=None,
-                 start_player: Callable[[], bool] = lambda: False):
+                 start_player: Callable[[], bool] = lambda: False,
+                 matcher: Matcher | None = None):
         """`riff`: the MPRIS side (an ActivePlayer in main); `player_running()`: whether
-        the background player process is up (no point waiting for its device if not)."""
+        the background player process is up (no point waiting for its device if not);
+        `matcher`: Tudor's library, for names Whisper misheard (None: Spotify only)."""
         self.riff = riff
         self._player_running = player_running
         self._start_player = start_player  # brings spotifyd back if it died mid-session
@@ -62,6 +70,7 @@ class DJ:
         # player was active before (Riff's track differs from his stale one, too)
         self._own = own_player
         self.spotify = spotify
+        self._matcher = matcher
         self._sleep = sleep
         self._volume_hook: Callable[[float], bool] | None = None
         self._volume_source: Callable[[], float | None] | None = None
@@ -152,15 +161,47 @@ class DJ:
                 next((p for p in mine if q in p["name"].lower()), None)
             if match:
                 return match["name"], match["uri"], None, match["name"]
+        # None while the library isn't indexed (or kind isn't a track/artist): Spotify only
+        mine = self._matcher.best(query, kind) if self._matcher else None
+        if mine and mine[1] >= LIBRARY_SURE:
+            if found := self._from_library(kind, mine[0]):
+                return found
         hits = self.spotify.search(query, kind)
-        if not hits:
-            return None
-        hit = hits[0]
+        asked_for = bool(hits) and self._hit_score(query, hits[0]) >= SPOTIFY_SURE
+        if mine and mine[1] >= LIBRARY_MISHEARD and not asked_for:
+            if found := self._from_library(kind, mine[0]):
+                print(f'[music] heard "{query}": playing {found[0]} from the library '
+                      f'({mine[1]:.0f})', flush=True)
+                return found
+        return self._from_hit(hits[0], kind) if hits else None
+
+    @staticmethod
+    def _hit_score(query: str, hit: dict) -> float:
+        """How well a Spotify hit's words match the query (its title alone or with its
+        artist, so "hello" and "hello by adele" both match Hello by Adele)."""
+        return text_score(query, hit["name"], [hit["artist"]] if hit.get("artist") else [])
+
+    @staticmethod
+    def _from_hit(hit: dict, kind: str) -> tuple[str, str, dict | None, str]:
         if kind in ("track", "album") and hit.get("artist"):
             label = f"{hit['name']} by {hit['artist']}"
         else:
             label = hit["name"]
         return label, hit["uri"], hit if kind == "track" else None, hit["name"]
+
+    def _from_library(self, kind: str, match) -> tuple[str, str, dict | None, str] | None:
+        """A library match as a _find result: the Track itself, or the artist looked up
+        on Spotify (the exact name, else the top hit). None if Spotify has no such artist."""
+        if kind == "track":
+            hit = {"name": match.title, "uri": match.uri, "artist": match.artist,
+                   "album_uri": match.album_uri}
+        else:
+            hits = self.spotify.search(match, "artist")
+            hit = next((h for h in hits if normalize(h["name"]) == normalize(match)), None) or \
+                (hits[0] if hits else None)
+            if hit is None:
+                return None
+        return self._from_hit(hit, kind)
 
     def _play_liked(self, device: str) -> str:
         before = self._now()

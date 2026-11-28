@@ -57,6 +57,12 @@ class Library:
         with self._lock:
             return self._built_at is not None
 
+    @property
+    def built_at(self) -> float | None:
+        """When the index in memory was built (changes on every build or load)."""
+        with self._lock:
+            return self._built_at
+
     def tracks(self) -> list[Track]:
         with self._lock:
             return list(self._tracks)
