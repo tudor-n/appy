@@ -55,33 +55,39 @@ class NameWhileMusicTests(unittest.TestCase):
         env.update(values)
         return mock.patch.dict(os.environ, env, clear=True)
 
-    def not_for_me(self, text, playing=True, source="voice", since_reply=None):
-        return hearing_workaround.not_for_me(source, FakeRiff(playing), text, since_reply)
+    def judge(self, text, playing=True, source="voice", after_reply=None):
+        return hearing_workaround.judge(source, FakeRiff(playing), text, after_reply)
 
     def test_unaddressed_speech_is_dropped_while_music_plays(self):
         with self.env(APPY_MIC_HEARS_MUSIC="1"):
             for text in ["Oh, my God.", "Bravas!", "Fifi, Sibiu.", "skip", "Happy birthday to you",
-                         "I'm so happy tonight"]:
+                         "I'm so happy tonight", "Happy go lucky", "Happy is the man",
+                         "Happy, happy, joy"]:
                 with self.subTest(text=text):
-                    self.assertTrue(self.not_for_me(text))
+                    self.assertEqual(self.judge(text), "drop")
 
     def test_his_name_lets_it_through(self):
         with self.env(APPY_MIC_HEARS_MUSIC="1"):
             for text in ["Appy, skip.", "Hey Appy, what's playing?", "Happy what's playing.",
-                         "Hey happy, pause", "skip it, Appy", "OK Appy play Karma Police"]:
+                         "Hey happy, pause", "skip it, Appy", "OK Appy play Karma Police",
+                         "Skip it, Happy.", "Happy? What is playing", "Hi Happy, skip",
+                         "Happy volume up", "Appie, pause", "Apy skip", "Abby, skip"]:
                 with self.subTest(text=text):
-                    self.assertFalse(self.not_for_me(text))
+                    self.assertEqual(self.judge(text), "ok")
 
-    def test_a_reply_right_after_his_needs_no_name(self):
+    def test_an_answer_soon_after_his_reply_needs_no_name(self):
+        # measured from when Tudor started speaking, not from when Whisper finished
         with self.env(APPY_MIC_HEARS_MUSIC="1"):
-            self.assertFalse(self.not_for_me("yes", since_reply=3.0))
-            self.assertTrue(self.not_for_me("yes", since_reply=hearing_workaround.FOLLOW_UP_S + 1))
+            self.assertEqual(self.judge("yes", after_reply=3.0), "follow_up")
+            self.assertEqual(self.judge("yes", after_reply=-0.5), "follow_up")  # right as he stopped
+            self.assertEqual(self.judge("yes", after_reply=hearing_workaround.FOLLOW_UP_S + 1), "drop")
+            self.assertEqual(self.judge("Appy, yes", after_reply=3.0), "ok")
 
     def test_only_spoken_turns_while_music_plays_with_the_flag(self):
         with self.env(APPY_MIC_HEARS_MUSIC="1"):
-            self.assertFalse(self.not_for_me("skip", playing=False))
-            self.assertFalse(self.not_for_me("skip", source="text"))
+            self.assertEqual(self.judge("skip", playing=False), "ok")
+            self.assertEqual(self.judge("skip", source="text"), "ok")
         with self.env():
-            self.assertFalse(self.not_for_me("skip"))
+            self.assertEqual(self.judge("skip"), "ok")
         with self.env(APPY_MIC_HEARS_MUSIC="1", APPY_MUSIC_NEEDS_NAME="0"):
-            self.assertFalse(self.not_for_me("skip"))
+            self.assertEqual(self.judge("skip"), "ok")

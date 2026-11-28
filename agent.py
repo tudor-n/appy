@@ -362,6 +362,8 @@ class Agent:
                 self.ui.response(reply, expression)
                 self.log.assistant(text=reply, expression=expression)
                 self.messages.append({"role": "assistant", "content": reply})
+            elif said:  # all of it was a repeat: end the exchange on what he did say
+                self.messages.append({"role": "assistant", "content": said})
             return
 
     def _synthetic_call(self, forced) -> dict:

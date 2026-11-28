@@ -8,7 +8,8 @@ playing:
   sung "play it again" doesn't replace the song;
 - a turn is closed after UTTERANCE_CAP_S of non-stop "speech" (hearing.over_cap);
 - a spoken turn counts only when it says his name ("Appy", or "Happy" as Whisper often
-  writes it, said first), or comes within FOLLOW_UP_S of his last reply ("yes"): seen
+  writes it, said first or last), or starts within FOLLOW_UP_S of his reply to such a
+  turn ("yes"): seen
   live, he answered lyrics and noise ("Oh, my God.", "Bravas!"). APPY_MUSIC_NEEDS_NAME=0
   turns just this rule off.
 Unset, everything behaves exactly as before. Removal: docs/hearing-workaround.md.
@@ -18,14 +19,17 @@ import re
 
 UTTERANCE_CAP_S = 15.0
 FOLLOW_UP_S = 8.0  # after Appy's reply, an answer to it needs no name
+FOLLOW_UP_GRACE_S = 1.0  # speech that began just as he finished still answers him
 
-_LEAD = r"^\W*(?:(?:hey|ok(?:ay)?|so|yo)[,.!]?\s+)?"
-# "Appy" anywhere ("skip it, Appy"); "Happy" (a common word in songs) only as the first
-# word, with a comma or before what a request starts with
+_LEAD = r"^\W*(?:(?:hey|hi|ok(?:ay)?|so|yo)[,.!]?\s+)?"
+_ASKS = (r"what|what's|whats|play|skip|pause|stop|next|resume|turn|put|can|could|would|will|"
+         r"please|i|i'm|do|does|how|who|why|when|where|tell|make|add|remove|go\s+back|set|"
+         r"repeat|shuffle|louder|quieter|volume|lock|switch|thanks|thank|yes|no")
+# "Appy" (and how Whisper spells it) anywhere; "Happy" (a common word in songs) and "Abby"
+# only first, before what a request starts with, or last after a comma ("skip it, Happy")
 _NAMED = re.compile(
-    rf"\bappy\b|{_LEAD}happy(?:\s*[,.!:]|\s+(?:what|what's|play|skip|pause|stop|next|resume|"
-    r"turn|put|can|could|would|will|please|i|i'm|is|are|do|does|how|who|why|when|where|"
-    r"tell|make|add|remove|go|set|repeat|shuffle|louder|quieter|lock|switch)\b)",
+    rf"\b(?:appy|appie|apy)\b|{_LEAD}(?:happy|abby)[\s,.!:?]+(?:{_ASKS})\b|"
+    r",\s*(?:happy|abby)\W*$",
     re.IGNORECASE,
 )
 
@@ -44,12 +48,17 @@ def utterance_cap(riff) -> float | None:
     return UTTERANCE_CAP_S if enabled() and riff.is_playing() else None
 
 
-def not_for_me(source: str, riff, text: str, since_reply: float | None) -> bool:
-    """Should this turn be dropped as the music, not Tudor? A spoken turn while music plays
-    that doesn't say Appy's name and isn't an answer to his last reply (`since_reply`:
-    seconds since he finished speaking, None if he hasn't yet)."""
+def judge(source: str, riff, text: str, after_reply: float | None) -> str:
+    """Is this turn Tudor? "ok": it counts (and Appy's reply to it opens a follow-up
+    window); "follow_up": no name, but it started within FOLLOW_UP_S of Appy's last reply
+    to an "ok" turn (`after_reply`: seconds from that reply's end to when this speech
+    began; None: no such reply), so it counts as an answer, and opens no window of its own
+    (a lyric that slips in can't keep the door open); "drop": the music, not Tudor. Only
+    spoken turns while music plays are ever anything but "ok"."""
     if not enabled() or source != "voice" or os.getenv("APPY_MUSIC_NEEDS_NAME", "").strip() == "0":
-        return False
-    if since_reply is not None and since_reply < FOLLOW_UP_S:
-        return False
-    return riff.is_playing() and not _NAMED.search(text.replace("’", "'"))
+        return "ok"
+    if not riff.is_playing() or _NAMED.search(text.replace("\u2019", "'")):
+        return "ok"
+    if after_reply is not None and -FOLLOW_UP_GRACE_S < after_reply < FOLLOW_UP_S:
+        return "follow_up"
+    return "drop"

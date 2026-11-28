@@ -66,6 +66,13 @@ DUCK_STEP = 0.3
 LISTEN_DUCK_STEP = 0.75
 
 
+def _same_title(a: str, b: str) -> bool:
+    """The same song, as MPRIS and the Web API name it ("Enter Sandman" and "Enter Sandman -
+    Remastered 2021" both count)."""
+    a, b = normalize(a), normalize(b)
+    return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
+
+
 def _error(message: str) -> str:
     return json.dumps({"error": message})
 
@@ -101,7 +108,7 @@ class DJ:
         self._refresh_note: Callable[[], None] = lambda: None
         self._volume_hook: Callable[[float], bool] | None = None
         self._volume_source: Callable[[], float | None] | None = None
-        self._seen: deque[tuple[str, str]] = deque(maxlen=3)  # (title, artist), newest last
+        self._seen: deque[tuple] = deque(maxlen=8)  # (player, title, artist), newest last
         self._rng = random.Random()
 
     def set_volume_hook(self, fn: Callable[[float], bool],
@@ -357,9 +364,17 @@ class DJ:
 
     def _play_same_album(self, device: str) -> str:
         """Another song (at random) from the album of the song playing now, in that album."""
-        now = self.spotify.currently_playing()
+        # the album comes from Spotify, which covers every device (and lags): it must be
+        # showing the song the active player plays, else it's some other device's
+        try:
+            heard = self._player().now_playing()
+        except RiffError:
+            heard = None
+        now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
         if not now or not now.get("album_uri"):
             return _error("Nothing from an album is playing right now.")
+        if heard and heard.get("title") and not _same_title(heard["title"], now.get("title") or ""):
+            return _error("I can't tell which album that song is from right now.")
         playing = normalize(now.get("title") or "")
         others = [t for t in self.spotify.album_tracks(now["album_uri"])
                   if t["uri"] != now.get("uri") and normalize(t["title"]) != playing]
@@ -572,20 +587,23 @@ class DJ:
             return
         self.riff.set_volume(level)
 
-    def saw_song(self, now: dict | None) -> None:
-        """The player watcher: a player moved to `now` ({title, artist}), for the "before"
+    def saw_song(self, now: dict | None, player=None) -> None:
+        """The player watcher: `player` moved to `now` ({title, artist}), for the "before"
         of now_playing ("what was playing?"). Never raises."""
         try:
             song = ((now or {}).get("title") or "", (now or {}).get("artist") or "")
-            if song[0] and (not self._seen or self._seen[-1] != song):
-                self._seen.append(song)
+            last = next((s for p, *s in reversed(list(self._seen)) if p is player), None)
+            if song[0] and (last is None or tuple(last) != song):
+                self._seen.append((player, *song))
         except Exception:
             pass
 
-    def _before(self, now: dict) -> str | None:
-        """The song that played before `now`, as "Title by Artist", or None if not known."""
+    def _before(self, now: dict, player=None) -> str | None:
+        """The song that played before `now` on `player`, as "Title by Artist", or None."""
         playing = normalize(now.get("title") or "")
-        for title, artist in reversed(list(self._seen)):  # the watcher appends meanwhile
+        for seen_on, title, artist in reversed(list(self._seen)):  # the watcher appends meanwhile
+            if seen_on not in (player, None):
+                continue
             if normalize(title) != playing:
                 return f"{title} by {artist}" if artist else title
         return None
@@ -597,7 +615,7 @@ class DJ:
         if not now or state == "stopped":
             return _error("Nothing's playing in Riff.")
         result = {**now, "state": state, "repeat": self._repeat()}
-        if before := self._before(now):
+        if before := self._before(now, player):
             result["before"] = before
         return json.dumps(result)
 

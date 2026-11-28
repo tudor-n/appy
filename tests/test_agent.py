@@ -229,6 +229,8 @@ class AgentTurnTests(unittest.TestCase):
         run_quietly(agent, "weather?")
         self.assertEqual(speaker.spoken, ["Done."])
         self.assertEqual([e[1] for e in ui.events if e[0] == "response"], ["Done."])
+        # the exchange still ends on Appy's words, not on the tool result
+        self.assertEqual(agent.messages[-1], {"role": "assistant", "content": "Done."})
 
     def test_no_note_without_a_preamble(self):
         agent, client, _, _ = make_agent([

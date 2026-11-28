@@ -559,6 +559,19 @@ class MusicForcedCallTests(unittest.TestCase):
         self.assertEqual(self.forced("play my gym playlist", strict_music=True),
                          ("play_music", {"query": "gym", "kind": "playlist"}))
 
+    # HEARING-WORKAROUND(respeaker): delete with the workaround
+    def test_strict_music_counts_the_command_not_his_name(self):
+        # while music plays he must say "Appy": the name (and "hey", "can you") isn't
+        # part of the length limit, so these are still forced
+        for text, call in {
+            "Hey Appy, play another one from this album": ("play_music", {"kind": "same_album"}),
+            "Appy, play something else from the same album": ("play_music", {"kind": "same_album"}),
+            "Hey happy, play another song from this album": ("play_music", {"kind": "same_album"}),
+            "Hey Appy, can you skip this song?": ("music_control", {"action": "next"}),
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text, strict_music=True), call)
+
     def test_long_requests_are_fine_when_not_strict(self):
         self.assertEqual(self.forced("play that funky music white boy, play that funky music"),
                          ("play_music", {"query": "that funky music white boy, play that funky music",

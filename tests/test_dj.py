@@ -374,6 +374,13 @@ class SameAlbumTests(DJTestCase):
         self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
         self.assertEqual(self.spotify_calls("play"), [])
 
+    def test_spotify_showing_another_song_than_the_player_plays_nothing(self):
+        # e.g. Riff plays one song while Spotify still shows Appy's paused old one (or a phone)
+        dj = self.dj_playing()
+        self.riff.now = {"title": "Karma Police", "artist": "Radiohead"}
+        self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
+        self.assertEqual(self.spotify_calls("play"), [])
+
     def test_an_album_of_one_song_says_so(self):
         dj = self.dj_playing(album=BLACK[:1])
         self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
@@ -408,6 +415,15 @@ class MusicControlTests(DJTestCase):
         self.assertEqual(self.run_tool(dj.music_control, "now_playing")["before"],
                          "Enter Sandman by Metallica")
         dj.saw_song({"title": "Sad But True", "artist": "Metallica"})
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing")["before"],
+                         "Enter Sandman by Metallica")
+
+    def test_now_playing_before_is_from_the_same_player(self):
+        # the watcher sees every player: Riff's song isn't what played before on Appy's
+        dj = self.dj(riff=FakeRiff(now={"title": "Sad But True", "artist": "Metallica"}))
+        dj.saw_song({"title": "Enter Sandman", "artist": "Metallica"}, self.riff)
+        dj.saw_song({"title": "Karma Police", "artist": "Radiohead"}, object())  # another player
+        dj.saw_song({"title": "Sad But True", "artist": "Metallica"}, self.riff)
         self.assertEqual(self.run_tool(dj.music_control, "now_playing")["before"],
                          "Enter Sandman by Metallica")
 

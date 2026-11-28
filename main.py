@@ -180,7 +180,7 @@ def main():
         """A new song on a player (the watcher thread): Appy's own songs go into the
         session's history, and the auto-DJ keeps Appy Radio two songs ahead; the card
         shows each song the radio moves on to."""
-        dj.saw_song(now)  # any player's: for "what was playing?"
+        dj.saw_song(now, player)  # every player's, for "what was playing?" on that one
         if player is not appy_player or auto_dj is None:
             return
         if moved_on := auto_dj.on_track_change(now):
@@ -214,7 +214,12 @@ def main():
     speaker = Speaker(on_audio=on_audio)
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
     # re-send the real state so the mascot doesn't stay stuck listening.
+    # HEARING-WORKAROUND(respeaker): when the latest speech began, and how many have, so a
+    # dropped turn is judged from when Tudor started talking and can't un-duck a newer one
+    heard = {"at": None, "count": 0}
+
     def on_speech_start():
+        heard["at"], heard["count"] = time.monotonic(), heard["count"] + 1
         status.heard_speech()
         ui.wake()
         ducker.hold("user")
@@ -338,8 +343,8 @@ def main():
             if spoken is None:
                 turn_queue.put(("quit", ""))
                 break
-            if spoken:
-                turn_queue.put(("voice", spoken))
+            if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
+                turn_queue.put(("voice", spoken, heard["at"], heard["count"]))
 
     threading.Thread(target=_voice_forwarder, daemon=True).start()
     # Pre-heat the LLM server's KV cache in the background
@@ -351,22 +356,26 @@ def main():
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 
     reason = "quit"
-    # HEARING-WORKAROUND(respeaker): when Appy last finished speaking (time.monotonic)
+    # HEARING-WORKAROUND(respeaker): when Appy last finished replying to a spoken turn
+    # that counted on its own ("ok"), on time.monotonic
     replied_at: float | None = None
     try:
         while True:
-            source, user_input = turn_queue.get()
+            source, user_input, *heard_meta = turn_queue.get()
             if source == "compact":  # the UI's compact button; runs between turns
                 agent.maybe_compact(force=True)
                 agent.report_context()  # also when there was nothing to fold
                 continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
             # Before the quit words, so a lyric can't quit Appy either.
-            if user_input and hearing_workaround.not_for_me(
-                    source, music, user_input,
-                    None if replied_at is None else time.monotonic() - replied_at):
+            began, count = heard_meta if heard_meta else (None, None)
+            verdict = hearing_workaround.judge(
+                source, music, user_input or "",
+                None if replied_at is None or began is None else began - replied_at)
+            if user_input and verdict == "drop":
                 print(f"[hearing] not for me (music playing, no \"Appy\"): {user_input!r}", flush=True)
-                on_speech_discarded()
+                if count == heard["count"]:  # nobody has started talking since
+                    on_speech_discarded()
                 continue
             if source == "quit" or user_input.lower().strip(".!?") in QUIT_WORDS:
                 print("\nExiting...")
@@ -397,7 +406,8 @@ def main():
                         strict_music=hearing_workaround.strict_music(source, music)),
                 )
                 speaker.wait()
-                replied_at = time.monotonic()  # HEARING-WORKAROUND(respeaker)
+                if source == "voice" and verdict == "ok":  # HEARING-WORKAROUND(respeaker)
+                    replied_at = time.monotonic()  # an answer to this needs no name
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own

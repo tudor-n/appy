@@ -660,7 +660,8 @@ def _vibe_words(command: str, low: str, names_artist: Callable[[str], bool]) -> 
 
 
 # HEARING-WORKAROUND(respeaker): while the mic hears music, only short commands count
-STRICT_MUSIC_MAX_WORDS = 6
+# (not counting "hey Appy, can you": he must be named while music plays)
+STRICT_MUSIC_MAX_WORDS = 8
 
 
 def music_call(user_text: str, strict: bool = False,
@@ -673,9 +674,9 @@ def music_call(user_text: str, strict: bool = False,
     of his playlists?) only for "add this to X" / "remove this from X" without "playlist". `strict` (the mic hears
     the music) also requires a short message, so a sung lyric doesn't skip the song."""
     text = user_text.replace("’", "'").strip()
-    if strict and len(text.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
-        return None
     rest = _PUNCT_TRAILER.sub("", _MUSIC_PREFIX.sub("", text, count=1))
+    if strict and len(rest.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
+        return None
     command = _PUNCT_TRAILER.sub("", _COMMA_TRAILER.sub("", rest))  # "play X" requests
     control = _POLITE_TRAILER.sub("", command).lower()  # "skip please"
     low = command.lower()
