@@ -283,10 +283,11 @@ class TwoArtists:
     built_at = 1.0
     version = 1
 
-    def __init__(self):
+    def __init__(self, songs=None):
+        songs = songs or {"X": 10, "Y": 10}  # artist: how many songs
         self._tracks = [Track(uri=f"spotify:track:{a}{i}", title=f"{a} song {i}", artists=(a,),
                               album="", album_uri="", liked=False, playlists=())
-                        for a in ("X", "Y") for i in range(10)]
+                        for a, k in songs.items() for i in range(k)]
 
     def tracks(self):
         return list(self._tracks)
@@ -309,9 +310,9 @@ class TwoArtists:
 
 
 class RealPickerTopUpTests(unittest.TestCase):
-    def play_through(self, rng_seed, seed_song) -> list[str]:
-        """The artists in Appy Radio, in order, after its first 12 songs played in turn."""
-        lib = TwoArtists()
+    def play_through(self, rng_seed, seed_song, songs=None, played=12, seed_uri="spotify:track:X0") -> list[str]:
+        """The artists in Appy Radio, in order, after its first `played` songs played in turn."""
+        lib = TwoArtists(songs)
         clock = Clock(5000.0)
         picker = Picker(lib, lib, rng=random.Random(rng_seed), clock=clock)
         radio, sp = FakeRadio(), AutoSpotify()
@@ -323,10 +324,10 @@ class RealPickerTopUpTests(unittest.TestCase):
             return [first] + upcoming + [u for c in radio.named("append") for u in c[1]]
         with contextlib.redirect_stdout(io.StringIO()):
             if seed_song:
-                auto.start(lib.by_uri("spotify:track:X0"), set(), "appy-id")
+                auto.start(lib.by_uri(seed_uri), set(), "appy-id")
             else:
                 auto.start(None, {"heavy"}, "appy-id")
-            for i in range(12):
+            for i in range(played):
                 clock.t += 200
                 sp.now = {"uri": contents()[i], "context_uri": RADIO, "title": "", "artist": ""}
                 auto.on_track_change()
@@ -349,6 +350,20 @@ class RealPickerTopUpTests(unittest.TestCase):
                     runs = ["".join(artists[i:i + 3]) for i in range(len(artists) - 2)]
                     self.assertNotIn("XXX", runs, artists)
                     self.assertNotIn("YYY", runs, artists)
+
+
+    def test_a_big_artist_is_spaced_out_over_a_session(self):
+        # Seen in a simulation on his library: D'Angelo (many songs) 11 of 20 after John Mayer
+        songs = {"X": 40, **{f"S{k}": 6 for k in range(6)}}
+        for seed_song in (True, False):  # the seed by a small artist: X shares its every vibe
+            for rng_seed in range(30):
+                with self.subTest(seed_song=seed_song, rng=rng_seed):
+                    artists = self.play_through(rng_seed, seed_song, songs, played=28,
+                                                seed_uri="spotify:track:S00")
+                    self.assertGreaterEqual(len(artists), 30)
+                    for i in range(len(artists) - 9):
+                        window = artists[i:i + 10]
+                        self.assertLessEqual(max(window.count(a) for a in set(window)), 3, artists)
 
 
 class HistoryTests(AutoDJTestCase):

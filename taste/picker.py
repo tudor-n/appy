@@ -2,12 +2,17 @@
 
 Candidates are tracks whose artists carry a requested vibe (ArtistTags) or whose playlist
 names contain a requested word. Each is weighted x4 if his music note lists the artist
-(or playlist) for the vibe, x2 if he liked the song, else x1, and drawn without
-replacement. Never picked: his dislikes, anything in `exclude`, anything played in the
-last two hours; no artist more than twice in a row, counting what was played just before
-(`played()`), so top-ups by the auto-DJ don't stack a third. Too few candidates widens to
-neighbouring vibes, then to liked songs; the 2-hour rule is only dropped, as a last resort,
-when that would leave nothing at all.
+(or playlist) for the vibe, x2 if he liked the song, else x1, divided by the square root of
+how many usable songs its artist has in the pool (an artist's share grows with the root of
+their song count, not with it), and drawn without replacement. Never picked: his dislikes,
+anything in `exclude`, anything played in the last two hours; no artist more than twice in
+a row, counting what was played just before (`played()`), so top-ups by the auto-DJ don't
+stack a third; and while other artists are usable, no more than 3 songs by one artist in any
+10 in a row, counting what was played, what's lined up and the picks. Too few candidates
+widens to neighbouring vibes, then to liked songs; then the per-pick share and the spacing
+give way, and the 2-hour rule is only dropped, as a last resort, when that would leave
+nothing at all (both song by song: only where nothing else fits). When only the artist just
+heard twice is left, one of their songs goes earlier in the pick if it fits there.
 
 `note` is a `MusicNote` or a zero-arg callable returning one (read afresh on each pick),
 or None. Per-track vibes are computed once per (library build, tag contents), so a pick is
@@ -29,6 +34,7 @@ NOTE_WEIGHT, LIKED_WEIGHT, PLAIN_WEIGHT = 4, 2, 1
 GENRE_FACTOR = 2  # with a seed: an artist sharing a genre with the seed's counts double
 HISTORY_LIMIT = 500
 ARTIST_SHARE = 3  # at most ceil(n / 3) tracks by one artist per pick, while others exist
+SPACING_MAX, SPACING_WINDOW = 3, 10  # at most 3 songs by one artist in any 10 in a row, while others exist
 
 _NONE = frozenset()
 _EDGES = [("chill", "mellow"), ("mellow", "smooth"), ("heavy", "energetic"), ("energetic", "dark"),
@@ -163,7 +169,7 @@ class Picker:
             run += [idx.keys[idx.by_uri[u]][1] for u in after if u in idx.by_uri]
         elif seed is not None:
             run.append(normalize(seed.artist))
-        run = run[-MAX_IN_A_ROW:]
+        run = run[-max(MAX_IN_A_ROW, SPACING_WINDOW - 1):]
 
         def banned(i) -> bool:
             if idx.tracks[i].uri in exclude or idx.keys[i] in exclude_keys:
@@ -238,27 +244,65 @@ class Picker:
         def first(i) -> str:
             return idx.keys[i][1]
 
+        def spaced(a, at, seq) -> bool:
+            """Artist `a` at seq[at] keeps the spacing: no 10 in a row around it with more than 3 of `a`."""
+            return all(seq[s:s + SPACING_WINDOW].count(a) <= SPACING_MAX
+                       for s in range(max(0, at - SPACING_WINDOW + 1), at + 1))
+
+        def slot(a, tail, strict):
+            """Where in this pick's songs `a` can go earlier (it can't go last: a third in a row), or None."""
+            for p in range(len(tail) - 1, len(run) - 1, -1):  # the latest place first
+                seq = tail[:p] + [a] + tail[p:]
+                if any(seq[j] == seq[j + 1] == seq[j + 2] for j in range(max(0, p - 2), min(p + 1, len(seq) - 2))):
+                    continue
+                if not strict or spaced(a, p, seq):
+                    return p - len(run)
+            return None
+
         def draw(pool, chosen, honour_recent, cap) -> None:
             taken = {idx.tracks[i].uri for i in chosen}
             songs = {idx.keys[i] for i in chosen}
             usable = [i for i in pool if not banned(i) and idx.tracks[i].uri not in taken
                       and idx.keys[i] not in songs and not (honour_recent and is_recent(i))]
-            weights = {i: weight(i) for i in usable}
-            tail = run + [first(i) for i in chosen]
+            per_artist: dict[str, int] = {}
+            for i in usable:
+                per_artist[first(i)] = per_artist.get(first(i), 0) + 1
+            weights = {i: weight(i) / math.sqrt(per_artist[first(i)]) for i in usable}
             counts: dict[str, int] = {}
             for i in chosen:
                 counts[first(i)] = counts.get(first(i), 0) + 1
+
             while len(chosen) < n and usable:
+                tail = run + [first(i) for i in chosen]
                 blocked = tail[-1] if len(tail) >= MAX_IN_A_ROW and len(set(tail[-MAX_IN_A_ROW:])) == 1 else None
-                ok = [i for i in usable if first(i) != blocked
-                      and not (cap and counts.get(first(i), 0) >= cap_n)]
+                window: dict[str, int] = {}  # the 9 before the next: with it, any 10 in a row
+                for a in tail[-(SPACING_WINDOW - 1):]:
+                    window[a] = window.get(a, 0) + 1
+
+                def within(i) -> bool:  # the per-pick share and the spacing, for a song added last
+                    return counts.get(first(i), 0) < cap_n and window.get(first(i), 0) < SPACING_MAX
+                ok = [i for i in usable if first(i) != blocked]
+                # relaxed only as far as needed, song by song: fresh and within, fresh, then within
+                levels = [[i for i in ok if within(i) and not is_recent(i)]]
+                if not cap:
+                    levels += [[i for i in ok if not is_recent(i)], [i for i in ok if within(i)], ok]
+                ok = next((lv for lv in levels if lv), [])
+                at = len(chosen)
+                if not ok and blocked is not None:
+                    # only the artist just heard twice is left: one of theirs earlier in this pick, if it fits
+                    ok = [i for i in usable if first(i) == blocked]
+                    if cap and counts.get(blocked, 0) >= cap_n:
+                        ok = []
+                    ok = [i for i in ok if not is_recent(i)] or ok
+                    at = slot(blocked, tail, cap) if ok else None
+                    if at is None:
+                        return
                 if not ok:
                     return
                 with self._lock:
                     i = draw_rng.choices(ok, [weights[j] for j in ok])[0]
-                chosen.append(i)
+                chosen.insert(at, i)
                 counts[first(i)] = counts.get(first(i), 0) + 1
-                tail.append(first(i))
                 usable = [j for j in usable if idx.keys[j] != idx.keys[i] and j != i]
 
         chosen: list[int] = []
@@ -268,8 +312,8 @@ class Picker:
             draw(pool, chosen, True, True)
             if len(chosen) >= n:
                 break
-        # still short: first let one artist run past its share; only as the very last resort repeat recent songs, and only
-        # from the pool the vibe widened to (dislikes and exclude always hold)
+        # still short: first let one artist run past its share and its spacing; only as the very last resort
+        # repeat recent songs, and only from the pool the vibe widened to (dislikes and exclude always hold)
         for honour_recent, cap in ((True, False), (False, False)):
             if len(chosen) >= n:
                 break

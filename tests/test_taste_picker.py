@@ -220,8 +220,8 @@ def synthetic(rows, liked=False):
 class FixRoundTests(unittest.TestCase):
     def test_last_resort_tops_up_and_keeps_dislikes(self):
         picker, lib, _ = make(note=MusicNote(dislike_artists={"ozzy osbourne"}))
-        keep = {t.uri for t in lib.tracks() if t.artist in ("Metallica",)}
-        keep = set(sorted(keep)[:3])
+        # three Metallica songs no version of which was played (Whiplash - Remastered is the live one's)
+        keep = {by_title(lib, t).uri for t in ("Nothing Else Matters", "One", "The Unforgiven III")}
         for t in lib.tracks():
             if t.uri not in keep:
                 picker.played(t.uri, NOW - 60)
@@ -424,6 +424,77 @@ class VibeWordTests(unittest.TestCase):
         with self.assertRaises(LLMError):
             JsonLLM(Client, "m").complete_json("p", {})
         self.assertNotIn("timeout", seen)
+
+
+class ArtistSpacingTests(unittest.TestCase):
+    def test_weight_grows_with_the_root_of_an_artists_songs(self):
+        rows = [("Big", f"B{i}", {"chill"}, []) for i in range(16)]
+        rows += [(f"Small {k}", f"S{k}", {"chill"}, []) for k in range(4)]
+        big = 0
+        for rng in range(400):
+            picker, *_ = synthetic(rows)
+            picker._rng = random.Random(rng)
+            big += picker.pick({"chill"}, 1)[0].artist == "Big"
+        self.assertGreater(big, 400 * 0.4)  # 16/sqrt(16) = 4 against 4 x 1: about half,
+        self.assertLess(big, 400 * 0.6)  # not 16 of 20
+
+    def test_no_more_than_three_in_ten_counting_whats_lined_up(self):
+        rows = [("Big", f"B{i}", {"chill"}, [], ) for i in range(40)]
+        rows += [(f"Small {k}", f"S{k}", {"chill"}, []) for k in range(4)]
+        for rng in range(40):
+            picker, lib, _ = synthetic(rows)
+            picker._rng = random.Random(rng)
+            big = [t.uri for t in lib.tracks() if t.artist == "Big"]
+            small = [t.uri for t in lib.tracks() if t.artist != "Big"]
+            picker.played(big[0], NOW - 600)
+            got = picker.pick({"chill"}, 1, after=[small[0], big[1], small[1], big[2]])
+            self.assertNotEqual(got[0].artist, "Big", rng)
+
+    def test_spacing_holds_across_a_session_of_top_ups(self):
+        rows = [("Big", f"B{i}", {"chill"}, []) for i in range(40)]
+        rows += [(f"Small {k}", f"S{k}-{j}", {"chill"}, []) for k in range(6) for j in range(4)]
+        for rng in range(20):
+            clock = Clock()
+            picker, lib, _ = synthetic(rows)
+            picker._rng, picker._clock = random.Random(rng), clock
+            queue = [t.uri for t in picker.pick({"chill"}, 3)]
+            for i in range(30):
+                picker.played(queue[i], clock.now)
+                clock.now += 200
+                ahead = queue[i + 1:]
+                if len(ahead) < 2:
+                    queue += [t.uri for t in picker.pick({"chill"}, 2 - len(ahead), exclude=queue, after=ahead)]
+            artists = [lib.by_uri(u).artist for u in queue]
+            for i in range(len(artists) - 9):
+                window = artists[i:i + 10]
+                self.assertLessEqual(window.count("Big"), 3, (rng, artists))
+
+    def test_a_playlist_spaces_its_own_songs(self):
+        rows = [("Big", f"B{i}", {"chill"}, []) for i in range(40)]
+        rows += [(f"Small {k}", f"S{k}-{j}", {"chill"}, []) for k in range(6) for j in range(4)]
+        for rng in range(20):
+            picker, *_ = synthetic(rows)
+            picker._rng = random.Random(rng)
+            artists = [t.artist for t in picker.pick({"chill"}, 30)]
+            self.assertEqual(len(artists), 30)
+            for i in range(len(artists) - 9):
+                self.assertLessEqual(artists[i:i + 10].count("Big"), 3, (rng, artists))
+
+    def test_spacing_gives_way_when_one_artist_is_left(self):
+        rows = [("Big", f"B{i}", {"chill"}, []) for i in range(10)] + [("Other", "O1", {"chill"}, [])]
+        picker, lib, _ = synthetic(rows)
+        b = [t.uri for t in lib.tracks() if t.artist == "Big"]
+        o = by_title(lib, "O1").uri
+        got = picker.pick({"chill"}, 1, after=[b[0], b[1], o, b[2]], exclude=[o])
+        self.assertEqual([t.artist for t in got], ["Big"])  # 4 of 10, but nothing else is left
+
+    def test_spacing_gives_way_before_recent_songs_come_back(self):
+        rows = [("Big", f"B{i}", {"chill"}, []) for i in range(10)] + [("Recent", "R1", {"chill"}, [])]
+        picker, lib, _ = synthetic(rows)
+        b = [t.uri for t in lib.tracks() if t.artist == "Big"]
+        picker.played(by_title(lib, "R1").uri, NOW - 60)
+        got = picker.pick({"chill"}, 1, after=[b[0], b[1], by_title(lib, "R1").uri, b[2]])
+        self.assertEqual([t.artist for t in got], ["Big"])
 
 
 class SimilarTaste:
