@@ -25,7 +25,9 @@ from spotify_auth import TokenStore
 from session_log import SessionLogger, default_logs_dir
 from status import StatusTracker
 from taste.library import Library
+from taste.llm import JsonLLM
 from taste.match import Matcher
+from taste.tags import ArtistTags
 from voice import Speaker
 from ui_bridge import UiBridge, VALID_EFFORTS
 
@@ -135,6 +137,7 @@ def main():
 
     spotify = Spotify(TokenStore()) if os.getenv("SPOTIFY_CLIENT_ID", "").strip() else None
     library = Library(spotify=spotify)
+    tags = ArtistTags(llm=JsonLLM(client, os.getenv("MODEL", "google/gemma-4-26b-a4b")), library=library)
     matcher = Matcher(library)  # names Whisper misheard -> the closest in his library
     dj = DJ(music, spotify, player_running=background.running, pause_others=pause_riff,
             own_player=appy_player, start_player=restart_player, matcher=matcher)
@@ -192,6 +195,13 @@ def main():
             print(f"[music] couldn't index the library: {e}")
             return
         print(f"[music] library: {len(library.tracks())} tracks, {len(library.artists())} artists")
+        try:
+            tags.tag_missing(library.artists())
+        except Exception as e:
+            print(f"[music] couldn't tag artists: {e}")
+        artists = library.artists()
+        left = len(tags.missing(artists))
+        print(f"[music] tagged {len(artists) - left} artists ({left} left)")
     if spotify:
         threading.Thread(target=load_music_names, daemon=True).start()
         threading.Thread(target=build_library, daemon=True).start()
