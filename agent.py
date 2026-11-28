@@ -320,6 +320,8 @@ class Agent:
             if forced and not tool_calls:
                 print(f"[model skipped {forced.name}; calling it directly] ", end="", flush=True)
                 reply, tool_calls = "", [self._synthetic_call(forced)]
+            elif forced and forced.pinned:
+                tool_calls = [self._pin(call, forced) for call in tool_calls]
             if forced and reply:
                 self._deliver(reply, expression, speak_aloud)
 
@@ -364,6 +366,29 @@ class Agent:
             "type": "function",
             "function": {"name": forced.name, "arguments": json.dumps(forced.fallback_args)},
         }
+
+    @staticmethod
+    def _pin(call: dict, forced) -> dict:
+        """The model's call to the forced tool with `forced.pinned` args put back (e.g. an
+        add it made a create), and its missing ones filled in; any other call as it is."""
+        if call["function"]["name"] != forced.name:
+            return call
+        try:
+            args = json.loads(call["function"]["arguments"] or "{}")
+        except (TypeError, ValueError):
+            args = None
+        if not isinstance(args, dict):
+            args = {}
+        wrong = {k: args.get(k) for k in forced.pinned if args.get(k) != forced.fallback_args.get(k)}
+        if not wrong:
+            return call
+        pinned = {k: forced.fallback_args[k] for k in forced.pinned if k in forced.fallback_args}
+        print(f"[model called {forced.name} with {wrong}; using {pinned}] ", end="", flush=True)
+        fixed = {**args, **pinned}
+        for k, v in forced.fallback_args.items():
+            if fixed.get(k) in (None, ""):
+                fixed[k] = v
+        return {**call, "function": {**call["function"], "arguments": json.dumps(fixed)}}
 
     def _deliver(self, reply: str, expression: str, speak_aloud: bool):
         """Print and speak text that was held back during streaming."""

@@ -360,6 +360,16 @@ class MusicForcedCallTests(unittest.TestCase):
             with self.subTest(closed=text):
                 self.assertIsNone(self.forced(text))
 
+    def test_playlist_edits_pin_their_action(self):
+        # seen live: "add this to my qwerty bench test playlist" called create, and a
+        # second playlist of that name was made; the model's other args are kept
+        for text in ("add this to my Gym playlist", "remove this from Gym"):
+            with self.subTest(text=text):
+                self.assertEqual(tools.forced_call(text, frozenset()).pinned, ("action",))
+        for text in ("make me a heavy playlist", "save this as a playlist", "skip", "play hello"):
+            with self.subTest(unpinned=text):
+                self.assertEqual(tools.forced_call(text, frozenset()).pinned, ())
+
     def test_playlist_phrases(self):
         pl = lambda **args: ("music_playlist", args)  # noqa: E731
         cases = {

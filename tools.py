@@ -619,7 +619,9 @@ def _playlist_call(command: str, riff_state: Callable[[], str],
                 return None
             if riff_state() == "closed":
                 return None
-            return ForcedCall("music_playlist", {"action": action, "name": said(m)})
+            # the action is clear from his words; seen live, the model called create for
+            # an add (a second playlist of that name)
+            return ForcedCall("music_playlist", {"action": action, "name": said(m)}, pinned=("action",))
     return None
 
 
@@ -715,10 +717,12 @@ def weather_day(user_text: str, today: datetime.date | None = None) -> int:
 @dataclass(frozen=True)
 class ForcedCall:
     """A tool the next turn must call. The model still gets to pick the arguments;
-    `fallback_args` are used only if it skips the call anyway."""
+    `fallback_args` are used only if it skips the call anyway, except the `pinned` ones,
+    which win over the model's (and then its missing ones are filled in from them too)."""
 
     name: str
     fallback_args: dict
+    pinned: tuple[str, ...] = ()
 
 
 def forced_call(user_text: str, recent_tools: frozenset[str],

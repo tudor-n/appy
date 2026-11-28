@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import unittest
 
 import agent as agent_mod
@@ -264,6 +265,44 @@ class AgentTurnTests(unittest.TestCase):
         # The second round saw a well-formed call/result pair
         sent = client.calls[1]["messages"]
         self.assertEqual(sent[-2]["tool_calls"][0]["id"], sent[-1]["tool_call_id"])
+
+    def test_pinned_forced_args_win_over_the_models(self):
+        # seen live: "add this to my qwerty bench test playlist" -> the model called create
+        ran = []
+        agent, _, _, _ = make_agent([
+            [tool_chunk(0, "c1", "music_playlist",
+                        '{"action":"create","name":"Qwerty Bench Test","vibe":"chill"}')],
+            [text_chunk("Added.")],
+        ], run_tool=lambda n, a: ran.append((n, json.loads(a))) or '{"added":"x"}')
+        force = ForcedCall("music_playlist", {"action": "add", "name": "qwerty bench test"},
+                           pinned=("action",))
+        run_quietly(agent, "add this to my qwerty bench test playlist", force=force)
+        self.assertEqual(ran, [("music_playlist", {"action": "add", "name": "Qwerty Bench Test",
+                                                   "vibe": "chill"})])
+        call = next(m for m in agent.messages if m.get("tool_calls"))["tool_calls"][0]
+        self.assertEqual(json.loads(call["function"]["arguments"])["action"], "add")
+
+    def test_a_pinned_call_without_a_name_gets_the_forced_one(self):
+        ran = []
+        agent, _, _, _ = make_agent([
+            [tool_chunk(0, "c1", "music_playlist", '{"action":"create"}')],
+            [text_chunk("Added.")],
+        ], run_tool=lambda n, a: ran.append(json.loads(a)) or '{"added":"x"}')
+        force = ForcedCall("music_playlist", {"action": "add", "name": "gym"}, pinned=("action",))
+        run_quietly(agent, "add this to my gym playlist", force=force)
+        self.assertEqual(ran, [{"action": "add", "name": "gym"}])
+
+    def test_unpinned_or_agreeing_calls_are_left_as_the_model_made_them(self):
+        for force, args in ((ForcedCall("get_weather", {"day": 0}), '{"day":2}'),
+                            (ForcedCall("music_playlist", {"action": "add", "name": "gym"},
+                                        pinned=("action",)), '{"action":"add","name":"Gym Mix"}')):
+            with self.subTest(force=force.name):
+                ran = []
+                agent, _, _, _ = make_agent([
+                    [tool_chunk(0, "c1", force.name, args)], [text_chunk("Done.")],
+                ], run_tool=lambda n, a: ran.append(a) or "{}")
+                run_quietly(agent, "x", force=force)
+                self.assertEqual(ran, [args])
 
     def test_forced_round_preamble_is_spoken_once_the_call_is_confirmed(self):
         agent, _, speaker, ui = make_agent([
