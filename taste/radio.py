@@ -6,10 +6,11 @@ It is the playlist among Tudor's own named exactly `Appy Radio` with the descrip
 the last find or create: listing all his playlists on every auto-DJ start helped get Appy
 rate-limited (seen live). Tudor may delete or rename it in Spotify at any time (Review
 Focus 3):
-- `ensure()` (and so `start`) looks it up again in his playlist list once that window is
-  over, or when asked (`refresh`): a deleted one is gone from that list even though, as its
+- `ensure()` looks it up again in his playlist list once that window is over, or when
+  asked (`refresh`: every `start` does, since it replaces the contents; appends and trims
+  trust the window): a deleted one is gone from that list even though, as its
   owner, writes to it still work; a renamed one is his now and left alone. Either way a new
-  one is made. Within the window, a deleted one that still takes writes is used on.
+  one is made. Within the window, appends to a deleted one that still takes writes go on.
 - When the list can't be read (rate-limited, Spotify down), a known id is used on.
 - a 404 on the remembered id (`append`, `trim`) finds it again by name, or makes it, and
   retries once. A 403 is an error, not a deletion: never a new playlist for it.
@@ -119,9 +120,10 @@ class AppyRadio:
 
     def start(self, seed, upcoming, device) -> None:
         """Make Appy Radio exactly `seed` then `upcoming` (Tracks) and play it from the
-        seed on `device`."""
+        seed on `device`. Always looks the radio up first (the client's list is at most a
+        minute old): replacing a playlist Tudor renamed to keep would wipe his songs."""
         with self._lock:
-            self.ensure()
+            self.ensure(refresh=True)
             uris = list(dict.fromkeys([seed.uri] + [t.uri for t in upcoming]))
             self._on_radio(lambda pid: self._spotify.replace_playlist(pid, uris))
             self._spotify.play(device, context_uri=self._uri, offset_uri=seed.uri)

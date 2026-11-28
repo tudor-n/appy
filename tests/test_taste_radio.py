@@ -188,21 +188,68 @@ class RadioTests(unittest.TestCase):
         self.assertEqual(self.radio.ensure()["id"], rid)
         self.assertEqual(self.sp.created(), [])
 
-    def test_start_twice_within_trust_lists_once(self):
-        # Finding: every auto-DJ start listed all his playlists; a known id is trusted
+    def test_only_start_looks_inside_the_window(self):
+        # Finding: every auto-DJ start listed all his playlists. Appends and trims trust the
+        # id; a start looks once (the client serves that from its 60 s list) before it
+        # replaces what's in the playlist
         rid = self.sp.add_list("Appy Radio", description="Made by Appy")
         self.radio.start(track(1), [track(2)], "dev")
         self.now += TRUST_S - 1
-        self.radio.start(track(3), [track(4)], "dev")
+        self.radio.append([track(3)])
+        self.radio.trim()
         self.assertEqual(self.lists(), 1)
-        self.assertEqual(self.sp.uris(rid), uris(3, 4))
-        self.now += 1  # the window is over: looked up again
-        self.radio.start(track(5), [], "dev")
+        self.radio.start(track(4), [track(5)], "dev")
         self.assertEqual(self.lists(), 2)
+        self.assertEqual(self.sp.uris(rid), uris(4, 5))
+
+    def test_a_renamed_radio_inside_the_window_is_never_wiped(self):
+        # Round 1: a start trusting the id would replace the songs of the playlist Tudor
+        # renamed to keep
+        old = self.sp.add_list("Appy Radio", uris(9), description="Made by Appy")
+        self.radio.start(track(1), [], "dev")
+        self.sp.lists[old]["name"] = "Soldering"
+        self.now += 60
+        self.radio.start(track(2), [track(3)], "dev")
+        self.assertEqual(self.sp.uris(old), uris(1))  # his now: left as it was
+        new = self.radio.context_uri.rsplit(":", 1)[1]
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.sp.uris(new), uris(2, 3))
+        self.assertEqual(len(self.sp.created()), 1)
+        self.assertEqual(self.sp.calls[-1][:3], ("play", "dev", f"spotify:playlist:{new}"))
+
+    def test_a_changed_description_inside_the_window_is_never_wiped(self):
+        old = self.sp.add_list("Appy Radio", uris(9), description="Made by Appy")
+        self.radio.start(track(1), [], "dev")
+        self.sp.lists[old]["description"] = "mine now"
+        self.radio.start(track(2), [], "dev")
+        self.assertEqual(self.sp.uris(old), uris(1))
+        self.assertEqual(len(self.sp.created()), 1)
+
+    def test_a_rate_limited_start_uses_the_known_id(self):
+        rid = self.sp.add_list("Appy Radio", description="Made by Appy")
+        self.radio.start(track(1), [], "dev")
+        self.sp.fail_list = SpotifyRateLimited(self.now + 3600, "playlists", now=self.now)
+        self.radio.start(track(2), [], "dev")
+        self.assertEqual(self.sp.uris(rid), uris(2))
+        self.assertEqual(self.sp.created(), [])
+
+    def test_two_starts_within_a_minute_list_once_over_http(self):
+        from tests.test_spotify import client
+        listed = {"items": [{"id": "r", "name": "Appy Radio", "uri": "spotify:playlist:r",
+                             "owner": {"id": "tudor"}, "description": "Made by Appy"}], "next": None}
+        sp, api = client({("GET", "/v1/me"): (200, {"id": "tudor"}),
+                          ("GET", "/v1/me/playlists"): (200, listed),
+                          ("PUT", "/v1/playlists/r/items"): (200, {"snapshot_id": "s"}),
+                          ("PUT", "/v1/me/player/play"): (204, None)}, clock=lambda: self.now)
+        radio = AppyRadio(sp, self.lib, clock=lambda: self.now)
+        radio.start(track(1), [], "dev")
+        self.now += 59
+        radio.start(track(2), [], "dev")
+        self.assertEqual(sum(1 for r in api.requests if r.url.path == "/v1/me/playlists"), 1)
 
     def test_a_create_starts_the_trust_window(self):
         self.radio.start(track(1), [], "dev")
-        self.radio.start(track(2), [], "dev")
+        self.radio.append([track(2)])
         self.assertEqual(self.lists(), 1)
         self.assertEqual(len(self.sp.created()), 1)
 
