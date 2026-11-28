@@ -1,5 +1,6 @@
 """The DJ tools (play_music, music_control), with fake Riff and Spotify."""
 import json
+import time
 import unittest
 
 from dj import DJ, Ducker
@@ -794,3 +795,100 @@ class DuckerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeMemory:
+    def __init__(self, reply=None):
+        self.reply = reply
+        self.calls: list[tuple] = []
+
+    def remember(self, text, slug=None):
+        self.calls.append((text, slug))
+        if self.reply is not None:
+            return self.reply
+        return json.dumps({"slug": slug, "line": f"- {text}", "commit": "abc123"})
+
+
+class FakePicker:
+    def __init__(self):
+        self.added: list[tuple] = []
+
+    def add_dislike(self, song=None, artist=None):
+        self.added.append((song, artist))
+
+
+class DislikeTests(DJTestCase):
+    def disliker(self, memory="default", now="default", **kw):
+        now = {"title": "Hello", "artist": "Adele", "album": "25"} if now == "default" else now
+        dj = self.dj(FakeRiff(now=now, **kw))
+        self.memory = FakeMemory() if memory == "default" else memory
+        self.pickers = [FakePicker(), FakePicker()]
+        self.refreshed = []
+        dj.set_taste(self.memory, self.pickers, refresh=lambda: self.refreshed.append(1))
+        return dj
+
+    def test_dislike_song_saves_skips_and_excludes(self):
+        from taste.note import parse
+        dj = self.disliker()
+        out = self.run_tool(dj.music_dislike, "song")
+        text, slug = self.memory.calls[0]
+        self.assertEqual(slug, "music")
+        self.assertEqual(text, "Dislike: Tudor doesn't like \"Hello\" by \"Adele\".")
+        note = parse("- " + text, None)
+        self.assertEqual((note.dislike_songs, note.dislike_artists), ({("Hello", "Adele")}, set()))
+        self.assertTrue(out["skipped"])
+        self.assertEqual(out["commit"], "abc123")
+        for p in self.pickers:
+            self.assertEqual(p.added, [(("Hello", "Adele"), None)])
+        self.assertIn(("next",), self.riff.calls)
+        for _ in range(100):  # the note is re-read off the turn's thread
+            if self.refreshed:
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.refreshed, [1])
+
+    def test_dislike_already_noted_still_succeeds(self):
+        dj = self.disliker(memory=FakeMemory(json.dumps({"slug": "music", "line": "- x", "commit": None})))
+        out = self.run_tool(dj.music_dislike, "song")
+        self.assertTrue(out["skipped"])
+        self.assertEqual(len(self.pickers[0].added), 1)
+
+    def test_dislike_artist(self):
+        dj = self.disliker()
+        out = self.run_tool(dj.music_dislike, "artist")
+        self.assertEqual(self.memory.calls[0][0], "Dislike: Tudor doesn't like \"Adele\".")
+        for p in self.pickers:
+            self.assertEqual(p.added, [(None, "Adele")])
+        self.assertTrue(out["skipped"])
+        self.assertIn(("next",), self.riff.calls)
+
+    def test_artist_unknown_saves_nothing(self):
+        dj = self.disliker(now={"title": "Hello", "artist": "", "album": ""})
+        out = self.run_tool(dj.music_dislike, "artist")
+        self.assertEqual(out, {"error": "Nothing's playing."})
+        self.assertEqual(self.memory.calls, [])
+
+    def test_nothing_playing_is_friendly(self):
+        dj = self.disliker(now=None)
+        out = self.run_tool(dj.music_dislike, "song")
+        self.assertEqual(out, {"error": "Nothing's playing."})
+        self.assertEqual(self.memory.calls, [])
+        self.assertEqual(self.riff.calls, [])
+        self.assertEqual([p.added for p in self.pickers], [[], []])
+
+    def test_memory_down_changes_nothing(self):
+        failing = [None, FakeMemory(json.dumps({"error": "I can't reach my memory right now."})),
+                   FakeMemory("not json")]
+        for memory in failing:
+            with self.subTest(memory=memory):
+                dj = self.disliker(memory=memory)
+                out = self.run_tool(dj.music_dislike, "song")
+                self.assertEqual(out, {"error": "I couldn't save that, so I'll leave the song on."})
+                self.assertEqual(self.riff.calls, [])
+                self.assertEqual([p.added for p in self.pickers], [[], []])
+                self.assertEqual(self.refreshed, [])
+
+    def test_bad_target(self):
+        dj = self.disliker()
+        self.assertIn("error", self.run_tool(dj.music_dislike, "album"))
+        self.assertEqual(self.memory.calls, [])

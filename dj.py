@@ -20,6 +20,7 @@ from riff import Riff, RiffError, RiffNotRunning
 from spotify import Spotify, SpotifyError
 from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
 from taste.library import Track
+from taste.note import dislike_line
 from taste.match import Matcher, can_be_misheard, normalize, text_score
 from taste.picker import TasteNotReady
 from taste.playlists import ACTIONS as PLAYLIST_ACTIONS
@@ -83,6 +84,9 @@ class DJ:
         self._playlists = playlists
         self._auto_dj = auto_dj
         self._sleep = sleep
+        self._memory = None  # for music_dislike (set_taste)
+        self._pickers: list = []
+        self._refresh_note: Callable[[], None] = lambda: None
         self._volume_hook: Callable[[float], bool] | None = None
         self._volume_source: Callable[[], float | None] | None = None
 
@@ -93,6 +97,12 @@ class DJ:
         while the music is turned down for speech: Riff's own volume is the ducked one)."""
         self._volume_hook = fn
         self._volume_source = current
+
+    def set_taste(self, memory, pickers, refresh: Callable[[], None] = lambda: None) -> None:
+        """What music_dislike needs: the memory client (None: memory is off), every picker
+        that must stop choosing a disliked song, and `refresh()`, which re-reads the music
+        note (called off the turn's thread)."""
+        self._memory, self._pickers, self._refresh_note = memory, list(pickers), refresh
 
     def names_artist(self, words: str) -> bool:
         """Whether `words` are (nearly exactly) one of Tudor's artists; for tools.forced_call,
@@ -391,6 +401,44 @@ class DJ:
             return json.dumps(result)
         except (RiffError, ValueError, TypeError) as e:
             return _error(str(e) if isinstance(e, RiffError) else f"Bad value for {action}.")
+
+    def music_dislike(self, target: str = "song") -> str:
+        """Tudor doesn't like what's playing: save it to his music note, stop the pickers
+        choosing it, skip it. Only a saved dislike changes anything else."""
+        target = str(target or "song").strip().lower()
+        if target not in ("song", "artist"):
+            return _error("target is song or artist.")
+        try:
+            now = self.riff.now_playing()
+        except RiffError:
+            now = None
+        title = str((now or {}).get("title") or "").strip()
+        artist = str((now or {}).get("artist") or "").strip()
+        if not title or (target == "artist" and not artist):
+            return _error("Nothing's playing.")
+        # a song with no known artist can't be told apart from another by its title alone
+        if target == "song" and not artist:
+            return _error("Nothing's playing.")
+        failed = _error("I couldn't save that, so I'll leave the song on.")
+        if self._memory is None:
+            return failed
+        line = dislike_line(title if target == "song" else None, artist).removeprefix("- ")
+        try:
+            saved = json.loads(self._memory.remember(line, slug="music"))
+        except Exception:
+            return failed
+        if not isinstance(saved, dict) or "error" in saved or "line" not in saved:
+            return failed
+        for picker in self._pickers:
+            picker.add_dislike((title, artist) if target == "song" else None,
+                               artist if target == "artist" else None)
+        threading.Thread(target=self._refresh_note, daemon=True).start()
+        try:
+            self.riff.next()
+        except RiffError as e:
+            return json.dumps({**saved, "skipped": False, "error_skip": str(e)})
+        return json.dumps({"slug": saved.get("slug"), "line": saved["line"],
+                           "commit": saved.get("commit"), "skipped": True})
 
     def _set_volume(self, level: float) -> None:
         level = min(1.0, max(0.0, level))

@@ -129,6 +129,19 @@ class PickerTests(unittest.TestCase):
         for _ in range(20):
             self.assertNotIn("Guns N' Roses", {t.artist for t in picker.pick({"zzz"}, 40)})
 
+    def test_add_dislike_applies_at_once(self):
+        picker, *_ = make()
+        picker.add_dislike(("Enter Sandman", "Metallica"), None)
+        picker.add_dislike(None, "Ozzy Osbourne")
+        for _ in range(60):
+            for t in picker.pick({"heavy"}, 10):
+                self.assertNotEqual(t.title, "Enter Sandman")
+                self.assertNotEqual(t.artist, "Ozzy Osbourne")
+        picker.add_dislike(None, "Guns N' Roses")
+        picker.add_dislike(None, None)  # nothing to add
+        for _ in range(20):
+            self.assertNotIn("Guns N' Roses", {t.artist for t in picker.pick({"zzz"}, 40)})
+
     def test_seed_vibe_drives_continuation(self):
         picker, lib, tags = make()
         seed = by_title(lib, "Smooth Operator")  # Sade: smooth, romantic

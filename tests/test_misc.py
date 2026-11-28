@@ -770,3 +770,40 @@ class ModeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DislikeForcedCallTests(unittest.TestCase):
+    def tearDown(self):
+        tools.set_dj(None)
+
+    def forced(self, text):
+        call = tools.forced_call(text, frozenset())
+        return (call.name, call.fallback_args) if call else None
+
+    def test_dislike_phrases(self):
+        tools.set_dj(StateDJ("playing"))
+        song, artist = ("music_dislike", {"target": "song"}), ("music_dislike", {"target": "artist"})
+        cases = {
+            "I don't like this song": song, "I don't like this track.": song,
+            "I do not like this song": song, "I hate this song": song,
+            "never play this again": song, "Appy, I don't like this song please": song,
+            "I don't like this artist": artist, "I don't like this band": artist,
+            "I don't like this guy": artist, "I don't like this singer": artist,
+            "I hate this band": artist,
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+        for text in ("I don't like this weather", "I don't like this", "I hate this song so much, play more"):
+            with self.subTest(text=text):
+                self.assertNotEqual((self.forced(text) or ("",))[0], "music_dislike")
+        for state in ("paused", "closed"):
+            tools.set_dj(StateDJ(state))
+            for text in cases:
+                with self.subTest(state=state, text=text):
+                    self.assertIsNone(self.forced(text))
+
+    def test_schema_and_map(self):
+        names = {s["function"]["name"] for s in tools.TOOL_SCHEMAS}
+        self.assertIn("music_dislike", names)
+        self.assertIn("music_dislike", tools.TOOL_MAP)

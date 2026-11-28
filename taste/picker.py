@@ -100,6 +100,17 @@ class Picker:
         self._history: list[tuple[str, float]] = []
         self._index: _Index | None = None
         self._index_key = None
+        # dislikes said this session: apply at once, before the note is re-read
+        self._extra_songs: set[tuple[str, str]] = set()
+        self._extra_artists: set[str] = set()
+
+    def add_dislike(self, song: tuple[str, str] | None, artist: str | None) -> None:
+        """Never pick this (title, artist) song, or this artist, from now on."""
+        with self._lock:
+            if song:
+                self._extra_songs.add((normalize(song[0]), normalize(song[1])))
+            if artist:
+                self._extra_artists.add(normalize(artist))
 
     def played(self, uri: str, at: float) -> None:
         with self._lock:
@@ -157,6 +168,9 @@ class Picker:
         n_lists = {v: {p.lower() for p in names} for v, names in note.vibe_playlists.items()}
         dis_artists = {normalize(a) for a in note.dislike_artists}
         dis_songs = {(normalize(t), normalize(a)) for t, a in note.dislike_songs}
+        with self._lock:
+            dis_artists |= self._extra_artists
+            dis_songs |= self._extra_songs
 
         with self._lock:
             history = sorted((h for h in self._history if now - h[1] < NO_REPEAT_SECONDS),

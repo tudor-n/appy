@@ -151,6 +151,22 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "music_dislike",
+            "description": (
+                "Tudor says he doesn't like the song or artist playing now (\"I don't like this "
+                "song\", \"never play this again\"). Saves it to his music note, so it is never "
+                "picked again, and skips it. target: song (default) or artist. Only for what he "
+                "says outright, never guess a dislike. Say what you did, from the result."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"target": {"type": "string", "enum": ["song", "artist"]}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "music_playlist",
             "description": (
                 "Make or change Tudor's Spotify playlists. create: a new playlist for a vibe "
@@ -376,6 +392,10 @@ def music_control(action: str = "", value: float | None = None) -> str:
     return _dj.music_control(action=action, value=value) if _dj else _NO_DJ
 
 
+def music_dislike(target: str = "song") -> str:
+    return _dj.music_dislike(target=target) if _dj else _NO_DJ
+
+
 def music_playlist(action: str = "", name: str = "", vibe: str = "", size: int = 25,
                    confirm: bool = False) -> str:
     if not _dj:
@@ -428,6 +448,7 @@ TOOL_MAP = {
     "set_mode": set_mode,
     "play_music": play_music,
     "music_control": music_control,
+    "music_dislike": music_dislike,
     "music_playlist": music_playlist,
 }
 
@@ -484,6 +505,12 @@ _PUNCT_TRAILER = re.compile(r"[\s.!?]*$")
 _POLITE_TRAILER = re.compile(r"\s+please$", re.IGNORECASE)
 _COMMA_TRAILER = re.compile(r",\s*(?:please|thanks|appy)$", re.IGNORECASE)
 _SONG = r"(?:the\s+)?(?:song|track|one|music|tune)"
+# "I don't like this song": saved and skipped, only while something is playing
+_DISLIKE_THIS = r"(?:i\s+(?:don'?t|do\s+not)\s+like|i\s+hate)\s+this\s+"
+_DISLIKES = [
+    (re.compile(rf"{_DISLIKE_THIS}(?:song|track)|never\s+play\s+this(?:\s+(?:song|track))?\s+again"), "song"),
+    (re.compile(rf"{_DISLIKE_THIS}(?:artist|band|guy|singer)"), "artist"),
+]
 # (pattern, action, when): "running" = Riff open, "playing" = music playing right now
 _MUSIC_CONTROLS = [
     (re.compile(rf"pause(?:\s+(?:it|this|that|{_SONG}|the\s+music))?"), "pause", "running"),
@@ -617,6 +644,9 @@ def music_call(user_text: str, strict: bool = False,
     control = _POLITE_TRAILER.sub("", command).lower()  # "skip please"
     low = command.lower()
     state = None
+    for pattern, target in _DISLIKES:
+        if pattern.fullmatch(control):
+            return ForcedCall("music_dislike", {"target": target}) if riff_state() == "playing" else None
     for pattern, action, when in _MUSIC_CONTROLS:
         if pattern.fullmatch(control):
             state = state or riff_state()

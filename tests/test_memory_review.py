@@ -239,6 +239,14 @@ class MemoryReviewTests(unittest.TestCase):
         self.assertEqual(self.chips, [("remember", "- Tudor lives in Sibiu."), ("forget", "- x")])
         self.assertEqual(self.facts, [(["Tudor lives in Sibiu."], []), ([], ["x"])])
 
+    def test_dislike_result_makes_a_memory_chip(self):
+        result = json.dumps({"slug": "music", "line": "- Dislike: Tudor doesn't like \"Hello\" by \"Adele\".",
+                             "commit": "abc", "skipped": True})
+        self.review.tool_committed("music_dislike", result)
+        self.review.tool_committed("music_dislike", json.dumps({"error": "Nothing's playing."}))
+        self.assertEqual(self.chips, [("remember", "- Dislike: Tudor doesn't like \"Hello\" by \"Adele\".")])
+        self.assertEqual(self.facts, [(["Dislike: Tudor doesn't like \"Hello\" by \"Adele\"."], [])])
+
     def test_undo_reverts_exactly_the_pills_commits(self):
         self.review.start()
         self.review.undo(["c3", "c2", "c1"])

@@ -149,7 +149,8 @@ def main():
     history = History()  # what played this session (fed by the auto-DJ's watcher)
     # his music note (in long-term memory) shapes both pickers; the memory client joins below
     note_reader = NoteReader(None, library)
-    playlists = Playlists(spotify, library, Picker(library, tags, note=note_reader), history,
+    playlist_picker, radio_picker = (Picker(library, tags, note=note_reader) for _ in range(2))
+    playlists = Playlists(spotify, library, playlist_picker, history,
                           llm=taste_llm) if spotify else None
 
     def own_repeating() -> bool:
@@ -160,7 +161,7 @@ def main():
     # after a single song or a vibe, Appy keeps playing by himself on his own player
     # (its own picker: what played in the last 2 hours isn't picked again, but may still go
     # into a new playlist)
-    auto_dj = AutoDJ(Picker(library, tags, note=note_reader), AppyRadio(spotify, library), spotify, history, tags=tags,
+    auto_dj = AutoDJ(radio_picker, AppyRadio(spotify, library), spotify, history, tags=tags,
                      library=library, llm=taste_llm, repeating=own_repeating) if spotify else None
     dj = DJ(music, spotify, player_running=background.running, pause_others=pause_riff,
             own_player=appy_player, start_player=restart_player, matcher=matcher,
@@ -259,7 +260,7 @@ def main():
             ui.mode(tools.current_mode())
         if review_box["review"]:  # "Remembered: ..." chip with Undo
             review_box["review"].tool_committed(name, result)
-        if attacher and name in ("memory_remember", "memory_forget"):
+        if attacher and name in ("memory_remember", "memory_forget", "music_dislike"):
             # a new or changed note: re-read the index off the turn's thread
             threading.Thread(target=attacher.refresh, daemon=True).start()
         if name in ("memory_remember", "memory_forget"):  # the music note may have changed
@@ -275,6 +276,7 @@ def main():
     memory = MemoryClient.from_env(log.session_id)
     tools.set_memory(memory)
     note_reader.memory = memory
+    dj.set_taste(memory, [playlist_picker, radio_picker], refresh=note_reader.refresh)
     if memory:  # make sure the music note exists and read it, off the boot path
         def _start_note():
             ensure_note(memory)
