@@ -45,6 +45,12 @@ LIKED_FALLBACK = 100
 LIBRARY_SURE = 95  # his library has (nearly) exactly this: play his, skip the search
 SPOTIFY_SURE = 90  # else Spotify's top hit is what was asked for: a real request
 LIBRARY_MISHEARD = 80  # else his closest-sounding song or artist: it was misheard
+# A vibe that may be a misheard artist ("play some plenty" is Plini): its words without
+# these, and close in letters as well as sound ("plenty"/Plini 55; "acoustic" sounds like
+# AC/DC but is 46, "coffee shop"/CASIOPEA 42)
+VIBE_FILLER = frozenset("something some music songs song for a an the me my play put on kind "
+                        "of stuff vibes ish".split())
+VIBE_NAME_LETTERS = 50
 CARD_STATES = ("playing", "paused")  # the `state` values of the music card
 # How far the music goes down while someone talks. Riff and spotifyd map MPRIS volume
 # logarithmically over ~60 dB, so a step (not a fraction) is a fixed loudness drop:
@@ -277,22 +283,28 @@ class DJ:
         return self._from_hit(hits[0], kind) if hits else None
 
     def _library_named(self, query: str) -> tuple[str, tuple] | None:
-        """(kind, _find result) when `query` is one of Tudor's artists or songs by
-        _find's rules (near exactly, or a mishearing Spotify has no better answer for);
-        else None: then it's a vibe after all."""
-        found = [(m[1], kind, m[0]) for kind in ("artist", "track")
-                 if (m := self._library_match(query, kind))]
-        for score, kind, match in sorted(found, key=lambda f: -f[0]):
-            if score < LIBRARY_MISHEARD:
-                break
-            if score < LIBRARY_SURE:
-                if not can_be_misheard(query):
-                    continue
-                hits = self.spotify.search(query, kind)
-                if hits and self._hit_score(query, hits[0]) >= SPOTIFY_SURE:
-                    continue  # a real name, just not his
-            if target := self._from_library(kind, match):
-                return kind, target
+        """(kind, _find result) when a vibe's words, without the vibe filler ("something",
+        "music", ...), are one of Tudor's artists: near exactly, or misheard (as _find's
+        rules, and close in letters too, VIBE_NAME_LETTERS) with no sure Spotify hit for
+        them. A song only by its (nearly) exact title: mood words sound like titles
+        ("something rainy" ~ Something Right, "morning" ~ Mononokay). Else None: a vibe."""
+        words = " ".join(w for w in query.split() if w.lower().strip(".,!?'\"") not in VIBE_FILLER)
+        if not words:
+            return None
+        artist = self._library_match(words, "artist")
+        if artist and artist[1] >= LIBRARY_SURE:
+            if target := self._from_library("artist", artist[0]):
+                return "artist", target
+        track = self._library_match(words, "track")
+        if track and track[1] >= LIBRARY_SURE:
+            if target := self._from_library("track", track[0]):
+                return "track", target
+        if artist and LIBRARY_MISHEARD <= artist[1] < LIBRARY_SURE and can_be_misheard(words) \
+                and text_score(words, artist[0]) >= VIBE_NAME_LETTERS:
+            hits = self.spotify.search(words, "artist")
+            if not (hits and self._hit_score(words, hits[0]) >= SPOTIFY_SURE):
+                if target := self._from_library("artist", artist[0]):
+                    return "artist", target
         return None
 
     def _library_match(self, query: str, kind: str):

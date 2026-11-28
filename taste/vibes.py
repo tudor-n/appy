@@ -16,7 +16,7 @@ FALLBACK = {"chill"}
 SYNONYMS = {
     "relaxing": "chill", "relax": "chill", "relaxed": "chill", "calm": "chill", "calming": "chill",
     "laidback": "chill", "easy": "chill", "hard": "heavy", "metal": "heavy",
-    "aggressive": "heavy", "loud": "heavy", "workout": "energetic", "gym": "energetic",
+    "aggressive": "heavy", "angry": "heavy", "loud": "heavy", "workout": "energetic", "gym": "energetic",
     "running": "energetic", "pump": "energetic", "hype": "energetic", "happy": "upbeat",
     "cheerful": "upbeat", "fun": "upbeat", "study": "focus", "studying": "focus",
     "coding": "focus", "work": "focus", "concentrate": "focus", "concentration": "focus",
