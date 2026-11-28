@@ -16,7 +16,7 @@ from player import DEVICE_NAME
 from riff import Riff, RiffError, RiffNotRunning
 from spotify import Spotify, SpotifyError
 from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
-from taste.match import Matcher, normalize, text_score
+from taste.match import Matcher, can_be_misheard, normalize, text_score
 
 PLAY_KINDS = ("track", "artist", "album", "playlist", "liked")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
@@ -161,19 +161,29 @@ class DJ:
                 next((p for p in mine if q in p["name"].lower()), None)
             if match:
                 return match["name"], match["uri"], None, match["name"]
-        # None while the library isn't indexed (or kind isn't a track/artist): Spotify only
-        mine = self._matcher.best(query, kind) if self._matcher else None
+        mine = self._library_match(query, kind)
         if mine and mine[1] >= LIBRARY_SURE:
             if found := self._from_library(kind, mine[0]):
                 return found
         hits = self.spotify.search(query, kind)
         asked_for = bool(hits) and self._hit_score(query, hits[0]) >= SPOTIFY_SURE
-        if mine and mine[1] >= LIBRARY_MISHEARD and not asked_for:
+        if mine and mine[1] >= LIBRARY_MISHEARD and not asked_for and can_be_misheard(query):
             if found := self._from_library(kind, mine[0]):
                 print(f'[music] heard "{query}": playing {found[0]} from the library '
                       f'({mine[1]:.0f})', flush=True)
                 return found
         return self._from_hit(hits[0], kind) if hits else None
+
+    def _library_match(self, query: str, kind: str):
+        """The library's closest (track or artist, score), or None: no library, not
+        indexed yet, a kind it doesn't cover, or it failed (then it's Spotify only)."""
+        if self._matcher is None:
+            return None
+        try:
+            return self._matcher.best(query, kind)
+        except Exception as e:  # never lose the plain search over the library
+            print(f"[music] library match failed: {type(e).__name__}: {e}", flush=True)
+            return None
 
     @staticmethod
     def _hit_score(query: str, hit: dict) -> float:
@@ -190,15 +200,15 @@ class DJ:
         return label, hit["uri"], hit if kind == "track" else None, hit["name"]
 
     def _from_library(self, kind: str, match) -> tuple[str, str, dict | None, str] | None:
-        """A library match as a _find result: the Track itself, or the artist looked up
-        on Spotify (the exact name, else the top hit). None if Spotify has no such artist."""
+        """A library match as a _find result: the Track itself, or that artist on
+        Spotify. None if Spotify has no artist by exactly that name (its top hit for the
+        name may be someone else: "Plínio Profeta" for Plini)."""
         if kind == "track":
             hit = {"name": match.title, "uri": match.uri, "artist": match.artist,
                    "album_uri": match.album_uri}
         else:
             hits = self.spotify.search(match, "artist")
-            hit = next((h for h in hits if normalize(h["name"]) == normalize(match)), None) or \
-                (hits[0] if hits else None)
+            hit = next((h for h in hits if normalize(h["name"]) == normalize(match)), None)
             if hit is None:
                 return None
         return self._from_hit(hit, kind)

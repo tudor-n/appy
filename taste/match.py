@@ -8,7 +8,11 @@ what to trust.
 
 Sound alone is weak evidence: it never scores above PHONETIC_CAP, so only near-exact
 words can skip Spotify's search, and names shorter than MIN_PHONETIC sounds aren't
-compared by sound at all ("keys" and "kiss" are both just K-S).
+compared by sound at all ("keys" and "kiss" are both just K-S), nor ever called a
+mishearing (see can_be_misheard).
+
+Names are compared as said: with or without a leading "the" ("killers" is The Killers),
+and with numbers as digits whether written 3, three or III (Whisper writes words).
 """
 import re
 import threading
@@ -34,6 +38,11 @@ _BRACKET = re.compile(r"[(\[{][^)\]}]*[)\]}]")
 _TRAILING_BRACKET = re.compile(r"[(\[{]([^)\]}]*)[)\]}]\s*$")
 _APOSTROPHES = re.compile(r"[’‘`´']")
 _VOICED = str.maketrans("BDGVZ", "PTKFS")
+_NUMBERS = {w: str(n) for n, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+    "fifteen sixteen seventeen eighteen nineteen twenty".split())}
+_NUMBERS.update({r: str(n) for n, r in enumerate(
+    "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), start=1)})
 
 
 def _fold(text: str) -> str:
@@ -46,7 +55,7 @@ def _fold(text: str) -> str:
 def _words(text: str) -> str:
     text = text.replace("&", " and ").replace("+", " and ")
     text = re.sub(r"\bn\b", "and", re.sub(r"[\W_]+", " ", text))  # rock 'n' roll
-    return " ".join(text.split())
+    return " ".join(_NUMBERS.get(w, w) for w in text.split())
 
 
 def _unversioned(text: str) -> str:
@@ -56,7 +65,8 @@ def _unversioned(text: str) -> str:
 
 def normalize(text: str, keep_brackets: bool = False) -> str:
     """Just the words of a name: no "feat.", " - Remastered 2011", "(Live)", "[Deluxe]",
-    other brackets (unless `keep_brackets`), accents or punctuation; "&" is "and"."""
+    other brackets (unless `keep_brackets`), accents or punctuation; "&" is "and";
+    numbers are digits ("III", "three" -> "3")."""
     text = _unversioned(text)
     return _words(text if keep_brackets else _BRACKET.sub(" ", text))
 
@@ -72,6 +82,25 @@ def phonetic(text: str) -> str:
     return " ".join(c for c in map(_code, normalize(text).split()) if c)
 
 
+def _sounds(normalized: str) -> str:
+    return phonetic(normalized).replace(" ", "")
+
+
+def _bare(normalized: str) -> str:
+    return normalized[4:] if normalized.startswith("the ") else normalized
+
+
+def _said(normalized: str) -> set[str]:
+    """A normalized name with and without a leading "the"."""
+    return {f for f in (normalized, _bare(normalized)) if f}
+
+
+def can_be_misheard(query: str) -> bool:
+    """Whether a name has enough sounds to call a near miss a mishearing: "sadie" is one
+    letter off Sade, but at two sounds that's as likely another name."""
+    return len(_sounds(_bare(normalize(query)))) >= MIN_PHONETIC
+
+
 def _title_forms(title: str) -> set[str]:
     """A title, with and without its brackets, plus a trailing bracket on its own:
     "Don't You (Forget About Me)" is also called "Forget About Me"."""
@@ -84,21 +113,18 @@ def _title_forms(title: str) -> set[str]:
 
 def names(title: str, artists=()) -> set[str]:
     """Everything a song might be asked for by: its title forms, alone and with each of
-    its artists ("kiss", "kiss by prince", "kiss prince")."""
-    forms = _title_forms(title)
+    its artists ("kiss", "kiss by prince", "kiss prince"), with or without "the"."""
+    forms = {s for f in _title_forms(title) for s in _said(f)}
     out = set(forms)
-    for a in filter(None, (normalize(a) for a in artists)):
+    for a in {s for a in artists for s in _said(normalize(a))}:
         out |= {f"{f} by {a}" for f in forms} | {f"{f} {a}" for f in forms}
     return out
 
 
 def text_score(query: str, title: str, artists=()) -> float:
     """How well the words of `query` match a song (or, with no artists, an artist)."""
-    q = normalize(query)
-    if not q:
-        return 0.0
-    return max((max(fuzz.ratio(q, n), fuzz.token_sort_ratio(q, n)) for n in names(title, artists)),
-               default=0.0)
+    return max((max(fuzz.ratio(q, n), fuzz.token_sort_ratio(q, n))
+                for q in _said(normalize(query)) for n in names(title, artists)), default=0.0)
 
 
 class _Index:
@@ -108,19 +134,21 @@ class _Index:
             for n in sorted(item_names):
                 self.owners.append(i)
                 self.texts.append(n)
-                self.codes.append(phonetic(n).replace(" ", ""))
+                self.codes.append(_sounds(n))
         self.owners = np.array(self.owners, dtype=np.int64)
 
     def best(self, query: str) -> tuple[object, float] | None:
-        q = normalize(query)
-        if not q or not self.texts:
+        said = _said(normalize(query))
+        if not said or not self.texts:
             return None
-        scores = np.maximum(process.cdist([q], self.texts, scorer=fuzz.ratio)[0],
-                            process.cdist([q], self.texts, scorer=fuzz.token_sort_ratio)[0])
-        code = phonetic(q).replace(" ", "")
-        if len(code) >= MIN_PHONETIC:
-            sound = process.cdist([code], self.codes, scorer=fuzz.ratio)[0]
-            scores = np.maximum(scores, np.minimum(sound, PHONETIC_CAP))
+        scores = np.zeros(len(self.texts))
+        for q in said:
+            scores = np.maximum(scores, process.cdist([q], self.texts, scorer=fuzz.ratio)[0])
+            scores = np.maximum(scores, process.cdist([q], self.texts, scorer=fuzz.token_sort_ratio)[0])
+            code = _sounds(q)
+            if len(code) >= MIN_PHONETIC:
+                sound = process.cdist([code], self.codes, scorer=fuzz.ratio)[0]
+                scores = np.maximum(scores, np.minimum(sound, PHONETIC_CAP))
         i = int(np.argmax(scores))  # first of equals: items are in preference order
         return self.items[self.owners[i]], round(float(scores[i]), 1)
 
@@ -144,7 +172,7 @@ class Matcher:
         tracks = sorted(self.library.tracks(), key=lambda t: (not t.liked, len(t.title)))
         artists = self.library.artists()
         index = (_Index(tracks, [names(t.title, t.artists) for t in tracks]),
-                 _Index(artists, [{normalize(a)} for a in artists]))
+                 _Index(artists, [_said(normalize(a)) for a in artists]))
         with self._lock:
             self._built_at, (self._tracks, self._artists) = built_at, index
 

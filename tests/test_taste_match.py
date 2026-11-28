@@ -14,7 +14,7 @@ from pathlib import Path
 
 from dj import DJ
 from taste.library import Library
-from taste.match import Matcher, normalize, phonetic
+from taste.match import Matcher, normalize, phonetic, text_score
 from tests.test_dj import DJTestCase, FakeRiff, FakeSpotify
 
 FIXTURE = Path(__file__).parent / "fixtures" / "library_small.json"
@@ -71,6 +71,15 @@ SEARCHES = {
     ("night train", "track"): [song("Nightrain", "Guns N' Roses", "spotify:track:sp-gnr")],
     ("moonflower", "track"): [song("Moonflower", "Jade Monet")],
     ("atlas by plini", "track"): [song("Atlas, Rise!", "Metallica")],
+    ("killers", "artist"): [artist("The Killers"), artist("Killers")],
+    ("beatles", "artist"): [artist("The Beatles"), artist("Beatles Revival Band")],
+    ("roxanne police", "track"): [song("Roxanne", "The Police")],
+    ("hey jude beatles", "track"): [song("Hey Jude - Remastered 2015", "The Beatles")],
+    ("sadie", "artist"): [artist("Sadie Jean"), artist("Sade")],
+    ("Sade", "artist"): [artist("Sade")],
+    ("the unforgiven three", "track"): [song("The Unforgiven", "Metallica", "spotify:track:sp-u1")],
+    ("unforgiven 3", "track"): [song("The Unforgiven", "Metallica", "spotify:track:sp-u1")],
+    ("the unforgiven", "track"): [song("The Unforgiven", "Metallica", "spotify:track:sp-u1")],
 }
 
 
@@ -204,6 +213,32 @@ class CorrectRequestTests(MatchDJTestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.play(query, kind)["playing"], expected)
 
+    def test_a_dropped_the_still_matches_spotifys_hit(self):
+        cases = [
+            ("killers", "artist", "The Killers"),  # not The Cars
+            ("beatles", "artist", "The Beatles"),
+            ("roxanne police", "track", "Roxanne by The Police"),  # not Karma Police
+            ("hey jude beatles", "track", "Hey Jude - Remastered 2015 by The Beatles"),
+        ]
+        for query, kind, expected in cases:
+            with self.subTest(query=query):
+                self.assertEqual(self.play(query, kind)["playing"], expected)
+
+    def test_a_short_name_is_never_called_a_mishearing(self):
+        # "sadie" is one letter off Sade, but too short to tell a mishearing from a name
+        self.assertEqual(self.play("sadie", "artist")["playing"], "Sadie Jean")
+
+    def test_numbers_said_as_words(self):
+        cases = [
+            ("the unforgiven three", "The Unforgiven III"),
+            ("unforgiven 3", "The Unforgiven III"),
+            ("the unforgiven", "The Unforgiven"),
+        ]
+        for query, title in cases:
+            with self.subTest(query=query):
+                self.assertEqual(self.play(query)["playing"], f"{title} by Metallica")
+                self.assertEqual(self.played(), self.track_uri(title, "Metallica"))
+
     def test_a_near_library_title_still_asks_spotify(self):
         # "night train" is 90 against Nightrain: close, but not sure enough to skip search
         result = self.play("night train")
@@ -230,6 +265,15 @@ class CorrectRequestTests(MatchDJTestCase):
         self.assertEqual(self.spotify_calls("search"), [("search", "Plini", "artist")])
         self.assertEqual(self.played(), "spotify:artist:plini")
 
+    def test_sure_library_artist_spotify_lacks_takes_the_normal_path(self):
+        # "cars" is The Cars in his library, but Spotify's search for that name finds
+        # only someone else: play what the query itself finds, not that someone
+        sp = SearchSpotify({("The Cars", "artist"): [artist("Cars Soundtrack")],
+                            ("cars", "artist"): [artist("The Cars")]})
+        result = self.play("cars", "artist", spotify=sp)
+        self.assertEqual(result["playing"], "The Cars")
+        self.assertEqual(self.played(), "spotify:artist:the-cars")
+
     def test_plain_version_wins_over_a_live_one(self):
         self.play("whiplash")
         self.assertEqual(self.played(), self.track_uri("Whiplash - Remastered", "Metallica"))
@@ -250,6 +294,17 @@ class NoLibraryTests(MatchDJTestCase):
                 self.assertEqual(self.spotify_calls("search"),
                                  [("search", "call my bullies", "track")])
                 self.assertEqual(result["playing"], "Someone To Call My Lover by Janet Jackson")
+
+    def test_a_broken_matcher_falls_back_to_search(self):
+        class Broken(Matcher):
+            def best(self, query, kind):
+                raise ValueError("bad index")
+
+        self.spotify = SearchSpotify()
+        dj = DJ(FakeRiff(), self.spotify, sleep=lambda s: None, matcher=Broken(self.library))
+        result = self.run_tool(dj.play_music, "call my bullies", "track")
+        self.assertEqual(result["playing"], "Someone To Call My Lover by Janet Jackson")
+        self.assertIn("[music] library match failed: ValueError: bad index", self.log.getvalue())
 
     def test_no_library_and_no_hits_is_still_an_error(self):
         not_ready = Library(Path(tempfile.gettempdir()) / "appy-test-no-such-library.json")
@@ -281,7 +336,7 @@ class NormalizeTests(unittest.TestCase):
 
     def test_keeps_dashes_that_are_part_of_the_title(self):
         self.assertEqual(normalize('Metropolis - Part I: "The Miracle and the Sleeper"'),
-                         "metropolis part i the miracle and the sleeper")
+                         "metropolis part 1 the miracle and the sleeper")
 
     def test_apostrophes_accents_and_ampersands(self):
         self.assertEqual(normalize("Sweet Child O’ Mine"), "sweet child o mine")
@@ -293,11 +348,28 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(normalize("Rock 'N' Roll Damnation"), "rock and roll damnation")
         self.assertEqual(normalize("Guns N' Roses"), normalize("guns and roses"))
 
+    def test_numbers_one_way(self):
+        for text in ("The Unforgiven III", "the unforgiven three", "The Unforgiven 3"):
+            self.assertEqual(normalize(text), "the unforgiven 3")
+        self.assertEqual(normalize("Every Drop of Blood, Pt. II"), "every drop of blood pt 2")
+        self.assertEqual(normalize("Twenty One Pilots"), "20 1 pilots")
+        self.assertEqual(normalize("XX"), "20")
+
     def test_brackets_go_unless_kept(self):
         self.assertEqual(normalize("Don't You (Forget About Me)"), "dont you")
         self.assertEqual(normalize("Don't You (Forget About Me)", keep_brackets=True),
                          "dont you forget about me")
         self.assertEqual(normalize("Lithium (Live)", keep_brackets=True), "lithium")
+
+
+class TextScoreTests(unittest.TestCase):
+    def test_a_dropped_the_still_counts(self):
+        self.assertGreaterEqual(text_score("killers", "The Killers"), 90)
+        self.assertGreaterEqual(text_score("beatles", "The Beatles"), 90)
+        self.assertGreaterEqual(text_score("roxanne police", "Roxanne", ["The Police"]), 90)
+        self.assertGreaterEqual(text_score("hey jude beatles", "Hey Jude - Remastered 2015",
+                                           ["The Beatles"]), 90)
+        self.assertGreaterEqual(text_score("the killers", "Killers"), 90)
 
 
 class PhoneticTests(unittest.TestCase):

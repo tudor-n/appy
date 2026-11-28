@@ -1,5 +1,5 @@
 {
- "_comment": "41 real tracks from Tudor's library index (2026-11-28), plus the 5 marked \"added\": true, which aren't in his library but are what today's real mishearings were of (fake URIs). Same shape as the Library cache.",
+ "_comment": "44 real tracks from Tudor's library index (2026-11-28), plus the 5 marked \"added\": true, which aren't in his library but are what today's real mishearings were of (fake URIs). Same shape as the Library cache.",
  "built_at": 1764300000.0,
  "playlists": [
   {
@@ -633,6 +633,46 @@
    "album_uri": "spotify:album:2IPIumpbhrtBvjyzIgGE9j",
    "liked": true,
    "playlists": []
+  },
+  {
+   "uri": "spotify:track:4aYLAF6ckQ5ooGGGM7sWAa",
+   "title": "The Unforgiven",
+   "artists": [
+    "Metallica"
+   ],
+   "album": "Metallica",
+   "album_uri": "spotify:album:2Kh43m04B1UkVcpcRa1Zug",
+   "liked": true,
+   "playlists": [
+    "Metallica",
+    "rock and shit"
+   ]
+  },
+  {
+   "uri": "spotify:track:6nswV1Lz3OZkaiCJfmVUOa",
+   "title": "The Unforgiven II",
+   "artists": [
+    "Metallica"
+   ],
+   "album": "Reload",
+   "album_uri": "spotify:album:0Ip2GlQPoAIgdkqCO2YkMa",
+   "liked": false,
+   "playlists": [
+    "Metallica"
+   ]
+  },
+  {
+   "uri": "spotify:track:0qbV4e18lWrTTxlswVoLbI",
+   "title": "The Unforgiven III",
+   "artists": [
+    "Metallica"
+   ],
+   "album": "Death Magnetic",
+   "album_uri": "spotify:album:3bK58rVcWBh3V3vxMLzi0V",
+   "liked": false,
+   "playlists": [
+    "Metallica"
+   ]
   },
   {
    "uri": "spotify:track:fixture-karma-police",
