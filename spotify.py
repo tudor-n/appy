@@ -151,7 +151,7 @@ class Spotify:
 
     def playlist_tracks(self, playlist_id: str) -> list[dict]:
         """Every track in a playlist (all pages), skipping null, local and episode items."""
-        return self._track_pages(f"/playlists/{playlist_id}/tracks")
+        return self._track_pages(f"/playlists/{playlist_id}/items")
 
     def liked_tracks(self, limit: int = 100) -> list[str]:
         uris: list[str] = []

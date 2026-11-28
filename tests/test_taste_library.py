@@ -1,4 +1,6 @@
 """The library index: liked songs plus every playlist, merged and cached."""
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -6,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from spotify import Spotify
+from spotify import Spotify, SpotifyError
 from taste.library import Library
 from tests.test_spotify import Api, FakeTokens
 
@@ -28,7 +30,7 @@ def routes(liked, playlists, contents):
         ("GET", "/v1/me/playlists"): (200, {"items": playlists, "next": None}),
     }
     for pid, items in contents.items():
-        r[("GET", f"/v1/playlists/{pid}/tracks")] = (200, {"items": items, "next": None})
+        r[("GET", f"/v1/playlists/{pid}/items")] = (200, {"items": items, "next": None})
     return r
 
 
@@ -134,6 +136,32 @@ class LibraryTests(unittest.TestCase):
                                  "Theirs": (False, False)})
         self.assertEqual(lib.playlists()[0]["id"], "a")
 
+    def test_unreadable_playlists_are_skipped(self):
+        r = routes([track(1)], [playlist("a", "Good"), playlist("b", "Locked"),
+                                playlist("c", "Gone")], {"a": [{"track": track(2)}]})
+        r[("GET", "/v1/playlists/b/items")] = (403, {"error": {"status": 403}})
+        r[("GET", "/v1/playlists/c/items")] = (404, {"error": {"status": 404}})
+        lib, _ = self.library(r)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            lib.build()
+        self.assertEqual(sorted(t.uri for t in lib.tracks()),
+                         ["spotify:track:1", "spotify:track:2"])
+        self.assertIn("[music] library: skipped Locked (", out.getvalue())
+        self.assertIn("[music] library: skipped Gone (", out.getvalue())
+        self.assertTrue(lib.ready)
+
+    def test_failed_build_keeps_previous_index(self):
+        lib, _ = self.library(routes([track(1)], [], {}))
+        lib.build()
+        before = self.path.read_text()
+        broken, _ = self.library({("GET", "/v1/me"): (200, {"id": "tudor"}),
+                                  ("GET", "/v1/me/tracks"): (503, None)})
+        broken.load()
+        with self.assertRaises(SpotifyError):
+            broken.build()
+        self.assertEqual(self.path.read_text(), before)
+        self.assertEqual([t.uri for t in broken.tracks()], ["spotify:track:1"])
+
 
 class PlaylistTracksTests(unittest.TestCase):
     def test_follows_next_pages(self):
@@ -141,8 +169,8 @@ class PlaylistTracksTests(unittest.TestCase):
             if request.url.params.get("offset") == "1":
                 return 200, {"items": [{"track": track(2)}], "next": None}
             return 200, {"items": [{"track": track(1)}],
-                         "next": "https://api.spotify.com/v1/playlists/p/tracks?offset=1"}
-        api = Api({("GET", "/v1/playlists/p/tracks"): page})
+                         "next": "https://api.spotify.com/v1/playlists/p/items?offset=1"}
+        api = Api({("GET", "/v1/playlists/p/items"): page})
         http = httpx.Client(transport=httpx.MockTransport(api),
                             base_url="https://api.spotify.com/v1")
         sp = Spotify(FakeTokens(), http=http, sleep=lambda s: None)

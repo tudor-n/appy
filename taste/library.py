@@ -14,6 +14,10 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from spotify import SpotifyError
+
+
+
 MADE_BY_APPY = "Made by Appy"
 DEFAULT_PATH = Path.home() / ".cache" / "appy" / "library.json"
 
@@ -126,7 +130,12 @@ class Library:
             playlists.append({"name": p["name"], "uri": p["uri"], "id": p["id"],
                               "owner_is_tudor": p["owner_id"] == me,
                               "made_by_appy": p["description"] == MADE_BY_APPY})
-            for s in sp.playlist_tracks(p["id"]):
+            try:
+                found = sp.playlist_tracks(p["id"])
+            except SpotifyError as e:  # others' playlists 403; one bad list mustn't sink the index
+                print(f"[music] library: skipped {p['name']} ({e})")
+                continue
+            for s in found:
                 add(s, False, p["name"])
         tracks = [Track(uri=e["uri"], title=e["title"], artists=tuple(e["artists"]),
                         album=e["album"], album_uri=e["album_uri"], liked=e["liked"],
