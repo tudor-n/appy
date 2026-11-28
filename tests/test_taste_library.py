@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 
 from spotify import Spotify, SpotifyError
+from spotify_auth import SpotifyAuthError
 from taste.library import Library
 from tests.test_spotify import Api, FakeTokens
 
@@ -179,6 +180,51 @@ class LibraryTests(unittest.TestCase):
             broken.build()
         self.assertEqual(self.path.read_text(), before)
         self.assertEqual([t.uri for t in broken.tracks()], ["spotify:track:1"])
+
+    def test_a_playlist_raising_any_error_is_skipped(self):
+        # a logged-out token or a bug in one playlist's items mustn't sink the whole index
+        lib, _ = self.library(routes([track(1)], [playlist("a", "Good"), playlist("b", "Odd")],
+                                     {"a": [{"track": track(2)}], "b": []}))
+        real = lib._spotify.playlist_tracks
+
+        def items(pid):
+            if pid == "b":
+                raise SpotifyAuthError("Spotify logged me out. Run appy spotify-login again.")
+            return real(pid)
+        lib._spotify.playlist_tracks = items
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            lib.build()
+        self.assertEqual(sorted(t.uri for t in lib.tracks()), ["spotify:track:1", "spotify:track:2"])
+        self.assertIn("[music] library: skipped Odd (", out.getvalue())
+        self.assertEqual([p["name"] for p in lib.playlists()], ["Good", "Odd"])
+
+    def test_mark_stale_during_a_build_is_not_lost(self):
+        lib, _ = self.library(routes([track(1)], [playlist("a", "Good")], {"a": []}))
+        lib.build()
+        self.assertFalse(lib.due())
+        real = lib._spotify.my_playlists_full
+
+        def edited_meanwhile():
+            lib.mark_stale()  # Appy edits a playlist while the index is being built
+            return real()
+        lib._spotify.my_playlists_full = edited_meanwhile
+        self.now += 60
+        lib.build()
+        self.assertTrue(lib.due())  # that build may have missed the edit: build again
+        lib._spotify.my_playlists_full = real
+        lib.build()
+        self.assertFalse(lib.due())
+
+    def test_mark_stale_makes_it_due_even_before_the_first_build(self):
+        lib, _ = self.library(routes([track(1)], [], {}))
+        self.assertTrue(lib.due())
+        lib.mark_stale()
+        lib.build()
+        self.assertFalse(lib.due())
+        lib.mark_stale()
+        self.assertTrue(lib.due())
+        self.assertTrue(lib.ready)  # the old index still serves meanwhile
+        self.assertEqual(json.loads(self.path.read_text())["built_at"], 0.0)  # a restart rebuilds
 
 
 class PlaylistTracksTests(unittest.TestCase):

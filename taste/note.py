@@ -9,6 +9,7 @@ which takes a `MusicNote` or a zero-arg callable returning one."""
 import json
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 
 from taste.match import normalize
@@ -160,27 +161,37 @@ def parse(text: str, library) -> MusicNote:
     return note
 
 
-def ensure_note(memory) -> None:
-    """Create the music note if it's missing (so it has a gist in the index). Never fatal."""
+def ensure_note(memory) -> bool:
+    """Create the music note if it's missing (so it has a gist in the index). Never fatal.
+    True once the note is known to be there (found or made); False when that couldn't be
+    checked (memory off, or the Mac unreachable: try again later)."""
     if memory is None:
-        return
+        return False
     try:
         data = json.loads(memory.read(SLUG))
-        if "text" in data or "no memory note" not in str(data.get("error", "")):
-            return  # there already, or the Mac is unreachable: don't write blindly
+        if "text" in data:
+            return True
+        if "no memory note" not in str(data.get("error", "")):
+            return False  # the Mac is unreachable: don't write blindly
         memory.remember(GIST, slug=SLUG)
         print("[music] created the music note")
+        return True
     except Exception as exc:
         print(f"[music] couldn't check the music note ({type(exc).__name__}: {exc})")
+        return False
 
 
 class NoteReader:
     """The latest music note, for the picker. `note` never waits on the network or raises:
-    it's the last note read (empty until the first read works). `refresh()` re-reads it."""
+    it's the last note read (empty until the first read works). `refresh()` re-reads it
+    (taste.maintenance does every few minutes, and after a failed read); `read_at` is when
+    a read last worked (None: never yet)."""
 
-    def __init__(self, memory, library):
+    def __init__(self, memory, library, clock=time.monotonic):
         self.memory, self._library = memory, library
+        self._clock = clock
         self._note = MusicNote()
+        self.read_at: float | None = None
         self._lock = threading.Lock()
         # pickers holding session-only dislikes: a successful read makes the note the truth
         self.pickers: list = []
@@ -190,25 +201,33 @@ class NoteReader:
         with self._lock:
             return self._note
 
-    def refresh(self) -> None:
+    def refresh(self, report_failure: bool = True) -> bool:
+        """Read the note again; False (the last note kept) when it can't be read. Says so
+        on the first read and when what it says changed (and a failure, unless
+        `report_failure` is False: a retry of one already said)."""
         if self.memory is None:
-            return
+            return False
         marks = [(p, p.dislike_mark()) for p in self.pickers]
         try:
             data = json.loads(self.memory.read(SLUG))
             if "text" not in data:
-                print(f"[music] note not read: {data.get('error', 'no text')}")
-                return
+                if report_failure:
+                    print(f"[music] note not read: {data.get('error', 'no text')}")
+                return False
             note = parse(str(data["text"]), self._library)
         except Exception as exc:
-            print(f"[music] note not read ({type(exc).__name__}: {exc})")
-            return
+            if report_failure:
+                print(f"[music] note not read ({type(exc).__name__}: {exc})")
+            return False
         with self._lock:
-            self._note = note
+            changed = self.read_at is None or note != self._note
+            self._note, self.read_at = note, self._clock()
         for picker, mark in marks:
             picker.clear_dislikes(mark)
-        print(f"[music] note read: {sum(map(len, note.vibe_artists.values()))} artists, "
-              f"{len(note.dislike_songs) + len(note.dislike_artists)} dislikes")
+        if changed:
+            print(f"[music] note read: {sum(map(len, note.vibe_artists.values()))} artists, "
+                  f"{len(note.dislike_songs) + len(note.dislike_artists)} dislikes")
+        return True
 
     def __call__(self) -> MusicNote:
         return self.note

@@ -20,7 +20,7 @@ from hearing import Ear
 from memory_client import MemoryClient, system_prompt
 from memory_review import MemoryReview
 from note_attach import NoteAttacher
-from taste.note import NoteReader, ensure_note
+from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
 from spotify import Spotify
 from spotify_auth import TokenStore
@@ -31,6 +31,7 @@ from taste.discovery import Discovery
 from taste.history import History
 from taste.library import Library
 from taste.llm import JsonLLM
+from taste.maintenance import Maintenance
 from taste.match import Matcher
 from taste.picker import Picker
 from taste.playlists import Playlists
@@ -236,25 +237,13 @@ def main():
         ear.set_hotwords(", ".join(names))
         print(f"[music] Whisper knows {len(names)} artist/playlist names")
 
-    def build_library():
-        """Index liked songs and playlists for the DJ features; never blocks boot."""
-        try:
-            library.ensure_fresh()
-            matcher.refresh()  # so the first play doesn't pay for it
-        except Exception as e:
-            print(f"[music] couldn't index the library: {e}")
-            return
-        print(f"[music] library: {len(library.tracks())} tracks, {len(library.artists())} artists")
-        try:
-            tags.tag_missing(library.artists())
-        except Exception as e:
-            print(f"[music] couldn't tag artists: {e}")
-        artists = library.artists()
-        left = len(tags.missing(artists))
-        print(f"[music] tagged {len(artists) - left} artists ({left} left)")
+    # The library index, its artists' tags and the music note, kept fresh in the background
+    # (rebuilt when old or after Appy edits a playlist; retried after a bad boot); never
+    # blocks boot or a turn
+    maintenance = Maintenance(library, matcher, tags, note_reader)
     if spotify:
         threading.Thread(target=load_music_names, daemon=True).start()
-        threading.Thread(target=build_library, daemon=True).start()
+        maintenance.start()
 
     def show_tool_card(name: str, result: str):
         """Pop a card out next to Appy for tools that have one."""
@@ -284,11 +273,8 @@ def main():
     note_reader.memory = memory
     note_reader.pickers = [playlist_picker, radio_picker]
     dj.set_taste(memory, [playlist_picker, radio_picker], refresh=note_reader.refresh)
-    if memory:  # make sure the music note exists and read it, off the boot path
-        def _start_note():
-            ensure_note(memory)
-            note_reader.refresh()
-        threading.Thread(target=_start_note, daemon=True).start()
+    if memory:  # the maintenance loop makes sure the music note exists and reads it
+        maintenance.wake()
     context = memory.context() if memory else None
     if context is not None:
         notes = len(context["index"].splitlines())
