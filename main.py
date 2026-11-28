@@ -381,6 +381,7 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
+            tools.new_turn()  # a yes to "Remove X from Y?" counts from this message on
             now = datetime.now().strftime("%I:%M %p")
             log.user(text=user_input, source=source)
             if memory:  # the Mac's consolidator yields to live chat

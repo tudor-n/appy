@@ -322,10 +322,26 @@ class RemoveTests(PlaylistTestCase):
         self.assertEqual(got, {"confirm": "Remove Enter Sandman by Metallica from rock and shit?"})
         self.assertEqual(self.removes(), [])
         self.assertEqual(self.lib.stale, 0)
+        dj.new_turn()  # Tudor said yes: his next message
         got = self.call(dj, "remove", name="rock and shit", confirm=True)
         self.assertEqual(got, {"removed": "Enter Sandman by Metallica", "playlist": "rock and shit"})
         self.assertEqual(self.sp.uris(self.rock), ["spotify:track:other"])
         self.assertEqual(self.lib.stale, 1)
+
+    def test_a_yes_in_the_same_turn_asks_again(self):
+        # the agent allows several tool rounds per turn: remove -> confirm -> remove(confirm)
+        # in one turn is the model answering for Tudor, not Tudor saying yes
+        dj = self.dj()
+        dj.new_turn()
+        self.call(dj, "remove", name="rock and shit")
+        for _ in range(2):
+            got = self.call(dj, "remove", name="rock and shit", confirm=True)
+            self.assertEqual(got, {"confirm": "Remove Enter Sandman by Metallica from rock and shit?"})
+        self.assertEqual(self.removes(), [])
+        self.assertEqual(self.lib.stale, 0)
+        dj.new_turn()  # the question still stands for his real answer
+        got = self.call(dj, "remove", name="rock and shit", confirm=True)
+        self.assertEqual(got["removed"], "Enter Sandman by Metallica")
 
     def test_remove_from_appys_without_confirm(self):
         got = self.call(self.dj(), "remove", name="heavy hitters")
@@ -342,6 +358,7 @@ class RemoveTests(PlaylistTestCase):
         dj = self.dj()
         self.call(dj, "remove", name="rock and shit")
         self.sp.now = playing(uri="spotify:track:other", title="Other", artist="Someone")  # song moved on
+        dj.new_turn()
         got = self.call(dj, "remove", name="rock and shit", confirm=True)
         self.assertEqual(got["removed"], "Enter Sandman by Metallica")
         self.assertEqual(self.sp.uris(self.rock), ["spotify:track:other"])
@@ -351,6 +368,7 @@ class RemoveTests(PlaylistTestCase):
         dj = self.dj(clock=clock)
         self.call(dj, "remove", name="rock and shit")
         clock.now += 600
+        dj.new_turn()
         got = self.call(dj, "remove", name="rock and shit", confirm=True)
         self.assertIn("confirm", got)
         self.assertEqual(self.removes(), [])
@@ -361,6 +379,7 @@ class RemoveTests(PlaylistTestCase):
         dj = self.dj()
         self.call(dj, "remove", name="rock and shit")
         self.call(dj, "add", name="Gym Mix")
+        dj.new_turn()
         got = self.call(dj, "remove", name="rock and shit", confirm=True)
         self.assertEqual(got, {"confirm": "Remove Enter Sandman by Metallica from rock and shit?"})
         self.assertEqual(self.removes(), [])
@@ -373,12 +392,14 @@ class RemoveTests(PlaylistTestCase):
         ask = json.dumps({"action": "remove", "name": "rock and shit"})
         yes = json.dumps({"action": "remove", "name": "rock and shit", "confirm": True})
         self.results.append(tools.run_tool("music_playlist", ask))
+        tools.new_turn()
         tools.run_tool("set_mode", json.dumps({"mode": "focus"}))
         got = tools.run_tool("music_playlist", yes)
         self.results.append(got)
         self.assertIn("confirm", json.loads(got))
         self.assertEqual(self.removes(), [])
-        # asked and answered with nothing in between: removed
+        # asked, then answered on his next message with nothing in between: removed
+        tools.new_turn()
         self.results.append(tools.run_tool("music_playlist", yes))
         self.assertEqual(len(self.removes()), 1)
 

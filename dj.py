@@ -341,6 +341,12 @@ class DJ:
 
     # music_playlist
 
+    def new_turn(self) -> None:
+        """Tudor sent a message (voice or typed): a yes to a remove question only counts in a
+        later turn than the question, never in the turn that asked it."""
+        if self._playlists is not None:
+            self._playlists.new_turn()
+
     def clear_pending(self) -> None:
         """Another tool ran: an unanswered "Remove X from Y?" is no longer what a yes means."""
         if self._playlists is not None:

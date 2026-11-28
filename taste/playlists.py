@@ -12,10 +12,12 @@
 - add: the song playing now, to one of his playlists named (about) what he said.
 - remove: the song playing now, from one of them. From a playlist Appy didn't make, only
   after Tudor said yes: the first call returns {"confirm": "Remove X from Y?"} and changes
-  nothing; a call with confirm=True within CONFIRM_WINDOW_S then removes the song that was
-  asked about (even if the music moved on meanwhile). A confirm=True with no such question
-  asks it first: a model that skips the question can't skip the yes. Any other tool or
-  playlist action in between drops the question (clear_pending).
+  nothing; a call with confirm=True within CONFIRM_WINDOW_S, in a later turn (a later
+  message from Tudor: new_turn), then removes the song that was asked about (even if the
+  music moved on meanwhile). A confirm=True with no such question asks it first, and one in
+  the same turn as the question asks it again: a model that skips the question, or answers
+  it itself, can't skip the yes. Any other tool or playlist action in between drops the
+  question (clear_pending).
 
 A spoken playlist name must be close (≥ NAME_MATCH) and clearly closer than any other
 (by NAME_MARGIN), with the same numbers; otherwise {"ask": "Which one: A or B?"} and
@@ -178,7 +180,9 @@ class Playlists:
         self._spawn = spawn or (lambda fn: threading.Thread(target=fn, daemon=True,
                                                             name="playlist-fill").start())
         self._lock = threading.Lock()
-        self._pending: tuple[str, str, str, float] | None = None  # (playlist id, uri, song, asked at)
+        self._turn = 0  # Tudor's messages so far (new_turn)
+        # (playlist id, uri, song, asked at, in turn)
+        self._pending: tuple[str, str, str, float, int] | None = None
 
     def run(self, action: str, name: str = "", vibe: str = "", size=DEFAULT_SIZE,
             confirm: bool = False) -> dict:
@@ -198,6 +202,13 @@ class Playlists:
             if action == "remove":
                 self.clear_pending()
             raise
+
+    def new_turn(self) -> None:
+        """Tudor sent a message. A yes counts only in a later turn than its question: the
+        agent runs several tool rounds per turn, so remove -> confirm -> remove(confirm=True)
+        in one turn would be the model answering for him."""
+        with self._lock:
+            self._turn += 1
 
     def clear_pending(self) -> None:
         """Forget an unanswered "Remove X from Y?": the conversation moved on (another
@@ -443,16 +454,19 @@ class Playlists:
     def _remove(self, said: str, confirm: bool) -> dict:
         playlist = self._target(said)
         with self._lock:
-            pending = self._pending
+            pending, turn = self._pending, self._turn
         asked = (pending is not None and pending[0] == playlist["id"]
                  and self._clock() - pending[3] <= CONFIRM_WINDOW_S)
+        if confirm and asked and not playlist["appy"] and pending[4] >= turn:
+            # asked in this very turn: Tudor hasn't answered yet; the question stands
+            return {"confirm": f"Remove {pending[2]} from {playlist['name']}?"}
         yes = bool(confirm) and asked
         uri, song = (pending[1], pending[2]) if yes else self._now()
         if uri not in self._contents(playlist):
             raise PlaylistError(f"{song} isn't in {playlist['name']}.")
         if not playlist["appy"] and not yes:
             with self._lock:
-                self._pending = (playlist["id"], uri, song, self._clock())
+                self._pending = (playlist["id"], uri, song, self._clock(), turn)
             return {"confirm": f"Remove {song} from {playlist['name']}?"}
         self._edit(playlist, lambda: self._spotify.remove_from_playlist(playlist["id"], [uri]))
         with self._lock:

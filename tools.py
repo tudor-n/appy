@@ -745,6 +745,12 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
 STALE_TOOLS = frozenset({"get_weather", "music_control"})
 
 
+def new_turn() -> None:
+    """A message from Tudor (voice or typed) starts a turn; main calls this once per message."""
+    if new := getattr(_dj, "new_turn", None):
+        new()
+
+
 def run_tool(name: str, arguments: str) -> str:
     """Run a tool by name. Errors come back as JSON for the model, never as exceptions."""
     fn = TOOL_MAP.get(name)
