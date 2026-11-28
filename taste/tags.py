@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import unicodedata
 from pathlib import Path
 
 from taste.llm import LLMError
@@ -29,26 +30,37 @@ VIBE_MEANINGS = {
 VIBES = tuple(VIBE_MEANINGS)
 READY_FRACTION = 0.8
 
-SCHEMA = {
-    "type": "object",
-    "properties": {"artists": {"type": "array", "items": {
+def schema_for(names: list[str]) -> dict:
+    """Exactly one entry per asked artist: without minItems the constrained model likes to
+    answer `{"artists": []}` on longer prompts."""
+    return {
         "type": "object",
-        "properties": {
-            "name": {"type": "string"},
-            "vibes": {"type": "array", "items": {"type": "string", "enum": list(VIBES)},
-                      "minItems": 1, "maxItems": 3},
-            "genres": {"type": "array", "items": {"type": "string"}, "maxItems": 2},
-        },
-        "required": ["name", "vibes", "genres"],
+        "properties": {"artists": {"type": "array", "minItems": len(names), "maxItems": len(names),
+                                   "items": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "enum": list(names)},
+                "vibes": {"type": "array", "items": {"type": "string", "enum": list(VIBES)},
+                          "minItems": 1, "maxItems": 3},
+                "genres": {"type": "array", "items": {"type": "string"}, "maxItems": 2},
+            },
+            "required": ["name", "vibes", "genres"],
+            "additionalProperties": False,
+        }}},
+        "required": ["artists"],
         "additionalProperties": False,
-    }}},
-    "required": ["artists"],
-    "additionalProperties": False,
-}
+    }
 
 
 def _key(name: str) -> str:
     return name.strip().lower()
+
+
+def _fold(name: str) -> str:
+    """Spelling-insensitive form, to match an echoed name ("Beyonce") to the asked one."""
+    decomposed = unicodedata.normalize("NFKD", name)
+    bare = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return " ".join(bare.casefold().split())
 
 
 def _prompt(names: list[str]) -> str:
@@ -114,37 +126,46 @@ class ArtistTags:
         return len(wanted) - len(self.missing(wanted)) >= READY_FRACTION * len(wanted)
 
     def _ask(self, names: list[str]) -> dict[str, dict]:
-        """One batch, retried once; {} if both attempts fail."""
+        """One batch, retried once; {} if both attempts fail. Keyed like the cache, by the
+        asked name; artists the model gave no valid vibes for are left out."""
+        originals = {_fold(n): n for n in names}
         for _ in range(2):
             try:
-                answer = self._llm.complete_json(_prompt(names), SCHEMA)
-                asked = {_key(n) for n in names}
+                answer = self._llm.complete_json(_prompt(names), schema_for(names))
                 found = {}
                 for item in answer["artists"]:
-                    key = _key(item["name"])
-                    if key not in asked:
+                    name = originals.get(_fold(item["name"]))
+                    if name is None:
                         continue
                     vibes = []
                     for v in item["vibes"]:
                         v = str(v).strip().lower()
                         if v in VIBES and v not in vibes:
                             vibes.append(v)
+                    if not vibes:
+                        continue
                     genres = [g for g in (str(g).strip().lower() for g in item["genres"]) if g]
-                    found[key] = {"vibes": vibes[:3], "genres": genres[:2]}
-                return found
+                    found[_key(name)] = {"vibes": vibes[:3], "genres": genres[:2]}
+                if found:
+                    return found
             except (LLMError, KeyError, TypeError, AttributeError):
                 continue
         return {}
 
     def tag_missing(self, artists: list[str], batch: int = 40) -> int:
         """Tag the artists not yet cached, `batch` per model call; returns how many got
-        tagged. A batch that fails twice is skipped (tried again on the next run)."""
+        tagged. A batch that fails twice is skipped (tried again on the next run); after two
+        such batches in a row the model is presumably down or refusing, so stop."""
         todo = self.missing(artists)
-        done = 0
+        done = failed_in_a_row = 0
         for i in range(0, len(todo), batch):
             found = self._ask(todo[i:i + batch])
             if not found:
+                failed_in_a_row += 1
+                if failed_in_a_row >= 2:
+                    break
                 continue
+            failed_in_a_row = 0
             with self._lock:
                 self._tags.update(found)
                 self._save()

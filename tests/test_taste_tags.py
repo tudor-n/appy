@@ -17,6 +17,7 @@ class FakeLLM:
         self.fail_calls = set(fail_calls)
         self.prompts = []
         self.schemas = []
+        self.echo = {}  # asked name -> the spelling the model hands back
 
     def complete_json(self, prompt, schema):
         self.prompts.append(prompt)
@@ -24,8 +25,9 @@ class FakeLLM:
         if len(self.prompts) in self.fail_calls:
             raise LLMError("boom")
         asked = [n for n in self.answers if f"- {n}\n" in prompt + "\n"]
-        return {"artists": [{"name": n, "vibes": self.answers[n][0], "genres": self.answers[n][1]}
-                            for n in asked]}
+        echo = self.echo
+        return {"artists": [{"name": echo.get(n, n), "vibes": self.answers[n][0],
+                             "genres": self.answers[n][1]} for n in asked]}
 
 
 class FakeLibrary:
@@ -105,6 +107,39 @@ class TagTests(unittest.TestCase):
         for v in VIBES:
             self.assertIn(v, llm.prompts[0])
 
+    def test_schema_forces_one_entry_per_asked_artist(self):
+        llm = FakeLLM({"Sade": (["smooth"], []), "Plini": (["focus"], [])})
+        self.tags(llm).tag_missing(["Sade", "Plini"])
+        artists = llm.schemas[0]["properties"]["artists"]
+        self.assertEqual((artists["minItems"], artists["maxItems"]), (2, 2))
+        self.assertEqual(artists["items"]["properties"]["name"]["enum"], ["Sade", "Plini"])
+
+    def test_echoed_name_without_accents_still_matches(self):
+        llm = FakeLLM({"Beyoncé": (["party"], []), "Motörhead": (["heavy"], [])})
+        llm.echo = {"Beyoncé": "Beyonce", "Motörhead": "  MOTORHEAD "}
+        t = self.tags(llm)
+        self.assertEqual(t.tag_missing(["Beyoncé", "Motörhead"]), 2)
+        self.assertEqual(t.vibes("Beyoncé"), {"party"})
+        self.assertEqual(t.missing(["Beyoncé", "Motörhead"]), [])
+
+    def test_empty_vibes_are_not_cached(self):
+        llm = FakeLLM({"Anri": (["winter"], ["pop"]), "Sade": (["smooth"], [])})
+        t = self.tags(llm)
+        self.assertEqual(t.tag_missing(["Anri", "Sade"]), 1)
+        self.assertEqual(t.missing(["Anri", "Sade"]), ["Anri"])
+
+    def test_stops_after_two_failed_batches_in_a_row(self):
+        llm = FakeLLM({}, fail_calls=set(range(1, 100)))
+        t = self.tags(llm)
+        self.assertEqual(t.tag_missing([f"B{i}" for i in range(10)], batch=1), 0)
+        self.assertEqual(len(llm.prompts), 4)  # two batches, each tried twice
+
+    def test_a_good_batch_resets_the_failure_count(self):
+        llm = FakeLLM({"B": (["sad"], []), "D": (["chill"], [])})  # A, C, E get no answer
+        t = self.tags(llm)
+        self.assertEqual(t.tag_missing(["A", "B", "C", "D", "E"], batch=1), 2)
+        self.assertEqual(len(llm.prompts), 8)  # never two failures in a row: no early stop
+
     def test_corrupt_cache_is_ignored(self):
         self.path.write_text("{nope")
         self.assertEqual(self.tags(FakeLLM()).vibes("Sade"), set())
@@ -131,6 +166,13 @@ class JsonLLMTests(unittest.TestCase):
         self.assertEqual(kw["reasoning_effort"], "none")
         self.assertEqual(kw["response_format"]["json_schema"]["strict"], True)
         self.assertEqual(kw["messages"], [{"role": "user", "content": "hi"}])
+
+    def test_truncated_reply_is_an_error(self):
+        c, _ = self.client('{"artists": [')
+        c.chat.completions.create = lambda **kw: SimpleNamespace(choices=[SimpleNamespace(
+            finish_reason="length", message=SimpleNamespace(content='{"a": 1}'))])
+        with self.assertRaises(LLMError):
+            JsonLLM(c, "m").complete_json("hi", {})
 
     def test_failures_become_llm_error(self):
         for kw in ({"content": "not json"}, {"content": "[1]"}, {"content": None},
