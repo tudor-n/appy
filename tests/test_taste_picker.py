@@ -12,6 +12,7 @@ from taste.note import MusicNote
 from taste.picker import Picker, TasteNotReady
 from taste.tags import ArtistTags
 from taste.vibes import map_words
+from tests.fakes import capture_stdout
 from tests.test_taste_match import fixture_library
 
 TAGS = Path(__file__).parent / "fixtures" / "tags_small.json"
@@ -659,10 +660,6 @@ class SeedSimilarityTests(unittest.TestCase):
                                 "Tears for Fears"})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SessionDislikeTests(unittest.TestCase):
     """Extra dislikes live until the next successful note read; then the note is the truth."""
 
@@ -674,6 +671,9 @@ class SessionDislikeTests(unittest.TestCase):
             return json.dumps({"error": "down"} if self.fail else {"text": self.text})
 
     LINE = "# Music\n- Dislike: Tudor doesn't like \"Ozzy Osbourne\".\n"
+
+    def setUp(self):
+        capture_stdout(self)  # the note reader's [music] lines
 
     def setup_pair(self):
         from taste.note import NoteReader
@@ -834,3 +834,7 @@ class NeighbourOrderTests(unittest.TestCase):
         self.assertEqual(_widened({"chill"}), ["mellow", "smooth"])
         self.assertEqual(_widened({"chill", "sad"}), ["mellow", "smooth"])  # each closest, then next
         self.assertEqual(_widened({"heavy", "upbeat"}), ["energetic", "party"])
+
+
+if __name__ == "__main__":
+    unittest.main()

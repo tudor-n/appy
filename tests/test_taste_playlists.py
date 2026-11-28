@@ -12,7 +12,7 @@ from taste.history import History
 from taste.picker import Picker
 from taste.playlists import Playlists
 from taste.tags import ArtistTags
-from tests.fakes import FakePlaylistSpotify, FakeStaleLibrary
+from tests.fakes import FakePlaylistSpotify, FakeStaleLibrary, capture_stdout
 from tests.test_dj import FakeRiff, assert_no_ids
 from tests.test_taste_picker import Clock, make, more_heavy
 
@@ -44,6 +44,7 @@ def playing(uri=SANDMAN, title="Enter Sandman", artist="Metallica"):
 
 class PlaylistTestCase(unittest.TestCase):
     def setUp(self):
+        self.printed = capture_stdout(self)
         self.results: list[str] = []
         self.picker, lib, self.tags = make()
         self.lib = FakeStaleLibrary(lib)
@@ -304,9 +305,10 @@ class AddTests(PlaylistTestCase):
                          {"error": "Spotify logged me out. Run appy spotify-login again."})
 
     def test_a_bug_is_still_one_sentence(self):
-        self.sp.fail_list = KeyError("id")
+        self.sp.fail_list = KeyError("id")  # a stand-in bug (the fake raises it on purpose)
         got = self.call(self.dj(), "add", name="Gym Mix")
         self.assertEqual(list(got), ["error"])
+        self.assertIn("[music] music_playlist add failed: KeyError: 'id'", self.printed.getvalue())
 
 
 class NamesPlaylistTests(PlaylistTestCase):

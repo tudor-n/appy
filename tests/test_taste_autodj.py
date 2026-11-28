@@ -566,10 +566,6 @@ class DJRadioTests(AutoDJTestCase):
         self.assertIn("error", json.loads(dj.play_music("chill", "vibe")))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DropDislikedTests(AutoDJTestCase):
     """A dislike clears what Appy Radio has lined up, then tops up."""
 
@@ -618,3 +614,7 @@ class DropDislikedTests(AutoDJTestCase):
         self.auto._active = True
         self.auto.drop_disliked(None, "Nobody")
         self.assertEqual(self.radio.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

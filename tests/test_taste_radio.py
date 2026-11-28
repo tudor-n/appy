@@ -4,7 +4,7 @@ import unittest
 from spotify import SpotifyError
 from taste.library import Track
 from taste.radio import AppyRadio
-from tests.fakes import FakePlaylistSpotify, FakeStaleLibrary
+from tests.fakes import FakePlaylistSpotify, FakeStaleLibrary, capture_stdout
 
 
 def track(n: int) -> Track:
@@ -18,6 +18,7 @@ def uris(*ns) -> list[str]:
 
 class RadioTests(unittest.TestCase):
     def setUp(self):
+        self.printed = capture_stdout(self)
         self.sp = FakePlaylistSpotify()
         self.lib = FakeStaleLibrary()
         self.radio = AppyRadio(self.sp, self.lib)

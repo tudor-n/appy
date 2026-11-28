@@ -7,6 +7,7 @@ from dj import DJ, Ducker
 from riff import RiffError, RiffNotRunning
 from spotify import SpotifyError
 from spotify_auth import SpotifyAuthError
+from tests.fakes import capture_stdout
 
 
 class FakeRiff:
@@ -555,6 +556,7 @@ class FakeTimer:
 
 class DuckerTests(unittest.TestCase):
     def setUp(self):
+        self.printed = capture_stdout(self)  # "[music] ducking failed: ..." and the like
         FakeTimer.made = []
         self.riff = FakeRiff(volume=0.8)
         self.ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn())
@@ -793,10 +795,6 @@ class DuckerTests(unittest.TestCase):
         self.assertFalse(self.ducker.on_volume_change(0.3))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FakeMemory:
     def __init__(self, reply=None):
         self.reply = reply
@@ -908,3 +906,7 @@ class DislikeRadioTests(DislikeTests):
         self.run_tool(dj.music_dislike, "artist")
         self.assertEqual(events, [("drop", None, "Adele"), ("next",)])
         self.run_tool(self.disliker(memory=None).music_dislike, "song")
+
+
+if __name__ == "__main__":
+    unittest.main()

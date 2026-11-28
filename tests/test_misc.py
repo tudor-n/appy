@@ -786,10 +786,6 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(tools.turn_stamp("09:00 AM"), "[09:00 AM \u00b7 BANTER]")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DislikeForcedCallTests(unittest.TestCase):
     def tearDown(self):
         tools.set_dj(None)
@@ -825,3 +821,7 @@ class DislikeForcedCallTests(unittest.TestCase):
         names = {s["function"]["name"] for s in tools.TOOL_SCHEMAS}
         self.assertIn("music_dislike", names)
         self.assertIn("music_dislike", tools.TOOL_MAP)
+
+
+if __name__ == "__main__":
+    unittest.main()

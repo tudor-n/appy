@@ -1,5 +1,17 @@
 """Test doubles for the OpenAI streaming client, the speaker and the UI bridge."""
+import contextlib
+import io
 from types import SimpleNamespace
+
+
+def capture_stdout(case) -> io.StringIO:
+    """What `case` prints ([music] lines and the like) goes to the returned buffer until the
+    test ends, so the suite's output stays clean and tests can check the lines."""
+    out = io.StringIO()
+    redirect = contextlib.redirect_stdout(out)
+    redirect.__enter__()
+    case.addCleanup(redirect.__exit__, None, None, None)
+    return out
 
 
 def text_chunk(content: str):

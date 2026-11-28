@@ -7,6 +7,7 @@ import httpx
 
 from spotify import Spotify, SpotifyError
 from spotify_auth import SpotifyAuthError
+from tests.fakes import capture_stdout
 
 
 class FakeTokens:
@@ -201,6 +202,9 @@ class PlaybackTests(unittest.TestCase):
 
 class PlaylistWriteTests(unittest.TestCase):
     """Spotify retired /playlists/{id}/tracks (403 for everything, seen live): items it is."""
+
+    def setUp(self):
+        capture_stdout(self)  # "[music] playlists are created with ..."
 
     def test_create_playlist_on_me(self):
         sp, api = client({("POST", "/v1/me/playlists"): (201, {"id": "p1", "uri": "spotify:playlist:p1",

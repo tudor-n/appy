@@ -3,6 +3,7 @@ import json
 import unittest
 
 from taste.note import MusicNote, NoteReader, dislike_line, ensure_note, parse
+from tests.fakes import capture_stdout
 from tests.test_taste_match import fixture_library
 
 TEXT = """# Music
@@ -44,6 +45,7 @@ class StubLib:
 
 class NoteTests(unittest.TestCase):
     def setUp(self):
+        self.printed = capture_stdout(self)
         self.lib = fixture_library()
 
     def test_parses_vibe_lines_against_the_library(self):
