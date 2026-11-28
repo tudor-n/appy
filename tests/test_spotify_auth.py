@@ -176,6 +176,45 @@ class TokenStoreTests(unittest.TestCase):
         store.access_token()
         self.assertEqual(store.granted_scopes(), {"user-library-read", "playlist-modify-private"})
 
+    def test_a_new_login_is_seen_while_running(self):
+        # Finding 1: Appy is running with the old login; Tudor runs appy spotify-login
+        old = "user-library-read"
+        self.write(access_token="A1", refresh_token="R1", expires_at=self.now + 3600, scope=old)
+        store = self.store()
+        self.assertEqual(store.access_token(), "A1")
+        self.assertIn("playlist-modify-private", store.missing_scopes())
+        self.write(access_token="A2", refresh_token="R2", expires_at=self.now + 3600, scope=SCOPES)
+        self.assertEqual(store.missing_scopes(), set())
+        self.assertEqual(store.access_token(), "A2")
+        self.assertEqual(self.rec.requests, [])
+
+    def test_an_expired_token_uses_a_newer_login_on_disk(self):
+        self.write(access_token="A1", refresh_token="R1", expires_at=self.now + 3600, scope=SCOPES)
+        store = self.store()
+        store.access_token()
+        self.now += 7200  # A1 expired; meanwhile a new login landed
+        self.write(access_token="A2", refresh_token="R2", expires_at=self.now + 3600, scope=SCOPES)
+        self.assertEqual(store.access_token(), "A2")
+        self.assertEqual(self.rec.requests, [])
+
+    def test_a_refresh_never_writes_over_a_newer_login(self):
+        self.write(access_token="A1", refresh_token="R1", expires_at=0, scope="user-library-read")
+        requests = []
+
+        def token_endpoint(request):
+            requests.append(request)
+            if len(requests) == 1:  # the new login lands while the old refresh is in flight
+                self.write(access_token="A2", refresh_token="R2", expires_at=self.now + 3600, scope=SCOPES)
+            return httpx.Response(200, json={"access_token": "A1b", "expires_in": 3600})
+
+        http = httpx.Client(transport=httpx.MockTransport(token_endpoint))
+        store = TokenStore(path=self.path, client_id="cid", http=http, clock=lambda: self.now)
+        self.assertEqual(store.access_token(), "A2")
+        saved = json.loads(self.path.read_text())
+        self.assertEqual((saved["access_token"], saved["refresh_token"], saved["scope"]), ("A2", "R2", SCOPES))
+        self.assertEqual(store.missing_scopes(), set())
+        self.assertEqual(len(requests), 1)
+
     def test_no_login_means_every_scope_is_missing(self):
         self.assertEqual(self.store().missing_scopes(), set(SCOPES.split()))
 
@@ -183,7 +222,7 @@ class TokenStoreTests(unittest.TestCase):
 class LoginTests(unittest.TestCase):
     """`appy spotify-login` re-runs the Web API login when the stored one lacks a scope."""
 
-    def run_main(self, works=True, missing=()):
+    def run_main(self, works=True, missing=(), player_logged_in=False):
         import spotify_login
 
         runs = []
@@ -203,7 +242,11 @@ class LoginTests(unittest.TestCase):
         class Player:
             binary = "spotifyd"
 
+            def logged_in(self):
+                return player_logged_in
+
             def authenticate(self):
+                runs.append("spotifyd")
                 return True
 
         patches = {"TokenStore": Store, "BackgroundPlayer": Player,
@@ -230,16 +273,26 @@ class LoginTests(unittest.TestCase):
 
     def test_skips_when_logged_in_with_every_scope(self):
         code, runs, out = self.run_main()
-        self.assertEqual((code, runs), (0, []))
+        self.assertEqual((code, runs), (0, ["spotifyd"]))
         self.assertIn("already logged in", out)
 
     def test_reruns_when_a_scope_is_missing(self):
         code, runs, out = self.run_main(missing={"playlist-modify-private"})
-        self.assertEqual((code, runs), (0, ["cid"]))
+        self.assertEqual((code, runs), (0, ["cid", "spotifyd"]))
         self.assertIn("permission", out)
 
     def test_runs_when_not_logged_in(self):
-        self.assertEqual(self.run_main(works=False)[:2], (0, ["cid"]))
+        self.assertEqual(self.run_main(works=False)[:2], (0, ["cid", "spotifyd"]))
+
+    def test_new_scope_asks_only_once_when_spotifyd_is_logged_in(self):
+        # Ruling R2: re-running for a permission mustn't make him approve spotifyd again
+        code, runs, out = self.run_main(missing={"playlist-modify-private"}, player_logged_in=True)
+        self.assertEqual((code, runs), (0, ["cid"]))
+        self.assertIn("background player: already logged in", out)
+
+    def test_everything_logged_in_asks_nothing(self):
+        code, runs, _ = self.run_main(player_logged_in=True)
+        self.assertEqual((code, runs), (0, []))
 
 
 if __name__ == "__main__":

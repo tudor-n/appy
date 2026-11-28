@@ -5,7 +5,7 @@
    ~/.config/appy/spotify.json (readable only by you). Skipped if that login still works
    and has every permission Appy asks for (run it again after Appy asks for a new one).
 2. Appy's background player (spotifyd, player.py): `spotifyd authenticate`, another
-   browser approval, saved in its cache.
+   browser approval, saved in its cache. Skipped once its credentials are there.
 """
 import os
 import secrets
@@ -44,10 +44,13 @@ def main() -> int:
         if web_api_login(client_id) != 0:
             return 1
     player = BackgroundPlayer()
-    print("Now Appy's background player (spotifyd): approve it in the browser too.")
-    if not player.authenticate():
-        print(f"spotifyd isn't installed at {player.binary} (see README, 'Music'), or its login failed.")
-        return 1
+    if player.logged_in():  # a re-run for a new Web API permission: approve once, not twice
+        print("Appy's background player: already logged in.")
+    else:
+        print("Now Appy's background player (spotifyd): approve it in the browser too.")
+        if not player.authenticate():
+            print(f"spotifyd isn't installed at {player.binary} (see README, 'Music'), or its login failed.")
+            return 1
     print("Logged in. Appy can play music by name now.")
     return 0
 

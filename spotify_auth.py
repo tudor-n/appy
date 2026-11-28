@@ -62,41 +62,67 @@ class TokenStore:
         self._http = http or httpx.Client(timeout=10.0)
         self._clock = clock
         self._tokens: dict | None = None
+        self._loaded = None  # _stamp() of the file the tokens in memory came from
+
+    def _stamp(self):
+        """Which version of the token file is on disk (a login replaces it: new inode)."""
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return st.st_ino, st.st_mtime_ns, st.st_size
 
     def _load(self) -> dict:
         if self._tokens is None:
+            stamp = self._stamp()
             try:
                 self._tokens = json.loads(self.path.read_text())
             except (OSError, ValueError):
                 raise SpotifyAuthError(NOT_LOGGED_IN) from None
+            self._loaded = stamp
         return self._tokens
+
+    def _changed_on_disk(self) -> bool:
+        """A newer file than the tokens in memory: `appy spotify-login` ran meanwhile."""
+        return self._tokens is not None and self._stamp() != self._loaded
+
+    def _fresh(self, tokens: dict) -> bool:
+        return bool(tokens.get("access_token")) and \
+            tokens.get("expires_at", 0) - EXPIRY_MARGIN_S > self._clock()
 
     def access_token(self) -> str:
         if not self.client_id:
             raise SpotifyAuthError(NOT_LOGGED_IN)
-        tokens = self._load()
-        if tokens.get("access_token") and tokens.get("expires_at", 0) - EXPIRY_MARGIN_S > self._clock():
-            return tokens["access_token"]
-        if not tokens.get("refresh_token"):
-            raise SpotifyAuthError(NOT_LOGGED_IN)
-        try:
-            r = self._http.post(TOKEN_URL, data={
-                "grant_type": "refresh_token",
-                "refresh_token": tokens["refresh_token"],
-                "client_id": self.client_id,
-            })
-        except httpx.TransportError:
-            raise SpotifyAuthError("I can't reach Spotify right now.") from None
-        if r.status_code == 400:
-            self.forget()  # a new `appy spotify-login` is picked up without a restart
-            raise SpotifyAuthError("Spotify logged me out. Run appy spotify-login again.")
-        try:
-            if r.status_code != 200:
-                raise ValueError(r.status_code)
-            self.save(r.json())
-        except (ValueError, KeyError, TypeError):
-            raise SpotifyAuthError("Spotify wouldn't refresh my login right now.") from None
-        return self._tokens["access_token"]
+        for _ in range(2):  # once more if a new login lands while this one refreshes
+            if self._changed_on_disk():
+                self.forget()  # the newer login wins over what's in memory
+            tokens = self._load()
+            if self._fresh(tokens):
+                return tokens["access_token"]
+            if not tokens.get("refresh_token"):
+                raise SpotifyAuthError(NOT_LOGGED_IN)
+            try:
+                r = self._http.post(TOKEN_URL, data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": tokens["refresh_token"],
+                    "client_id": self.client_id,
+                })
+            except httpx.TransportError:
+                raise SpotifyAuthError("I can't reach Spotify right now.") from None
+            if self._changed_on_disk():
+                continue  # don't keep (or write) the old login's refresh over the new login
+            if r.status_code == 400:
+                self.forget()  # a new `appy spotify-login` is picked up without a restart
+                raise SpotifyAuthError("Spotify logged me out. Run appy spotify-login again.")
+            try:
+                if r.status_code != 200:
+                    raise ValueError(r.status_code)
+                if not self.save(r.json()):
+                    continue
+            except (ValueError, KeyError, TypeError):
+                raise SpotifyAuthError("Spotify wouldn't refresh my login right now.") from None
+            return self._tokens["access_token"]
+        raise SpotifyAuthError("Spotify wouldn't refresh my login right now.")
 
     def forget(self) -> None:
         """Drop the cached tokens; the next access_token() re-reads the file."""
@@ -120,11 +146,23 @@ class TokenStore:
 
     def missing_scopes(self) -> set[str]:
         """What Appy asks for (SCOPES) that the stored login doesn't have: a new
-        `appy spotify-login` is needed when this isn't empty."""
-        return set(SCOPES.split()) - self.granted_scopes()
+        `appy spotify-login` is needed when this isn't empty. Something missing is
+        checked against the file again, so a login done while Appy runs counts at once."""
+        wanted = set(SCOPES.split())
+        missing = wanted - self.granted_scopes()
+        if missing:
+            self.forget()
+            missing = wanted - self.granted_scopes()
+        return missing
 
-    def save(self, response: dict) -> None:
-        """Store a token response; keep the old refresh token (and scope) if it brought none."""
+    def save(self, response: dict) -> bool:
+        """Store a token response; keep the old refresh token (and scope) if it brought
+        none. Never over a newer file than the one these tokens came from (a login that
+        happened meanwhile): then nothing is written, the newer login is read on the next
+        call, and this returns False."""
+        if self._loaded is not None and self._stamp() != self._loaded:
+            self.forget()
+            return False
         old = self._tokens or {}
         self._tokens = {
             "access_token": response["access_token"],
@@ -144,3 +182,5 @@ class TokenStore:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+        self._loaded = self._stamp()
+        return True

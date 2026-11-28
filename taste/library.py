@@ -1,5 +1,6 @@
 """A cached index of Tudor's Spotify music: his liked songs plus the tracks of every
-playlist in his library, merged by track URI. Later features (mishearing fixes, vibe
+playlist in his library, merged by track URI. Playlists Appy made (`Made by Appy`: Appy
+Radio, generated ones) are listed by name but add no tracks: they're Appy's picks. Later features (mishearing fixes, vibe
 picks, auto-DJ, playlists) read it instead of calling Spotify per turn.
 
 `ensure_fresh()` is meant for a background thread; the in-memory state is swapped in
@@ -15,8 +16,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from spotify import SpotifyError
-
-
 
 MADE_BY_APPY = "Made by Appy"
 DEFAULT_PATH = Path.home() / ".cache" / "appy" / "library.json"
@@ -133,9 +132,11 @@ class Library:
             add(s, True, None)
         playlists = []
         for p in sp.my_playlists_full():
+            appys = p["description"] == MADE_BY_APPY
             playlists.append({"name": p["name"], "uri": p["uri"], "id": p["id"],
-                              "owner_is_tudor": p["owner_id"] == me,
-                              "made_by_appy": p["description"] == MADE_BY_APPY})
+                              "owner_is_tudor": p["owner_id"] == me, "made_by_appy": appys})
+            if appys:  # Appy Radio and the playlists Appy made: his picks, not Tudor's taste
+                continue
             try:
                 found = sp.playlist_tracks(p["id"])
             except SpotifyError as e:  # others' playlists 403; one bad list mustn't sink the index

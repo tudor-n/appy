@@ -537,6 +537,10 @@ _PL_CREATE = re.compile(r"(?:make|create|build)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:ne
 _PL_SAVE = re.compile(r"save\s+(?:this(?:\s+session)?|these(?:\s+songs)?|the\s+session|"
                       r"what\s+(?:we|i)(?:'ve|\s+have)?\s+(?:been\s+)?(?:listened\s+to|listening\s+to|played|heard))"
                       r"\s+(?:as|to|into)\s+(?:a\s+)?(?:new\s+)?playlist(?:\s+called\s+(?P<x>.+))?")
+# "make this a playlist", "make a playlist of this", "turn these songs into a playlist"
+_PL_SAVE_THIS = re.compile(r"(?:make|turn)\s+(?:this(?:\s+session)?|these(?:\s+songs)?)\s+(?:into\s+)?a\s+playlist|"
+                           r"make\s+(?:me\s+)?a\s+playlist\s+(?:of|from|out\s+of|with)\s+"
+                           r"(?:this(?:\s+session)?|these(?:\s+songs)?|what\s+(?:we|i)(?:'ve|\s+have)?\s+played)")
 _PL_ADD = re.compile(rf"add\s+{_THIS}\s+to\s+(?:my\s+|the\s+)?(?P<x>.+?)(?:\s+playlist)?")
 _PL_REMOVE = re.compile(rf"(?:remove|take|delete)\s+{_THIS}\s+(?:from|off|out\s+of)\s+"
                         rf"(?:my\s+|the\s+)?(?P<x>.+?)(?:\s+playlist)?")
@@ -550,6 +554,8 @@ def _playlist_call(command: str, riff_state: Callable[[], str]) -> "ForcedCall |
     def said(m, group="x"):
         return command[m.start(group):m.end(group)].strip()
 
+    if _PL_SAVE_THIS.fullmatch(low):
+        return ForcedCall("music_playlist", {"action": "save_session"})
     if m := _PL_CREATE.fullmatch(low):
         vibe = _FILLER_WORDS.sub("", said(m, "x" if m.group("x") else "y"))  # "make me a playlist"
         return ForcedCall("music_playlist", {"action": "create", "vibe": vibe}) if vibe else None
@@ -688,6 +694,8 @@ def run_tool(name: str, arguments: str) -> str:
         return json.dumps({"error": f"Invalid JSON arguments for {name}: {e}"})
     if not isinstance(args, dict):
         return json.dumps({"error": f"Arguments for {name} must be a JSON object"})
+    if name != "music_playlist" and (clear := getattr(_dj, "clear_pending", None)):
+        clear()  # a remove question is only answered by the very next playlist call
     try:
         return fn(**args)
     except Exception as e:

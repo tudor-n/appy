@@ -71,8 +71,11 @@ class Spotify:
                 refreshed = True
                 self._tokens.invalidate()
                 continue
-            if r.status_code in (500, 502, 503, 504) and not retried:
-                retried = True  # Spotify's player API has the odd transient 502
+            # Spotify's player API has the odd transient 502. Only calls that set something
+            # are tried again: a POST (make a playlist, add a song, queue one) may have
+            # happened anyway, and twice would be a second playlist or a duplicate song
+            if r.status_code in (500, 502, 503, 504) and not retried and method != "POST":
+                retried = True
                 self._sleep(1.0)
                 continue
             if r.status_code == 401:

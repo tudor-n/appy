@@ -134,6 +134,38 @@ class RadioTests(unittest.TestCase):
         self.assertEqual(self.sp.created(), [])
         self.assertEqual(self.radio.ensure()["id"], rid)
 
+    def test_a_403_is_not_a_deleted_radio(self):
+        # Finding 4: only a 404 (or being gone from his list) means it was deleted
+        rid = self.sp.add_list("Appy Radio", description="Made by Appy")
+        self.radio.ensure()
+
+        def forbidden(pid, items):
+            raise SpotifyError("Spotify won't let me play that one.", status=403)
+        self.sp.add_to_playlist = forbidden
+        for _ in range(3):
+            with self.assertRaises(SpotifyError):
+                self.radio.append([track(1)])
+        self.assertEqual(self.sp.created(), [])
+        self.assertEqual(self.radio.ensure()["id"], rid)
+
+    def test_several_radios_reuse_one_and_never_make_another(self):
+        first = self.sp.add_list("Appy Radio", description="Made by Appy")
+        self.sp.add_list("Appy Radio", description="Made by Appy")
+        self.assertEqual(self.radio.ensure()["id"], first)
+        self.radio.start(track(1), [track(2)], "dev")
+        self.assertEqual(AppyRadio(self.sp, self.lib).ensure()["id"], first)  # after a restart too
+        self.assertEqual(self.sp.uris(first), uris(1, 2))
+        self.assertEqual(self.sp.created(), [])
+
+    def test_a_deleted_one_falls_back_to_another_radio_not_a_new_one(self):
+        first = self.sp.add_list("Appy Radio", description="Made by Appy")
+        second = self.sp.add_list("Appy Radio", description="Made by Appy")
+        self.radio.ensure()
+        self.sp.lists[first]["gone"] = True  # 404s, but the list still shows it for a moment
+        self.radio.append([track(3)])
+        self.assertEqual(self.sp.uris(second), uris(3))
+        self.assertEqual(self.sp.created(), [])
+
     def test_a_just_made_radio_missing_from_the_list_is_kept(self):
         # Spotify's playlist list can lag a moment behind a create
         rid = self.radio.ensure()["id"]

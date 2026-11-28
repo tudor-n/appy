@@ -270,6 +270,11 @@ class DJ:
 
     # music_playlist
 
+    def clear_pending(self) -> None:
+        """Another tool ran: an unanswered "Remove X from Y?" is no longer what a yes means."""
+        if self._playlists is not None:
+            self._playlists.clear_pending()
+
     def music_playlist(self, action: str = "", name: str = "", vibe: str = "",
                        size=25, confirm=False) -> str:
         action = str(action or "").strip().lower()

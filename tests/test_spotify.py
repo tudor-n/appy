@@ -314,6 +314,29 @@ class PlaylistWriteTests(unittest.TestCase):
             sp.add_to_playlist("p1", ["spotify:track:a"])
         self.assertEqual(ctx.exception.status, 404)
 
+    def test_writes_that_add_are_never_retried(self):
+        # Finding 3: a 5xx after a POST may have happened anyway; a retry could make a
+        # second playlist, add a song twice or queue it twice
+        bad = (502, {"error": {"status": 502}})
+        for name, path, call in (
+                ("create", ("POST", "/v1/me/playlists"), lambda sp: sp.create_playlist("A", "Made by Appy")),
+                ("add", ("POST", "/v1/playlists/p1/items"), lambda sp: sp.add_to_playlist("p1", ["spotify:track:a"])),
+                ("queue", ("POST", "/v1/me/player/queue"), lambda sp: sp.queue("spotify:track:a", "d"))):
+            with self.subTest(name=name):
+                sp, api = client({path: bad})
+                with self.assertRaises(SpotifyError):
+                    call(sp)
+                self.assertEqual(len(api.requests), 1)
+
+    def test_writes_that_set_are_retried(self):
+        for method, call in (("PUT", lambda sp: sp.replace_playlist("p1", ["spotify:track:a"])),
+                             ("DELETE", lambda sp: sp.remove_from_playlist("p1", ["spotify:track:a"]))):
+            with self.subTest(method=method):
+                answers = [(502, {"error": {"status": 502}}), (200, {"snapshot_id": "s"})]
+                sp, api = client({(method, "/v1/playlists/p1/items"): lambda req: answers.pop(0)})
+                call(sp)
+                self.assertEqual(len(api.requests), 2)
+
     def test_scopes_come_from_the_token_store(self):
         tokens = FakeTokens()
         tokens.granted_scopes = lambda: {"a"}

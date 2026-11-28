@@ -7,8 +7,11 @@ in Spotify at any time (Review Focus 3):
 - `ensure()` (and so every `start`) looks it up again in his playlist list: a deleted one
   is gone from that list even though, as its owner, writes to it still work; a renamed
   one is his now and left alone. Either way a new one is made.
-- a 404/403 on the remembered id (`append`, `trim`) finds it again by name, or makes it,
-  and retries once.
+- a 404 on the remembered id (`append`, `trim`) finds it again by name, or makes it, and
+  retries once. A 403 is an error, not a deletion: never a new playlist for it.
+- With several `Appy Radio`s (made elsewhere, or by an older version), the remembered one
+  is kept, else the first in his list, every time and after a restart; none is made
+  while one exists.
 
 All methods may be called from a turn and from the auto-DJ's watcher at once: one lock
 keeps their reads and writes of the playlist in order. Errors are SpotifyError /
@@ -19,7 +22,6 @@ import threading
 import time
 
 from spotify import SpotifyError
-from spotify_auth import NEED_SCOPE
 from taste.library import MADE_BY_APPY
 
 NAME = "Appy Radio"
@@ -30,9 +32,10 @@ LIST_LAG_S = 60.0
 
 
 def _gone(e: SpotifyError) -> bool:
-    """The remembered playlist isn't usable any more (deleted, or not his): look again.
-    A missing permission is not that: the playlist is fine, the login isn't."""
-    return e.status in (403, 404) and str(e) != NEED_SCOPE
+    """The remembered playlist was deleted: look again. Only a 404 says so; a 403 (a
+    missing permission, or Spotify refusing for its own reasons) leaves the playlist as it
+    is, so making another each time would only pile up Appy Radios."""
+    return e.status == 404
 
 
 class AppyRadio:
@@ -62,6 +65,7 @@ class AppyRadio:
                  if p.get("owner_id") == me and p.get("name") == NAME and p.get("id")
                  and html.unescape(p.get("description") or "").strip() == MADE_BY_APPY
                  and p["id"] not in self._dead]
+        # the one in use, else the first listed: the same choice every time
         return next((p for p in found if p["id"] == self._id), found[0] if found else None)
 
     def ensure(self) -> dict:

@@ -136,6 +136,24 @@ class LibraryTests(unittest.TestCase):
                                  "Theirs": (False, False)})
         self.assertEqual(lib.playlists()[0]["id"], "a")
 
+    def test_appys_own_playlists_add_no_tracks(self):
+        # Ruling R1: Appy Radio and generated playlists are kept by name (play/add/remove
+        # them) but their songs aren't Tudor's taste: they stay out of the index
+        lib, api = self.library(routes([track(1)], [
+            playlist("r", "Appy Radio", description="Made by Appy"),
+            playlist("v", "Heavy Hitters", description="Made by Appy"),
+            playlist("m", "Mine")],
+            {"r": [{"track": track(5)}], "v": [{"track": track(6)}, {"track": track(7)}],
+             "m": [{"track": track(7)}]}))
+        lib.build()
+        by = {t.uri: t for t in lib.tracks()}
+        self.assertEqual(sorted(by), ["spotify:track:1", "spotify:track:7"])
+        self.assertEqual(by["spotify:track:7"].playlists, ("Mine",))
+        self.assertEqual([p["name"] for p in lib.playlists()], ["Appy Radio", "Heavy Hitters", "Mine"])
+        self.assertEqual([p["made_by_appy"] for p in lib.playlists()], [True, True, False])
+        read = [r.url.path for r in api.requests if r.url.path.endswith("/items")]
+        self.assertEqual(read, ["/v1/playlists/m/items"])
+
     def test_unreadable_playlists_are_skipped(self):
         r = routes([track(1)], [playlist("a", "Good"), playlist("b", "Locked"),
                                 playlist("c", "Gone")], {"a": [{"track": track(2)}]})

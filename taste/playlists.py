@@ -8,7 +8,12 @@
   after Tudor said yes: the first call returns {"confirm": "Remove X from Y?"} and changes
   nothing; a call with confirm=True within CONFIRM_WINDOW_S then removes the song that was
   asked about (even if the music moved on meanwhile). A confirm=True with no such question
-  asks it first: a model that skips the question can't skip the yes.
+  asks it first: a model that skips the question can't skip the yes. Any other tool or
+  playlist action in between drops the question (clear_pending).
+
+A spoken playlist name must be close (≥ NAME_MATCH) and clearly closer than any other
+(by NAME_MARGIN), with the same numbers; otherwise {"ask": "Which one: A or B?"} and
+nothing changes. An add has no yes/no, so it must never land in the wrong playlist.
 
 Playlists are looked up fresh from Spotify on every edit (one just made, or deleted,
 counts). Others' playlists he follows can't be read or changed: a friendly no. Every
@@ -30,7 +35,7 @@ from rapidfuzz import fuzz
 from spotify import SpotifyError
 from spotify_auth import NEED_SCOPE
 from taste.library import MADE_BY_APPY
-from taste.match import normalize
+from taste.match import _fold, _words
 from taste.vibes import map_words, playlist_words
 
 ACTIONS = ("create", "save_session", "add", "remove")
@@ -40,13 +45,25 @@ MAX_SIZE = 100
 NAME_TIMEOUT = 3.0
 NAME_MAX_CHARS = 60
 NAME_MATCH = 80  # how close (0-100) a spoken name must be to one of his playlists
-WORDS_MATCH = 85  # every word said is in exactly one playlist's name ("coding" -> Late Night Coding)
+NAME_MARGIN = 10  # ...and how far ahead of the next closest, or Appy asks which one
+WORDS_MATCH = 85  # every word said is in the playlist's name ("coding" -> Late Night Coding)
+WORDS_MIN_LETTERS = 4  # ...when one of those words is at least this long and not generic
+GENERIC_WORDS = frozenset(
+    "new mix mixes best songs song tracks track music playlist playlists list hits vibes "
+    "stuff good jams tunes more other some with from that this these your mine favourites "
+    "favorites top".split())
+ASK_AT_MOST = 3
 CONFIRM_WINDOW_S = 120.0
-_SAID = re.compile(r"^(?:(?:my|the|a)\s+)+|\s+play\s*list$")
+_FILLER = re.compile(r"^(?:(?:my|the|a)\s+)+|\s+play\s*list$", re.IGNORECASE)
+_WRITE_REFUSED = "Spotify won't let me change that playlist."
 
 
 class PlaylistError(Exception):
     """The message is one sentence Appy can say."""
+
+
+class _Ask(Exception):
+    """More than one playlist fits what he said: the question to ask (nothing changed)."""
 
 
 def _size(size) -> int:
@@ -57,9 +74,28 @@ def _size(size) -> int:
     return max(1, min(MAX_SIZE, n))
 
 
-def _bare(name: str) -> str:
-    """A spoken playlist name without "my ... playlist" (or a leading "the")."""
-    return _SAID.sub("", normalize(str(name or ""))).strip()
+def _plain(name: str) -> str:
+    """A playlist name as words: no accents, punctuation or filler ("my ... playlist", a
+    leading "the"), brackets kept ("Summer (2024)" is "summer 2024"), numbers as digits."""
+    return _FILLER.sub("", _words(_fold(str(name or "")))).strip()
+
+
+def _echo(said: str) -> str:
+    """What he said, without the filler, for "I couldn't find a playlist called X"."""
+    return _FILLER.sub("", str(said).strip()).strip() or str(said).strip()
+
+
+def _digits(words: str) -> list[str]:
+    return re.findall(r"\d+", words)
+
+
+def _which(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+
+
+def _say(e: SpotifyError) -> str:
+    """A Spotify error as said about a playlist."""
+    return _WRITE_REFUSED if e.status == 403 and str(e) != NEED_SCOPE else str(e)
 
 
 def _fallback_name(text: str, vibes) -> str:
@@ -97,6 +133,25 @@ class Playlists:
         if self._spotify.missing_scopes() & WRITE_SCOPES:
             raise PlaylistError(NEED_SCOPE)
         name, vibe = str(name or "").strip(), str(vibe or "").strip()
+        if action != "remove":
+            self.clear_pending()  # a yes now would be about something else
+        try:
+            return self._run(action, name, vibe, size, confirm)
+        except _Ask as ask:
+            self.clear_pending()
+            return {"ask": str(ask)}
+        except Exception:
+            if action == "remove":
+                self.clear_pending()
+            raise
+
+    def clear_pending(self) -> None:
+        """Forget an unanswered "Remove X from Y?": the conversation moved on (another
+        tool or playlist action ran), so a later yes isn't about it."""
+        with self._lock:
+            self._pending = None
+
+    def _run(self, action, name, vibe, size, confirm) -> dict:
         if action == "create":
             return self._create(name, vibe, _size(size))
         if action == "save_session":
@@ -130,12 +185,15 @@ class Playlists:
         return self._make(name or f"Session {day.day} {day:%b}", uris)
 
     def _make(self, title: str, uris: list[str]) -> dict:
-        made = self._spotify.create_playlist(title, MADE_BY_APPY, public=False)
+        try:
+            made = self._spotify.create_playlist(title, MADE_BY_APPY, public=False)
+        except SpotifyError as e:
+            raise PlaylistError(_say(e)) from None
         self._library.mark_stale()
         try:
             self._spotify.add_to_playlist(made["id"], uris)
         except SpotifyError as e:
-            raise PlaylistError(f"I made {title} but couldn't fill it: {e}") from None
+            raise PlaylistError(f"I made {title} but couldn't fill it: {_say(e)}") from None
         return {"created": title, "count": len(uris)}
 
     def _start_naming(self, text: str):
@@ -178,24 +236,42 @@ class Playlists:
                 for p in self._spotify.my_playlists_full() if p.get("id")]
 
     def _target(self, said: str) -> dict:
-        """The playlist he means, if it's one Appy may change."""
-        q = _bare(said)
+        """The playlist he means, if it's one Appy may change. Several about as close:
+        _Ask. Numbers must match ("running 2024" is never Running 2023)."""
+        q = _plain(said)
         lists = self._playlists()
-        best, best_score = None, 0.0
-        if q:
-            names = {p["id"]: _bare(p["name"]) for p in lists}
-            words = set(q.split())
-            holders = [p for p in lists if words <= set(names[p["id"]].split())]
-            for p in lists:
-                n = names[p["id"]]
-                score = 100.0 if n == q else max(fuzz.ratio(q, n), fuzz.token_sort_ratio(q, n))
-                if holders == [p]:
-                    score = max(score, WORDS_MATCH)
-                key = (score, p["mine"], -len(p["name"]))
-                if best is None or key > (best_score, best["mine"], -len(best["name"])):
-                    best, best_score = p, score
-        if best is None or best_score < NAME_MATCH:
-            raise PlaylistError(f"I couldn't find a playlist called {said}.")
+        if not q:
+            raise PlaylistError(f"I couldn't find a playlist called {_echo(said)}.")
+        q_words, q_digits = q.split(), _digits(q)
+        needed = {w for w in q_words if w not in GENERIC_WORDS}
+        by_words = any(len(w) >= WORDS_MIN_LETTERS and not w.isdigit() for w in needed)
+        scored, exact = [], []
+        for p in lists:
+            n = _plain(p["name"])
+            if q_digits and _digits(n) != q_digits:
+                continue
+            if n == q:
+                exact.append(p)
+            score = 100.0 if n == q else max(fuzz.ratio(q, n), fuzz.token_sort_ratio(q, n))
+            if by_words and needed <= set(n.split()):
+                score = max(score, WORDS_MATCH)
+            scored.append((score, p))
+        scored.sort(key=lambda sp: -sp[0])  # stable: equals keep his list's order
+        if exact:
+            close = exact
+        elif scored and scored[0][0] >= NAME_MATCH:
+            top = scored[0][0]
+            close = [p for score, p in scored if score > top - NAME_MARGIN]
+        else:
+            raise PlaylistError(f"I couldn't find a playlist called {_echo(said)}.")
+        mine = [p for p in close if p["mine"]]
+        close = mine or close  # his own over ones he only follows (those can't change)
+        if len(close) > 1:
+            names = list(dict.fromkeys(p["name"] for p in close))[:ASK_AT_MOST]
+            if len(names) == 1:
+                raise PlaylistError(f"You have more than one playlist called {names[0]}.")
+            raise _Ask(f"Which one: {_which(names)}?")
+        best = close[0]
         if not best["mine"]:
             raise PlaylistError(f"{best['name']} is someone else's playlist, so I can't change it.")
         return best

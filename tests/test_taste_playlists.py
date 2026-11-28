@@ -143,6 +143,21 @@ class CreateTests(PlaylistTestCase):
         self.assertEqual(got, {"error": "I'm still learning your library, give me a minute."})
         self.assertEqual(self.sp.created(), [])
 
+    def test_a_403_on_create_is_said_as_a_playlist(self):
+        def forbidden(*a, **k):
+            raise SpotifyError("Spotify won't let me play that one.", status=403)
+        self.sp.create_playlist = forbidden
+        self.assertEqual(self.call(self.dj(), "create", vibe="heavy", size=3),
+                         {"error": "Spotify won't let me change that playlist."})
+
+    def test_a_403_on_fill_is_said_as_a_playlist(self):
+        def forbidden(pid, uris):
+            raise SpotifyError("Spotify won't let me play that one.", status=403)
+        self.sp.add_to_playlist = forbidden
+        got = self.call(self.dj(), "create", vibe="heavy", size=3)
+        self.assertEqual(got, {"error": "I made Heavy Hitters but couldn't fill it: "
+                                        "Spotify won't let me change that playlist."})
+
     def test_spotify_failing_mid_fill_says_so(self):
         def down(pid, uris):
             raise SpotifyError("I can't reach Spotify right now.")
@@ -224,6 +239,57 @@ class AddTests(PlaylistTestCase):
     def test_needs_a_name(self):
         self.assertIn("error", self.call(self.dj(), "add"))
 
+    def adds(self):
+        return [c for c in self.sp.calls if c[0] == "add_to_playlist"]
+
+    def test_numbered_series_need_the_right_number(self):
+        # Finding 2: "running 2024" must never land in Running 2023
+        r23, r24 = self.sp.add_list("Running 2023"), self.sp.add_list("Running 2024")
+        dj = self.dj()
+        self.assertEqual(self.call(dj, "add", name="running 2024")["playlist"], "Running 2024")
+        self.assertEqual(self.sp.uris(r24), [SANDMAN])
+        self.assertEqual(self.call(dj, "add", name="running 2025"),
+                         {"error": "I couldn't find a playlist called running 2025."})
+        self.assertEqual(self.call(dj, "add", name="gym mix 3"),
+                         {"error": "I couldn't find a playlist called gym mix 3."})
+        self.assertEqual(self.call(dj, "add", name="running"),
+                         {"ask": "Which one: Running 2023 or Running 2024?"})
+        self.assertEqual(self.sp.uris(r23), [])
+
+    def test_bracketed_duplicates_ask_or_take_the_number(self):
+        s23, s24 = self.sp.add_list("Summer (2023)"), self.sp.add_list("Summer (2024)")
+        dj = self.dj()
+        self.assertEqual(self.call(dj, "add", name="summer"),
+                         {"ask": "Which one: Summer (2023) or Summer (2024)?"})
+        self.assertEqual(self.adds(), [])
+        self.assertEqual(self.call(dj, "add", name="summer 2024")["playlist"], "Summer (2024)")
+        self.assertEqual(self.sp.uris(s23), [])
+
+    def test_close_names_ask_instead_of_guessing(self):
+        self.sp.add_list("Chill Vibes")
+        self.sp.add_list("Chill Vibez")
+        got = self.call(self.dj(), "add", name="chill vibe")
+        self.assertEqual(got, {"ask": "Which one: Chill Vibes or Chill Vibez?"})
+        self.assertEqual(self.adds(), [])
+
+    def test_an_exact_name_wins_over_close_ones(self):
+        self.sp.add_list("Gym Mix 2")
+        self.assertEqual(self.call(self.dj(), "add", name="gym mix")["playlist"], "Gym Mix")
+
+    def test_generic_words_pick_nothing(self):
+        self.sp.add_list("Best of Queen")
+        self.sp.add_list("New Finds")
+        dj = self.dj()
+        for word in ("new", "best", "mix", "songs"):
+            with self.subTest(word=word):
+                self.assertEqual(self.call(dj, "add", name=word),
+                                 {"error": f"I couldn't find a playlist called {word}."})
+        self.assertEqual(self.adds(), [])
+
+    def test_not_found_does_not_echo_the_filler(self):
+        self.assertEqual(self.call(self.dj(), "add", name="my Jazz Brunch playlist"),
+                         {"error": "I couldn't find a playlist called Jazz Brunch."})
+
     def test_spotify_down_is_one_sentence(self):
         self.sp.fail_list = SpotifyError("I can't reach Spotify right now.")
         self.assertEqual(self.call(self.dj(), "add", name="Gym Mix"),
@@ -286,6 +352,40 @@ class RemoveTests(PlaylistTestCase):
         clock.now += 600
         got = self.call(dj, "remove", name="rock and shit", confirm=True)
         self.assertIn("confirm", got)
+        self.assertEqual(self.removes(), [])
+
+    def test_another_playlist_action_cancels_the_question(self):
+        # Finding 5: a "yes" to something else must not remove the song
+        self.sp.add_list("Gym Mix")
+        dj = self.dj()
+        self.call(dj, "remove", name="rock and shit")
+        self.call(dj, "add", name="Gym Mix")
+        got = self.call(dj, "remove", name="rock and shit", confirm=True)
+        self.assertEqual(got, {"confirm": "Remove Enter Sandman by Metallica from rock and shit?"})
+        self.assertEqual(self.removes(), [])
+
+    def test_another_tool_cancels_the_question(self):
+        import tools
+        tools.set_dj(self.dj())
+        self.addCleanup(tools.set_dj, None)
+        self.addCleanup(tools.reset_mode)
+        ask = json.dumps({"action": "remove", "name": "rock and shit"})
+        yes = json.dumps({"action": "remove", "name": "rock and shit", "confirm": True})
+        self.results.append(tools.run_tool("music_playlist", ask))
+        tools.run_tool("set_mode", json.dumps({"mode": "focus"}))
+        got = tools.run_tool("music_playlist", yes)
+        self.results.append(got)
+        self.assertIn("confirm", json.loads(got))
+        self.assertEqual(self.removes(), [])
+        # asked and answered with nothing in between: removed
+        self.results.append(tools.run_tool("music_playlist", yes))
+        self.assertEqual(len(self.removes()), 1)
+
+    def test_remove_asks_which_one_too(self):
+        self.sp.add_list("Metal 2023", [SANDMAN])
+        self.sp.add_list("Metal 2024", [SANDMAN])
+        got = self.call(self.dj(), "remove", name="metal", confirm=True)
+        self.assertEqual(got, {"ask": "Which one: Metal 2023 or Metal 2024?"})
         self.assertEqual(self.removes(), [])
 
     def test_not_in_the_playlist(self):
