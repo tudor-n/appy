@@ -311,6 +311,30 @@ class PlaylistWriteTests(unittest.TestCase):
                           "artists": ["Queen", "David Bowie"], "album": "Hot Space",
                           "device": "Appy"})
 
+    def test_currently_playing_can_be_quick(self):
+        # what's playing on Appy's own player: ~2 s at most, never retried (MPRIS is the
+        # fallback), unlike the 8 s and one retry other calls get
+        seen = []
+
+        def bad_gateway(request):
+            seen.append(request.extensions["timeout"])
+            return 502, {"error": {"status": 502}}
+        sp, api = client({("GET", "/v1/me/player"): bad_gateway})
+        with self.assertRaises(SpotifyError):
+            sp.currently_playing(timeout=2.0, retry=False)
+        self.assertEqual(len(api.requests), 1)
+        self.assertEqual(seen[0]["read"], 2.0)
+        with self.assertRaises(SpotifyError):
+            sp.currently_playing()  # the default: tried again once
+        self.assertEqual(len(api.requests), 3)
+
+    def test_currently_playing_timing_out_is_a_spotify_error(self):
+        def slow(request):
+            raise httpx.ReadTimeout("slow", request=request)
+        sp, _ = client({("GET", "/v1/me/player"): slow})
+        with self.assertRaises(SpotifyError):
+            sp.currently_playing(timeout=2.0, retry=False)
+
     def test_currently_playing_nothing(self):
         for status, body in ((204, None), (200, {"item": None, "context": None})):
             with self.subTest(status=status):

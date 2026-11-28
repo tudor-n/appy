@@ -59,8 +59,9 @@ class Spotify:
         self.create_endpoint: str | None = None
         self._legacy_remove = False  # DELETE .../items wanted the old {"tracks": [...]} body
 
-    def _request(self, method: str, path: str, **kwargs) -> dict | None:
-        refreshed = retried = False
+    def _request(self, method: str, path: str, retry: bool = True, **kwargs) -> dict | None:
+        """`retry=False`: no second try after a 5xx (a 401 still refreshes the token)."""
+        refreshed, retried = False, not retry
         while True:
             headers = {"Authorization": f"Bearer {self._tokens.access_token()}"}
             try:
@@ -228,11 +229,13 @@ class Spotify:
     def queue(self, uri: str, device_id: str | None) -> None:
         self._request("POST", "/me/player/queue", params={"uri": uri, **self._device(device_id)})
 
-    def currently_playing(self) -> dict | None:
+    def currently_playing(self, timeout: float | None = None, retry: bool = True) -> dict | None:
         """What Tudor's account is playing on any device: {uri, context_uri, progress_ms,
         title, artist (the first), artists, album, device (its name, "" if unknown)}, or
-        None when nothing is. GET /me/player: currently-playing doesn't say the device."""
-        body = self._request("GET", "/me/player")
+        None when nothing is. GET /me/player: currently-playing doesn't say the device.
+        `timeout` (seconds) and `retry=False` for a caller with a fallback of its own."""
+        extra = {"timeout": timeout} if timeout is not None else {}
+        body = self._request("GET", "/me/player", retry=retry, **extra)
         item = (body or {}).get("item")
         if not item or not item.get("uri"):
             return None

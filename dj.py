@@ -39,6 +39,7 @@ PLAYER_DEVICE_NAME = DEVICE_NAME
 VOLUME_STEP = 0.15
 DEVICE_POLLS = 5  # spotifyd may still be connecting: look this many times, 1 s apart
 NOW_PLAYING_WAIT_S = 4.0  # a playlist can take >2 s to load on spotifyd (seen live)
+WEB_NOW_TIMEOUT_S = 2.0  # asking the Web API what Appy's player plays; MPRIS is the fallback
 LIKED_FALLBACK = 100
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
 # too (scores 0-100 from taste.match, which also say how a name sounds):
@@ -548,10 +549,10 @@ class DJ:
             return None
 
     def _web_now(self) -> dict | None:
-        """What the Web API says Appy's own player plays; None if it's down, says nothing,
-        or reports another device."""
-        try:
-            now = self.spotify.currently_playing()
+        """What the Web API says Appy's own player plays; None if it's down or slow (over
+        WEB_NOW_TIMEOUT_S, no retry), says nothing, or reports another device."""
+        try:  # briefly and once: the turn waits on it, and MPRIS is right there
+            now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
         except Exception as e:  # MPRIS is the fallback, never an error
             print(f"[music] couldn't ask Spotify what's playing ({type(e).__name__}: {e}); "
                   "using the player's own", flush=True)

@@ -914,8 +914,8 @@ class NowSpotify(FakeSpotify):
         super().__init__(**kw)
         self.now = now
 
-    def currently_playing(self):
-        self.calls.append(("currently_playing",))
+    def currently_playing(self, **kw):
+        self.calls.append(("currently_playing", kw))
         if isinstance(self.now, Exception):
             raise self.now
         return dict(self.now) if self.now else None
@@ -964,10 +964,24 @@ class OwnPlayerSongTests(DJTestCase):
                 self.spotify.now, self.memory = now, FakeMemory()
                 self.assertIn('"Para Machuchar Meu Coracao" by "Stan Getz"', self.disliked())
 
+    def test_the_web_api_is_asked_briefly_and_once(self):
+        self.disliked()
+        self.assertEqual(self.spotify_calls("currently_playing"),
+                         [("currently_playing", {"timeout": 2.0, "retry": False})])
+
+    def test_a_slow_web_api_means_mpris(self):
+        import httpx
+        from tests.test_spotify import client
+
+        def slow(request):
+            raise httpx.ReadTimeout("slow", request=request)
+        self.spotify, _ = client({("GET", "/v1/me/player"): slow})
+        self.assertIn('"Para Machuchar Meu Coracao" by "Stan Getz"', self.disliked())
+
     def test_dislike_on_riff_uses_riffs_mpris(self):
         self.own._status, self.tudors._status = "Paused", "Playing"
         self.assertIn('"Riff Song" by "Riff Artist"', self.disliked())
-        self.assertNotIn(("currently_playing",), self.spotify.calls)
+        self.assertEqual(self.spotify_calls("currently_playing"), [])
 
     def test_now_playing_and_its_card_on_his_player(self):
         dj = self.make()
