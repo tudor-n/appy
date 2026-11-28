@@ -86,6 +86,7 @@ async def main(script: Path, out_path: Path):
     sp = Spotify(TokenStore())
     lines = [l.rstrip() for l in script.read_text().splitlines()]
     chips: list[dict] = []
+    last_chip = None
     async with websockets.connect(URL, max_size=None) as ws:
         with out_path.open("a") as out:
             for line in lines:
@@ -110,12 +111,17 @@ async def main(script: Path, out_path: Path):
                     await asyncio.sleep(8)
                     rec = {"said": "!end", "after": playing(sp)}
                 elif line == "!undo":
-                    commits = [chips[-1]["commit"]] if chips and chips[-1].get("commit") else None
-                    await ws.send(json.dumps({"type": "memory_undo", "commits": commits}))
-                    await asyncio.sleep(4)
-                    rec = {"said": "!undo", "commits": commits}
+                    # only the chip the turn before made: never "undo the newest change"
+                    # blindly, which could revert something else
+                    commits = [last_chip["commit"]] if last_chip and last_chip.get("commit") else None
+                    if commits:
+                        await ws.send(json.dumps({"type": "memory_undo", "commits": commits}))
+                        await asyncio.sleep(4)
+                    rec = {"said": "!undo", "commits": commits, "skipped": not commits}
                 else:
+                    before = len(chips)
                     rec = await turn(ws, line, chips)
+                    last_chip = chips[-1] if len(chips) > before else None
                     await asyncio.sleep(2)
                     rec["after"] = playing(sp)
                 print(json.dumps(rec, ensure_ascii=False), flush=True)
