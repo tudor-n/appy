@@ -208,6 +208,28 @@ class AgentTurnTests(unittest.TestCase):
         self.assertIn('You already told the user: "Good afternoon, sir."', tool_msg["content"])
         self.assertEqual(seen, ['{"temp_c":3}'])  # the UI hook still gets the raw result
 
+    def test_a_sentence_said_before_the_tool_call_is_not_said_again(self):
+        # seen live: the model repeated its pre-tool sentence after the result, note or not
+        said = "I'm assuming you meant more heavy and not a typo for something else."
+        agent, _, speaker, ui = make_agent([
+            [text_chunk(f"[skeptical] {said}"), tool_chunk(0, "c1", "play_music", "{}")],
+            [text_chunk(f"[surprised] Waiting for the End by Linkin Park is playing. {said}")],
+        ], run_tool=lambda n, a: '{"playing":"Waiting for the End by Linkin Park"}')
+        run_quietly(agent, "can you play something more heavy")
+        self.assertEqual(sum(said in chunk for chunk in speaker.spoken), 1)
+        responses = [e[1] for e in ui.events if e[0] == "response"]
+        self.assertEqual(responses[-1], "Waiting for the End by Linkin Park is playing.")
+        self.assertEqual(agent.messages[-1]["content"], "Waiting for the End by Linkin Park is playing.")
+
+    def test_a_reply_that_only_repeats_itself_says_nothing_more(self):
+        agent, _, speaker, ui = make_agent([
+            [text_chunk("Done."), tool_chunk(0, "c1", "get_weather", "{}")],
+            [text_chunk("Done!")],
+        ], run_tool=lambda n, a: '{"temp_c":3}')
+        run_quietly(agent, "weather?")
+        self.assertEqual(speaker.spoken, ["Done."])
+        self.assertEqual([e[1] for e in ui.events if e[0] == "response"], ["Done."])
+
     def test_no_note_without_a_preamble(self):
         agent, client, _, _ = make_agent([
             [tool_chunk(0, "c1", "get_weather", "{}")],

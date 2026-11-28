@@ -161,20 +161,16 @@ class AutoDJ:
 
     def _play_on_their_own(self, picks, device):
         """Appy Radio is down: spotifyd can't play bare tracks, so the first pick with an
-        album plays in it (from its track), the other picks after it are queued (best
-        effort: a failed queue never undoes the play). Returns the Track playing. The
-        auto-DJ stays off here (`_active` False, nothing for the watcher to do): without
-        the radio there is nothing to top up. Raises SpotifyError when nothing could be
-        played; a failed play leaves the old music alone."""
-        for i, pick in enumerate(picks):
+        album plays in it (from its track) and that album plays on. Nothing is queued:
+        Spotify can't take a song back out of its queue, so queued picks played ahead of
+        whatever Tudor asked for next (seen live). Returns the Track playing. The auto-DJ
+        stays off here (`_active` False, nothing for the watcher to do): without the radio
+        there is nothing to top up. Raises SpotifyError when nothing could be played; a
+        failed play leaves the old music alone."""
+        for pick in picks:
             if not pick.album_uri:
                 continue
             self._spotify.play(device, context_uri=pick.album_uri, offset_uri=pick.uri)
-            for later in picks[i + 1:]:
-                try:
-                    self._spotify.queue(later.uri, device)
-                except Exception as e:
-                    print(f"[music] couldn't queue {later.label}: {type(e).__name__}: {e}", flush=True)
             return pick
         raise SpotifyError("None of those songs can be played on their own.")
 

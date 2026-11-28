@@ -310,13 +310,23 @@ class PlaylistWriteTests(unittest.TestCase):
                 "context": {"uri": "spotify:playlist:r"},
                 "item": {"type": "track", "uri": "spotify:track:h", "name": "Under Pressure",
                          "artists": [{"name": "Queen"}, {"name": "David Bowie"}],
-                         "album": {"name": "Hot Space"}}}
+                         "album": {"name": "Hot Space", "uri": "spotify:album:hs"}}}
         sp, _ = client({("GET", "/v1/me/player"): (200, body)})
         self.assertEqual(sp.currently_playing(),
                          {"uri": "spotify:track:h", "context_uri": "spotify:playlist:r",
                           "progress_ms": 1234, "title": "Under Pressure", "artist": "Queen",
                           "artists": ["Queen", "David Bowie"], "album": "Hot Space",
-                          "device": "Appy"})
+                          "album_uri": "spotify:album:hs", "device": "Appy"})
+
+    def test_album_tracks(self):
+        # for "another song from this album"
+        body = {"items": [{"uri": "spotify:track:a", "name": "Enter Sandman", "artists": [{"name": "Metallica"}]},
+                          {"uri": "spotify:track:b", "name": "Sad But True", "artists": [{"name": "Metallica"}]},
+                          {"name": "no uri"}]}
+        sp, api = client({("GET", "/v1/albums/blk/tracks"): (200, body)})
+        self.assertEqual(sp.album_tracks("spotify:album:blk"), [
+            {"uri": "spotify:track:a", "title": "Enter Sandman", "artists": ["Metallica"]},
+            {"uri": "spotify:track:b", "title": "Sad But True", "artists": ["Metallica"]}])
 
     def test_currently_playing_can_be_quick(self):
         # what's playing on Appy's own player: ~2 s at most, never retried (MPRIS is the

@@ -115,7 +115,8 @@ TOOL_SCHEMAS = [
                 "Play or queue music in Riff (Spotify). kind: track (default), artist, "
                 "album, playlist (Tudor's own playlists first), liked (his liked songs; no "
                 "query needed), vibe (songs from his music that sound like the query, e.g. "
-                "'heavy', 'chill' or 'soldering at 2am'). After a track or a vibe Appy keeps "
+                "'heavy', 'chill' or 'soldering at 2am'), same_album (another song from the "
+                "album of the one playing; no query needed). After a track or a vibe Appy keeps "
                 "playing similar songs by himself. queue=true adds one song to the queue "
                 "instead of playing it now. Tell Tudor what actually started, from the result."
             ),
@@ -136,8 +137,10 @@ TOOL_SCHEMAS = [
             "name": "music_control",
             "description": (
                 "Pause, resume, skip, go back, change the volume, shuffle, repeat the song or the "
-                "playlist (or turn repeat off), or check what's playing in Riff. "
-                "set_volume takes value 0-100."
+                "playlist (or turn repeat off), or check what's playing (now_playing: the song "
+                "now and the one before it, on Appy's player or Riff; call it whenever Tudor asks "
+                "what's or what was playing, never answer that from memory). next and previous "
+                "name the song that started. set_volume takes value 0-100."
             ),
             "parameters": {
                 "type": "object",
@@ -494,8 +497,9 @@ _FORGET_TRAILER = re.compile(r"(\s+(anymore|any more|please))?[\s.!?]*$", re.IGN
 # music ("I was listening to music") or a game ("let's play chess") isn't forced. Controls
 # are only forced while Riff is open, and the words that also mean something else in a
 # conversation ("stop", "next", "go back", "what is this") only while music is playing.
+# Whisper often writes "Appy" as "Happy" (seen live), so a leading "Happy" counts too.
 _MUSIC_PREFIX = re.compile(
-    r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo)[,.!]?\s+)*(?:appy[,.:!]?\s+)?"
+    r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo)[,.!]?\s+)*(?:h?appy[,.:!]?\s+)?"
     r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)?",
     re.IGNORECASE,
 )
@@ -530,8 +534,12 @@ _MUSIC_CONTROLS = [
                 r"louder|volume\s+up"), "volume_up", "running"),
     (re.compile(r"turn\s+(?:it|this|the\s+music|the\s+volume)\s+down|turn\s+down\s+the\s+(?:music|volume)|"
                 r"quieter|softer|volume\s+down"), "volume_down", "running"),
-    (re.compile(r"what(?:'s|\s+is)\s+(?:this\s+song|playing|the\s+song(?:\s+playing)?)|"
-                r"what\s+song\s+is\s+(?:this|playing)|who(?:'s|\s+is)\s+singing"), "now_playing", "running"),
+    (re.compile(r"(?:what(?:'s|\s+is)\s+(?:this\s+song|playing|the\s+song(?:\s+playing)?)|"
+                r"what\s+song\s+is\s+(?:this|playing)|who(?:'s|\s+is)\s+singing|"
+                r"what\s+are\s+we\s+listening\s+to)(?:\s+(?:right\s+now|rn|now))?|"
+                # the song before: the result names it too ("before")
+                r"what\s+was\s+(?:playing|that\s+song|the\s+(?:last|previous)\s+song)|"
+                r"what\s+song\s+was\s+(?:that|playing)"), "now_playing", "running"),
     (re.compile(rf"(?:put\s+(?:it|this|that|(?:this\s+)?{_SONG})\s+on\s+repeat|repeat\s+(?:it|this|that|(?:this\s+)?{_SONG})|"
                 rf"loop\s+(?:it|this|that|(?:this\s+)?{_SONG}))"), "repeat_song", "running"),
     (re.compile(r"repeat\s+(?:the|this)\s+(?:playlist|album)|(?:put\s+)?(?:the\s+)?(?:playlist|album)\s+on\s+repeat"),
@@ -557,6 +565,11 @@ _PLAY_PLAYLIST = re.compile(r"play\s+(?:my|the)\s+(?P<x>.+?)\s+playlist")
 _PLAY_ARTIST = re.compile(r"play\s+(?:(?:some\s+)?music\s+by|(?:a\s+)?songs?\s+by|"
                           r"something(?:\s+(?:different|else))?\s+by|some)\s+(?P<x>.+)")
 # A change of song with no name: the model knows what's playing, a regex guess doesn't
+# "another one from this album": a different song from the album of the one playing (seen
+# live: the model made it a skip, which played what was queued instead)
+_SAME_ALBUM = re.compile(r"(?:play\s+(?:me\s+)?)?(?:something\s+else|another(?:\s+(?:one|song|track))?|"
+                         r"a\s+different\s+(?:one|song|track)|something)\s+(?:from|off|on)\s+"
+                         r"(?:the\s+same|this|that)\s+album")
 _VAGUE_CHANGE = re.compile(r"play\s+(?:something\s+(?:different|else)|"
                            r"(?:a\s+)?different\s+(?:one|song|track))")
 # "play me X" is "play X" (but "play me something" alone stays a generic request)
@@ -678,6 +691,8 @@ def music_call(user_text: str, strict: bool = False,
             return None
     if playlist := _playlist_call(command, riff_state, names_playlist):
         return playlist
+    if _SAME_ALBUM.fullmatch(_POLITE_TRAILER.sub("", low)):
+        return ForcedCall("play_music", {"kind": "same_album"})
     if _NOT_MUSIC.search(low):
         return None
     if m := _PLAY_ME.match(low):

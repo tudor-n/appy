@@ -11,7 +11,7 @@ from compaction import (
     compact, estimate_tokens, split,
 )
 from session_log import NullLogger
-from streaming import ExpressionTagParser, SpeechChunker
+from streaming import ExpressionTagParser, SpeechChunker, drop_repeats
 from tools import TOOL_SCHEMAS, run_tool as default_run_tool
 
 KEEP_RECENT_TOOL_OUTPUTS = 6
@@ -308,6 +308,7 @@ class Agent:
         return True
 
     def _run_rounds(self, effort: str, speak_aloud: bool, force=None):
+        said = ""  # what Appy already said this turn, before tool calls: never said again
         for round_no in range(MAX_TOOL_ROUNDS + 1):
             allow_tools = round_no < MAX_TOOL_ROUNDS
             forced = force if round_no == 0 else None
@@ -315,7 +316,8 @@ class Agent:
             # actually called the tool: LM Studio's tool_choice="required" is only a
             # hint, and a skipped call means an answer made up from stale context.
             reply, expression, tool_calls = self._stream_round(
-                effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced)
+                effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced),
+                said=said,
             )
             if forced and not tool_calls:
                 print(f"[model skipped {forced.name}; calling it directly] ", end="", flush=True)
@@ -348,6 +350,7 @@ class Agent:
                     self._notify_tool_result(name, result)
                 if reply:
                     self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=reply)
+                    said = f"{said} {reply}".strip()
                 continue  # Loop back so Appy speaks the tool result
 
             if tool_calls:
@@ -423,11 +426,13 @@ class Agent:
         allow_tools: bool = True,
         force_tool: str | None = None,
         hold: bool = False,
+        said: str = "",
     ) -> tuple[str, str, list[dict]]:
         """Stream one completion. Returns (stripped reply, expression, tool calls).
 
         Normally text is printed and spoken as it streams; with `hold` it's only
-        collected, for the caller to `_deliver` (or drop)."""
+        collected, for the caller to `_deliver` (or drop). Sentences already in `said`
+        (spoken earlier this turn) are neither spoken nor returned."""
         tools = self.tools
         if force_tool:
             # LM Studio rejects tool_choice naming a function (HTTP 400), so offer only
@@ -474,7 +479,8 @@ class Agent:
             reply += text
             if speak_aloud:
                 for chunk in chunker.feed(text):
-                    self.speaker.speak(chunk)
+                    if chunk := drop_repeats(chunk, said):
+                        self.speaker.speak(chunk)
 
         for chunk in stream:
             usage = getattr(chunk, "usage", None)
@@ -495,9 +501,9 @@ class Agent:
         if leftover:
             on_text(leftover)
 
-        tail = chunker.flush()
+        tail = drop_repeats(chunker.flush(), said)
         if speak_aloud and tail:
             self.speaker.speak(tail)
 
         expression = self.pinned_expression() or tags.expression
-        return reply.strip(), expression, [tool_calls[i] for i in sorted(tool_calls)]
+        return drop_repeats(reply.strip(), said), expression, [tool_calls[i] for i in sorted(tool_calls)]

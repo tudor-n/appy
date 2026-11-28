@@ -326,6 +326,19 @@ class MusicForcedCallTests(unittest.TestCase):
             "what's playing?": control("now_playing"),
             "What song is this?": control("now_playing"),
             "what's this song": control("now_playing"),
+            # seen live: "rn" and the past tense weren't checked, and the model answered
+            # from memory (wrongly)
+            "play something else from the same album": play(kind="same_album"),
+            "can you play another one from this album?": play(kind="same_album"),
+            "a different song from this album please": play(kind="same_album"),
+            "play another song off this album": play(kind="same_album"),
+            "what's playing rn?": control("now_playing"),
+            "what's playing right now": control("now_playing"),
+            "What was playing?": control("now_playing"),
+            "what was that song": control("now_playing"),
+            "what song was that?": control("now_playing"),
+            "what was the last song": control("now_playing"),
+            "what are we listening to": control("now_playing"),
             "play my liked songs": play(kind="liked"),
             "play some music": play(kind="liked"),
             "Play my gym playlist.": play(query="gym", kind="playlist"),
@@ -593,6 +606,15 @@ class MusicForcedCallTests(unittest.TestCase):
         self.assertEqual(self.forced("skip please"), ("music_control", {"action": "next"}))
         self.assertEqual(self.forced("pause, thanks"), ("music_control", {"action": "pause"}))
 
+    def test_appy_misheard_as_happy_still_addresses_him(self):
+        # seen live: Whisper wrote "Happy what's playing." and the model didn't check
+        self.assertEqual(self.forced("Happy what's playing."), ("music_control", {"action": "now_playing"}))
+        self.assertEqual(self.forced("Happy, skip"), ("music_control", {"action": "next"}))
+        self.assertEqual(self.forced("Hey happy, play Karma Police"),
+                         ("play_music", {"query": "Karma Police", "kind": "track"}))
+        self.assertEqual(self.forced("play Happy"), ("play_music", {"query": "Happy", "kind": "track"}))
+        self.assertIsNone(self.forced("happy birthday"))
+
     def test_no_dj_no_music_forcing(self):
         tools.set_dj(None)
         self.assertIsNone(self.forced("skip"))
@@ -738,7 +760,7 @@ class DJToolTests(unittest.TestCase):
         self.assertIn("music_control", names)
         play = next(s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "play_music")
         self.assertEqual(play["function"]["parameters"]["properties"]["kind"]["enum"],
-                         ["track", "artist", "album", "playlist", "liked", "vibe"])
+                         ["track", "artist", "album", "playlist", "liked", "vibe", "same_album"])
         control = next(s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "music_control")
         self.assertEqual(control["function"]["parameters"]["properties"]["action"]["enum"],
                          ["pause", "resume", "next", "previous", "volume_up", "volume_down",

@@ -117,6 +117,17 @@ class FakeSpotify:
     def queue(self, uri, device_id):
         self.calls.append(("queue", uri, device_id))
 
+    web_now = None  # what currently_playing returns
+    album = ()  # what album_tracks returns
+
+    def currently_playing(self, timeout=None, retry=True):
+        self.calls.append(("currently_playing",))
+        return self.web_now
+
+    def album_tracks(self, album_uri):
+        self.calls.append(("album_tracks", album_uri))
+        return list(self.album)
+
     def shuffle(self, on, device_id):
         self.calls.append(("shuffle", on, device_id))
 
@@ -331,6 +342,44 @@ class PlayMusicTests(DJTestCase):
         self.assertEqual(self.riff.calls, [("pause",)])
 
 
+BLACK = [{"uri": f"spotify:track:b{n}", "title": t, "artists": ["Metallica"]}
+         for n, t in enumerate(["Enter Sandman", "Sad But True", "Holier Than Thou"], 1)]
+
+
+class SameAlbumTests(DJTestCase):
+    # seen live: "something else from the same album" became a skip, which played
+    # whatever was queued instead
+    def dj_playing(self, album=BLACK, now=BLACK[0]):
+        dj = self.dj(riff=FakeRiff(now={"title": now["title"], "artist": "Metallica"}))
+        self.spotify.web_now = {"uri": now["uri"], "title": now["title"], "artist": "Metallica",
+                                "album": "Metallica", "album_uri": "spotify:album:blk"}
+        self.spotify.album = album
+        return dj
+
+    def test_plays_another_song_from_the_album_in_it(self):
+        for _ in range(10):
+            dj = self.dj_playing()
+            result = self.run_tool(dj.play_music, kind="same_album")
+            play = self.spotify_calls("play")[-1]
+            self.assertEqual(play[:4], ("play", "appy-id", "spotify:album:blk", None))
+            self.assertIn(play[4], {"spotify:track:b2", "spotify:track:b3"})
+            self.assertNotEqual(result.get("title"), "Enter Sandman")
+            self.assertEqual(result["context"], "Metallica")
+
+    def test_nothing_playing_or_no_album_says_so(self):
+        dj = self.dj()
+        self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
+        dj = self.dj_playing()
+        self.spotify.web_now = {**self.spotify.web_now, "album_uri": ""}
+        self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
+        self.assertEqual(self.spotify_calls("play"), [])
+
+    def test_an_album_of_one_song_says_so(self):
+        dj = self.dj_playing(album=BLACK[:1])
+        self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
+        self.assertEqual(self.spotify_calls("play"), [])
+
+
 class MusicControlTests(DJTestCase):
     def test_transport_actions(self):
         dj = self.dj()
@@ -340,6 +389,51 @@ class MusicControlTests(DJTestCase):
                 self.assertTrue(self.run_tool(dj.music_control, action)["ok"])
                 self.assertEqual(self.riff.calls[-1], (call,))
         self.assertEqual(self.spotify.calls, [])  # transport never touches the Web API
+
+    def test_now_playing_also_names_the_song_before(self):
+        # for "what was playing?": the watcher tells the DJ each song a player moves to
+        dj = self.dj(riff=FakeRiff(now={"title": "Sad But True", "artist": "Metallica"}))
+        self.assertNotIn("before", self.run_tool(dj.music_control, "now_playing"))
+        dj.saw_song({"title": "Enter Sandman", "artist": "Metallica"})
+        dj.saw_song({"title": "Enter Sandman", "artist": "Metallica"})  # a repeat isn't a change
+        dj.saw_song({"title": "Sad But True", "artist": "Metallica"})
+        result = self.run_tool(dj.music_control, "now_playing")
+        self.assertEqual(result["title"], "Sad But True")
+        self.assertEqual(result["before"], "Enter Sandman by Metallica")
+
+    def test_now_playing_before_is_never_the_song_playing(self):
+        # the watcher hasn't seen the newest song yet: the last one it saw is the one before
+        dj = self.dj(riff=FakeRiff(now={"title": "Sad But True", "artist": "Metallica"}))
+        dj.saw_song({"title": "Enter Sandman", "artist": "Metallica"})
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing")["before"],
+                         "Enter Sandman by Metallica")
+        dj.saw_song({"title": "Sad But True", "artist": "Metallica"})
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing")["before"],
+                         "Enter Sandman by Metallica")
+
+    def test_skip_and_back_name_the_song_that_started(self):
+        # seen live: "next" said nothing about the new song and the model made one up
+        class Changing(FakeRiff):
+            def next(self):
+                super().next()
+                self.now = {"title": "Sad But True", "artist": "Metallica", "album": "Metallica"}
+
+            def previous(self):
+                super().previous()
+                self.now = {"title": "Enter Sandman", "artist": "Metallica", "album": "Metallica"}
+
+        dj = self.dj(riff=Changing(now={"title": "Enter Sandman", "artist": "Metallica"}))
+        result = self.run_tool(dj.music_control, "next")
+        self.assertEqual((result["title"], result["artist"]), ("Sad But True", "Metallica"))
+        result = self.run_tool(dj.music_control, "previous")
+        self.assertEqual((result["title"], result["artist"]), ("Enter Sandman", "Metallica"))
+
+    def test_skip_names_no_song_when_the_player_never_changes(self):
+        # the old song still showing is never reported as the new one
+        dj = self.dj(riff=FakeRiff(now={"title": "Enter Sandman", "artist": "Metallica"}))
+        result = self.run_tool(dj.music_control, "next")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("title", result)
 
     def test_pause_and_resume_report_the_state_they_set(self):
         # MPRIS reports the new state a moment later (seen live: "playing" right after a pause)

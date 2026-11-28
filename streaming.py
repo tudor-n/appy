@@ -23,6 +23,26 @@ VALID_EXPRESSIONS = frozenset({
 })
 
 
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _sentence_key(sentence: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", "", sentence.lower()).split())
+
+
+def drop_repeats(text: str, said: str) -> str:
+    """`text` without the sentences already in `said` (case and punctuation aside): the
+    model, back from a tool, was seen saying its pre-tool sentence again."""
+    if not said:
+        return text
+    seen = {_sentence_key(s) for s in _SENTENCE_END.split(said)} - {""}
+    parts = _SENTENCE_END.split(text.strip())
+    kept = [s for s in parts if _sentence_key(s) not in seen]
+    if len(kept) == len(parts):
+        return text  # nothing repeated: as it was, spacing and all
+    return " ".join(s for s in kept if s.strip())
+
+
 def pop_ready_chunk(buf: str) -> tuple[str | None, str]:
     """Split the first complete sentence off `buf`, returning (sentence, rest).
 

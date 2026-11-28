@@ -451,7 +451,15 @@ class Spotify:
                 "progress_ms": int(body.get("progress_ms") or 0),
                 "title": item.get("name", ""), "artist": artists[0] if artists else "",
                 "artists": artists, "album": (item.get("album") or {}).get("name", "") or "",
+                "album_uri": (item.get("album") or {}).get("uri", "") or "",
                 "device": (body.get("device") or {}).get("name", "") or ""}
+
+    def album_tracks(self, album_uri: str) -> list[dict]:
+        """The songs on an album (its first 50), in order: [{uri, title, artists}]."""
+        body = self._request("GET", f"/albums/{album_uri.rsplit(':', 1)[-1]}/tracks", params={"limit": 50})
+        return [{"uri": t["uri"], "title": t.get("name", ""),
+                 "artists": [a.get("name", "") for a in t.get("artists") or [] if a]}
+                for t in (body or {}).get("items") or [] if t and t.get("uri")]
 
     # playlists (Spotify moved these from /tracks to /items; /tracks now 403s)
 

@@ -584,12 +584,12 @@ class DJRadioTests(AutoDJTestCase):
         dj = self.dj()
         return dj, dj.play_music("chill", "vibe")
 
-    def test_vibe_without_radio_plays_first_pick_in_its_album_and_queues_the_rest(self):
+    def test_vibe_without_radio_plays_first_pick_in_its_album_and_queues_nothing(self):
+        # seen live: queued picks can't be taken back out of Spotify's queue, so they
+        # played ahead of the next thing Tudor asked for (an album, "another from it")
         dj, raw = self.fallback(["spotify:album:a1", "spotify:album:a2", "spotify:album:a3"])
         self.assertEqual([c for c in self.sp.calls if c[0] in ("play", "queue")], [
-            ("play", "appy-id", "spotify:album:a1", None, "spotify:track:t1"),
-            ("queue", "spotify:track:t2", "appy-id"),
-            ("queue", "spotify:track:t3", "appy-id")])
+            ("play", "appy-id", "spotify:album:a1", None, "spotify:track:t1")])
         result = json.loads(raw)
         self.assertNotIn("error", result)
         self.assertIn("Song 1", result["playing"])
@@ -600,15 +600,8 @@ class DJRadioTests(AutoDJTestCase):
     def test_vibe_fallback_skips_a_first_pick_without_an_album(self):
         _, raw = self.fallback(["", "spotify:album:a2", "spotify:album:a3"], fail=SpotifyError("down"))
         self.assertEqual(self.plays()[-1], ("play", "appy-id", "spotify:album:a2", None, "spotify:track:t2"))
-        self.assertEqual([c for c in self.sp.calls if c[0] == "queue"],
-                         [("queue", "spotify:track:t3", "appy-id")])
+        self.assertEqual([c for c in self.sp.calls if c[0] == "queue"], [])
         self.assertIn("Song 2", json.loads(raw)["playing"])
-
-    def test_vibe_fallback_queue_failure_is_still_a_success(self):
-        self.sp.queue = lambda uri, device: (_ for _ in ()).throw(SpotifyError("no"))
-        _, raw = self.fallback(["spotify:album:a1", "spotify:album:a2", "spotify:album:a3"])
-        self.assertNotIn("error", json.loads(raw))
-        self.assertEqual(len(self.plays()), 1)
 
     def test_vibe_fallback_with_nothing_playable_keeps_the_old_music(self):
         for albums in (["", "", ""], ["spotify:album:a1", "", ""]):

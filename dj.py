@@ -11,6 +11,8 @@ on after it; anything else ends the auto-DJ. Tool results are JSON for the LLM a
 contain Spotify URIs or device IDs.
 """
 import json
+import random
+from collections import deque
 import queue
 import threading
 import time
@@ -27,7 +29,8 @@ from taste.picker import NOT_READY, TasteNotReady
 from taste.playlists import ACTIONS as PLAYLIST_ACTIONS
 from taste.playlists import PlaylistError
 
-PLAY_KINDS = ("track", "artist", "album", "playlist", "liked", "vibe")
+PLAY_KINDS = ("track", "artist", "album", "playlist", "liked", "vibe", "same_album")
+NO_QUERY_KINDS = ("liked", "same_album")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
                    "set_volume", "shuffle_on", "shuffle_off", "now_playing",
                    "repeat_song", "repeat_all", "repeat_off")
@@ -39,6 +42,7 @@ PLAYER_DEVICE_NAME = DEVICE_NAME
 VOLUME_STEP = 0.15
 DEVICE_POLLS = 5  # spotifyd may still be connecting: look this many times, 1 s apart
 NOW_PLAYING_WAIT_S = 4.0  # a playlist can take >2 s to load on spotifyd (seen live)
+SKIP_WAIT_S = 3.0  # how long next/previous wait for the player to show the new song
 WEB_NOW_TIMEOUT_S = 2.0  # asking the Web API what Appy's player plays; MPRIS is the fallback
 LIKED_FALLBACK = 100
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
@@ -97,6 +101,8 @@ class DJ:
         self._refresh_note: Callable[[], None] = lambda: None
         self._volume_hook: Callable[[float], bool] | None = None
         self._volume_source: Callable[[], float | None] | None = None
+        self._seen: deque[tuple[str, str]] = deque(maxlen=3)  # (title, artist), newest last
+        self._rng = random.Random()
 
     def set_volume_hook(self, fn: Callable[[float], bool],
                         current: Callable[[], float | None] | None = None) -> None:
@@ -147,7 +153,7 @@ class DJ:
         query, kind = str(query or "").strip(), str(kind or "track").strip().lower()
         if kind not in PLAY_KINDS:
             return _error(f"Unknown kind {kind}; use one of {', '.join(PLAY_KINDS)}.")
-        if kind != "liked" and not query:
+        if kind not in NO_QUERY_KINDS and not query:
             return _error("What should I play?")
         if queue and kind != "track":
             return _error("I can only queue single songs.")
@@ -161,6 +167,8 @@ class DJ:
                 return _error("My music player isn't running.")
             if kind == "liked":
                 return self._play_liked(device)
+            if kind == "same_album":
+                return self._play_same_album(device)
             if kind == "vibe":
                 return self._play_vibe(query, device)
             target = self._find(query, kind)
@@ -347,6 +355,27 @@ class DJ:
                 return None
         return self._from_hit(hit, kind)
 
+    def _play_same_album(self, device: str) -> str:
+        """Another song (at random) from the album of the song playing now, in that album."""
+        now = self.spotify.currently_playing()
+        if not now or not now.get("album_uri"):
+            return _error("Nothing from an album is playing right now.")
+        playing = normalize(now.get("title") or "")
+        others = [t for t in self.spotify.album_tracks(now["album_uri"])
+                  if t["uri"] != now.get("uri") and normalize(t["title"]) != playing]
+        if not others:
+            return _error(f"{now.get('album') or 'That album'} has no other songs.")
+        pick = self._rng.choice(others)
+        artist = pick["artists"][0] if pick["artists"] else ""
+        before = self._now()
+        self._repeat_off()
+        self.spotify.play(device, context_uri=now["album_uri"], offset_uri=pick["uri"])
+        self._auto_dj_off("Tudor asked for another song from the album")
+        self._pause_others()
+        label = f"{pick['title']} by {artist}" if artist else pick["title"]
+        return self._started(label, before, {"name": pick["title"], "artist": artist},
+                             now.get("album") or None)
+
     def _play_liked(self, device: str) -> str:
         before = self._now()
         self._repeat_off()
@@ -445,10 +474,8 @@ class DJ:
                 self.riff.pause()
             elif action == "resume":
                 self.riff.play()
-            elif action == "next":
-                self.riff.next()
-            elif action == "previous":
-                self.riff.previous()
+            elif action in ("next", "previous"):
+                return self._skip(action)
             elif action in ("volume_up", "volume_down"):
                 step = VOLUME_STEP if action == "volume_up" else -VOLUME_STEP
                 base = self._volume_source() if self._volume_source else None
@@ -514,11 +541,54 @@ class DJ:
         return json.dumps({"slug": saved.get("slug"), "line": saved["line"],
                            "commit": saved.get("commit"), "skipped": True, **extra})
 
+    def _skip(self, action: str) -> str:
+        """next / previous, naming the song that started once the player shows a new one
+        (within SKIP_WAIT_S); left out if it doesn't, so the old song is never reported as
+        the new one (seen live: with no song named, the model made one up)."""
+        player = self._player()
+        try:
+            before = player.now_playing()
+        except RiffError:
+            before = None
+        player.next() if action == "next" else player.previous()
+        result = {"ok": True}
+        now, waited = None, 0.0
+        while waited < SKIP_WAIT_S:
+            try:
+                now = player.now_playing()
+            except RiffError:
+                now = None
+            if now and now.get("title") and now != before:
+                result.update(title=now["title"], artist=now.get("artist", ""))
+                break
+            self._sleep(0.25)
+            waited += 0.25
+        result["state"] = player.status().lower()
+        return json.dumps(result)
+
     def _set_volume(self, level: float) -> None:
         level = min(1.0, max(0.0, level))
         if self._volume_hook and self._volume_hook(level):
             return
         self.riff.set_volume(level)
+
+    def saw_song(self, now: dict | None) -> None:
+        """The player watcher: a player moved to `now` ({title, artist}), for the "before"
+        of now_playing ("what was playing?"). Never raises."""
+        try:
+            song = ((now or {}).get("title") or "", (now or {}).get("artist") or "")
+            if song[0] and (not self._seen or self._seen[-1] != song):
+                self._seen.append(song)
+        except Exception:
+            pass
+
+    def _before(self, now: dict) -> str | None:
+        """The song that played before `now`, as "Title by Artist", or None if not known."""
+        playing = normalize(now.get("title") or "")
+        for title, artist in reversed(list(self._seen)):  # the watcher appends meanwhile
+            if normalize(title) != playing:
+                return f"{title} by {artist}" if artist else title
+        return None
 
     def _now_playing(self) -> str:
         player = self._player()
@@ -526,7 +596,10 @@ class DJ:
         now = self._song_now(player)
         if not now or state == "stopped":
             return _error("Nothing's playing in Riff.")
-        return json.dumps({**now, "state": state, "repeat": self._repeat()})
+        result = {**now, "state": state, "repeat": self._repeat()}
+        if before := self._before(now):
+            result["before"] = before
+        return json.dumps(result)
 
     def _player(self):
         """The player music_control and music_dislike act on (ActivePlayer.current: the

@@ -4,6 +4,7 @@ import os
 import queue
 import signal
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -179,6 +180,7 @@ def main():
         """A new song on a player (the watcher thread): Appy's own songs go into the
         session's history, and the auto-DJ keeps Appy Radio two songs ahead; the card
         shows each song the radio moves on to."""
+        dj.saw_song(now)  # any player's: for "what was playing?"
         if player is not appy_player or auto_dj is None:
             return
         if moved_on := auto_dj.on_track_change(now):
@@ -349,12 +351,21 @@ def main():
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 
     reason = "quit"
+    replied_at: float | None = None  # when Appy last finished speaking (time.monotonic)
     try:
         while True:
             source, user_input = turn_queue.get()
             if source == "compact":  # the UI's compact button; runs between turns
                 agent.maybe_compact(force=True)
                 agent.report_context()  # also when there was nothing to fold
+                continue
+            # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
+            # Before the quit words, so a lyric can't quit Appy either.
+            if user_input and hearing_workaround.not_for_me(
+                    source, music, user_input,
+                    None if replied_at is None else time.monotonic() - replied_at):
+                print(f"[hearing] not for me (music playing, no \"Appy\"): {user_input!r}", flush=True)
+                on_speech_discarded()
                 continue
             if source == "quit" or user_input.lower().strip(".!?") in QUIT_WORDS:
                 print("\nExiting...")
@@ -385,6 +396,7 @@ def main():
                         strict_music=hearing_workaround.strict_music(source, music)),
                 )
                 speaker.wait()
+                replied_at = time.monotonic()
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own

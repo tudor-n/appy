@@ -28,10 +28,11 @@ straight into the laptop won't be cancelled.
 
 | Piece | Where | What it does |
 |-------|-------|--------------|
-| The switch | `.env`: `APPY_MIC_HEARS_MUSIC=1`; `hearing_workaround.py` | Turns on the two code rules below, and only while music is playing (Riff or Appy's player). Unset gives the old behaviour. |
+| The switch | `.env`: `APPY_MIC_HEARS_MUSIC=1`; `hearing_workaround.py` | Turns on the code rules below, and only while music is playing (Riff or Appy's player). Unset gives the old behaviour. |
+| His name while music plays | `hearing_workaround.py` (`not_for_me`, `FOLLOW_UP_S`), `main.py` (the check at the top of the turn loop, `replied_at`) | While the switch is on and music plays, a spoken turn counts only if it says "Appy" (or starts with "Happy", Whisper's usual spelling of it), or comes within 8 s of Appy's last reply. Everything else is logged as `[hearing] not for me` and dropped, quit words included. `APPY_MUSIC_NEEDS_NAME=0` turns just this rule off. Seen live: Appy answered lyrics and noise ("Oh, my God.", "Bravas!"). |
 | Strict music commands | `tools.py` (`music_call`, `STRICT_MUSIC_MAX_WORDS`), `main.py` (`strict_music=`) | While the switch is on and music plays, a spoken message only forces a music tool if it's at most 6 words. |
 | Utterance cap | `hearing.py` (`over_cap`, `Ear(utterance_cap=)`, the capped block in `_vad_loop`), `main.py` (`utterance_cap=`) | While the switch is on and music plays, a spoken turn is closed after 15 s of non-stop "speech". |
-| Tests | `tests/test_hearing_workaround.py`, `UtteranceCapTests` in `tests/test_hearing.py`, `test_strict_music_rejects_long_lyrics` in `tests/test_misc.py` | |
+| Tests | `tests/test_hearing_workaround.py` (incl. `NameWhileMusicTests`), `UtteranceCapTests` in `tests/test_hearing.py`, `test_strict_music_rejects_long_lyrics` in `tests/test_misc.py` | |
 
 ## Turning it on
 
