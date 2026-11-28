@@ -1,4 +1,5 @@
 """The picker and the vibe words: choosing Tudor's songs for a vibe or a seed song."""
+import json
 import random
 import threading
 import time
@@ -660,3 +661,67 @@ class SeedSimilarityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionDislikeTests(unittest.TestCase):
+    """Extra dislikes live until the next successful note read; then the note is the truth."""
+
+    class Memory:
+        def __init__(self, text=""):
+            self.text, self.fail = text, False
+
+        def read(self, slug):
+            return json.dumps({"error": "down"} if self.fail else {"text": self.text})
+
+    LINE = "# Music\n- Dislike: Tudor doesn't like \"Ozzy Osbourne\".\n"
+
+    def setup_pair(self):
+        from taste.note import NoteReader
+        mem = self.Memory()
+        holder = {}
+        picker, lib, _ = make(note=lambda: holder["reader"].note)
+        reader = NoteReader(mem, lib)
+        holder["reader"] = reader
+        reader.pickers = [picker]
+        return picker, reader, mem
+
+    def artists(self, picker):
+        return {t.artist for _ in range(40) for t in picker.pick({"heavy"}, 10)}
+
+    def test_excluded_at_once_then_note_takes_over(self):
+        picker, reader, mem = self.setup_pair()
+        self.assertIn("Ozzy Osbourne", self.artists(picker))
+        picker.add_dislike(None, "Ozzy Osbourne")
+        self.assertNotIn("Ozzy Osbourne", self.artists(picker))
+        mem.text = self.LINE
+        reader.refresh()  # the note has the line: still excluded, extras gone
+        self.assertEqual(picker._extra_artists, {})
+        self.assertNotIn("Ozzy Osbourne", self.artists(picker))
+
+    def test_undo_then_refresh_makes_it_pickable_again(self):
+        picker, reader, mem = self.setup_pair()
+        picker.add_dislike(None, "Ozzy Osbourne")
+        mem.text = self.LINE
+        reader.refresh()
+        mem.text = "# Music\n"  # Undo removed the line
+        reader.refresh()
+        self.assertIn("Ozzy Osbourne", self.artists(picker))
+
+    def test_failed_refresh_keeps_the_extras(self):
+        picker, reader, mem = self.setup_pair()
+        picker.add_dislike(None, "Ozzy Osbourne")
+        mem.fail = True
+        reader.refresh()
+        self.assertNotIn("Ozzy Osbourne", self.artists(picker))
+        self.assertTrue(picker._extra_artists)
+
+    def test_a_dislike_added_during_a_read_survives_it(self):
+        picker, reader, mem = self.setup_pair()
+        read = mem.read
+
+        def slow_read(slug):  # the dislike is saved while the older note is being read
+            picker.add_dislike(None, "Ozzy Osbourne")
+            return read(slug)
+        mem.read = slow_read
+        reader.refresh()
+        self.assertNotIn("Ozzy Osbourne", self.artists(picker))

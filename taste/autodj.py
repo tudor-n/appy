@@ -24,6 +24,7 @@ import threading
 import time
 
 from spotify import SpotifyError
+from taste.match import normalize
 from taste.vibes import map_words, playlist_words
 
 AHEAD = 2  # picks always waiting after the song playing
@@ -180,6 +181,54 @@ class AutoDJ:
                 self._paused_since = now
             elif now - self._paused_since > PAUSE_STOP_S:
                 self._stop("paused for over 30 minutes")
+
+    def drop_disliked(self, song, artist) -> None:
+        """Tudor just disliked `song` ((title, artist) or None) or `artist` (or None): take
+        the songs it covers out of what Appy Radio has lined up (not the one playing: the
+        skip handles it), then top up to 2 ahead. The picker already excludes them. Only
+        while the auto-DJ is on. Never raises."""
+        try:
+            self._drop_disliked(song, artist)
+        except Exception as e:
+            print(f"[music] auto-DJ: couldn't drop disliked songs: {type(e).__name__}: {e}", flush=True)
+
+    def _covers(self, uri: str, song, artist) -> bool:
+        track = self._library.by_uri(uri) if self._library is not None else None
+        if track is None:
+            return False
+        arts = {normalize(a) for a in track.artists}
+        if artist and normalize(artist) in arts:
+            return True
+        return bool(song) and normalize(track.title) == normalize(song[0]) \
+            and normalize(song[1]) in arts
+
+    def _drop_disliked(self, song, artist) -> None:
+        with self._lock:
+            if not self._active:
+                return
+            session, seed, vibes, queued = self._session, self._seed, set(self._vibes), list(self._queued)
+        now = self._spotify.currently_playing()
+        playing = now.get("uri") if now else None
+        pos = len(queued) - 1 - queued[::-1].index(playing) if playing in queued else -1
+        ahead = queued[pos + 1:]
+        gone = [u for u in ahead if u != playing and self._covers(u, song, artist)]
+        if not gone:
+            return
+        keep = [u for u in ahead if u not in gone]
+        need = AHEAD - len(keep)
+        picks = []
+        if need > 0 and not self._repeating():
+            picks = self._picker.pick(vibes, need, seed=seed, exclude=queued, after=keep)
+        with self._lock:
+            if self._session != session:
+                return
+            self._radio.remove(gone)
+            self._queued = [u for u in self._queued if u not in gone]
+            if picks:
+                self._radio.append(picks)
+                self._queued = (self._queued + [t.uri for t in picks])[-QUEUED_LIMIT:]
+        print(f"[music] auto-DJ dropped {len(gone)} disliked song(s)"
+              + (f", added {', '.join(t.label for t in picks)}" if picks else ""), flush=True)
 
     def on_track_change(self, expected: dict | None = None) -> dict | None:
         """A new song on Appy's player (`expected`: its MPRIS title/artist, to wait for

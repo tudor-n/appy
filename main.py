@@ -276,6 +276,7 @@ def main():
     memory = MemoryClient.from_env(log.session_id)
     tools.set_memory(memory)
     note_reader.memory = memory
+    note_reader.pickers = [playlist_picker, radio_picker]
     dj.set_taste(memory, [playlist_picker, radio_picker], refresh=note_reader.refresh)
     if memory:  # make sure the music note exists and read it, off the boot path
         def _start_note():

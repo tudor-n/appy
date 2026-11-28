@@ -433,6 +433,9 @@ class DJ:
             picker.add_dislike((title, artist) if target == "song" else None,
                                artist if target == "artist" else None)
         threading.Thread(target=self._refresh_note, daemon=True).start()
+        if self._auto_dj is not None:  # what's lined up in Appy Radio must not hold it
+            self._auto_dj.drop_disliked((title, artist) if target == "song" else None,
+                                        artist if target == "artist" else None)
         try:
             self.riff.next()
         except RiffError as e:

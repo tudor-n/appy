@@ -101,16 +101,33 @@ class Picker:
         self._index: _Index | None = None
         self._index_key = None
         # dislikes said this session: apply at once, before the note is re-read
-        self._extra_songs: set[tuple[str, str]] = set()
-        self._extra_artists: set[str] = set()
+        # (value -> sequence number): `clear_dislikes` drops those a note read has caught up with
+        self._extra_songs: dict[tuple[str, str], int] = {}
+        self._extra_artists: dict[str, int] = {}
+        self._extra_seq = 0
 
     def add_dislike(self, song: tuple[str, str] | None, artist: str | None) -> None:
         """Never pick this (title, artist) song, or this artist, from now on."""
         with self._lock:
+            self._extra_seq += 1
             if song:
-                self._extra_songs.add((normalize(song[0]), normalize(song[1])))
+                self._extra_songs[(normalize(song[0]), normalize(song[1]))] = self._extra_seq
             if artist:
-                self._extra_artists.add(normalize(artist))
+                self._extra_artists[normalize(artist)] = self._extra_seq
+
+    def dislike_mark(self) -> int:
+        """A marker for `clear_dislikes`: taken before the note is read."""
+        with self._lock:
+            return self._extra_seq
+
+    def clear_dislikes(self, upto: int | None = None) -> None:
+        """Forget the session's extra dislikes added up to `upto` (all if None): the note,
+        just read, is the truth now. Ones added after `upto` (while it was being read) stay."""
+        with self._lock:
+            self._extra_songs = {k: n for k, n in self._extra_songs.items()
+                                 if upto is not None and n > upto}
+            self._extra_artists = {k: n for k, n in self._extra_artists.items()
+                                   if upto is not None and n > upto}
 
     def played(self, uri: str, at: float) -> None:
         with self._lock:
@@ -169,8 +186,8 @@ class Picker:
         dis_artists = {normalize(a) for a in note.dislike_artists}
         dis_songs = {(normalize(t), normalize(a)) for t, a in note.dislike_songs}
         with self._lock:
-            dis_artists |= self._extra_artists
-            dis_songs |= self._extra_songs
+            dis_artists |= set(self._extra_artists)
+            dis_songs |= set(self._extra_songs)
 
         with self._lock:
             history = sorted((h for h in self._history if now - h[1] < NO_REPEAT_SECONDS),

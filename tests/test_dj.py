@@ -892,3 +892,19 @@ class DislikeTests(DJTestCase):
         dj = self.disliker()
         self.assertIn("error", self.run_tool(dj.music_dislike, "album"))
         self.assertEqual(self.memory.calls, [])
+
+
+class DislikeRadioTests(DislikeTests):
+    def test_radio_is_cleared_before_the_skip(self):
+        events = []
+
+        class Auto:
+            def drop_disliked(_, song, artist):
+                events.append(("drop", song, artist))
+        dj = self.disliker()
+        dj._auto_dj = Auto()
+        real_next = self.riff.next
+        self.riff.next = lambda: (events.append(("next",)), real_next())
+        self.run_tool(dj.music_dislike, "artist")
+        self.assertEqual(events, [("drop", None, "Adele"), ("next",)])
+        self.run_tool(self.disliker(memory=None).music_dislike, "song")

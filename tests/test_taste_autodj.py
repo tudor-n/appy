@@ -556,3 +556,53 @@ class DJRadioTests(AutoDJTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DropDislikedTests(AutoDJTestCase):
+    """A dislike clears what Appy Radio has lined up, then tops up."""
+
+    def setUp(self):
+        super().setUp()
+        self.ozzy = [track(40 + i, f"Ozzy {i}", "Ozzy Osbourne & Friends") for i in range(2)]
+        self.pool = POOL + self.ozzy
+        by_uri = {t.uri: t for t in self.pool + [SEED]}
+
+        class Lib:
+            def by_uri(self, uri):
+                return by_uri.get(uri)
+        self.auto._library = Lib()
+        self.radio.remove = lambda uris: self.radio.calls.append(("remove", list(uris)))
+
+    def line_up(self, upcoming):
+        self.auto._active = True
+        self.auto._queued = [SEED.uri] + [t.uri for t in upcoming]
+        self.now(SEED)
+
+    def test_artist_dislike_removes_lined_up_songs_and_tops_up(self):
+        self.line_up(self.ozzy)
+        self.picker.pool = [t for t in self.pool if "Ozzy" not in t.artist]  # the picker already excludes them
+        self.auto.drop_disliked(None, "Ozzy Osbourne & Friends")
+        self.assertEqual(self.radio.named("remove"), [("remove", [t.uri for t in self.ozzy])])
+        added = self.radio.named("append")[0][1]
+        self.assertEqual(len(added), 2)
+        self.assertFalse(set(added) & {t.uri for t in self.ozzy})
+        self.assertEqual(self.auto._queued, [SEED.uri] + added)
+
+    def test_song_dislike_and_ampersand_match(self):
+        self.line_up([POOL[0], self.ozzy[0]])
+        self.auto.drop_disliked(("Ozzy 0", "Ozzy Osbourne and Friends"), None)
+        self.assertEqual(self.radio.named("remove"), [("remove", [self.ozzy[0].uri])])
+        self.assertEqual(len(self.radio.named("append")[0][1]), 1)
+
+    def test_playing_song_is_left_to_the_skip(self):
+        self.line_up([POOL[0], POOL[1]])
+        self.auto.drop_disliked(None, SEED.artist)
+        self.assertEqual(self.radio.named("remove"), [])
+
+    def test_nothing_when_auto_dj_is_off_or_nothing_matches(self):
+        self.line_up(self.ozzy)
+        self.auto._active = False
+        self.auto.drop_disliked(None, "Ozzy Osbourne & Friends")
+        self.auto._active = True
+        self.auto.drop_disliked(None, "Nobody")
+        self.assertEqual(self.radio.calls, [])

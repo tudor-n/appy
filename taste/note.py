@@ -182,6 +182,8 @@ class NoteReader:
         self.memory, self._library = memory, library
         self._note = MusicNote()
         self._lock = threading.Lock()
+        # pickers holding session-only dislikes: a successful read makes the note the truth
+        self.pickers: list = []
 
     @property
     def note(self) -> MusicNote:
@@ -191,6 +193,7 @@ class NoteReader:
     def refresh(self) -> None:
         if self.memory is None:
             return
+        marks = [(p, p.dislike_mark()) for p in self.pickers]
         try:
             data = json.loads(self.memory.read(SLUG))
             if "text" not in data:
@@ -202,6 +205,8 @@ class NoteReader:
             return
         with self._lock:
             self._note = note
+        for picker, mark in marks:
+            picker.clear_dislikes(mark)
         print(f"[music] note read: {sum(map(len, note.vibe_artists.values()))} artists, "
               f"{len(note.dislike_songs) + len(note.dislike_artists)} dislikes")
 

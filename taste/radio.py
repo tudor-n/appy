@@ -119,6 +119,12 @@ class AppyRadio:
         if uris:
             self._on_radio(lambda pid: self._spotify.add_to_playlist(pid, uris))
 
+    def remove(self, uris) -> None:
+        """Take these songs out of Appy Radio (every copy)."""
+        uris = list(dict.fromkeys(uris))
+        if uris:
+            self._on_radio(lambda pid: self._spotify.remove_from_playlist(pid, uris))
+
     def trim(self, keep: int = KEEP) -> int:
         """Drop the oldest songs so at most `keep` played ones stay before the one
         playing (all of it counts as played when the radio isn't what's playing).
