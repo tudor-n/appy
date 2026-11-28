@@ -194,6 +194,44 @@ class SaveSessionTests(PlaylistTestCase):
         self.assertEqual(self.sp.created(), [])
 
 
+class SameNameTests(PlaylistTestCase):
+    """Seen live: "add this to my qwerty bench test playlist" became a create, and a second
+    playlist of that name made every later edit of it ask "more than one"."""
+
+    ASK = ("You already have a playlist called Qwerty Bench Test. Should I add this song "
+           "to it, or make a new one?")
+
+    def setUp(self):
+        super().setUp()
+        self.sp.add_list("Qwerty Bench Test")
+        self.history.add("spotify:track:a", 1.0)
+
+    def test_create_with_one_of_his_names_asks_and_makes_nothing(self):
+        dj = self.dj()
+        for name in ("Qwerty Bench Test", "my qwerty bench test playlist", "Qwerty bench-test"):
+            with self.subTest(name=name):
+                self.assertEqual(self.call(dj, "create", name=name, vibe="chill"), {"ask": self.ASK})
+        self.assertEqual(self.sp.created(), [])
+
+    def test_save_session_with_one_of_his_names_asks_and_makes_nothing(self):
+        got = self.call(self.dj(), "save_session", name="qwerty bench test")
+        self.assertEqual(got, {"ask": self.ASK})
+        self.assertEqual(self.sp.created(), [])
+
+    def test_other_names_and_unnamed_ones_are_made(self):
+        dj = self.dj()
+        self.assertEqual(self.call(dj, "create", name="Qwerty Bench Test 2", vibe="chill", size=3)["created"],
+                         "Qwerty Bench Test 2")
+        self.assertIn("created", self.call(dj, "create", vibe="chill", size=3))
+        self.assertIn("created", self.call(dj, "save_session"))
+        self.assertEqual(len(self.sp.created()), 3)
+
+    def test_someone_elses_playlist_of_that_name_is_no_reason_to_ask(self):
+        self.sp.add_list("Gym", owner="someone")
+        got = self.call(self.dj(), "create", name="Gym", vibe="heavy", size=3)
+        self.assertEqual(got["created"], "Gym")
+
+
 class AddTests(PlaylistTestCase):
     def setUp(self):
         super().setUp()

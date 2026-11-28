@@ -10,6 +10,8 @@
   same name, made by Appy.
 - save_session: what played this session on Appy's own player (taste.history; Riff isn't
   tracked), in order, each song once.
+- create and save_session never make a second playlist under a name Tudor gave that one of
+  his own already has: {"ask": "You already have a playlist called X. ..."} instead.
 - add: the song playing now, to one of his playlists named (about) what he said.
 - remove: the song playing now, from one of them. From a playlist Appy didn't make, only
   after Tudor said yes: the first call returns {"confirm": "Remove X from Y?"} and changes
@@ -253,10 +255,24 @@ class Playlists:
 
     # making playlists
 
+    def _not_taken(self, name: str) -> None:
+        """A name Tudor gave that one of his own playlists already has (as _target
+        compares names): _Ask, nothing made. Seen live: "add this to my X playlist" came as
+        a create, and a second X made every later edit of X ask "more than one"."""
+        q = _plain(name)
+        if not q:
+            return
+        same = next((p for p in self._playlists() if p["mine"] and _plain(p["name"]) == q), None)
+        if same is not None:
+            raise _Ask(f"You already have a playlist called {same['name']}. "
+                       "Should I add this song to it, or make a new one?")
+
     def _create(self, name: str, vibe: str, n: int) -> dict:
         text = vibe or name
         if not text:
             raise PlaylistError("What kind of playlist should I make?")
+        if name:
+            self._not_taken(name)
         naming = None if name else self._start_naming(text)
         words = playlist_words(p.get("name", "") for p in self._library.playlists())
         vibes = map_words(text, llm=self._llm, playlist_words=words)
@@ -338,6 +354,8 @@ class Playlists:
         if not uris:
             # the history only has what Appy's own player played (Riff isn't tracked)
             raise PlaylistError("I only keep track of what plays on my own player, and nothing has yet.")
+        if name:
+            self._not_taken(name)
         day = datetime.datetime.fromtimestamp(self._clock())
         return self._make(name or f"Session {day.day} {day:%b}", uris)
 
