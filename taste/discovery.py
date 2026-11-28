@@ -1,0 +1,258 @@
+"""Discovery: a few songs Tudor doesn't have yet, in the same vein as a vibe or a song.
+
+The model (a local one: its song knowledge is imperfect) names twice as many songs as are
+wanted, by artists like the seed's or fitting the vibes, told a few artists he already plays
+for them. Each is looked up on Spotify and kept only when a hit's title and artist both
+score at least MATCH (0-100, on normalized names) against what the model said: invented
+songs and wrong artists drop out. Never offered: a song in his library (any version: the
+same title and first artist) or one his dislikes cover (`disliked(title, artists)`).
+
+`suggest` waits at most `timeout` and returns what's verified by then ([] when the model is
+slow or fails: it never raises). The work carries on in the background and lands in a cache
+per (vibes, seed artist), each song kept CACHE_SECONDS, which the auto-DJ reads without
+waiting (`cached`) and refills off the turn (`prefetch`). Safe to call from several threads.
+"""
+import re
+import threading
+import time
+
+from rapidfuzz import fuzz
+
+from taste.library import Track
+from taste.match import _said, normalize
+
+MATCH = 90  # how close (0-100) a hit's title and artist must be to the model's
+CACHE_SECONDS = 30 * 60
+SUGGEST_TIMEOUT = 4.0
+PREFETCH_N, PREFETCH_TIMEOUT = 4, 30.0  # off the turn: the model may take its time
+REFILL_GAP_S = 5 * 60  # a prefetch for the same (vibes, seed artist) at most this often
+CONTEXT_ARTISTS = 8  # artists he already plays for the vibe, named to the model
+AVOID_AT_MOST = 20  # songs already offered, named so a refill finds others
+SEARCHES_AT_ONCE = 4
+CACHE_AT_MOST = 40  # songs kept per (vibes, seed artist)
+
+_SCHEMA = {
+    "type": "object",
+    "properties": {"songs": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"title": {"type": "string"}, "artist": {"type": "string"}},
+        "required": ["title", "artist"], "additionalProperties": False}}},
+    "required": ["songs"], "additionalProperties": False,
+}
+_MORE_ARTISTS = re.compile(r"\s*,\s*|\s+(?:&|x|with|feat\.?|ft\.?|featuring)\s+", re.IGNORECASE)
+
+
+def _spawn(fn) -> None:
+    threading.Thread(target=fn, daemon=True, name="discovery").start()
+
+
+def _key(title: str, artist: str) -> tuple[str, str]:
+    return normalize(title), normalize(artist)
+
+
+def _title_score(said: str, found: str) -> float:
+    return max((fuzz.ratio(a, b) for a in _said(normalize(said)) for b in _said(normalize(found))),
+               default=0.0)
+
+
+def _artist_score(said: str, found: str) -> float:
+    """The model may name several ("Daft Punk, Pharrell Williams"); a hit has its first.
+    Word order is forgiven (Japanese names come either way round)."""
+    names = {said, _MORE_ARTISTS.split(said)[0]}
+    return max((max(fuzz.ratio(a, b), fuzz.token_sort_ratio(a, b))
+                for n in names for a in _said(normalize(n)) for b in _said(normalize(found))),
+               default=0.0)
+
+
+class Discovery:
+    def __init__(self, llm, spotify, library, tags=None, disliked=None,
+                 clock=time.monotonic, spawn=_spawn):
+        """`tags`: ArtistTags, for the artists he plays for a vibe (context for the model);
+        `disliked(title, artists)`: Picker.is_disliked."""
+        self._llm = llm
+        self._spotify = spotify
+        self._library = library
+        self._tags = tags
+        self._disliked = disliked
+        self._clock = clock
+        self._spawn = spawn
+        self._lock = threading.Lock()
+        self._cache: dict[tuple, list[tuple[float, Track]]] = {}  # key -> (found at, song)
+        self._refilled: dict[tuple, float] = {}  # key -> when a prefetch last started
+        self._have_for = None  # the library build `_have` was made from
+        self._have: set[tuple[str, str]] = set()
+
+    @staticmethod
+    def _cache_key(vibes, seed) -> tuple:
+        artist = seed.artists[0] if seed is not None and seed.artists else ""
+        return frozenset(str(v).lower() for v in vibes or ()), normalize(artist)
+
+    # reading
+
+    def cached(self, vibes, seed=None) -> list[Track]:
+        """The songs found for these vibes (and seed artist) in the last CACHE_SECONDS,
+        oldest first, still not in his library. Never waits."""
+        key = self._cache_key(vibes, seed)
+        now = self._clock()
+        with self._lock:
+            fresh = [(at, t) for at, t in self._cache.get(key, []) if now - at < CACHE_SECONDS]
+            if key in self._cache:
+                self._cache[key] = fresh
+        have = self._library_songs()
+        return [t for _, t in fresh if _key(t.title, t.artist) not in have
+                and self._library.by_uri(t.uri) is None]
+
+    def prefetch(self, vibes, seed=None, n: int = PREFETCH_N) -> bool:
+        """Find more songs for these vibes in the background (at most once per REFILL_GAP_S
+        for the same vibes and seed artist). True if a search started."""
+        key = self._cache_key(vibes, seed)
+        now = self._clock()
+        with self._lock:
+            last = self._refilled.get(key)
+            if last is not None and now - last < REFILL_GAP_S:
+                return False
+            self._refilled[key] = now
+        vibes = set(vibes or ())
+        self._spawn(lambda: self._find(vibes, seed, n, PREFETCH_TIMEOUT, {}))
+        return True
+
+    def suggest(self, vibes, seed=None, n: int = 3, timeout: float = SUGGEST_TIMEOUT) -> list[Track]:
+        """Up to `n` songs he doesn't have, in the vein of `vibes` or `seed` (a Track), each
+        verified on Spotify: what's verified within `timeout` seconds. Never raises."""
+        if n <= 0:
+            return []
+        found: dict[int, Track] = {}
+        done = threading.Event()
+        vibes = set(vibes or ())
+
+        def work():
+            try:
+                self._find(vibes, seed, n, timeout, found)
+            finally:
+                done.set()
+        threading.Thread(target=work, daemon=True, name="discovery").start()
+        if not done.wait(max(0.0, timeout)):
+            print(f"[music] discovery: {len(found)} new song(s) by the deadline", flush=True)
+        with self._lock:
+            return [found[i] for i in sorted(found)][:n]
+
+    # finding
+
+    def _library_songs(self) -> set[tuple[str, str]]:
+        """(title, first artist) of every song in his library, normalized."""
+        built_at = self._library.built_at
+        with self._lock:
+            if built_at is not None and self._have_for == built_at:
+                return self._have
+        have = {_key(t.title, t.artist) for t in self._library.tracks()}
+        with self._lock:
+            self._have_for, self._have = built_at, have
+        return have
+
+    def _context(self, vibes) -> list[str]:
+        """A few artists he plays most for these vibes."""
+        if self._tags is None or not vibes:
+            return []
+        out = []
+        for a in self._library.artists():
+            if self._tags.vibes(a) & vibes:
+                out.append(a)
+                if len(out) == CONTEXT_ARTISTS:
+                    break
+        return out
+
+    def _prompt(self, vibes, seed, k: int, avoid: list[str]) -> str:
+        if seed is not None:
+            artist = seed.artists[0] if seed.artists else ""
+            ask = (f"Tudor is listening to \"{seed.title}\" by {artist}. Name {k} songs in the "
+                   f"same vein that he doesn't have yet, by artists similar to {artist}.")
+        else:
+            ask = (f"Tudor wants {', '.join(sorted(vibes))} music. Name {k} songs that fit "
+                   "it and that he doesn't have yet.")
+        lines = [ask]
+        if context := self._context(vibes):
+            lines.append("For context, artists he already plays for it: "
+                         f"{', '.join(context)}. Other artists in that vein are welcome.")
+        if avoid:
+            lines.append(f"He's been offered these already, so not these: {'; '.join(avoid)}.")
+        lines.append("Only real, released songs you are sure of: the exact title and the "
+                     "main artist as they appear on Spotify. Title and artist only.")
+        return "\n".join(lines)
+
+    def _find(self, vibes, seed, n: int, timeout: float, found: dict) -> None:
+        """Ask the model, verify each song, add each one verified to `found` (index -> Track,
+        as it comes) and, at the end, to the cache. Never raises."""
+        key = self._cache_key(vibes, seed)
+        label = ", ".join(sorted(vibes)) or (seed.title if seed is not None else "")
+        try:
+            with self._lock:
+                avoid = [t.label for _, t in self._cache.get(key, [])][-AVOID_AT_MOST:]
+            answer = self._llm.complete_json(self._prompt(vibes, seed, 2 * n, avoid), _SCHEMA,
+                                             timeout=timeout)
+            have = self._library_songs()
+            asked, seen = [], set()
+            for song in (answer.get("songs") or [])[:2 * n]:
+                if not isinstance(song, dict):
+                    continue
+                title = str(song.get("title") or "").strip()
+                artist = str(song.get("artist") or "").strip()
+                k = _key(title, _MORE_ARTISTS.split(artist)[0])
+                if not title or not artist or k in seen or k in have \
+                        or self._dislikes(title, (artist,)):
+                    continue
+                seen.add(k)
+                asked.append((title, artist))
+        except Exception as e:  # LLMError, or anything a client raises: nothing new this time
+            print(f"[music] discovery ({label}) failed: {type(e).__name__}: {e}", flush=True)
+            return
+        gate = threading.Semaphore(SEARCHES_AT_ONCE)
+        keys: set[tuple[str, str]] = set()
+
+        def check(i, title, artist):
+            with gate:
+                track = self._verify(title, artist, have)
+            if track is None:
+                return
+            with self._lock:
+                if _key(track.title, track.artist) not in keys:
+                    keys.add(_key(track.title, track.artist))
+                    found[i] = track
+        threads = [threading.Thread(target=check, args=(i, t, a), daemon=True,
+                                    name="discovery-search") for i, (t, a) in enumerate(asked)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        with self._lock:
+            new = [found[i] for i in sorted(found)]
+            now = self._clock()
+            old = [(at, t) for at, t in self._cache.get(key, []) if now - at < CACHE_SECONDS]
+            uris = {t.uri for _, t in old}
+            self._cache[key] = (old + [(now, t) for t in new if t.uri not in uris])[-CACHE_AT_MOST:]
+        print(f"[music] discovery ({label}): {len(new)} of {len(asked)} suggested are real and new"
+              + (f": {', '.join(t.label for t in new)}" if new else ""), flush=True)
+
+    def _dislikes(self, title: str, artists) -> bool:
+        return self._disliked is not None and self._disliked(title, artists)
+
+    def _verify(self, title: str, artist: str, have) -> Track | None:
+        """The Spotify song the model meant, or None: no hit close enough in title and
+        artist, it's another version of one of his, or he dislikes it."""
+        try:
+            hits = self._spotify.search(f"{title} {artist}", kind="track", limit=5)
+        except Exception as e:  # SpotifyError, SpotifyAuthError: this one isn't checked
+            print(f"[music] discovery: couldn't look up {title} by {artist}: "
+                  f"{type(e).__name__}: {e}", flush=True)
+            return None
+        for h in hits or []:
+            uri, name, by = h.get("uri") or "", h.get("name") or "", h.get("artist") or ""
+            if not uri.startswith("spotify:track:"):
+                continue
+            if _title_score(title, name) < MATCH or _artist_score(artist, by) < MATCH:
+                continue
+            if _key(name, by) in have or self._library.by_uri(uri) is not None \
+                    or self._dislikes(name, (by,)):
+                return None
+            return Track(uri=uri, title=name, artists=(by,), album="",
+                         album_uri=h.get("album_uri") or "", liked=False, playlists=())
+        return None

@@ -1,7 +1,9 @@
 """music_playlist: Appy makes and edits Tudor's Spotify playlists.
 
 - create: songs for a vibe from the picker, in a new private playlist (`Made by Appy`),
-  named by the model unless Tudor gave a name (fallback "<Vibe> mix").
+  named by the model unless Tudor gave a name (fallback "<Vibe> mix"). With discovery, up to
+  a fifth of them (rounded down) are songs he doesn't have yet, spread through it: whatever
+  discovery has verified by the naming deadline, else all from the picker.
 - save_session: what played this session (taste.history), in order, each song once.
 - add: the song playing now, to one of his playlists named (about) what he said.
 - remove: the song playing now, from one of them. From a playlist Appy didn't make, only
@@ -22,7 +24,8 @@ message Appy can say; results carry names, never URIs or IDs.
 
 The turn waits on this, so nothing here is unbounded: the vibe words are keywords first
 (the model only when none match, ≤3 s), the naming call runs alongside them and gets
-NAME_TIMEOUT, the picker takes milliseconds.
+NAME_TIMEOUT, discovery runs alongside it and stops at the same deadline (NAME_TIMEOUT from
+the start of the request, not after it), the picker takes milliseconds.
 """
 import datetime
 import html
@@ -35,7 +38,7 @@ from rapidfuzz import fuzz
 from spotify import SpotifyError
 from spotify_auth import NEED_SCOPE
 from taste.library import MADE_BY_APPY
-from taste.match import _fold, _words
+from taste.match import _fold, _words, normalize
 from taste.vibes import map_words, playlist_words
 
 ACTIONS = ("create", "save_session", "add", "remove")
@@ -54,6 +57,9 @@ GENERIC_WORDS = frozenset(
     "favorites top".split())
 ASK_AT_MOST = 3
 CONFIRM_WINDOW_S = 120.0
+DISCOVERY_SHARE = 5  # one in 5 songs of a new playlist may be new to him
+DISCOVERY_MIN_S = 0.2  # less time than this left before the deadline: don't start discovery
+MAX_IN_A_ROW, SPACING_MAX, SPACING_WINDOW = 2, 2, 10  # as the picker's, for placing new songs
 _FILLER = re.compile(r"^(?:(?:my|the|a)\s+)+|\s+play\s*list$", re.IGNORECASE)
 _WRITE_REFUSED = "Spotify won't let me change that playlist."
 
@@ -103,6 +109,43 @@ def _fallback_name(text: str, vibes) -> str:
     return base[:1].upper() + base[1:] + " mix"
 
 
+def _fits_at(artists: list[str], a: str, p: int) -> bool:
+    """Artist `a` inserted at `p` makes no third by `a` in a row and no third in any 10."""
+    seq = artists[:p] + [a] + artists[p:]
+    if any(seq[j:j + MAX_IN_A_ROW + 1] == [a] * (MAX_IN_A_ROW + 1)
+           for j in range(max(0, p - MAX_IN_A_ROW), p + 1)):
+        return False
+    return all(seq[s:s + SPACING_WINDOW].count(a) <= SPACING_MAX
+               for s in range(max(0, p - SPACING_WINDOW + 1), p + 1))
+
+
+def _mix(picks: list, found: list, n: int) -> tuple[list, int]:
+    """`found` (new songs) spread through `picks`, at most n // DISCOVERY_SHARE of them, each
+    near its even share of the way through and where its artist keeps the spacing (or not at
+    all); the picker's last songs make room. (songs, how many new)."""
+    k = min(len(found), n // DISCOVERY_SHARE)
+    if k <= 0:
+        return list(picks[:n]), 0
+    size = min(n, len(picks) + k)
+    out = list(picks[:size - k])
+    spare = list(picks[size - k:])  # the picker's, for room a new song couldn't take
+    artists = [normalize(t.artist) for t in out]
+    placed = 0
+    for j, t in enumerate(found[:k]):
+        a, want = normalize(t.artist), int((j + 0.5) * size / k)
+        p = next((p for p in sorted(range(len(out) + 1), key=lambda q: (abs(q - want), q))
+                  if _fits_at(artists, a, p)), None)
+        if p is not None:
+            out.insert(p, t)
+            artists.insert(p, a)
+            placed += 1
+    for t in spare:
+        if len(out) < size and _fits_at(artists, normalize(t.artist), len(out)):
+            out.append(t)
+            artists.append(normalize(t.artist))
+    return out, placed
+
+
 def _clean_name(answer) -> str | None:
     name = answer.get("name") if isinstance(answer, dict) else None
     if not isinstance(name, str):
@@ -115,7 +158,7 @@ def _clean_name(answer) -> str | None:
 
 class Playlists:
     def __init__(self, spotify, library, picker, history, llm=None, clock=time.time,
-                 name_timeout: float = NAME_TIMEOUT):
+                 name_timeout: float = NAME_TIMEOUT, discovery=None):
         self._spotify = spotify
         self._library = library
         self._picker = picker
@@ -123,6 +166,7 @@ class Playlists:
         self._llm = llm
         self._clock = clock
         self._name_timeout = name_timeout
+        self._discovery = discovery  # taste.discovery.Discovery (None: his library only)
         self._lock = threading.Lock()
         self._pending: tuple[str, str, str, float] | None = None  # (playlist id, uri, song, asked at)
 
@@ -168,14 +212,34 @@ class Playlists:
         text = vibe or name
         if not text:
             raise PlaylistError("What kind of playlist should I make?")
+        deadline = time.monotonic() + self._name_timeout
         naming = None if name else self._start_naming(text)
         words = playlist_words(p.get("name", "") for p in self._library.playlists())
         vibes = map_words(text, llm=self._llm, playlist_words=words)
         tracks = self._picker.pick(vibes, n)  # TasteNotReady: the caller says so
         if not tracks:
             raise PlaylistError(f"I couldn't find songs for {text}.")
+        tracks, new = _mix(tracks, self._new_songs(vibes, n, tracks, deadline), n)
         title = name or self._finish_naming(naming) or _fallback_name(text, vibes)
-        return self._make(title, [t.uri for t in tracks])
+        made = self._make(title, [t.uri for t in tracks])
+        return {**made, "new_songs": new} if new else made
+
+    def _new_songs(self, vibes, n: int, picks, deadline: float) -> list:
+        """Songs he doesn't have for these vibes, as many as discovery verifies by
+        `deadline` (the naming call runs meanwhile, to the same deadline), none disliked or
+        already among `picks`."""
+        k = n // DISCOVERY_SHARE
+        left = deadline - time.monotonic()
+        if self._discovery is None or k <= 0 or left < DISCOVERY_MIN_S:
+            return []
+        try:
+            found = self._discovery.suggest(vibes, n=k, timeout=left)
+        except Exception as e:  # it shouldn't raise; if it does, the picker's songs it is
+            print(f"[music] no new songs for the playlist: {type(e).__name__}: {e}", flush=True)
+            return []
+        have = {(normalize(t.title), normalize(t.artist)) for t in picks}
+        return [t for t in found if (normalize(t.title), normalize(t.artist)) not in have
+                and not self._picker.is_disliked(t.title, t.artists)]
 
     def _save_session(self, name: str) -> dict:
         uris = [u for u in self._history.unique() if u.startswith("spotify:track:")]

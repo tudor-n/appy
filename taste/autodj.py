@@ -10,6 +10,12 @@ player. Silent: the card shows each new song.
   into this session's history and the picker's 2-hour rule; while the radio plays, picks
   are added so 2 are always ahead (not while the song is on repeat: that catches up on the
   first change after repeat is off), then songs played long ago are trimmed.
+- New songs (taste.discovery, when given): one in every DISCOVERY_EVERY songs lined up is
+  one Tudor doesn't have yet, in the same vein, when one is ready: only from what discovery
+  has already found (fetched in the background at the start and whenever few are left), so a
+  top-up never waits on the model or on Spotify's search. A new song keeps the artist rules
+  over what played and what's lined up (Picker.fits) and his dislikes (Picker.is_disliked);
+  when none fits, the picker's song goes there instead.
 - It stops (the radio just plays out what's in it) when Tudor plays something that isn't a
   single song or a vibe (the DJ calls `stop`), when Appy's player has been paused for over
   30 minutes (also after "stop the music"), when playback moves to Riff (`tick`), or when
@@ -35,6 +41,8 @@ RIFF_GRACE_S = 10.0
 QUEUED_LIMIT = 200  # radio songs remembered (for "never twice"); the 2-hour rule does the rest
 # Spotify's "what's playing" can lag the player by a moment after a change
 CATCH_UP_TRIES, CATCH_UP_WAIT_S = 3, 1.0
+DISCOVERY_EVERY = 5  # one new song in every 5 lined up, when one is ready
+DISCOVERY_LOW = 2  # fewer new songs than this left to use: find more in the background
 
 
 def _spawn(fn) -> None:
@@ -43,9 +51,11 @@ def _spawn(fn) -> None:
 
 class AutoDJ:
     def __init__(self, picker, radio, spotify, history, tags=None, library=None, llm=None,
-                 repeating=lambda: False, clock=time.time, sleep=time.sleep, spawn=_spawn):
+                 repeating=lambda: False, clock=time.time, sleep=time.sleep, spawn=_spawn,
+                 discovery=None):
         """`repeating()`: whether Appy's player has the song on repeat; `tags`: ArtistTags
-        (the seed's vibe); `library` and `llm`: for turning words into vibes."""
+        (the seed's vibe); `library` and `llm`: for turning words into vibes; `discovery`:
+        taste.discovery.Discovery, for a few new songs (None: his library only)."""
         self._picker = picker
         self._radio = radio
         self._spotify = spotify
@@ -67,6 +77,9 @@ class AutoDJ:
         self._paused_since: float | None = None
         self._last_uri: str | None = None
         self._tagging: set[str] = set()
+        self._discovery = discovery
+        self._found: dict[str, object] = {}  # uri -> Track: new songs lined up this session
+        self._since_found = 0  # songs lined up since the last new one
 
     @property
     def active(self) -> bool:
@@ -120,8 +133,10 @@ class AutoDJ:
                 self._queued = [first.uri] + [t.uri for t in upcoming]
                 self._started_at = self._clock()
                 self._paused_since = None
+                self._found, self._since_found = {}, len(self._queued)
         print(f"[music] auto-DJ on ({', '.join(sorted(vibes)) or 'like ' + first.label}): "
               f"{first.label}, then {', '.join(t.label for t in upcoming)}", flush=True)
+        self._new_song(vibes, seed, [first.uri] + [t.uri for t in upcoming])  # finds some meanwhile
         return first
 
     def _in_order(self, device) -> None:
@@ -192,8 +207,8 @@ class AutoDJ:
         except Exception as e:
             print(f"[music] auto-DJ: couldn't drop disliked songs: {type(e).__name__}: {e}", flush=True)
 
-    def _covers(self, uri: str, song, artist) -> bool:
-        track = self._library.by_uri(uri) if self._library is not None else None
+    def _covers(self, uri: str, song, artist, found) -> bool:
+        track = found.get(uri) or (self._library.by_uri(uri) if self._library is not None else None)
         if track is None:
             return False
         arts = {normalize(a) for a in track.artists}
@@ -207,11 +222,12 @@ class AutoDJ:
             if not self._active:
                 return
             session, seed, vibes, queued = self._session, self._seed, set(self._vibes), list(self._queued)
+            found = dict(self._found)
         now = self._spotify.currently_playing()
         playing = now.get("uri") if now else None
         pos = len(queued) - 1 - queued[::-1].index(playing) if playing in queued else -1
         ahead = queued[pos + 1:]
-        gone = [u for u in ahead if u != playing and self._covers(u, song, artist)]
+        gone = [u for u in ahead if u != playing and self._covers(u, song, artist, found)]
         if not gone:
             return
         keep = [u for u in ahead if u not in gone]
@@ -227,8 +243,30 @@ class AutoDJ:
             if picks:
                 self._radio.append(picks)
                 self._queued = (self._queued + [t.uri for t in picks])[-QUEUED_LIMIT:]
+                self._since_found += len(picks)
         print(f"[music] auto-DJ dropped {len(gone)} disliked song(s)"
               + (f", added {', '.join(t.label for t in picks)}" if picks else ""), flush=True)
+
+    def _new_song(self, vibes, seed, queued, before=None):
+        """A new song (from what discovery already found) that may go right after `before`
+        (URIs lined up ahead of it), or None; with `before` None, none is wanted yet. When
+        fewer than DISCOVERY_LOW unused ones would be left, more are looked for in the
+        background. Never waits on the model or on search, never raises."""
+        if self._discovery is None:
+            return None
+        try:
+            lined = set(queued)
+            left = [t for t in self._discovery.cached(vibes, seed)
+                    if t.uri not in lined and not self._picker.is_disliked(t.title, t.artists)]
+            song = None
+            if before is not None:
+                song = next((t for t in left if self._picker.fits(t, after=before, exclude=queued)), None)
+            if len(left) - (song is not None) < DISCOVERY_LOW:
+                self._discovery.prefetch(vibes, seed)
+            return song
+        except Exception as e:
+            print(f"[music] auto-DJ: no new song: {type(e).__name__}: {e}", flush=True)
+            return None
 
     def on_track_change(self, expected: dict | None = None) -> dict | None:
         """A new song on Appy's player (`expected`: its MPRIS title/artist, to wait for
@@ -270,18 +308,33 @@ class AutoDJ:
                 self._stop("something else is playing")
                 return None
             session, seed, vibes, queued = self._session, self._seed, set(self._vibes), list(self._queued)
+            since = self._since_found
         pos = len(queued) - 1 - queued[::-1].index(uri)
         card = {"title": now.get("title", ""), "artist": now.get("artist", "")} if pos else None
         need = AHEAD - (len(queued) - 1 - pos)
         if need > 0 and not self._repeating():
             # after what's lined up: no third song by one artist in a row
             picks = self._picker.pick(vibes, need, seed=seed, exclude=queued, after=queued[pos + 1:])
+            new = None
+            if picks and since + len(picks) >= DISCOVERY_EVERY:
+                new = self._new_song(vibes, seed, queued, queued[pos + 1:] + [t.uri for t in picks[:-1]])
+                if new is not None:
+                    picks = picks[:-1] + [new]
             with self._lock:
                 if self._session != session:  # restarted or stopped while picking
                     return None
                 if picks:
+                    if new is not None:
+                        self._picker.remember([new])
+                        self._found = {u: t for u, t in self._found.items() if u in self._queued}
+                        self._found[new.uri] = new
+                        self._since_found = 0
+                    else:
+                        self._since_found += len(picks)
                     self._radio.append(picks)
                     self._queued = (self._queued + [t.uri for t in picks])[-QUEUED_LIMIT:]
-                    print(f"[music] auto-DJ added {', '.join(t.label for t in picks)}", flush=True)
+                    print(f"[music] auto-DJ added "
+                          f"{', '.join(t.label + (' (new)' if t is new else '') for t in picks)}",
+                          flush=True)
         self._radio.trim()
         return card

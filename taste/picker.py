@@ -14,6 +14,10 @@ give way, and the 2-hour rule is only dropped, as a last resort, when that would
 nothing at all (both song by song: only where nothing else fits). When only the artist just
 heard twice is left, one of their songs goes earlier in the pick if it fits there.
 
+Songs outside the library that Appy lines up (discoveries) are `remember`ed, so when they
+play or wait in the radio the 2-hour rule and the artist rules count them too; `fits` says
+whether one of them may go next, and `is_disliked` whether his dislikes cover it.
+
 `note` is a `MusicNote` or a zero-arg callable returning one (read afresh on each pick),
 or None. Per-track vibes are computed once per (library build, tag contents), so a pick is
 a few dictionary lookups plus the draw. Safe to call from several threads.
@@ -33,6 +37,7 @@ MAX_IN_A_ROW = 2
 NOTE_WEIGHT, LIKED_WEIGHT, PLAIN_WEIGHT = 4, 2, 1
 GENRE_FACTOR = 2  # with a seed: an artist sharing a genre with the seed's counts double
 HISTORY_LIMIT = 500
+OUTSIDE_LIMIT = 500  # songs outside the library remembered (discoveries lined up)
 ARTIST_SHARE = 3  # at most ceil(n / 3) tracks by one artist per pick, while others exist
 SPACING_MAX, SPACING_WINDOW = 2, 10  # at most 2 songs by one artist in any 10 in a row, while others exist
 
@@ -44,6 +49,11 @@ NEIGHBOURS: dict[str, set[str]] = {}
 for _a, _b in _EDGES:
     NEIGHBOURS.setdefault(_a, set()).add(_b)
     NEIGHBOURS.setdefault(_b, set()).add(_a)
+
+
+def _key(track) -> tuple[str, str]:
+    """(title, first artist), normalized: one song, whatever the version."""
+    return normalize(track.title), normalize(track.artists[0]) if track.artists else ""
 
 
 class TasteNotReady(Exception):
@@ -105,6 +115,8 @@ class Picker:
         self._extra_songs: dict[tuple[str, str], int] = {}
         self._extra_artists: dict[str, int] = {}
         self._extra_seq = 0
+        # songs outside the library Appy lined up: uri -> (title, first artist), normalized
+        self._outside: dict[str, tuple[str, str]] = {}
 
     def add_dislike(self, song: tuple[str, str] | None, artist: str | None) -> None:
         """Never pick this (title, artist) song, or this artist, from now on."""
@@ -128,6 +140,66 @@ class Picker:
                                  if upto is not None and n > upto}
             self._extra_artists = {k: n for k, n in self._extra_artists.items()
                                    if upto is not None and n > upto}
+
+    def remember(self, tracks) -> None:
+        """Songs outside his library that Appy lines up (discoveries): who they're by, for
+        the 2-hour rule and the artist rules once they're lined up or played."""
+        with self._lock:
+            for t in tracks:
+                self._outside[t.uri] = _key(t)
+            while len(self._outside) > OUTSIDE_LIMIT:
+                del self._outside[next(iter(self._outside))]
+
+    def _dislikes(self) -> tuple[set[str], set[tuple[str, str]]]:
+        """(artists, (title, artist) songs) he dislikes, normalized: the note's and this session's."""
+        note = self._read_note()
+        artists = {normalize(a) for a in note.dislike_artists}
+        songs = {(normalize(t), normalize(a)) for t, a in note.dislike_songs}
+        with self._lock:
+            return artists | set(self._extra_artists), songs | set(self._extra_songs)
+
+    def is_disliked(self, title: str, artists) -> bool:
+        """Whether his dislikes cover this song, for songs outside the library (discoveries).
+        Looser than a pick's check: a disliked name also covers an artist it contains as
+        whole words (a merged note line "Nickelback and Creed" covers Nickelback), and a bare
+        name that is this song's title covers it (a Dislike line can name a song alone)."""
+        dis_artists, dis_songs = self._dislikes()
+        name = normalize(title)
+        arts = [a for a in (normalize(x) for x in artists) if a]
+
+        def covers(entry: str, artist: str) -> bool:
+            return entry == artist or f" {artist} " in f" {entry} "
+        if name and name in dis_artists:
+            return True
+        return any(covers(d, a) for a in arts for d in dis_artists) or \
+            any(t == name and covers(d, a) for a in arts for t, d in dis_songs)
+
+    def fits(self, track, after=(), exclude=()) -> bool:
+        """Whether `track` (any song, in his library or not) may play right after what was
+        played and `after` (URIs lined up, in order): it's none of those, nor in `exclude`
+        (any version of them counts), it wasn't played in the last 2 hours, and it is neither
+        a third song by its artist in a row nor a third in any 10 in a row. Strict: none of
+        a pick's give-way when short. False until the library is ready."""
+        if not self._library.ready or not self._tags.ready:
+            return False
+        idx = self._current_index()
+        now = self._clock()
+        with self._lock:
+            history = sorted((h for h in self._history if now - h[1] < NO_REPEAT_SECONDS),
+                             key=lambda h: h[1])
+            outside = dict(self._outside)
+
+        def key_of(u):
+            return idx.keys[idx.by_uri[u]] if u in idx.by_uri else outside.get(u)
+        line = [u for u, _ in history] + list(after)
+        taken = set(line) | set(exclude)
+        if track.uri in taken or _key(track) in {key_of(u) for u in taken}:
+            return False
+        run = [k[1] for k in map(key_of, line) if k][-(SPACING_WINDOW - 1):]
+        artist = _key(track)[1]
+        if run[-MAX_IN_A_ROW:] == [artist] * MAX_IN_A_ROW:
+            return False
+        return run.count(artist) < SPACING_MAX
 
     def played(self, uri: str, at: float) -> None:
         with self._lock:
@@ -180,6 +252,8 @@ class Picker:
                 requested |= self._tags.vibes(a)
                 seed_genres |= self._tags.genres(a)
         exclude_keys = {idx.keys[idx.by_uri[u]] for u in exclude if u in idx.by_uri}
+        with self._lock:
+            exclude_keys |= {self._outside[u] for u in exclude if u in self._outside}
 
         n_artists = {v: {normalize(a) for a in names} for v, names in note.vibe_artists.items()}
         n_lists = {v: {p.lower() for p in names} for v, names in note.vibe_playlists.items()}
@@ -193,11 +267,15 @@ class Picker:
             history = sorted((h for h in self._history if now - h[1] < NO_REPEAT_SECONDS),
                              key=lambda h: h[1])
             draw_rng = self._rng
+            outside = dict(self._outside)
+
+        def key_of(u):  # (title, first artist) of a library song or a remembered one
+            return idx.keys[idx.by_uri[u]] if u in idx.by_uri else outside.get(u)
         recent_uris = {u for u, _ in history}
-        recent_keys = {idx.keys[idx.by_uri[u]] for u in recent_uris if u in idx.by_uri}
-        run = [idx.keys[idx.by_uri[u]][1] for u, _ in history if u in idx.by_uri]
+        recent_keys = {k for k in map(key_of, recent_uris) if k}
+        run = [k[1] for k in (key_of(u) for u, _ in history) if k]
         if after is not None:
-            run += [idx.keys[idx.by_uri[u]][1] for u in after if u in idx.by_uri]
+            run += [k[1] for k in map(key_of, after) if k]
         elif seed is not None:
             run.append(normalize(seed.artist))
         run = run[-max(MAX_IN_A_ROW, SPACING_WINDOW - 1):]

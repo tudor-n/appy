@@ -27,6 +27,7 @@ from spotify_auth import TokenStore
 from session_log import SessionLogger, default_logs_dir
 from status import StatusTracker
 from taste.autodj import AutoDJ
+from taste.discovery import Discovery
 from taste.history import History
 from taste.library import Library
 from taste.llm import JsonLLM
@@ -150,8 +151,12 @@ def main():
     # his music note (in long-term memory) shapes both pickers; the memory client joins below
     note_reader = NoteReader(None, library)
     playlist_picker, radio_picker = (Picker(library, tags, note=note_reader) for _ in range(2))
+    # a few songs he doesn't have yet, in the same vein: named by the model, checked on Spotify
+    # (one cache, shared by new playlists and the auto-DJ; both pickers hold the same dislikes)
+    discovery = Discovery(taste_llm, spotify, library, tags=tags,
+                          disliked=radio_picker.is_disliked) if spotify else None
     playlists = Playlists(spotify, library, playlist_picker, history,
-                          llm=taste_llm) if spotify else None
+                          llm=taste_llm, discovery=discovery) if spotify else None
 
     def own_repeating() -> bool:
         try:
@@ -162,7 +167,8 @@ def main():
     # (its own picker: what played in the last 2 hours isn't picked again, but may still go
     # into a new playlist)
     auto_dj = AutoDJ(radio_picker, AppyRadio(spotify, library), spotify, history, tags=tags,
-                     library=library, llm=taste_llm, repeating=own_repeating) if spotify else None
+                     library=library, llm=taste_llm, repeating=own_repeating,
+                     discovery=discovery) if spotify else None
     dj = DJ(music, spotify, player_running=background.running, pause_others=pause_riff,
             own_player=appy_player, start_player=restart_player, matcher=matcher,
             playlists=playlists, auto_dj=auto_dj)
