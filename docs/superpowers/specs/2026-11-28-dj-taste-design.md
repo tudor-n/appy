@@ -1,0 +1,184 @@
+# DJ taste: Appy plays, continues, fixes and builds music from Tudor's taste
+
+## Why
+DJ mode (PR #20) can play what Tudor names and control playback. Music is one of Appy's
+three core features (with robot commands and tasks/reminders), so it should be smart:
+Appy should know Tudor's taste and fall back on it whenever a request leaves room.
+- Tudor asks for one song and doesn't queue anything: when it ends, Appy keeps playing
+  on his own, in that song's vibe, from Tudor's taste.
+- "Play something heavy / chill / smooth": Appy picks from Tudor's music for that vibe.
+- Anything Appy queues himself fits the vibe of the song Tudor started with.
+- Mishearings (today: "pranks" for Prince, "call my bullies" for Karma Police, "Hovet
+  by basement"): Appy plays the closest thing in Tudor's music, not a random result.
+- Appy makes and edits playlists: "make me a heavy gym playlist", "save this as a
+  playlist", "add this to my gym playlist".
+
+## Goals / non-goals / anti-goals
+- Goal: a taste core (library index + vibe tags + a "music" memory note) that every
+  music feature uses.
+- Goal: the five features above, each usable on its own, built in phases.
+- Goal: Appy learns preferences into the "music" note through the existing consolidator
+  and review card (Tudor's preferred route), plus explicit "remember…".
+- Non-goal: Spotify's "similar tracks", "related artists", audio features (energy,
+  valence). New Web API apps can't use them (deprecated Nov 2024); vibe comes from the
+  model's knowledge, the note and the library.
+- Non-goal: auto-DJ on Riff. Riff can't be told what to play; auto-DJ runs on Appy's
+  player only.
+- Anti-goal: Appy talking over the music to announce his own picks (silent; the card
+  shows them).
+- Anti-goal: a slow or wrong next song while Tudor works. Continuation must be instant
+  and never invent a song.
+- Anti-goal: playing something Tudor said he dislikes.
+
+## Approaches (Tudor picked C)
+- A. Model picks every time (note + library digest → named songs → search). Most
+  flexible, discovers new music; 2–5 s local-model call per pick, can invent songs, no
+  song index for mishearing fixes.
+- B. Tagged library index; picks are code (sample by vibe tag, weighted by the note).
+  Instant, never invents; library only, no discovery, quality bounded by the tags.
+- **C. Both:** B is the backbone for continuation, vibe plays, mishearing fixes and the
+  bulk of playlists; the model adds a few "new in the same vein" songs, maps free-form
+  asks to vibes, and names playlists.
+
+## Design
+
+### 1. Library index (laptop, `taste/library.py`)
+- Sources: liked songs (369 today) and the tracks of Tudor's playlists (25 playlists,
+  ~1,600 tracks). Per track: uri, title, artist(s), album, album uri, which playlists it
+  is in, liked or not.
+- Cache: `~/.cache/appy/library.json`. Built in the background at startup when missing,
+  refreshed in the background when older than 24 h (and after Appy edits a playlist).
+  Startup never waits for it; until it exists the features below degrade to today's
+  behaviour.
+- Check field names live: Spotify has been renaming playlist fields (`tracks` →
+  `items` in some responses).
+
+### 2. Vibe tags (laptop, `taste/tags.py`)
+- The model tags each **artist** in the index (not each track) with 1–3 vibes from a
+  fixed list, plus up to 2 genre words. Fixed vibes: `heavy, energetic, upbeat, chill,
+  smooth, mellow, sad, dark, focus, party, romantic, nostalgic`. Batches of ~40 artists
+  per call, JSON output (schema), temperature 0.1. Cached in
+  `~/.cache/appy/artist_tags.json`; only new artists are tagged on refresh.
+- Playlist names are signals too: a track in "cruising 80s" or "winter" carries those
+  words, so a request for "winter" vibes finds it.
+- Track vibe = its artist's vibes, overridden by the music note (below) where it says so.
+
+### 3. The "music" note (Mac, memory vault, slug `music`)
+- A normal memory note (≤800 tokens). The vault only accepts `- ` bullet lines after
+  the title and gist, and the rewrite prompt writes third-person sentences, so the note
+  is flat bullets with a leading label:
+  ```
+  # Music
+  > Tudor's taste: what he plays per vibe, what he dislikes
+  - Heavy: Tudor reaches for Metallica, Megadeth, Three Days Grace and his "Symbiote Spiderman Gym" playlist.
+  - Chill: Tudor likes Anri and Masayoshi Takanaka (city pop) and his "winter" playlist.
+  - Dislike (heavy): Wind of Change is too light when he asks for heavy.
+  - Dislike: Tudor never wants Nickelback.
+  - At the bench Tudor wants energetic music.
+  ```
+- Parsing (laptop): a line labelled with a vibe word gives that vibe's preferred artists
+  and playlists; names are found by matching against the library index (artist and
+  playlist names), not by grammar. `Dislike (vibe):` applies only to that vibe;
+  `Dislike:` applies everywhere. Other lines are context for the model only.
+- Learned by the consolidator (route + rewrite, proposals reviewed in the card): the
+  route prompt gains music guidance: durable taste only (what he asks for repeatedly,
+  corrections like "that's not heavy", explicit likes/dislikes, skip patterns). Plus
+  explicit `memory_remember(..., slug="music")`.
+- **Skips (Tudor: strict).** The laptop sees every track change on either player over
+  MPRIS, so skips by voice, in Riff, by media key or from the phone all count. A skip =
+  the track changed within 15 s of starting, not by reaching its end. The laptop keeps a
+  tally across sessions (`~/.cache/appy/skips.json`, by song and by artist) and only
+  when the same song, or the same artist, has been skipped like that **twice or more**
+  does it write a `music_signal {kind: "skipped", song, artist, count}` event to the
+  session log. `appy_memory/transcript.py` renders it as a line the consolidator sees
+  (Mac redeploy needed). Single skips never reach the consolidator, so music proposals
+  in the review card stay occasional.
+- The session log also records what played (`music_played {song, artist, by:
+  "tudor"|"appy"}`), so the consolidator sees silent auto-DJ picks and what Tudor kept.
+- The laptop reads it once at startup (`MemoryClient.read("music")`) and again after a
+  memory change, parses the bullets into: per-vibe preferred artists/playlists, and
+  dislikes (artists or songs). Unparseable lines are ignored, never fatal.
+
+### 4. Picker (laptop, `taste/picker.py`) — the backbone
+- `pick(vibe_words, n, seed=None, exclude=recent+queued) -> list[Track]`:
+  - Candidates: index tracks whose tags or playlist names match the vibe words (or, with
+    a `seed` track, the seed artist's vibes).
+  - Weights: artists the note lists for that vibe ×4, liked ×2, the seed's artist ×1
+    (variety: at most 2 in a row from one artist), else ×1.
+  - Never: note dislikes, anything played this session in the last 2 hours.
+  - Deterministic given a random seed (testable).
+- Discovery (the model layer): `suggest(vibe or seed, n)` asks the model for n songs in
+  the same vein that are *not* in the library; each is resolved by Spotify search and
+  kept only if the top hit's title and artist match closely. Used for ~1 in 5 picks in
+  auto-DJ and ~20% of a generated playlist. Never blocks a pick: if it's slow or fails,
+  the picker's choice is used.
+
+### 5. Features on top
+- **Vibe plays.** `play_music(kind="vibe", query="heavy")`: the model maps the words to
+  vibes (free-form: "music for soldering at 2 am" → focus, chill); the picker fills
+  Appy Radio and auto-DJ continues.
+  The tool schema gains `kind: vibe`.
+- **Auto-DJ.** Spotify's queue can't be cleared or reordered by an app, so auto-DJ never
+  uses it (leftover picks would play before Tudor's next request, and his own queued
+  songs would wait behind Appy's). Instead Appy plays from a private playlist of his own,
+  **"Appy Radio"** (created once, reused, marked "Made by Appy"): on a single-song or
+  vibe request he replaces its contents with the seed + the next 2 picks and plays it
+  as a context; on every track change (watched over MPRIS) he appends picks so 2 are
+  always ahead, and trims played tracks beyond the last ~50. Any other request (a song
+  by name, a playlist, album, artist, liked songs) simply replaces the context: nothing
+  leaks. Tudor's own "queue X" uses Spotify's queue as today and plays next, ahead of
+  the radio. Stops when Tudor plays something that isn't a single song or vibe, pauses
+  for >30 min, says "stop", or playback moves to Riff. Silent: the card shows each song.
+  (This also removes the album-offset workaround for single songs: the seed plays inside
+  Appy Radio.) Needs the playlist scopes of phase 5, so it moves after them.
+- **Mishearing fix.** Before searching, `play_music` matches the query against the
+  index (titles, artists, "title by artist", playlist names) with fuzzy + phonetic
+  similarity (`rapidfuzz` token ratio and Double Metaphone via `jellyfish`, new
+  dependencies). A library match above a threshold wins over Spotify's top hit; if
+  Spotify's top hit is itself in the library, it's used. Otherwise, today's search.
+  Thresholds tuned on today's real mishearings (kept as test cases) and on correct
+  requests that must not be "corrected".
+- **Playlists.** New scopes `playlist-modify-private playlist-modify-public` (one more
+  `appy spotify-login`). Tool `music_playlist(action, name?, vibe?, size?)`:
+  - `create` (vibe + size, default 25): picker + discovery, model names it unless Tudor
+    did, saved private, then Appy offers to play it.
+  - `save_session`: this session's played tracks, in order.
+  - `add` / `remove` the current song to/from a playlist named by Tudor (his own, or
+    Appy's). **Tudor's own playlists (Tudor's call):** add without asking; remove only
+    after a yes/no ("Remove Karma Police from Gym?"), asked by Appy and confirmed by
+    Tudor's next turn. Appy's own playlists are edited freely.
+  - Appy's playlists carry a marker in the description ("Made by Appy") so they can be
+    told apart; the index refreshes after any edit.
+
+### 6. Where things run
+All of it on the laptop, inside the Appy process (`taste/` package), except the note
+(Mac vault, via the existing memory client) and its learning (consolidator on the Mac).
+Model calls (tagging, discovery, vibe mapping, naming) use the same OpenAI-compatible
+server as Appy, on background threads, never during a live turn's critical path except
+vibe mapping (one short call, or a keyword shortcut for the fixed vibe words).
+
+## Phases (each ships on its own)
+1. Library index + mishearing fix.
+2. Vibe tags + picker.
+3. Playlists (scopes, create/save/add/remove) and Appy Radio.
+4. Vibe plays + auto-DJ on Appy Radio (continuation, top-up, stop rules).
+5. Music note: reading it into the picker, consolidator guidance, dislikes, skip signals.
+6. Discovery mixed into auto-DJ and playlists.
+
+## Calls made by Claude (correct any)
+- Fixed list of 12 vibes for tags; free-form asks are mapped onto them.
+- Tag artists, not tracks.
+- Auto-DJ runs on a private "Appy Radio" playlist (never Spotify's queue), 2 ahead;
+  stops after 30 min paused or on any request other than a single song or a vibe.
+- Music note is flat labelled bullets (vault rule); names parsed by matching the library.
+- Discovery ≈ 1 in 5 auto-DJ picks, ≈ 20% of a generated playlist.
+- No repeats within 2 hours; at most 2 in a row by one artist.
+- Generated playlists are private, 25 songs by default, marked "Made by Appy".
+- Skip = track changed within 15 s; only a repeat (same song or artist, ≥2, across sessions) reaches the consolidator (Tudor: strict).
+- Edits to Tudor's own playlists: add freely, remove after a yes/no (Tudor agreed).
+- Built on branch `feat/dj-taste`, stacked on `feat/dj-mode` (rebase after PR #20 merges).
+
+## Left to the builder
+Exact weights and thresholds, the tagging prompt, the playlist-name prompt, module
+boundaries inside `taste/`, how the MPRIS track-change watch is shared with
+`ActivePlayer.watch`, and the consolidator prompt wording.
