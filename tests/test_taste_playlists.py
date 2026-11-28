@@ -197,6 +197,26 @@ class RateLimitTests(PlaylistTestCase):
         self.assertEqual(self.sp.created(), [])
 
 
+class LaggingListTests(PlaylistTestCase):
+    """Round 1: right after a create Spotify's list of his playlists lags; the client's
+    shared list has the new one at once, so the same-name guard sees it."""
+
+    def test_a_repeated_same_name_create_asks(self):
+        from tests.test_spotify import client
+        made = {"id": "n1", "uri": "spotify:playlist:n1", "owner": {"id": "tudor"}}
+        sp, api = client({("GET", "/v1/me"): (200, {"id": "tudor"}),
+                          ("GET", "/v1/me/playlists"): (200, {"items": [], "next": None}),  # lagging
+                          ("POST", "/v1/me/playlists"): (201, made),
+                          ("POST", "/v1/playlists/n1/items"): (201, {"snapshot_id": "s"})})
+        sp._tokens.missing_scopes = lambda: set()
+        playlists = Playlists(sp, self.lib, self.picker, self.history, llm=self.namer)
+        dj = DJ(FakeRiff(), sp, sleep=lambda s: None, playlists=playlists)
+        self.assertEqual(self.call(dj, "create", name="Gym Two", vibe="heavy", size=5)["created"], "Gym Two")
+        again = self.call(dj, "create", name="Gym Two", vibe="heavy", size=5)
+        self.assertIn("You already have a playlist called Gym Two", again["ask"])
+        self.assertEqual(sum(1 for r in api.requests if r.method == "POST" and r.url.path == "/v1/me/playlists"), 1)
+
+
 class SaveSessionTests(PlaylistTestCase):
     def test_save_session_in_order_deduped(self):
         a, b, c = "spotify:track:a", "spotify:track:b", "spotify:track:c"

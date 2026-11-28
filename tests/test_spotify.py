@@ -214,7 +214,8 @@ class PlaylistWriteTests(unittest.TestCase):
 
     def test_create_playlist_on_me(self):
         sp, api = client({("POST", "/v1/me/playlists"): (201, {"id": "p1", "uri": "spotify:playlist:p1",
-                                                               "name": "Heavy"})})
+                                                               "name": "Heavy"}),
+                          ("GET", "/v1/me"): (200, {"id": "tudor"})})  # its owner, for the list
         self.assertEqual(sp.create_playlist("Heavy", "Made by Appy"),
                          {"id": "p1", "uri": "spotify:playlist:p1"})
         self.assertEqual(json.loads(api.requests[0].content),
@@ -649,11 +650,49 @@ class PlaylistCacheTests(unittest.TestCase):
         self.sp.my_playlists_full()
         self.assertEqual(self.lists(), 2)
 
-    def test_refetch_after_create(self):
+    NEW = {"id": "n", "name": "New", "uri": "spotify:playlist:n", "owner_id": "tudor",
+           "description": "Made by Appy"}
+
+    def test_a_create_goes_into_the_list_without_a_fetch(self):
+        # Round 1: Spotify's list lags right after a create; a refetch then would miss it
+        self.routes[("GET", "/v1/me")] = (200, {"id": "tudor"})
         self.sp.my_playlists_full()
         self.sp.create_playlist("New", "Made by Appy")
+        got = self.sp.my_playlists_full()
+        self.assertEqual(self.lists(), 1)
+        self.assertEqual(got[0], self.NEW)  # first, as Spotify lists a new one
+        self.assertEqual([p["id"] for p in got], ["n", "a"])
+
+    def test_a_create_survives_a_lagging_fetch(self):
+        self.routes[("POST", "/v1/me/playlists")] = (201, {"id": "n", "uri": "spotify:playlist:n",
+                                                           "owner": {"id": "tudor"}})
+        self.sp.create_playlist("New", "Made by Appy")  # nothing listed yet
+        self.assertEqual([p["id"] for p in self.sp.my_playlists_full()], ["n", "a"])
+        self.clock.now += 61
+        self.assertEqual([p["id"] for p in self.sp.my_playlists_full()], ["n", "a"])  # still lagging
+        self.assertEqual(self.lists(), 2)
+        listed = {"items": [{"id": "n", "name": "Renamed", "uri": "spotify:playlist:n",
+                             "owner": {"id": "tudor"}, "description": ""}] + PLAYLIST_PAGE["items"],
+                  "next": None}
+        self.routes[("GET", "/v1/me/playlists")] = (200, listed)
+        self.clock.now += 61
+        got = self.sp.my_playlists_full()  # Spotify has it now: its own word wins
+        self.assertEqual([(p["id"], p["name"]) for p in got], [("n", "Renamed"), ("a", "A")])
+
+    def test_a_failed_create_still_refetches(self):
+        self.sp.my_playlists_full()
+        self.routes[("POST", "/v1/me/playlists")] = (500, {"error": {"status": 500}})
+        with self.assertRaises(SpotifyError):
+            self.sp.create_playlist("New", "Made by Appy")
         self.sp.my_playlists_full()
         self.assertEqual(self.lists(), 2)
+
+    def test_an_unfollowed_new_one_leaves_the_list(self):
+        self.routes[("GET", "/v1/me")] = (200, {"id": "tudor"})
+        self.routes[("DELETE", "/v1/playlists/n/followers")] = (200, None)
+        self.sp.create_playlist("New", "Made by Appy")
+        self.sp.unfollow_playlist("n")
+        self.assertEqual([p["id"] for p in self.sp.my_playlists_full()], ["a"])
 
     def test_refetch_after_unfollow(self):
         self.sp.my_playlists_full()

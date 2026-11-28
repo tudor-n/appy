@@ -13,7 +13,8 @@ is printed once, when it starts.
 
 `my_playlists_full` (and `my_playlists`) serve one list of his playlists for
 PLAYLISTS_TTL_S: the library build, Appy Radio and the playlist edits all list them. A
-create, an unfollow or `forget_playlists()` drops it. The client is shared by the turn and
+playlist Appy makes goes into it at once (Spotify's own list lags a create) and stays until
+a fetch has it; an unfollow, a failed create or `forget_playlists()` drops the list. The client is shared by the turn and
 the background threads: one lock guards the blocks and the list.
 """
 import json
@@ -36,6 +37,9 @@ PLAYLIST_BATCH = 100  # most URIs one playlist write takes
 LIMITS_PATH = Path.home() / ".cache" / "appy" / "spotify_limits.json"
 DEFAULT_RETRY_AFTER_S = 30
 PLAYLISTS_TTL_S = 60.0
+# a playlist Appy just made stays in the list until Spotify's own list has it (it lags a
+# create), or this long
+MADE_KEEP_S = 10 * 60.0
 FAMILIES = ("playlists", "search", "player", "other")
 _SAID_AS = {"playlists": " on playlists", "search": " on searches", "player": " on playback"}
 _USER_PLAYLISTS = re.compile(r"^/users/[^/]+/playlists(/|$)")
@@ -147,6 +151,7 @@ class Spotify:
         self._blocked: dict[str, float] = self._load_limits()  # family -> until
         self._lists: tuple[float, list[dict]] | None = None  # (fetched at, his playlists)
         self._lists_gen = 0  # bumped by forget_playlists(): a fetch out then isn't kept
+        self._made: dict[str, tuple[float, dict]] = {}  # id -> (made at, entry) not listed yet
         self._user_id: str | None = None
         # Which playlist-create path works on this account ("/me/playlists", else the
         # older "/users/{id}/playlists"), learned on the first create; logged for live checks
@@ -294,14 +299,24 @@ class Spotify:
         for PLAYLISTS_TTL_S, a copy for each caller. A failed fetch isn't kept."""
         with self._lock:
             gen, cached = self._lists_gen, self._lists
-        if cached is not None and self._clock() - cached[0] < PLAYLISTS_TTL_S:
-            return [dict(p) for p in cached[1]]
+            if cached is not None and self._clock() - cached[0] < PLAYLISTS_TTL_S:
+                return self._with_made(cached[1])
         fetched_at = self._clock()
         out = self._fetch_playlists()
         with self._lock:
+            listed = {p["id"] for p in out}
+            self._made = {i: m for i, m in self._made.items()
+                          if i not in listed and fetched_at - m[0] < MADE_KEEP_S}
             if self._lists_gen == gen:
                 self._lists = (fetched_at, out)
-        return [dict(p) for p in out]
+            return self._with_made(out)
+
+    def _with_made(self, lists: list[dict]) -> list[dict]:
+        """With the lock held: copies of `lists`, the ones Appy made that it lacks first."""
+        listed = {p["id"] for p in lists}
+        made = [dict(m[1]) for i, m in sorted(self._made.items(), key=lambda im: -im[1][0])
+                if i not in listed]
+        return made + [dict(p) for p in lists]
 
     def forget_playlists(self) -> None:
         """The next my_playlists_full asks Spotify (one was made or deleted elsewhere)."""
@@ -449,20 +464,38 @@ class Spotify:
                     raise
                 path = f"/users/{self.user_id()}/playlists"
                 made = self._request("POST", path, json=body)
-        finally:  # even a failed POST may have made it
+        except BaseException:  # even a failed POST may have made it: ask Spotify next time
             self.forget_playlists()
+            raise
         if self.create_endpoint != path:
             self.create_endpoint = path
             print(f"[music] playlists are created with POST {path}", flush=True)
         if not (made or {}).get("id") or not made.get("uri"):
+            self.forget_playlists()
             raise SpotifyError("Spotify didn't make the playlist.")
+        self._listed_made(made, name, description)
         return {"id": made["id"], "uri": made["uri"]}
+
+    def _listed_made(self, made: dict, name: str, description: str) -> None:
+        """Put a playlist just made into the shared list (Spotify's own lags behind)."""
+        owner = (made.get("owner") or {}).get("id") or ""
+        if not owner:
+            try:
+                owner = self.user_id()
+            except SpotifyError:
+                owner = ""
+        entry = {"id": made["id"], "name": made.get("name") or name, "uri": made["uri"],
+                 "owner_id": owner, "description": made.get("description") or description}
+        with self._lock:
+            self._made[made["id"]] = (self._clock(), entry)
 
     def unfollow_playlist(self, playlist_id: str) -> None:
         """Take it off his library (for his own playlist, that's deleting it)."""
         try:
             self._request("DELETE", f"/playlists/{playlist_id}/followers")
         finally:
+            with self._lock:
+                self._made.pop(playlist_id, None)
             self.forget_playlists()
 
     def add_to_playlist(self, playlist_id: str, uris: list[str], position: int | None = None) -> None:
