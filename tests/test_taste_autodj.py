@@ -16,9 +16,9 @@ from tests.test_dj import HELLO, FakeRiff, FakeSpotify, assert_no_ids
 RADIO = "spotify:playlist:radio"
 
 
-def track(n, title=None, artist=None) -> Track:
+def track(n, title=None, artist=None, album_uri="") -> Track:
     return Track(uri=f"spotify:track:t{n}", title=title or f"Song {n}",
-                 artists=(artist or f"Artist {n}",), album="", album_uri="", liked=False,
+                 artists=(artist or f"Artist {n}",), album="", album_uri=album_uri, liked=False,
                  playlists=())
 
 
@@ -575,8 +575,53 @@ class DJRadioTests(AutoDJTestCase):
         self.assertEqual(self.plays(), [("play", "appy-id", "spotify:album:25", None, HELLO["uri"])])
         raw = dj.play_music("chill", "vibe")  # the picks themselves, without the radio
         assert_no_ids(self, raw)
-        self.assertEqual(self.plays()[-1], ("play", "appy-id", None, [t.uri for t in POOL[:3]]))
         self.assertFalse(self.auto.active)
+
+    def fallback(self, album_uris, fail=None):
+        """A vibe with the radio down: picks 1..3 with these album uris."""
+        self.radio.fail = fail or SpotifyRateLimited(self.clock.t + 60, "playlist", now=self.clock.t)
+        self.picker.pool = [track(n, album_uri=a) for n, a in enumerate(album_uris, 1)]
+        dj = self.dj()
+        return dj, dj.play_music("chill", "vibe")
+
+    def test_vibe_without_radio_plays_first_pick_in_its_album_and_queues_the_rest(self):
+        dj, raw = self.fallback(["spotify:album:a1", "spotify:album:a2", "spotify:album:a3"])
+        self.assertEqual([c for c in self.sp.calls if c[0] in ("play", "queue")], [
+            ("play", "appy-id", "spotify:album:a1", None, "spotify:track:t1"),
+            ("queue", "spotify:track:t2", "appy-id"),
+            ("queue", "spotify:track:t3", "appy-id")])
+        result = json.loads(raw)
+        self.assertNotIn("error", result)
+        self.assertIn("Song 1", result["playing"])
+        self.assertNotIn("Song 2", result["playing"])
+        assert_no_ids(self, raw)
+        self.assertFalse(self.auto.active)  # no radio, nothing for the auto-DJ to top up
+
+    def test_vibe_fallback_skips_a_first_pick_without_an_album(self):
+        _, raw = self.fallback(["", "spotify:album:a2", "spotify:album:a3"], fail=SpotifyError("down"))
+        self.assertEqual(self.plays()[-1], ("play", "appy-id", "spotify:album:a2", None, "spotify:track:t2"))
+        self.assertEqual([c for c in self.sp.calls if c[0] == "queue"],
+                         [("queue", "spotify:track:t3", "appy-id")])
+        self.assertIn("Song 2", json.loads(raw)["playing"])
+
+    def test_vibe_fallback_queue_failure_is_still_a_success(self):
+        self.sp.queue = lambda uri, device: (_ for _ in ()).throw(SpotifyError("no"))
+        _, raw = self.fallback(["spotify:album:a1", "spotify:album:a2", "spotify:album:a3"])
+        self.assertNotIn("error", json.loads(raw))
+        self.assertEqual(len(self.plays()), 1)
+
+    def test_vibe_fallback_with_nothing_playable_keeps_the_old_music(self):
+        for albums in (["", "", ""], ["spotify:album:a1", "", ""]):
+            self.sp.calls.clear()
+            if albums[0]:
+                self.sp.play_error = SpotifyError("Spotify didn't answer.")
+            dj, raw = self.fallback(albums)
+            self.assertIn("error", json.loads(raw))
+            assert_no_ids(self, raw)
+            self.assertEqual(self.plays(), [("play", "appy-id", "spotify:album:a1", None, "spotify:track:t1")]
+                             if albums[0] else [])
+            self.assertFalse([c for c in self.own.calls if c[0] == "pause"])  # still playing
+            self.assertFalse(self.auto.active)
 
     def test_anything_unexpected_still_plays(self):
         def boom(*a, **k):

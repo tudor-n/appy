@@ -142,7 +142,7 @@ class AutoDJ:
             if seed is not None:
                 raise
             print(f"[music] Appy Radio failed ({e}); playing the picks on their own", flush=True)
-            self._spotify.play(device, uris=[t.uri for t in picks])
+            first = self._play_on_their_own(picks, device)
             self._in_order(device)
             return first
         self._in_order(device)
@@ -158,6 +158,25 @@ class AutoDJ:
               f"{first.label}, then {', '.join(t.label for t in upcoming)}", flush=True)
         self._new_song(session, vibes, seed, [first.uri] + [t.uri for t in upcoming])  # finds some meanwhile
         return first
+
+    def _play_on_their_own(self, picks, device):
+        """Appy Radio is down: spotifyd can't play bare tracks, so the first pick with an
+        album plays in it (from its track), the other picks after it are queued (best
+        effort: a failed queue never undoes the play). Returns the Track playing. The
+        auto-DJ stays off here (`_active` False, nothing for the watcher to do): without
+        the radio there is nothing to top up. Raises SpotifyError when nothing could be
+        played; a failed play leaves the old music alone."""
+        for i, pick in enumerate(picks):
+            if not pick.album_uri:
+                continue
+            self._spotify.play(device, context_uri=pick.album_uri, offset_uri=pick.uri)
+            for later in picks[i + 1:]:
+                try:
+                    self._spotify.queue(later.uri, device)
+                except Exception as e:
+                    print(f"[music] couldn't queue {later.label}: {type(e).__name__}: {e}", flush=True)
+            return pick
+        raise SpotifyError("None of those songs can be played on their own.")
 
     def _in_order(self, device) -> None:
         """Shuffle off: a shuffled radio would make "two ahead" and the trim meaningless.
