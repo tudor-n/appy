@@ -91,6 +91,13 @@ class RiffTransportTests(unittest.TestCase):
         Riff(bus=bus).shuffle(True)
         self.assertEqual(bus.sets, [("Shuffle", "b", True)])
 
+    def test_set_loop_sets_loopstatus(self):
+        bus = FakeBus(props={"LoopStatus": "None"})
+        riff = Riff(bus=bus)
+        riff.set_loop("Track")
+        self.assertEqual(bus.sets, [("LoopStatus", "s", "Track")])
+        self.assertEqual(riff.loop(), "Track")
+
     def test_now_playing_reads_metadata(self):
         bus = FakeBus(props={"Metadata": {
             "xesam:title": "Karma Police",

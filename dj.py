@@ -19,7 +19,11 @@ from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
 
 PLAY_KINDS = ("track", "artist", "album", "playlist", "liked")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
-                   "set_volume", "shuffle_on", "shuffle_off", "now_playing")
+                   "set_volume", "shuffle_on", "shuffle_off", "now_playing",
+                   "repeat_song", "repeat_all", "repeat_off")
+# repeat action -> MPRIS LoopStatus, and LoopStatus -> the word in tool results
+LOOP_MODES = {"repeat_song": "Track", "repeat_all": "Playlist", "repeat_off": "None"}
+REPEAT_WORDS = {"Track": "song", "Playlist": "all", "None": "off"}
 # Appy's background player, among Spotify's devices (exactly; "Happy Speaker" isn't it)
 PLAYER_DEVICE_NAME = DEVICE_NAME
 VOLUME_STEP = 0.15
@@ -76,6 +80,15 @@ class DJ:
             return "closed"
         return "playing" if self.riff.is_playing() else "paused"
 
+    def repeating_song(self) -> bool:
+        try:
+            return self.riff.loop() == "Track"
+        except RiffError:
+            return False
+
+    def _repeat(self) -> str:
+        return REPEAT_WORDS.get(self.riff.loop(), "off")
+
     # play_music
 
     def play_music(self, query: str = "", kind: str = "track", queue: bool = False) -> str:
@@ -106,6 +119,7 @@ class DJ:
                 self.spotify.queue(uri, device)
                 return json.dumps({"playing": label, "queued": True})
             before = self._now()
+            self._repeat_off()
             if kind == "track" and hit.get("album_uri"):
                 self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
             elif kind == "track":
@@ -147,6 +161,7 @@ class DJ:
 
     def _play_liked(self, device: str) -> str:
         before = self._now()
+        self._repeat_off()
         try:
             self.spotify.play(device, context_uri=f"spotify:user:{self.spotify.user_id()}:collection")
         except SpotifyError:
@@ -157,6 +172,13 @@ class DJ:
             self.spotify.shuffle(True, device)
         self._pause_others()
         return self._started("your liked songs", before, None, "Liked Songs")
+
+    def _repeat_off(self) -> None:
+        """A new song shouldn't inherit the last one's repeat. Best effort."""
+        try:
+            (self._own or self.riff).set_loop("None")
+        except RiffError:
+            pass
 
     def _now(self) -> dict | None:
         try:
@@ -213,9 +235,14 @@ class DJ:
                 self._set_volume(float(value) / 100.0)
             elif action in ("shuffle_on", "shuffle_off"):
                 self.riff.shuffle(action == "shuffle_on")
+            elif action in LOOP_MODES:
+                self.riff.set_loop(LOOP_MODES[action])
             # The player reports a pause/resume a moment later; say what was just done
             state = {"pause": "paused", "resume": "playing"}.get(action) or self.riff.status().lower()
-            return json.dumps({"ok": True, "state": state})
+            result = {"ok": True, "state": state}
+            if action in LOOP_MODES:
+                result["repeat"] = REPEAT_WORDS[LOOP_MODES[action]]
+            return json.dumps(result)
         except (RiffError, ValueError, TypeError) as e:
             return _error(str(e) if isinstance(e, RiffError) else f"Bad value for {action}.")
 
@@ -230,7 +257,7 @@ class DJ:
         now = self.riff.now_playing()
         if not now or state == "stopped":
             return _error("Nothing's playing in Riff.")
-        return json.dumps({**now, "state": state})
+        return json.dumps({**now, "state": state, "repeat": self._repeat()})
 
     # the overlay's card
 
@@ -258,7 +285,8 @@ class DJ:
         return {"widget": "music", "title": title or context,
                 "artist": data.get("artist", "") if title else "",
                 "state": state if state in CARD_STATES else "paused",
-                "context": context if title else None}
+                "context": context if title else None,
+                "repeat": data.get("repeat") == "song"}
 
 
 class Ducker:

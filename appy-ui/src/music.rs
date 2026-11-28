@@ -17,13 +17,14 @@ use crate::card::CardShell;
 use crate::protocol::{MusicReport, PlaybackState};
 use crate::weather::INK;
 
-const GLYPH_W: i32 = 40;
+const GLYPH_W: i32 = 56; // room beside the note for the loop mark
 const GLYPH_H: i32 = 30;
 
 pub struct MusicCard {
     pub shell: CardShell,
     glyph: DrawingArea,
     state: Rc<Cell<PlaybackState>>,
+    repeat: Rc<Cell<bool>>,
     title: Label,
     artist: Label,
     context: Label,
@@ -32,13 +33,14 @@ pub struct MusicCard {
 impl MusicCard {
     pub fn new() -> Self {
         let state = Rc::new(Cell::new(PlaybackState::Playing));
+        let repeat = Rc::new(Cell::new(false));
         let glyph = DrawingArea::new();
         glyph.set_content_width(GLYPH_W);
         glyph.set_content_height(GLYPH_H);
         glyph.set_halign(Align::Center);
         glyph.set_draw_func({
-            let state = state.clone();
-            move |_, cr, w, h| draw_glyph(cr, w as f64, h as f64, state.get())
+            let (state, repeat) = (state.clone(), repeat.clone());
+            move |_, cr, w, h| draw_glyph(cr, w as f64, h as f64, state.get(), repeat.get())
         });
 
         let title = Label::builder()
@@ -76,6 +78,7 @@ impl MusicCard {
             shell,
             glyph,
             state,
+            repeat,
             title,
             artist,
             context,
@@ -84,6 +87,7 @@ impl MusicCard {
 
     pub fn set(&self, track: &MusicReport) {
         self.state.set(track.state);
+        self.repeat.set(track.repeat);
         self.glyph.queue_draw();
         self.title.set_text(&track.title);
         self.artist.set_text(&track.artist);
@@ -107,6 +111,7 @@ impl MusicCard {
             Some(context) => format!("{what} · {context}"),
             None => what,
         };
+        let what = if track.repeat { format!("{what} (on repeat)") } else { what };
         match track.state {
             PlaybackState::Playing => what,
             _ => format!("{what} (paused)"),
@@ -114,7 +119,7 @@ impl MusicCard {
     }
 }
 
-fn draw_glyph(cr: &Context, w: f64, h: f64, state: PlaybackState) {
+fn draw_glyph(cr: &Context, w: f64, h: f64, state: PlaybackState, repeat: bool) {
     let (cx, cy) = (w * 0.5, h * 0.5);
     cr.set_source_rgb(INK.0, INK.1, INK.2);
     cr.set_line_cap(LineCap::Round);
@@ -122,6 +127,23 @@ fn draw_glyph(cr: &Context, w: f64, h: f64, state: PlaybackState) {
         PlaybackState::Playing => note(cr, cx, cy),
         PlaybackState::Paused | PlaybackState::Unknown => pause_bars(cr, cx, cy),
     }
+    if repeat {
+        loop_mark(cr, cx + 22.0, cy);
+    }
+}
+
+/// A circular arrow: three quarters of a circle with an arrowhead at its open end.
+fn loop_mark(cr: &Context, cx: f64, cy: f64) {
+    let r = 6.0;
+    cr.set_line_width(2.0);
+    cr.arc(cx, cy, r, -PI * 0.25, PI * 1.25);
+    let _ = cr.stroke();
+    // the arc ends at the top right (-45 degrees); the head points along the circle there
+    let (ex, ey) = (cx + r * (PI * 0.25).cos(), cy - r * (PI * 0.25).sin());
+    cr.move_to(ex - 4.0, ey - 1.0);
+    cr.line_to(ex + 0.5, ey - 1.5);
+    cr.line_to(ex + 0.5, ey + 3.0);
+    let _ = cr.stroke();
 }
 
 /// An eighth note: a tilted oval head, a stem, and a flag curling off its top.
@@ -167,7 +189,15 @@ mod tests {
             artist: artist.into(),
             state,
             context: None,
+            repeat: false,
         }
+    }
+
+    #[test]
+    fn tooltip_marks_repeat() {
+        let mut looped = track(PlaybackState::Playing, "Radiohead");
+        looped.repeat = true;
+        assert_eq!(MusicCard::tooltip(&looped), "Karma Police by Radiohead (on repeat)");
     }
 
     #[test]

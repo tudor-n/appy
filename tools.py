@@ -131,8 +131,9 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "music_control",
             "description": (
-                "Pause, resume, skip, go back, change the volume, shuffle, or check what's "
-                "playing in Riff. set_volume takes value 0-100."
+                "Pause, resume, skip, go back, change the volume, shuffle, repeat the song or the "
+                "playlist (or turn repeat off), or check what's playing in Riff. "
+                "set_volume takes value 0-100."
             ),
             "parameters": {
                 "type": "object",
@@ -467,6 +468,12 @@ _MUSIC_CONTROLS = [
                 r"quieter|softer|volume\s+down"), "volume_down", "running"),
     (re.compile(r"what(?:'s|\s+is)\s+(?:this\s+song|playing|the\s+song(?:\s+playing)?)|"
                 r"what\s+song\s+is\s+(?:this|playing)|who(?:'s|\s+is)\s+singing"), "now_playing", "running"),
+    (re.compile(rf"(?:put\s+(?:it|this|that|(?:this\s+)?{_SONG})\s+on\s+repeat|repeat\s+(?:it|this|that|(?:this\s+)?{_SONG})|"
+                rf"loop\s+(?:it|this|that|(?:this\s+)?{_SONG}))"), "repeat_song", "running"),
+    (re.compile(r"repeat\s+(?:the|this)\s+(?:playlist|album)|(?:put\s+)?(?:the\s+)?(?:playlist|album)\s+on\s+repeat"),
+     "repeat_all", "running"),
+    (re.compile(rf"stop\s+repeating(?:\s+(?:it|this|that|(?:this\s+)?{_SONG}))?|turn\s+(?:off|the)\s+repeat(?:\s+off)?|"
+                r"repeat\s+off|no\s+more\s+repeat"), "repeat_off", "running"),
     (re.compile(r"what(?:'s|\s+is)\s+this|who(?:'s|\s+is)\s+this"), "now_playing", "playing"),
 ]
 _PLAY_LIKED = re.compile(r"play\s+(?:my\s+)?(?:liked\s+songs|likes|favou?rites)|"

@@ -336,6 +336,25 @@ class MusicForcedCallTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.forced(text), expected)
 
+    def test_repeat_phrases(self):
+        control = lambda action: ("music_control", {"action": action})  # noqa: E731
+        cases = {
+            "put this on repeat": control("repeat_song"),
+            "repeat this song": control("repeat_song"),
+            "loop this": control("repeat_song"),
+            "repeat the playlist": control("repeat_all"),
+            "repeat the album": control("repeat_all"),
+            "stop repeating": control("repeat_off"),
+            "turn off repeat": control("repeat_off"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+        tools.set_dj(StateDJ("closed"))
+        for text in cases:
+            with self.subTest(closed=text):
+                self.assertIsNone(self.forced(text))
+
     def test_play_me_phrasings(self):
         # Seen live: "play me some Prince", "play me something different by Prince"
         play = lambda **args: ("play_music", args)  # noqa: E731
@@ -585,7 +604,8 @@ class DJToolTests(unittest.TestCase):
         control = next(s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "music_control")
         self.assertEqual(control["function"]["parameters"]["properties"]["action"]["enum"],
                          ["pause", "resume", "next", "previous", "volume_up", "volume_down",
-                          "set_volume", "shuffle_on", "shuffle_off", "now_playing"])
+                          "set_volume", "shuffle_on", "shuffle_off", "now_playing",
+                          "repeat_song", "repeat_all", "repeat_off"])
 
     def test_music_control_results_go_stale(self):
         self.assertIn("music_control", tools.STALE_TOOLS)

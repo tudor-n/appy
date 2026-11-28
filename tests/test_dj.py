@@ -14,6 +14,7 @@ class FakeRiff:
         self._status = status
         self._volume = volume
         self.now = now
+        self._loop = "None"
         self.calls: list[tuple] = []
 
     def _require(self):
@@ -58,6 +59,14 @@ class FakeRiff:
 
     def shuffle(self, on):
         self._record("shuffle", on)
+
+    def loop(self):
+        self._require()
+        return self._loop
+
+    def set_loop(self, mode):
+        self._record("set_loop", mode)
+        self._loop = mode
 
     def now_playing(self):
         self._require()
@@ -145,6 +154,16 @@ class PlayMusicTests(DJTestCase):
         self.assertEqual(result["playing"], "Hello by Adele")
         self.assertFalse(result["queued"])
         self.assertEqual((result["title"], result["artist"]), ("Hello", "Adele"))
+
+    def test_playing_by_name_turns_repeat_off_first_but_queueing_does_not(self):
+        riff = FakeRiff(now={"title": "Hello", "artist": "Adele"})
+        riff._loop = "Track"
+        dj = self.dj(riff=riff)
+        self.run_tool(dj.play_music, "hello", "track", True)
+        self.assertEqual(riff.calls, [])
+        self.run_tool(dj.play_music, "hello", "track")
+        self.assertEqual(riff.calls, [("set_loop", "None")])
+        self.assertEqual(riff._loop, "None")
 
     def test_track_without_album_plays_bare(self):
         sp = FakeSpotify(search={"track": [{"name": "Hello", "uri": "spotify:track:hello", "artist": "Adele"}]})
@@ -357,7 +376,41 @@ class MusicControlTests(DJTestCase):
                                         "album": "OK Computer"}))
         self.assertEqual(self.run_tool(dj.music_control, "now_playing"),
                          {"title": "Karma Police", "artist": "Radiohead",
-                          "album": "OK Computer", "state": "playing"})
+                          "album": "OK Computer", "state": "playing", "repeat": "off"})
+
+    def test_repeat_actions_map_to_loopstatus(self):
+        dj = self.dj()
+        for action, mode, repeat in (("repeat_song", "Track", "song"),
+                                     ("repeat_all", "Playlist", "all"),
+                                     ("repeat_off", "None", "off")):
+            with self.subTest(action=action):
+                result = self.run_tool(dj.music_control, action)
+                self.assertEqual(self.riff.calls[-1], ("set_loop", mode))
+                self.assertEqual(result, {"ok": True, "state": "playing", "repeat": repeat})
+
+    def test_now_playing_reports_repeat(self):
+        now = {"title": "Karma Police", "artist": "Radiohead", "album": "OK Computer"}
+        dj = self.dj(riff=FakeRiff(now=now))
+        for mode, repeat in (("Track", "song"), ("Playlist", "all"), ("None", "off")):
+            with self.subTest(mode=mode):
+                self.riff._loop = mode
+                self.assertEqual(self.run_tool(dj.music_control, "now_playing")["repeat"], repeat)
+
+    def test_repeating_song(self):
+        dj = self.dj()
+        self.assertFalse(dj.repeating_song())
+        self.riff._loop = "Track"
+        self.assertTrue(dj.repeating_song())
+        self.riff.running = False
+        self.assertFalse(dj.repeating_song())
+
+    def test_card_marks_repeat_only_for_a_repeated_song(self):
+        dj = self.dj()
+        card = lambda repeat: dj.music_card("music_control", json.dumps(  # noqa: E731
+            {"title": "A", "artist": "B", "state": "playing", "repeat": repeat}))
+        self.assertTrue(card("song")["repeat"])
+        self.assertFalse(card("all")["repeat"])
+        self.assertFalse(card("off")["repeat"])
 
     def test_now_playing_nothing(self):
         result = self.run_tool(self.dj(riff=FakeRiff(status="Stopped")).music_control, "now_playing")
@@ -423,20 +476,20 @@ class MusicCardTests(DJTestCase):
             {"playing": "Gym", "queued": False, "title": "Pain", "artist": "Three Days Grace",
              "context": "Gym"}))
         self.assertEqual(card, {"widget": "music", "title": "Pain", "artist": "Three Days Grace",
-                                "state": "playing", "context": "Gym"})
+                                "state": "playing", "context": "Gym", "repeat": False})
 
     def test_card_with_only_the_playlist_known(self):
         card = self.dj().music_card("play_music", json.dumps(
             {"playing": "Japanese TikTok Songs", "queued": False, "context": "Japanese TikTok Songs"}))
         self.assertEqual(card, {"widget": "music", "title": "Japanese TikTok Songs", "artist": "",
-                                "state": "playing", "context": None})
+                                "state": "playing", "context": None, "repeat": False})
 
     def test_music_card_for_play_and_now_playing_only(self):
         dj = self.dj(riff=FakeRiff(now={"title": "Hello", "artist": "Adele", "album": "25"}))
         played = dj.play_music("hello", "track")
         self.assertEqual(dj.music_card("play_music", played),
                          {"widget": "music", "title": "Hello", "artist": "Adele", "state": "playing",
-                          "context": None})
+                          "context": None, "repeat": False})
         now = dj.music_card("music_control", dj.music_control("now_playing"))
         self.assertEqual(now["title"], "Hello")
         self.assertIsNone(dj.music_card("music_control", dj.music_control("pause")))

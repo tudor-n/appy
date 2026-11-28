@@ -171,6 +171,14 @@ class MprisPlayer:
         self._require()
         self._bus.set("Shuffle", "b", bool(on))
 
+    def loop(self) -> str:
+        """"None", "Track" or "Playlist"."""
+        return str(self._get("LoopStatus"))
+
+    def set_loop(self, mode: str):
+        self._require()
+        self._bus.set("LoopStatus", "s", mode)
+
     def now_playing(self) -> dict | None:
         meta = self._get("Metadata") or {}
         title = meta.get("xesam:title")
@@ -280,6 +288,12 @@ class ActivePlayer:
 
     def shuffle(self, on: bool):
         self.current().shuffle(on)
+
+    def loop(self) -> str:
+        return self.current().loop()
+
+    def set_loop(self, mode: str):
+        self.current().set_loop(mode)
 
     def now_playing(self) -> dict | None:
         return self.current().now_playing()
