@@ -501,15 +501,18 @@ class DJ:
             picker.add_dislike((title, artist) if target == "song" else None,
                                artist if target == "artist" else None)
         threading.Thread(target=self._refresh_note, daemon=True).start()
+        note = None
         if self._auto_dj is not None:  # what's lined up in Appy Radio must not hold it
-            self._auto_dj.drop_disliked((title, artist) if target == "song" else None,
-                                        artist if target == "artist" else None)
+            note = self._auto_dj.drop_disliked((title, artist) if target == "song" else None,
+                                               artist if target == "artist" else None)
+        # a rate limit kept Appy Radio as it was: said, so a lined-up song isn't a surprise
+        extra = {"note": note} if isinstance(note, str) and note else {}
         try:
             self.riff.next()
         except RiffError as e:
-            return json.dumps({**saved, "skipped": False, "error_skip": str(e)})
+            return json.dumps({**saved, "skipped": False, "error_skip": str(e), **extra})
         return json.dumps({"slug": saved.get("slug"), "line": saved["line"],
-                           "commit": saved.get("commit"), "skipped": True})
+                           "commit": saved.get("commit"), "skipped": True, **extra})
 
     def _set_volume(self, level: float) -> None:
         level = min(1.0, max(0.0, level))

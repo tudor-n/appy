@@ -6,7 +6,7 @@ import random
 import unittest
 
 from dj import DJ
-from spotify import SpotifyError
+from spotify import SpotifyError, SpotifyRateLimited
 from taste.autodj import PAUSE_STOP_S, RIFF_GRACE_S, AutoDJ
 from taste.history import History
 from taste.library import Track
@@ -94,9 +94,15 @@ class AutoSpotify(FakeSpotify):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.now: dict | None = None
+        self.limits: dict[str, SpotifyRateLimited] = {}  # family -> what a call would raise
 
     def currently_playing(self):
+        if "player" in self.limits:
+            raise self.limits["player"]
         return dict(self.now) if self.now else None
+
+    def rate_limit(self, family):
+        return self.limits.get(family)
 
 
 class Clock:
@@ -646,6 +652,74 @@ class DropDislikedTests(AutoDJTestCase):
         self.auto._active = True
         self.auto.drop_disliked(None, "Nobody")
         self.assertEqual(self.radio.calls, [])
+
+
+class RateLimitTests(AutoDJTestCase):
+    """Finding: Spotify rate-limited the playlist endpoints for ~15.8 h. The watcher leaves
+    Appy Radio alone until the block ends, and says so once."""
+
+    def limited(self, family="playlists", seconds=3600):
+        return SpotifyRateLimited(self.clock.t + seconds, family, now=self.clock.t)
+
+    def said(self) -> int:
+        return self.log.getvalue().count("auto-DJ: Spotify's asked me to slow down")
+
+    def test_watcher_does_not_call_a_blocked_family(self):
+        self.auto.start(SEED, set(), "appy-id")
+        self.sp.limits["playlists"] = self.limited()
+        card = self.change_to(POOL[0])
+        self.assertEqual(card, {"title": "Song 1", "artist": "Artist 1"})  # the card still moves on
+        self.change_to(POOL[1])
+        self.assertEqual(self.radio.named("append"), [])
+        self.assertEqual(self.radio.named("trim"), [])
+        self.assertEqual([u for u, _ in self.picker.played_calls], [POOL[0].uri, POOL[1].uri])
+        self.assertTrue(self.auto.active)
+        self.assertEqual(self.said(), 1)  # once, not per song
+        del self.sp.limits["playlists"]  # the block is over: it catches up
+        self.clock.t += 3600
+        self.change_to(POOL[1])
+        self.assertEqual(self.radio.named("append"), [("append", [POOL[2].uri, POOL[3].uri])])
+
+    def test_a_block_hit_mid_top_up_holds_until_it_ends(self):
+        # the first 429 lands on the watcher's own call (a client that doesn't say so first)
+        self.auto.start(SEED, set(), "appy-id")
+        block = self.limited()
+
+        def refused(tracks):
+            self.radio.calls.append(("append", [t.uri for t in tracks]))
+            raise block
+        self.radio.append = refused
+        self.change_to(POOL[0])
+        self.assertEqual(len(self.radio.named("append")), 1)
+        self.clock.t += 1800
+        self.change_to(POOL[1])
+        self.assertEqual(len(self.radio.named("append")), 1)  # not tried again meanwhile
+        self.assertEqual(self.radio.named("trim"), [])
+        self.assertEqual(self.said(), 1)
+        self.clock.t += 1800
+        self.change_to(POOL[1])
+        self.assertEqual(len(self.radio.named("append")), 2)
+
+    def test_a_blocked_player_asks_nothing(self):
+        self.auto.start(SEED, set(), "appy-id")
+        self.sp.limits["player"] = self.limited("player")
+        self.now(POOL[0])
+        self.assertIsNone(self.auto.on_track_change())
+        self.assertIsNone(self.auto.on_track_change())
+        self.assertEqual(self.radio.named("append"), [])
+        self.assertEqual(self.said(), 1)
+
+    def test_a_dislike_while_blocked_says_so(self):
+        self.auto._active = True
+        self.auto._queued = [SEED.uri, POOL[0].uri]
+        self.now(SEED)
+        self.radio.remove = lambda uris: self.radio.calls.append(("remove", list(uris)))
+        self.sp.limits["playlists"] = self.limited()
+        note = self.auto.drop_disliked(None, "Artist 1")
+        self.assertEqual(note, str(self.sp.limits["playlists"]))
+        self.assertEqual(self.radio.named("remove"), [])
+        self.assertIsNone(AutoDJ(self.picker, self.radio, AutoSpotify(), self.history)
+                          .drop_disliked(None, "Artist 1"))  # off: nothing to say
 
 
 if __name__ == "__main__":

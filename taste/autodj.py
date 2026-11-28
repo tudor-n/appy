@@ -22,6 +22,10 @@ player. Silent: the card shows each new song.
   30 minutes (also after "stop the music"), when playback moves to Riff (`tick`), or when
   something other than Appy Radio plays on Appy's player.
 
+While Spotify has asked Appy to slow down (SpotifyRateLimited: on what's playing, or on
+playlists), the watcher leaves Appy Radio as it is until that block ends, says so once, and
+then catches up; a dislike meanwhile says so too (`drop_disliked`).
+
 Turns call `start` and `stop`; the watcher thread calls `on_track_change` and `tick`. One
 lock guards the state. A top-up picks outside it, then checks under it that no turn
 restarted or stopped the radio meanwhile, and holds it for the one append, so a new song's
@@ -30,7 +34,7 @@ radio never gets the old one's picks.
 import threading
 import time
 
-from spotify import SpotifyError
+from spotify import SpotifyError, SpotifyRateLimited, rate_limited
 from taste.llm import run_later
 from taste.match import normalize
 from taste.vibes import keyword_vibes, map_words, playlist_words
@@ -78,6 +82,8 @@ class AutoDJ:
         self._tagging: dict[str, int] = {}  # artist -> the session its tagging is for
         self._discovery = discovery
         self._found: dict[str, object] = {}  # uri -> Track: new songs lined up this session
+        # family -> (until, on self._clock; what was raised): Spotify's rate limits, waited out
+        self._holds: dict[str, tuple[float, SpotifyRateLimited]] = {}
         self._since_found = 0  # songs lined up since the last new one
 
     @property
@@ -229,13 +235,41 @@ class AutoDJ:
             elif now - self._paused_since > PAUSE_STOP_S:
                 self._stop("paused for over 30 minutes")
 
-    def drop_disliked(self, song, artist) -> None:
+    # Spotify's rate limits
+
+    def _hold(self, e: SpotifyRateLimited) -> None:
+        """Wait out `e` on its family; said once per block."""
+        now = self._clock()
+        with self._lock:
+            held = self._holds.get(e.family)
+            new = held is None or now >= held[0]
+            self._holds[e.family] = (max(now + e.retry_in, held[0] if held and not new else 0.0), e)
+        if new:
+            print(f"[music] auto-DJ: {e} Appy Radio stays as it is until then.", flush=True)
+
+    def _held(self, family: str) -> SpotifyRateLimited | None:
+        """What Spotify said if `family` is rate-limited now (the client knows, or a call
+        of the watcher's met it), else None."""
+        if (e := rate_limited(self._spotify, family)) is not None:
+            self._hold(e)
+        with self._lock:
+            held = self._holds.get(family)
+            if held is not None and self._clock() >= held[0]:
+                del self._holds[family]
+                held = None
+        return held[1] if held else None
+
+    def drop_disliked(self, song, artist) -> str | None:
         """Tudor just disliked `song` ((title, artist) or None) or `artist` (or None): take
         the songs it covers out of what Appy Radio has lined up (not the one playing: the
         skip handles it), then top up to 2 ahead. The picker already excludes them. Only
-        while the auto-DJ is on. Never raises."""
+        while the auto-DJ is on. Never raises; returns the sentence to say when Spotify's
+        rate limit kept Appy Radio as it was, else None."""
         try:
-            self._drop_disliked(song, artist)
+            return self._drop_disliked(song, artist)
+        except SpotifyRateLimited as e:
+            self._hold(e)
+            return str(e)
         except Exception as e:
             print(f"[music] auto-DJ: couldn't drop disliked songs: {type(e).__name__}: {e}", flush=True)
 
@@ -249,19 +283,22 @@ class AutoDJ:
         return bool(song) and normalize(track.title) == normalize(song[0]) \
             and normalize(song[1]) in arts
 
-    def _drop_disliked(self, song, artist) -> None:
+    def _drop_disliked(self, song, artist) -> str | None:
         with self._lock:
             if not self._active:
-                return
+                return None
             session, seed, vibes, queued = self._session, self._seed, set(self._vibes), list(self._queued)
             found = dict(self._found)
+        for family in ("player", "playlists"):
+            if (held := self._held(family)) is not None:
+                return str(held)
         now = self._spotify.currently_playing()
         playing = now.get("uri") if now else None
         pos = len(queued) - 1 - queued[::-1].index(playing) if playing in queued else -1
         ahead = queued[pos + 1:]
         gone = [u for u in ahead if u != playing and self._covers(u, song, artist, found)]
         if not gone:
-            return
+            return None
         keep = [u for u in ahead if u not in gone]
         need = AHEAD - len(keep)
         picks = []
@@ -269,7 +306,7 @@ class AutoDJ:
             picks = self._picker.pick(vibes, need, seed=seed, exclude=queued, after=keep)
         with self._lock:
             if self._session != session:
-                return
+                return None
             self._radio.remove(gone)
             self._queued = [u for u in self._queued if u not in gone]
             if picks:
@@ -278,6 +315,7 @@ class AutoDJ:
                 self._since_found += len(picks)
         print(f"[music] auto-DJ dropped {len(gone)} disliked song(s)"
               + (f", added {', '.join(t.label for t in picks)}" if picks else ""), flush=True)
+        return None
 
     def _new_song(self, session, vibes, seed, queued, before=None):
         """A new song (from what discovery already found) that may go right after `before`
@@ -308,6 +346,9 @@ class AutoDJ:
         own next songs (for the card), else None. Never raises: it runs on the watcher."""
         try:
             return self._on_track_change(expected)
+        except SpotifyRateLimited as e:
+            self._hold(e)
+            return None
         except Exception as e:
             print(f"[music] auto-DJ: {type(e).__name__}: {e}", flush=True)
             return None
@@ -322,6 +363,8 @@ class AutoDJ:
         return now
 
     def _on_track_change(self, expected: dict | None) -> dict | None:
+        if self._held("player") is not None:
+            return None
         now = self._now_playing(expected)
         if not now or not now.get("uri"):
             return None
@@ -345,6 +388,8 @@ class AutoDJ:
             since = self._since_found
         pos = len(queued) - 1 - queued[::-1].index(uri)
         card = {"title": now.get("title", ""), "artist": now.get("artist", "")} if pos else None
+        if self._held("playlists") is not None:  # the first change after it ends catches up
+            return card
         need = AHEAD - (len(queued) - 1 - pos)
         if need > 0 and not self._repeating():
             # after what's lined up: no third song by one artist in a row

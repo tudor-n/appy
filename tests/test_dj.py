@@ -1020,6 +1020,20 @@ class OwnPlayerSongTests(DJTestCase):
         self.assertIsNone(dj.music_card("music_control", raw))
 
 
+class RateLimitTurnTests(DJTestCase):
+    def test_a_playlist_play_while_blocked_says_when(self):
+        from spotify import SpotifyRateLimited
+        block = SpotifyRateLimited(time.time() + 3600, "playlists")
+        sp = FakeSpotify()
+
+        def blocked():
+            raise block
+        sp.my_playlists = blocked
+        result = self.run_tool(self.dj(spotify=sp).play_music, "Gym", "playlist")
+        self.assertEqual(result, {"error": str(block)})
+        self.assertEqual(self.spotify_calls("play"), [])
+
+
 class DislikeRadioTests(DislikeTests):
     def test_radio_is_cleared_before_the_skip(self):
         events = []
@@ -1034,6 +1048,17 @@ class DislikeRadioTests(DislikeTests):
         self.run_tool(dj.music_dislike, "artist")
         self.assertEqual(events, [("drop", None, "Adele"), ("next",)])
         self.run_tool(self.disliker(memory=None).music_dislike, "song")
+
+    def test_a_rate_limited_radio_is_said(self):
+        # the dislike is saved and skipped; Appy Radio couldn't drop the songs lined up
+        class Auto:
+            def drop_disliked(_, song, artist):
+                return "Spotify's asked me to slow down on playlists until about 09:40."
+        dj = self.disliker()
+        dj._auto_dj = Auto()
+        out = self.run_tool(dj.music_dislike, "song")
+        self.assertTrue(out["skipped"])
+        self.assertEqual(out["note"], "Spotify's asked me to slow down on playlists until about 09:40.")
 
 
 if __name__ == "__main__":

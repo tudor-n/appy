@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from dj import DJ
-from spotify import SpotifyError
+from spotify import SpotifyError, SpotifyRateLimited
 from spotify_auth import SpotifyAuthError
 from taste.history import History
 from taste.picker import Picker
@@ -167,6 +167,34 @@ class CreateTests(PlaylistTestCase):
         got = self.call(self.dj(), "create", vibe="heavy", size=3)
         self.assertIn("Heavy Hitters", got["error"])
         self.assertEqual(self.lib.stale, 1)  # the empty playlist exists: the index must see it
+
+
+class RateLimitTests(PlaylistTestCase):
+    """A playlist action that meets Spotify's rate limit says when it ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.block = SpotifyRateLimited(time.time() + 3600, "playlists")
+        self.mine = self.sp.add_list("Gym")
+
+    def test_an_edit_while_the_list_is_blocked(self):
+        self.sp.fail_list = self.block
+        got = self.call(self.dj(), "add", name="Gym")
+        self.assertEqual(got, {"error": str(self.block)})
+        self.assertIn("until about", got["error"])
+        self.assertEqual([c for c in self.sp.calls if c[0] == "add_to_playlist"], [])
+
+    def test_a_write_that_meets_the_block(self):
+        def refused(pid, uris, position=None):
+            raise self.block
+        self.sp.add_to_playlist = refused
+        self.assertEqual(self.call(self.dj(), "add", name="Gym"), {"error": str(self.block)})
+
+    def test_a_named_create_while_the_list_is_blocked(self):
+        self.sp.fail_list = self.block
+        got = self.call(self.dj(), "create", name="Gym Two", vibe="heavy", size=5)
+        self.assertEqual(got, {"error": str(self.block)})
+        self.assertEqual(self.sp.created(), [])
 
 
 class SaveSessionTests(PlaylistTestCase):

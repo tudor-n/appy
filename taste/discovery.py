@@ -11,6 +11,9 @@ same title and first artist) or one his dislikes cover (`disliked(title, artists
 slow or fails: it never raises). The work carries on in the background and lands in a cache
 per (vibes, seed artist), each song kept CACHE_SECONDS, which the auto-DJ reads without
 waiting (`cached`) and refills off the turn (`prefetch`). Safe to call from several threads.
+
+While Spotify's search is rate-limited (spotify.SpotifyRateLimited) there's no model call
+and no search: nothing could be verified. A block met mid-way is said once, not per song.
 """
 import re
 import threading
@@ -18,6 +21,7 @@ import time
 
 from rapidfuzz import fuzz
 
+from spotify import SpotifyRateLimited, rate_limited
 from taste.library import Track
 from taste.match import _said, normalize
 
@@ -103,6 +107,7 @@ class Discovery:
         self._refilled: dict[tuple, float] = {}  # key -> when a prefetch last started
         self._have_for = None  # the library build `_have` was made from
         self._have: set[tuple[str, str]] = set()
+        self._said_until: float | None = None  # the rate limit last said (its `until`)
 
     @staticmethod
     def _cache_key(vibes, seed) -> tuple:
@@ -206,11 +211,22 @@ class Discovery:
                      "appear on Spotify. Artist and title only.")
         return "\n".join(lines)
 
+    def _limited(self, e: SpotifyRateLimited) -> None:
+        """Say a search rate limit once per block."""
+        with self._lock:
+            if self._said_until == e.until:
+                return
+            self._said_until = e.until
+        print(f"[music] discovery: {e} No new songs until then.", flush=True)
+
     def _find(self, vibes, seed, n: int, timeout: float, found: dict) -> None:
         """Ask the model, verify each song, add each one verified to `found` (index -> Track,
         as it comes) and, at the end, to the cache. Never raises."""
         key = self._cache_key(vibes, seed)
         label = ", ".join(sorted(vibes)) or (seed.title if seed is not None else "")
+        if (blocked := rate_limited(self._spotify, "search")) is not None:
+            self._limited(blocked)
+            return
         try:
             with self._lock:
                 avoid = [t.label for _, t in self._cache.get(key, [])][-AVOID_AT_MOST:]
@@ -238,7 +254,8 @@ class Discovery:
 
         def check(i, title, artist):
             with gate:
-                track = self._verify(title, artist, have)
+                track = None if rate_limited(self._spotify, "search") else \
+                    self._verify(title, artist, have)
             if track is None:
                 return
             with self._lock:
@@ -268,6 +285,9 @@ class Discovery:
         artist, it's another version of one of his, or he dislikes it."""
         try:
             hits = self._spotify.search(f"{title} {artist}", kind="track", limit=5)
+        except SpotifyRateLimited as e:
+            self._limited(e)
+            return None
         except Exception as e:  # SpotifyError, SpotifyAuthError: this one isn't checked
             print(f"[music] discovery: couldn't look up {title} by {artist}: "
                   f"{type(e).__name__}: {e}", flush=True)

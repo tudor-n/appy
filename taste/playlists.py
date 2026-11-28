@@ -26,8 +26,9 @@ A spoken playlist name must be close (≥ NAME_MATCH) and clearly closer than an
 (by NAME_MARGIN), with the same numbers; otherwise {"ask": "Which one: A or B?"} and
 nothing changes. An add has no yes/no, so it must never land in the wrong playlist.
 
-Playlists are looked up fresh from Spotify on every edit (one just made, or deleted,
-counts). Others' playlists he follows can't be read or changed: a friendly no. Every
+Playlists are looked up on every edit in the client's shared list (at most
+spotify.PLAYLISTS_TTL_S old; Appy's own create or unfollow drops it, so one just made
+counts). A rate limit (SpotifyRateLimited) is said as Spotify's sentence, with its time. Others' playlists he follows can't be read or changed: a friendly no. Every
 failure is a PlaylistError (or SpotifyError, SpotifyAuthError, TasteNotReady) whose
 message Appy can say; results carry names, never URIs or IDs.
 

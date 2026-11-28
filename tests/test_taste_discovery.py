@@ -108,6 +108,34 @@ class Quiet(unittest.TestCase):
         self.log = quiet(self)
 
 
+class RateLimitTests(Quiet):
+    """While Spotify's search is rate-limited, discovery neither asks the model nor
+    searches, and a block hit mid-way is said once."""
+
+    def setUp(self):
+        super().setUp()
+        self.picker, self.lib, self.tags = make()
+
+    def test_no_model_and_no_search_while_search_is_blocked(self):
+        from spotify import SpotifyRateLimited
+        search = FakeSearch()
+        search.rate_limit = lambda family: (SpotifyRateLimited(time.time() + 3600, "search")
+                                            if family == "search" else None)
+        llm = FakeLLM([("Plastic Love", "Mariya Takeuchi")])
+        got = Discovery(llm, search, self.lib, tags=self.tags).suggest({"chill"}, n=1)
+        self.assertEqual(got, [])
+        self.assertEqual((llm.prompts, search.queries), ([], []))
+        self.assertIn("slow down on searches", self.log.getvalue())
+
+    def test_a_block_mid_search_is_said_once(self):
+        from spotify import SpotifyRateLimited
+        search = FakeSearch(error=SpotifyRateLimited(time.time() + 3600, "search"))
+        llm = FakeLLM([("Plastic Love", "Mariya Takeuchi"), ("Stay With Me", "Miki Matsubara"),
+                       ("Last Summer Whisper", "Anri")])
+        Discovery(llm, search, self.lib, tags=self.tags).suggest({"chill"}, n=2, timeout=5)
+        self.assertEqual(self.log.getvalue().count("slow down on searches"), 1, self.log.getvalue())
+
+
 class SuggestTests(Quiet):
     def setUp(self):
         super().setUp()
