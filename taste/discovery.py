@@ -31,15 +31,37 @@ AVOID_AT_MOST = 20  # songs already offered, named so a refill finds others
 SEARCHES_AT_ONCE = 4
 CACHE_AT_MOST = 40  # songs kept per (vibes, seed artist)
 
-_SCHEMA = {
-    "type": "object",
-    "properties": {"songs": {"type": "array", "items": {
-        "type": "object",
-        "properties": {"title": {"type": "string"}, "artist": {"type": "string"}},
-        "required": ["title", "artist"], "additionalProperties": False}}},
-    "required": ["songs"], "additionalProperties": False,
-}
-_MORE_ARTISTS = re.compile(r"\s*,\s*|\s+(?:&|x|with|feat\.?|ft\.?|featuring)\s+", re.IGNORECASE)
+
+def _schema(k: int) -> dict:
+    """Exactly `k` songs (without a count the model stopped at 1 or 2 of 10, seen live),
+    artist first: the model picks an artist before a title, so it heeds "other artists"
+    (title first, it named the listed artists' best-known songs)."""
+    song = {"type": "object",
+            "properties": {"artist": {"type": "string"}, "title": {"type": "string"}},
+            "required": ["artist", "title"], "additionalProperties": False}
+    return {"type": "object",
+            "properties": {"songs": {"type": "array", "items": song, "minItems": k, "maxItems": k}},
+            "required": ["songs"], "additionalProperties": False}
+
+
+_MORE_ARTISTS = re.compile(r"\s*,\s*|\s+\(?(?:&|x|with|feat\.?|ft\.?|featuring)\s+", re.IGNORECASE)
+# a hit that isn't the studio song (unless the model asked for it by that word)
+_MARKED = re.compile(r"\b(live|remix(ed)?|karaoke|acoustic|instrumental|demo|cover)\b", re.IGNORECASE)
+
+
+def _named(artist: str) -> list[str]:
+    """Each artist in the model's "Pitbull feat. Kesha" / "A, B & C"."""
+    return [p for p in (x.strip(" ()") for x in _MORE_ARTISTS.split(artist)) if p]
+
+
+def _marks(title: str) -> set[str]:
+    return {m.group(0).lower() for m in _MARKED.finditer(title)}
+
+
+def _other_version(said: str, found: str) -> bool:
+    """A live, remix, karaoke, acoustic, instrumental, demo or cover version other than the
+    one the model named ("X - Live" scores 100 against "X" on the normalized title)."""
+    return _marks(found) != _marks(said)
 
 
 def _spawn(fn) -> None:
@@ -58,7 +80,7 @@ def _title_score(said: str, found: str) -> float:
 def _artist_score(said: str, found: str) -> float:
     """The model may name several ("Daft Punk, Pharrell Williams"); a hit has its first.
     Word order is forgiven (Japanese names come either way round)."""
-    names = {said, _MORE_ARTISTS.split(said)[0]}
+    names = {said, *_named(said)[:1]}
     return max((max(fuzz.ratio(a, b), fuzz.token_sort_ratio(a, b))
                 for n in names for a in _said(normalize(n)) for b in _said(normalize(found))),
                default=0.0)
@@ -162,21 +184,26 @@ class Discovery:
         return out
 
     def _prompt(self, vibes, seed, k: int, avoid: list[str]) -> str:
+        """Songs by artists he doesn't have: asked for songs fitting a vibe with his own
+        artists named as context, the model names those artists' best-known songs, which he
+        has (seen live: 7 of 8 for heavy)."""
+        have = self._context(vibes)
         if seed is not None:
             artist = seed.artists[0] if seed.artists else ""
+            have = [artist] + [a for a in have if a != artist]
             ask = (f"Tudor is listening to \"{seed.title}\" by {artist}. Name {k} songs in the "
-                   f"same vein that he doesn't have yet, by artists similar to {artist}.")
+                   f"same vein by other artists similar to {artist}.")
         else:
-            ask = (f"Tudor wants {', '.join(sorted(vibes))} music. Name {k} songs that fit "
-                   "it and that he doesn't have yet.")
+            ask = f"Tudor wants {', '.join(sorted(vibes))} music. Name {k} songs that fit it."
         lines = [ask]
-        if context := self._context(vibes):
-            lines.append("For context, artists he already plays for it: "
-                         f"{', '.join(context)}. Other artists in that vein are welcome.")
+        if have:
+            lines.append(f"He already has these artists, so no songs by them: {', '.join(have)}. "
+                         "Name artists like them that he may not know yet.")
         if avoid:
             lines.append(f"He's been offered these already, so not these: {'; '.join(avoid)}.")
-        lines.append("Only real, released songs you are sure of: the exact title and the "
-                     "main artist as they appear on Spotify. Title and artist only.")
+        lines.append(f"Give all {k}, by different artists where you can. Only real, released "
+                     "songs you are sure of: the exact title and the main artist as they "
+                     "appear on Spotify. Artist and title only.")
         return "\n".join(lines)
 
     def _find(self, vibes, seed, n: int, timeout: float, found: dict) -> None:
@@ -187,8 +214,8 @@ class Discovery:
         try:
             with self._lock:
                 avoid = [t.label for _, t in self._cache.get(key, [])][-AVOID_AT_MOST:]
-            answer = self._llm.complete_json(self._prompt(vibes, seed, 2 * n, avoid), _SCHEMA,
-                                             timeout=timeout)
+            answer = self._llm.complete_json(self._prompt(vibes, seed, 2 * n, avoid),
+                                             _schema(2 * n), timeout=timeout)
             have = self._library_songs()
             asked, seen = [], set()
             for song in (answer.get("songs") or [])[:2 * n]:
@@ -196,9 +223,10 @@ class Discovery:
                     continue
                 title = str(song.get("title") or "").strip()
                 artist = str(song.get("artist") or "").strip()
-                k = _key(title, _MORE_ARTISTS.split(artist)[0])
-                if not title or not artist or k in seen or k in have \
-                        or self._dislikes(title, (artist,)):
+                named = _named(artist)
+                k = _key(title, named[0] if named else artist)
+                if not title or not artist or k in seen or k in have or _key(title, artist) in have \
+                        or self._dislikes(title, [artist] + named):
                     continue
                 seen.add(k)
                 asked.append((title, artist))
@@ -244,15 +272,21 @@ class Discovery:
             print(f"[music] discovery: couldn't look up {title} by {artist}: "
                   f"{type(e).__name__}: {e}", flush=True)
             return None
+        passing = []
         for h in hits or []:
             uri, name, by = h.get("uri") or "", h.get("name") or "", h.get("artist") or ""
-            if not uri.startswith("spotify:track:"):
-                continue
-            if _title_score(title, name) < MATCH or _artist_score(artist, by) < MATCH:
-                continue
-            if _key(name, by) in have or self._library.by_uri(uri) is not None \
-                    or self._dislikes(name, (by,)):
-                return None
-            return Track(uri=uri, title=name, artists=(by,), album="",
-                         album_uri=h.get("album_uri") or "", liked=False, playlists=())
-        return None
+            if uri.startswith("spotify:track:") and _title_score(title, name) >= MATCH \
+                    and _artist_score(artist, by) >= MATCH:
+                passing.append(h)
+        # the studio song first (or the version named); another only when nothing else passes
+        h = next((h for h in passing if not _other_version(title, h.get("name") or "")),
+                 passing[0] if passing else None)
+        if h is None:
+            return None
+        uri, name, by = h["uri"], h.get("name") or "", h.get("artist") or ""
+        artists = tuple(a for a in h.get("artists") or () if a) or (by,)
+        if _key(name, by) in have or self._library.by_uri(uri) is not None \
+                or self._dislikes(name, artists):
+            return None
+        return Track(uri=uri, title=name, artists=artists, album="",
+                     album_uri=h.get("album_uri") or "", liked=False, playlists=())

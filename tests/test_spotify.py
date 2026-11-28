@@ -53,7 +53,7 @@ class SearchTests(unittest.TestCase):
         sp, api = client({("GET", "/v1/search"): (200, {"tracks": {"items": [TRACK]}})})
         self.assertEqual(sp.search("hello", "track"),
                          [{"name": "Hello", "uri": "spotify:track:h", "artist": "Adele",
-                           "album_uri": "spotify:album:25"}])
+                           "artists": ["Adele"], "album_uri": "spotify:album:25"}])
         q = parse_qs(api.requests[0].url.query.decode())
         self.assertEqual(q["q"], ["hello"])
         self.assertEqual(q["type"], ["track"])
@@ -244,6 +244,19 @@ class PlaylistWriteTests(unittest.TestCase):
                          [{"uris": uris[:100]}, {"uris": uris[100:]}])
         sp.add_to_playlist("p1", [])
         self.assertEqual(len(api.requests), 2)
+
+    def test_add_at_a_position(self):
+        sp, api = client({("POST", "/v1/playlists/p1/items"): (201, {"snapshot_id": "s"})})
+        uris = [f"spotify:track:{i}" for i in range(150)]
+        sp.add_to_playlist("p1", uris, position=12)
+        self.assertEqual([json.loads(r.content) for r in api.requests],
+                         [{"uris": uris[:100], "position": 12}, {"uris": uris[100:], "position": 112}])
+
+    def test_search_track_lists_every_artist(self):
+        feat = {**TRACK, "name": "Timber", "artists": [{"name": "Pitbull"}, {"name": "Kesha"}]}
+        sp, _ = client({("GET", "/v1/search"): (200, {"tracks": {"items": [feat]}})})
+        hit = sp.search("timber", "track")[0]
+        self.assertEqual((hit["artist"], hit["artists"]), ("Pitbull", ["Pitbull", "Kesha"]))
 
     def test_remove_deletes_items(self):
         sp, api = client({("DELETE", "/v1/playlists/p1/items"): (200, {"snapshot_id": "s"})})

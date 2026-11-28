@@ -159,9 +159,11 @@ class FakePlaylistSpotify:
         self.lists[pid]["public"] = public
         return {"id": pid, "uri": f"spotify:playlist:{pid}"}
 
-    def add_to_playlist(self, pid, uris):
-        self.calls.append(("add_to_playlist", pid, list(uris)))
-        self._get(pid, write=True)["uris"].extend(uris)
+    def add_to_playlist(self, pid, uris, position=None):
+        self.calls.append(("add_to_playlist", pid, list(uris)) + (() if position is None else (position,)))
+        lst = self._get(pid, write=True)["uris"]
+        at = len(lst) if position is None else position
+        lst[at:at] = list(uris)
 
     def remove_from_playlist(self, pid, uris):
         self.calls.append(("remove_from_playlist", pid, list(uris)))

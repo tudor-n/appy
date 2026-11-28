@@ -107,6 +107,8 @@ class Spotify:
             if kind in ("track", "album"):
                 artists = item.get("artists") or []
                 hit["artist"] = artists[0].get("name", "") if artists else ""
+            if kind == "track":  # every one, featured too ("Timber": Pitbull, Kesha)
+                hit["artists"] = [a.get("name", "") for a in artists if a and a.get("name")]
             if kind == "track" and (item.get("album") or {}).get("uri"):
                 hit["album_uri"] = item["album"]["uri"]
             elif kind == "playlist":
@@ -266,11 +268,14 @@ class Spotify:
             raise SpotifyError("Spotify didn't make the playlist.")
         return {"id": made["id"], "uri": made["uri"]}
 
-    def add_to_playlist(self, playlist_id: str, uris: list[str]) -> None:
+    def add_to_playlist(self, playlist_id: str, uris: list[str], position: int | None = None) -> None:
+        """Add at the end, or from `position` (0 is first) when given."""
         uris = list(uris)
         for i in range(0, len(uris), PLAYLIST_BATCH):
-            self._request("POST", f"/playlists/{playlist_id}/items",
-                          json={"uris": uris[i:i + PLAYLIST_BATCH]})
+            body = {"uris": uris[i:i + PLAYLIST_BATCH]}
+            if position is not None:
+                body["position"] = position + i
+            self._request("POST", f"/playlists/{playlist_id}/items", json=body)
 
     @staticmethod
     def _remove_body(uris: list[str], legacy: bool) -> dict:

@@ -162,17 +162,27 @@ class Picker:
         """Whether his dislikes cover this song, for songs outside the library (discoveries).
         Looser than a pick's check: a disliked name also covers an artist it contains as
         whole words (a merged note line "Nickelback and Creed" covers Nickelback), and a bare
-        name that is this song's title covers it (a Dislike line can name a song alone)."""
+        name no library or tagged artist goes by covers a song of that title (a Dislike line
+        can name a song alone; "Player" the band never blocks songs called "Player")."""
         dis_artists, dis_songs = self._dislikes()
         name = normalize(title)
         arts = [a for a in (normalize(x) for x in artists) if a]
 
         def covers(entry: str, artist: str) -> bool:
             return entry == artist or f" {artist} " in f" {entry} "
-        if name and name in dis_artists:
+        if any(covers(d, a) for a in arts for d in dis_artists) or \
+                any(t == name and covers(d, a) for a in arts for t, d in dis_songs):
             return True
-        return any(covers(d, a) for a in arts for d in dis_artists) or \
-            any(t == name and covers(d, a) for a in arts for t, d in dis_songs)
+        return bool(name) and name in dis_artists and not self._known_artist(name)
+
+    def _known_artist(self, name: str) -> bool:
+        """A normalized name is one of his library's artists, or one the tags know."""
+        try:
+            if self._library.ready and name in self._current_index().by_artist:
+                return True
+            return not self._tags.missing([name])
+        except Exception:
+            return True  # unsure: then it's an artist, and titles stay open
 
     def fits(self, track, after=(), exclude=()) -> bool:
         """Whether `track` (any song, in his library or not) may play right after what was

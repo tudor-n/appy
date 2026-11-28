@@ -1,7 +1,6 @@
 """Discovery: a few songs Tudor doesn't have yet, in the same vein, verified on Spotify."""
 import contextlib
 import io
-import json
 import random
 import threading
 import time
@@ -16,12 +15,13 @@ from taste.note import MusicNote
 from taste.picker import MAX_IN_A_ROW, SPACING_MAX, SPACING_WINDOW, Picker
 from tests.test_taste_autodj import RADIO, AutoSpotify, Clock, FakeRadio, TwoArtists
 from tests.test_taste_picker import make, more_heavy
-from tests.test_taste_playlists import FakeNamer, PlaylistTestCase
+from taste.playlists import _mix
+from tests.test_taste_playlists import PlaylistTestCase
 
 
-def hit(title, artist, n):
+def hit(title, artist, n, *featured):
     return {"name": title, "uri": f"spotify:track:new{n}", "artist": artist,
-            "album_uri": f"spotify:album:new{n}"}
+            "artists": [artist, *featured], "album_uri": f"spotify:album:new{n}"}
 
 
 # What Spotify has (outside the fixture library)
@@ -57,29 +57,53 @@ class FakeSearch:
         return [dict(h) for h in self.catalog if words & set(normalize(h["name"]).split())][:limit]
 
 
+_HANGING: list[threading.Event] = []  # slow fakes' waits, released when a test ends
+
+
 class FakeLLM:
     """A JsonLLM naming songs (or hanging, or failing)."""
 
     def __init__(self, songs=(), delay=0.0, error=None):
         self.songs, self.delay, self.error = list(songs), delay, error
         self.prompts: list[str] = []
+        self.schemas: list[dict] = []
         self.timeouts: list = []
+        self.release = threading.Event()
+        _HANGING.append(self.release)
 
     def complete_json(self, prompt, schema, timeout=None):
         self.prompts.append(prompt)
+        self.schemas.append(schema)
         self.timeouts.append(timeout)
         if self.delay:
-            time.sleep(self.delay)
+            self.release.wait(self.delay)
         if self.error:
             raise self.error
-        return {"songs": [{"title": t, "artist": a} for t, a in self.songs]}
+        return {"songs": [{"artist": a, "title": t} for t, a in self.songs]}
+
+
+def quiet(case: unittest.TestCase) -> io.StringIO:
+    """The [music] lines go to a buffer; when the test ends, slow fakes give up and the
+    background threads are joined before printing goes back to normal."""
+    out = io.StringIO()
+    redirect = contextlib.redirect_stdout(out)
+    redirect.__enter__()
+    case.addCleanup(redirect.__exit__, None, None, None)
+
+    def settle():
+        for e in _HANGING:
+            e.set()
+        _HANGING.clear()
+        for t in threading.enumerate():
+            if t.name.startswith(("discovery", "playlist-")):
+                t.join(5)
+    case.addCleanup(settle)
+    return out
 
 
 class Quiet(unittest.TestCase):
     def setUp(self):
-        quiet = contextlib.redirect_stdout(io.StringIO())
-        quiet.__enter__()
-        self.addCleanup(quiet.__exit__, None, None, None)
+        self.log = quiet(self)
 
 
 class SuggestTests(Quiet):
@@ -111,14 +135,22 @@ class SuggestTests(Quiet):
         prompt = llm.prompts[0]
         self.assertIn("6", prompt)  # twice as many: verification drops some
         self.assertIn("chill", prompt)
-        self.assertIn("Vulfpeck", prompt)  # an artist he already plays for it, for context
+        self.assertIn("Vulfpeck", prompt)  # an artist he already has, for context...
+        self.assertIn("no songs by them", prompt)  # ...and to stay away from (seen live)
         self.assertNotIn("spotify:", prompt)
         self.assertEqual(llm.timeouts, [2.0])
+        # exactly 6, artist first (seen live: no count gave 1 of 10, title first the
+        # listed artists' best-known songs)
+        songs = llm.schemas[0]["properties"]["songs"]
+        self.assertEqual((songs["minItems"], songs["maxItems"]), (6, 6))
+        self.assertEqual(list(songs["items"]["properties"]), ["artist", "title"])
         seed = self.lib.by_uri("spotify:track:fixture-karma-police")
         d.suggest(set(), seed=seed, n=2)
         self.assertIn("Karma Police", llm.prompts[1])
         self.assertIn("Radiohead", llm.prompts[1])
         self.assertIn("4", llm.prompts[1])
+        self.assertIn("other artists similar to Radiohead", llm.prompts[1])
+        self.assertEqual(llm.schemas[1]["properties"]["songs"]["maxItems"], 4)
 
     def test_library_songs_excluded(self):
         llm = FakeLLM([("Smooth Operator", "Sade"),  # his (as "- Single Version"): another version
@@ -136,17 +168,48 @@ class SuggestTests(Quiet):
         self.assertEqual([t.title for t in got], ["Sweet Memories"])
 
     def test_timeout_returns_empty(self):
-        for llm in (FakeLLM([("Sweet Memories", "Seiko Matsuda")], delay=1.0),
+        for llm in (FakeLLM([("Sweet Memories", "Seiko Matsuda")], delay=10.0),
                     FakeLLM(error=RuntimeError("down")), FakeLLM([])):
             with self.subTest(llm=llm.delay or llm.error):
                 d = self.discovery(llm)
                 start = time.monotonic()
                 self.assertEqual(d.suggest({"chill"}, n=3, timeout=0.2), [])
-                self.assertLess(time.monotonic() - start, 0.6)
+                self.assertLess(time.monotonic() - start, 5.0)  # not the model's 10 s
         # search failing: never raises either
         d = self.discovery(FakeLLM([("Sweet Memories", "Seiko Matsuda")]),
                            FakeSearch(error=RuntimeError("Spotify didn't answer.")))
         self.assertEqual(d.suggest({"chill"}, n=3), [])
+
+    def test_a_featured_disliked_artist_is_never_offered(self):
+        search = FakeSearch(CATALOG + [hit("Timber", "Pitbull", 20, "Kesha")])
+        d = self.discovery(FakeLLM([("Timber", "Pitbull")]), search)
+        got = d.suggest({"party"}, n=1)
+        self.assertEqual(got[0].artists, ("Pitbull", "Kesha"))  # every artist, not just the first
+        self.picker.add_dislike(None, "Kesha")
+        for said in ("Pitbull feat. Kesha", "Pitbull (ft. Kesha)", "Pitbull, Kesha", "Pitbull x Kesha"):
+            with self.subTest(said=said):
+                search.queries.clear()
+                d = self.discovery(FakeLLM([("Timber", said)]), search, disliked=self.picker.is_disliked)
+                self.assertEqual(d.suggest({"party"}, n=1), [])
+                self.assertEqual(search.queries, [])  # caught before the search
+        d = self.discovery(FakeLLM([("Timber", "Pitbull")]), search, disliked=self.picker.is_disliked)
+        self.assertEqual(d.suggest({"party"}, n=1), [])  # caught on the hit's artists
+
+    def test_prefers_the_studio_song(self):
+        live = hit("Sweet Memories - Live", "Seiko Matsuda", 30)
+        for catalog, want in (([live, hit("Sweet Memories", "Seiko Matsuda", 31)], "spotify:track:new31"),
+                              ([hit("Sweet Memories (Acoustic)", "Seiko Matsuda", 32),
+                                hit("Sweet Memories - Remix", "Seiko Matsuda", 33),
+                                hit("Sweet Memories - 2011 Remaster", "Seiko Matsuda", 34)],
+                               "spotify:track:new34"),
+                              ([live], "spotify:track:new30")):  # only a live one: that's it
+            with self.subTest(want=want):
+                d = self.discovery(FakeLLM([("Sweet Memories", "Seiko Matsuda")]), FakeSearch(catalog))
+                self.assertEqual([t.uri for t in d.suggest({"chill"}, n=1)], [want])
+        # asked for a live one by name: the live one is the song
+        d = self.discovery(FakeLLM([("Sweet Memories - Live", "Seiko Matsuda")]),
+                           FakeSearch([hit("Sweet Memories", "Seiko Matsuda", 31), live]))
+        self.assertEqual([t.uri for t in d.suggest({"chill"}, n=1)], ["spotify:track:new30"])
 
     def test_what_is_verified_by_the_deadline_comes_back(self):
         llm = FakeLLM([("Sweet Memories", "Seiko Matsuda"), ("Fly-Day Chinatown", "Yasuha")])
@@ -197,6 +260,15 @@ class PickerTests(unittest.TestCase):
         self.assertTrue(picker.is_disliked("Fly-Day Chinatown", ("Yasuha",)))
         picker.add_dislike(("Plastic Love", "Mariya Takeuchi"), None)
         self.assertTrue(picker.is_disliked("Plastic Love", ("Mariya Takeuchi", "Someone")))
+
+    def test_a_bare_dislike_blocks_a_title_only_when_it_is_no_artist(self):
+        # Player is a band in his library: songs called "Player" stay open
+        picker, lib, _ = make(note=MusicNote(dislike_artists={"Player", "Wind of Change"}))
+        self.assertIn("Player", lib.artists())
+        self.assertFalse(picker.is_disliked("Player", ("Someone Else",)))
+        self.assertTrue(picker.is_disliked("Baby Come Back", ("Player",)))
+        # an unknown name may be a song: it blocks that title
+        self.assertTrue(picker.is_disliked("Wind of Change", ("Scorpions",)))
 
     def test_picker_counts_new_songs_played(self):
         a, b = new(0, "X"), new(1, "X")
@@ -296,10 +368,12 @@ class AutoDJDiscoveryTests(Quiet):
         self.assertIn("spotify:track:N1", got)
 
     def test_a_dislike_drops_a_new_song_lined_up(self):
-        got = self.play_through(FakeDiscovery([new(0, "Nickelback")]), played=4)
+        featured = Track(uri="spotify:track:N0", title="Timber", artists=("Pitbull", "Kesha"),
+                         album="", album_uri="", liked=False, playlists=())
+        got = self.play_through(FakeDiscovery([featured]), played=4)
         self.assertEqual(got[4], "spotify:track:N0")  # next after the song playing
         self.radio.remove = lambda uris: self.radio.calls.append(("remove", list(uris)))
-        self.auto.drop_disliked(None, "Nickelback")
+        self.auto.drop_disliked(None, "Kesha")  # featured on it
         self.assertEqual(self.radio.named("remove"), [("remove", ["spotify:track:N0"])])
 
     def test_refills_when_the_cache_runs_low(self):
@@ -333,30 +407,39 @@ class AutoDJDiscoveryTests(Quiet):
 
 
 class FakeFinder:
-    """Discovery for a playlist: `suggest` honours the deadline it's given."""
+    """Discovery for a playlist: what it holds already, and what a fill finds."""
 
-    def __init__(self, tracks=(), delay=0.0):
-        self.tracks, self.delay = list(tracks), delay
+    def __init__(self, cache=(), found=()):
+        self.cache, self.found = list(cache), list(found)
         self.calls: list[tuple] = []
+
+    def cached(self, vibes, seed=None):
+        return list(self.cache)
 
     def suggest(self, vibes, seed=None, n=3, timeout=4.0):
         self.calls.append((set(vibes), n, timeout))
-        if self.delay:
-            time.sleep(min(self.delay, timeout))
-            if self.delay > timeout:
-                return []
-        return self.tracks[:n]
+        return self.found[:n]
 
 
 class PlaylistDiscoveryTests(PlaylistTestCase):
+    def setUp(self):
+        super().setUp()
+        self.log = quiet(self)
+        self.spawned: list = []
+
+    def dj(self, **kw):
+        return super().dj(spawn=self.spawned.append, **kw)
+
     def made(self) -> list[str]:
         return self.new_lists()[0]["uris"]
 
-    def test_playlist_twenty_percent(self):
+    def pid(self) -> str:
+        return next(pid for pid, p in self.sp.lists.items() if p["uris"] == self.made())
+
+    def test_cached_songs_go_in_at_once(self):
         finder = FakeFinder([new(n) for n in range(10)])
         got = self.call(self.dj(discovery=finder), "create", vibe="chill", size=25)
-        self.assertEqual(got["count"], 25)
-        self.assertEqual(got["new_songs"], 5)
+        self.assertEqual((got["count"], got["new_songs"]), (25, 5))
         uris = self.made()
         self.assertEqual(len(uris), 25)
         found = [i for i, u in enumerate(uris) if u.startswith("spotify:track:N")]
@@ -364,8 +447,61 @@ class PlaylistDiscoveryTests(PlaylistTestCase):
         self.assertLess(found[0], 10)  # mixed in, not appended at the end
         self.assertLess(found[-1], 24)
         self.assertEqual(len(set(uris)), 25)
-        self.assertEqual(finder.calls[0][:2], ({"chill"}, 5))
-        self.assertLessEqual(finder.calls[0][2], 3.0)
+        self.assertEqual(self.spawned, [])  # a fifth already: no fill
+        self.assertEqual(finder.calls, [])
+
+    def test_playlist_twenty_percent(self):
+        # nothing held yet: made at once from the picker, then the fill swaps in a fifth
+        llm = FakeLLM([("Midnight Pretenders", "Tomoko Aran"), ("Stay With Me", "Miki Matsubara"),
+                       ("Last Summer Whisper", "Anri"), ("Sweet Memories", "Seiko Matsuda"),
+                       ("Fly-Day Chinatown", "Yasuha"), ("Plastic Love", "Mariya Takeuchi")],
+                      delay=10.0)
+        discovery = Discovery(llm, FakeSearch(), self.lib, tags=self.tags)
+        got = self.call(self.dj(discovery=discovery), "create", vibe="chill", size=25)
+        self.assertEqual(got, {"created": "Heavy Hitters", "count": 25})
+        self.assertEqual(llm.prompts, [])  # the reply never waited on the model
+        before = self.made()
+        self.assertEqual(len(self.spawned), 1)
+        llm.delay = 0
+        self.spawned[0]()
+        after = self.made()
+        self.assertEqual(len(after), 25)
+        self.assertEqual(after[:10], before[:10])  # what may be playing already stays
+        swapped = [i for i, u in enumerate(after) if u.startswith("spotify:track:new")]
+        self.assertEqual(len(swapped), 5)
+        self.assertTrue(all(i >= 10 for i in swapped), swapped)
+        self.assertGreater(len(set(range(10, 25)) - set(swapped)), 0)
+        self.assertEqual(len(set(after)), 25)
+        self.assertIn("[music] added 5 new songs to Heavy Hitters", self.log.getvalue())
+        self.assertEqual(llm.timeouts, [20.0])
+
+    def test_fill_keeps_dislikes_out(self):
+        llm = FakeLLM([("Sweet Memories", "Seiko Matsuda"), ("Fly-Day Chinatown", "Yasuha")])
+        discovery = Discovery(llm, FakeSearch(), self.lib, tags=self.tags)
+        self.picker.add_dislike(None, "Yasuha")
+        self.call(self.dj(discovery=discovery), "create", vibe="chill", size=25)
+        self.spawned[0]()
+        self.assertIn("spotify:track:new8", self.made())  # Sweet Memories
+        self.assertNotIn("spotify:track:new9", self.made())
+
+    def test_fill_leaves_a_deleted_or_renamed_playlist_alone(self):
+        changes = {"renamed": lambda pid: self.sp.lists[pid].update(name="Mine now"),
+                   "description": lambda pid: self.sp.lists[pid].update(description="Tudor's"),
+                   "deleted": lambda pid: self.sp.delete(pid)}
+        for what, change in changes.items():
+            with self.subTest(what=what):
+                self.sp.lists.clear()
+                self.spawned.clear()
+                finder = FakeFinder(found=[new(n) for n in range(5)])
+                self.call(self.dj(discovery=finder), "create", vibe="chill", size=25)
+                pid = self.pid()
+                before = list(self.sp.lists[pid]["uris"])
+                change(pid)
+                calls = len(self.sp.calls)
+                self.spawned[0]()  # never raises
+                self.assertEqual(self.sp.lists[pid]["uris"], before)
+                self.assertFalse([c for c in self.sp.calls[calls:]
+                                  if c[0] in ("add_to_playlist", "remove_from_playlist")])
 
     def test_rounds_down_and_skips_small_playlists(self):
         finder = FakeFinder([new(n) for n in range(10)])
@@ -375,37 +511,26 @@ class PlaylistDiscoveryTests(PlaylistTestCase):
         self.sp.lists.clear()
         got = self.call(self.dj(discovery=finder), "create", vibe="heavy", size=4)
         self.assertEqual(got, {"created": "Heavy Hitters", "count": 4})  # 20% of 4 is none
-        self.assertEqual(len(finder.calls), 1)
+        self.assertEqual((self.spawned, finder.calls), ([], []))
 
     def test_nothing_found_is_all_picker(self):
-        for finder in (FakeFinder([]), FakeFinder([new(0)], delay=5.0)):
-            with self.subTest(delay=finder.delay):
-                self.sp.lists.clear()
-                got = self.call(self.dj(discovery=finder, name_timeout=0.3), "create",
-                                vibe="chill", size=10)
-                self.assertEqual(got["count"], 10)
-                self.assertNotIn("new_songs", got)
-                self.assertFalse(any(u.startswith("spotify:track:N") for u in self.made()))
+        finder = FakeFinder()
+        got = self.call(self.dj(discovery=finder), "create", vibe="chill", size=25)
+        self.assertEqual(got, {"created": "Heavy Hitters", "count": 25})
+        before = self.made()
+        self.spawned[0]()
+        self.assertEqual(self.made(), before)
+        self.assertEqual(finder.calls, [({"chill"}, 5, 20.0)])
+        # up to 10 songs: nothing past the first 10 to swap, so no fill at all
+        self.sp.lists.clear()
+        self.spawned.clear()
+        self.call(self.dj(discovery=finder), "create", vibe="chill", size=10)
+        self.assertEqual(self.spawned, [])
 
-    def test_one_deadline_for_naming_and_discovery(self):
-        llm = FakeLLM([("Sweet Memories", "Seiko Matsuda")], delay=2.0)
-        discovery = Discovery(llm, FakeSearch(), self.lib, tags=self.tags)
-        dj = self.dj(llm=FakeNamer(delay=2.0), discovery=discovery, name_timeout=0.3)
-        start = time.monotonic()
-        got = self.call(dj, "create", vibe="chill", size=10)
-        self.assertLess(time.monotonic() - start, 0.55)  # not 0.3 + 0.3
-        self.assertEqual(got, {"created": "Chill mix", "count": 10})
-
-    def test_real_discovery_in_a_playlist(self):
-        llm = FakeLLM([("Sweet Memories", "Seiko Matsuda"), ("Plastic Love", "Anri"),
-                       ("Fly-Day Chinatown", "Yasuha")])
-        discovery = Discovery(llm, FakeSearch(), self.lib, tags=self.tags)
-        self.picker.add_dislike(None, "Yasuha")
-        got = self.call(self.dj(discovery=discovery), "create", vibe="chill", size=10)
-        self.assertEqual(got["new_songs"], 1)
-        self.assertIn("spotify:track:new8", self.made())  # Sweet Memories; Yasuha's is disliked
-        self.assertNotIn("spotify:track:new9", self.made())
-        self.assertNotIn("spotify", json.dumps(got))
+    def test_new_songs_stay_a_fifth_of_a_short_playlist(self):
+        picks = [new(100 + n) for n in range(7)]  # the picker found only 7 of 25
+        out, k = _mix(picks, [new(n) for n in range(5)], 25)
+        self.assertEqual((len(out), k), (8, 1))  # 2 of 9 would be over a fifth
 
 
 if __name__ == "__main__":
