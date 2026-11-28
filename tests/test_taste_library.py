@@ -1,0 +1,154 @@
+"""The library index: liked songs plus every playlist, merged and cached."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import httpx
+
+from spotify import Spotify
+from taste.library import Library
+from tests.test_spotify import Api, FakeTokens
+
+
+def track(n, artist="Adele", album="25"):
+    return {"type": "track", "uri": f"spotify:track:{n}", "name": f"Song {n}",
+            "artists": [{"name": artist}], "album": {"name": album, "uri": f"spotify:album:{album}"}}
+
+
+def playlist(pid, name, owner="tudor", description=""):
+    return {"id": pid, "name": name, "uri": f"spotify:playlist:{pid}",
+            "owner": {"id": owner}, "description": description}
+
+
+def routes(liked, playlists, contents):
+    r = {
+        ("GET", "/v1/me"): (200, {"id": "tudor"}),
+        ("GET", "/v1/me/tracks"): (200, {"items": [{"track": t} for t in liked], "next": None}),
+        ("GET", "/v1/me/playlists"): (200, {"items": playlists, "next": None}),
+    }
+    for pid, items in contents.items():
+        r[("GET", f"/v1/playlists/{pid}/tracks")] = (200, {"items": items, "next": None})
+    return r
+
+
+class LibraryTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = Path(self.dir.name) / "library.json"
+        self.now = 1000.0
+
+    def library(self, r):
+        api = Api(r)
+        http = httpx.Client(transport=httpx.MockTransport(api),
+                            base_url="https://api.spotify.com/v1")
+        sp = Spotify(FakeTokens(), http=http, sleep=lambda s: None)
+        return Library(self.path, spotify=sp, clock=lambda: self.now), api
+
+    def test_build_merges_liked_and_playlists(self):
+        lib, _ = self.library(routes(
+            [track(1), track(2)],
+            [playlist("a", "Road"), playlist("b", "Gym")],
+            {"a": [{"track": track(1)}], "b": [{"track": track(1)}, {"track": track(3)}]}))
+        lib.build()
+        by = {t.uri: t for t in lib.tracks()}
+        self.assertEqual(len(by), 3)
+        one = by["spotify:track:1"]
+        self.assertTrue(one.liked)
+        self.assertEqual(sorted(one.playlists), ["Gym", "Road"])
+        self.assertFalse(by["spotify:track:3"].liked)
+        self.assertEqual(one.label, "Song 1 by Adele")
+        self.assertEqual(lib.by_uri("spotify:track:2").title, "Song 2")
+        self.assertIsNone(lib.by_uri("spotify:track:nope"))
+
+    def test_skips_null_local_and_episode_items(self):
+        items = [None, {"track": None}, {"track": {**track(9), "is_local": True}},
+                 {"track": {**track(8), "type": "episode"}}, {"item": track(7)},
+                 {"track": track(6)}]
+        lib, _ = self.library(routes([], [playlist("a", "Mix")], {"a": items}))
+        lib.build()
+        self.assertEqual(sorted(t.uri for t in lib.tracks()),
+                         ["spotify:track:6", "spotify:track:7"])
+
+    def test_cache_roundtrip_and_ready(self):
+        lib, _ = self.library(routes([track(1)], [playlist("a", "Road")],
+                                     {"a": [{"track": track(2)}]}))
+        self.assertFalse(lib.ready)
+        lib.build()
+        self.assertTrue(lib.ready)
+        fresh = Library(self.path, clock=lambda: self.now)
+        self.assertFalse(fresh.ready)
+        self.assertTrue(fresh.load())
+        self.assertTrue(fresh.ready)
+        self.assertEqual(fresh.tracks(), lib.tracks())
+        self.assertEqual(fresh.playlists(), lib.playlists())
+        self.assertEqual([f.name for f in Path(self.dir.name).iterdir()], ["library.json"])
+
+    def test_corrupt_cache_rebuilds(self):
+        self.path.write_text("{not json")
+        lib, _ = self.library(routes([track(1)], [], {}))
+        self.assertFalse(lib.load())
+        lib.ensure_fresh()
+        self.assertEqual([t.uri for t in lib.tracks()], ["spotify:track:1"])
+        self.assertEqual(json.loads(self.path.read_text())["tracks"][0]["uri"], "spotify:track:1")
+
+    def test_ensure_fresh_only_when_old(self):
+        lib, api = self.library(routes([track(1)], [], {}))
+        lib.ensure_fresh()
+        calls = len(api.requests)
+        self.now += 3600
+        lib.ensure_fresh()
+        self.assertEqual(len(api.requests), calls)
+        self.now += 86400
+        lib.ensure_fresh()
+        self.assertGreater(len(api.requests), calls)
+        calls = len(api.requests)
+        lib.mark_stale()
+        lib.ensure_fresh()
+        self.assertGreater(len(api.requests), calls)
+
+    def test_ensure_fresh_uses_disk_cache(self):
+        first, _ = self.library(routes([track(1)], [], {}))
+        first.build()
+        second, api = self.library(routes([], [], {}))
+        self.now += 60
+        second.ensure_fresh()
+        self.assertEqual(api.requests, [])
+        self.assertEqual(len(second.tracks()), 1)
+
+    def test_artists_by_frequency(self):
+        lib, _ = self.library(routes(
+            [track(1, "Prince"), track(2, "Adele"), track(3, "Adele"), track(4, "Abba")],
+            [], {}))
+        lib.build()
+        self.assertEqual(lib.artists(), ["Adele", "Prince", "Abba"])
+
+    def test_made_by_appy_flag(self):
+        lib, _ = self.library(routes([], [
+            playlist("a", "Vibe", description="Made by Appy"),
+            playlist("b", "Mine"), playlist("c", "Theirs", owner="someone")], {"a": [], "b": [], "c": []}))
+        lib.build()
+        flags = {p["name"]: (p["owner_is_tudor"], p["made_by_appy"]) for p in lib.playlists()}
+        self.assertEqual(flags, {"Vibe": (True, True), "Mine": (True, False),
+                                 "Theirs": (False, False)})
+        self.assertEqual(lib.playlists()[0]["id"], "a")
+
+
+class PlaylistTracksTests(unittest.TestCase):
+    def test_follows_next_pages(self):
+        def page(request):
+            if request.url.params.get("offset") == "1":
+                return 200, {"items": [{"track": track(2)}], "next": None}
+            return 200, {"items": [{"track": track(1)}],
+                         "next": "https://api.spotify.com/v1/playlists/p/tracks?offset=1"}
+        api = Api({("GET", "/v1/playlists/p/tracks"): page})
+        http = httpx.Client(transport=httpx.MockTransport(api),
+                            base_url="https://api.spotify.com/v1")
+        sp = Spotify(FakeTokens(), http=http, sleep=lambda s: None)
+        self.assertEqual([t["uri"] for t in sp.playlist_tracks("p")],
+                         ["spotify:track:1", "spotify:track:2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

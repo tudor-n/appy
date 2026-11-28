@@ -24,6 +24,7 @@ from spotify import Spotify
 from spotify_auth import TokenStore
 from session_log import SessionLogger, default_logs_dir
 from status import StatusTracker
+from taste.library import Library
 from voice import Speaker
 from ui_bridge import UiBridge, VALID_EFFORTS
 
@@ -178,8 +179,19 @@ def main():
             return
         ear.set_hotwords(", ".join(names))
         print(f"[music] Whisper knows {len(names)} artist/playlist names")
+    library = Library(spotify=spotify)
+
+    def build_library():
+        """Index liked songs and playlists for the DJ features; never blocks boot."""
+        try:
+            library.ensure_fresh()
+        except Exception as e:
+            print(f"[music] couldn't index the library: {e}")
+            return
+        print(f"[music] library: {len(library.tracks())} tracks, {len(library.artists())} artists")
     if spotify:
         threading.Thread(target=load_music_names, daemon=True).start()
+        threading.Thread(target=build_library, daemon=True).start()
 
     def show_tool_card(name: str, result: str):
         """Pop a card out next to Appy for tools that have one."""

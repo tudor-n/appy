@@ -108,6 +108,51 @@ class Spotify:
             url, params = body.get("next"), None
         return out
 
+    def my_playlists_full(self) -> list[dict]:
+        """Like my_playlists, plus what the taste index needs: id, owner, description."""
+        out: list[dict] = []
+        url, params = "/me/playlists", {"limit": 50}
+        while url:
+            body = self._request("GET", url, params=params) or {}
+            out += [{"id": p.get("id", ""), "name": p.get("name", ""), "uri": p.get("uri", ""),
+                     "owner_id": (p.get("owner") or {}).get("id", ""),
+                     "description": p.get("description") or ""}
+                    for p in body.get("items") or [] if p]
+            url, params = body.get("next"), None
+        return out
+
+    @staticmethod
+    def _track_summary(t: dict) -> dict | None:
+        """A real, playable track as {uri, title, artists, album, album_uri}; None for
+        nulls, local files and episodes."""
+        if not t or t.get("is_local") or t.get("type", "track") != "track" or not t.get("uri"):
+            return None
+        album = t.get("album") or {}
+        return {"uri": t["uri"], "title": t.get("name", ""),
+                "artists": [a["name"] for a in t.get("artists") or [] if a and a.get("name")],
+                "album": album.get("name", ""), "album_uri": album.get("uri", "")}
+
+    def _track_pages(self, path: str) -> list[dict]:
+        out: list[dict] = []
+        url, params = path, {"limit": 50}
+        while url:
+            body = self._request("GET", url, params=params) or {}
+            for item in body.get("items") or []:
+                # playlists may nest the track under "track" or (newer) "item"
+                summary = self._track_summary((item or {}).get("track") or (item or {}).get("item"))
+                if summary:
+                    out.append(summary)
+            url, params = body.get("next"), None
+        return out
+
+    def saved_tracks_full(self) -> list[dict]:
+        """Every liked song, newest first."""
+        return self._track_pages("/me/tracks")
+
+    def playlist_tracks(self, playlist_id: str) -> list[dict]:
+        """Every track in a playlist (all pages), skipping null, local and episode items."""
+        return self._track_pages(f"/playlists/{playlist_id}/tracks")
+
     def liked_tracks(self, limit: int = 100) -> list[str]:
         uris: list[str] = []
         while len(uris) < limit:
