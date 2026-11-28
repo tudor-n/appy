@@ -570,8 +570,10 @@ _NOT_MUSIC = re.compile(
     r"^play\s+(?:a\s+|an\s+)?(?:round|around|along|it\s+cool|it\s+safe|nice|fair)\b"
 )
 # Playlist commands (music_playlist). Making one needs no player; adding or removing "this"
-# means the song playing now, so only while a player is open. "add this to my queue" is
-# the queue, and the liked songs aren't a playlist.
+# means the song playing now, so only while a player is open, and only when he says
+# "playlist" or names one of his (DJ.names_playlist): "add this to my shopping list / notes /
+# calendar" is a task or a note for the model. "add this to my queue" is the queue, and the
+# liked songs aren't a playlist.
 _THIS = r"(?:this|it|that|this\s+(?:song|track|one)|the\s+(?:song|track))"
 _PL_CREATE = re.compile(r"(?:make|create|build)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?"
                         r"(?:(?P<x>.+?)\s+playlist|playlist\s+(?:of|with|for)\s+(?P<y>.+))")
@@ -589,7 +591,11 @@ _NOT_A_PLAYLIST = re.compile(r"queue|liked\s+songs|likes|favou?rites|library|a|(
 _FILLER_WORDS = re.compile(r"^(?:(?:me|a|an|new)(?:\s+|$))+", re.IGNORECASE)
 
 
-def _playlist_call(command: str, riff_state: Callable[[], str]) -> "ForcedCall | None":
+_SAYS_PLAYLIST = re.compile(r"\bplay\s*list\b")
+
+
+def _playlist_call(command: str, riff_state: Callable[[], str],
+                   names_playlist: Callable[[str], bool] = lambda words: False) -> "ForcedCall | None":
     low = command.lower()
 
     def said(m, group="x"):
@@ -607,6 +613,10 @@ def _playlist_call(command: str, riff_state: Callable[[], str]) -> "ForcedCall |
         return ForcedCall("music_playlist", args)
     for pattern, action in ((_PL_ADD, "add"), (_PL_REMOVE, "remove")):
         if (m := pattern.fullmatch(low)) and not _NOT_A_PLAYLIST.fullmatch(m.group("x")):
+            # "add this to my shopping list / notes / calendar" is a task or a note, not a
+            # playlist: forced only when he said "playlist" or named one of his
+            if not (_SAYS_PLAYLIST.search(low) or names_playlist(said(m))):
+                return None
             if riff_state() == "closed":
                 return None
             return ForcedCall("music_playlist", {"action": action, "name": said(m)})
@@ -631,10 +641,12 @@ STRICT_MUSIC_MAX_WORDS = 6
 
 def music_call(user_text: str, strict: bool = False,
                riff_state: Callable[[], str] = lambda: "playing",
-               names_artist: Callable[[str], bool] = lambda words: False) -> "ForcedCall | None":
+               names_artist: Callable[[str], bool] = lambda words: False,
+               names_playlist: Callable[[str], bool] = lambda words: False) -> "ForcedCall | None":
     """The music tool a clear command must call, or None. `riff_state()` ("closed",
     "paused", "playing") is only asked when a control matches; `names_artist(words)`
-    (one of Tudor's artists?) only for what looks like a vibe. `strict` (the mic hears
+    (one of Tudor's artists?) only for what looks like a vibe; `names_playlist(words)` (one
+    of his playlists?) only for "add this to X" / "remove this from X" without "playlist". `strict` (the mic hears
     the music) also requires a short message, so a sung lyric doesn't skip the song."""
     text = user_text.replace("’", "'").strip()
     if strict and len(text.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
@@ -653,7 +665,7 @@ def music_call(user_text: str, strict: bool = False,
             if state == "playing" or (when == "running" and state != "closed"):
                 return ForcedCall("music_control", {"action": action})
             return None
-    if playlist := _playlist_call(command, riff_state):
+    if playlist := _playlist_call(command, riff_state, names_playlist):
         return playlist
     if _NOT_MUSIC.search(low):
         return None
@@ -729,7 +741,9 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     if _dj is not None and (music := music_call(user_text, strict=strict_music,
                                                 riff_state=_dj.riff_state,
                                                 names_artist=getattr(_dj, "names_artist",
-                                                                     lambda words: False))):
+                                                                     lambda words: False),
+                                                names_playlist=getattr(_dj, "names_playlist",
+                                                                       lambda words: False))):
         return music
     weather = bool(_WEATHER_WORDS.search(user_text)) or (
         "get_weather" in recent_tools and bool(_TIME_FOLLOW_UP.search(user_text))

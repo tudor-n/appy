@@ -110,6 +110,11 @@ class DJ:
         match = self._library_match(words, "artist")
         return bool(match) and match[1] >= LIBRARY_SURE
 
+    def names_playlist(self, words: str) -> bool:
+        """Whether `words` are (about) one of Tudor's playlists; for tools.forced_call, so
+        "add this to my notes" isn't forced into a playlist edit."""
+        return self._playlists is not None and self._playlists.names_playlist(words)
+
     def riff_state(self) -> str:
         """"closed", "paused" (open, not playing) or "playing"; for tools.forced_call."""
         if not self.riff.is_running():

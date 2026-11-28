@@ -280,11 +280,16 @@ class ForcedCallTests(unittest.TestCase):
 class StateDJ:
     """A DJ stand-in that only reports Riff's state ("closed", "paused", "playing")."""
 
-    def __init__(self, state="playing"):
+    def __init__(self, state="playing", playlists=("Gym", "Late Night Coding", "rock and shit",
+                                                   "Heavy Hitters")):
         self.state = state
+        self.playlists = {p.lower() for p in playlists}
 
     def riff_state(self):
         return self.state
+
+    def names_playlist(self, words):
+        return words.lower() in self.playlists
 
 
 class MusicForcedCallTests(unittest.TestCase):
@@ -389,6 +394,19 @@ class MusicForcedCallTests(unittest.TestCase):
         self.assertIsNone(self.forced("add this to my playlist"))
         self.assertIsNone(self.forced("make me a playlist"))  # what kind: the model asks
         self.assertIsNone(self.forced("I made a playlist for the gym"))
+        # not a playlist he has, nor the word "playlist": a task, a note, a reminder... the
+        # model decides (reminders and notes are Appy's core features)
+        for text in ("add this to my shopping list", "add that to my todo list",
+                     "add it to my reminders", "add this to my calendar", "add it to my notes",
+                     "delete this from my notes", "take it out of the oven",
+                     "remove that from my list", "add this to my to-do list"):
+            with self.subTest(not_a_playlist=text):
+                self.assertIsNone(self.forced(text))
+        # no playlist names to check against (none indexed yet): only "playlist" said counts
+        tools.set_dj(StateDJ("playing", playlists=()))
+        self.assertIsNone(self.forced("add this song to Late Night Coding"))
+        self.assertEqual(self.forced("add this to my Gym playlist"), pl(action="add", name="Gym"))
+        tools.set_dj(StateDJ("playing"))
         # editing needs something playing in a player that's open; making one doesn't
         tools.set_dj(StateDJ("closed"))
         self.assertIsNone(self.forced("add this to my Gym playlist"))

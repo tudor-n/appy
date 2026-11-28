@@ -102,6 +102,11 @@ def _digits(words: str) -> list[str]:
     return re.findall(r"\d+", words)
 
 
+def _name_score(q: str, n: str) -> float:
+    """How close (0-100) a spoken name `q` is to a playlist name `n` (both _plain)."""
+    return 100.0 if n == q else max(fuzz.ratio(q, n), fuzz.token_sort_ratio(q, n))
+
+
 def _which(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
 
@@ -209,6 +214,24 @@ class Playlists:
         in one turn would be the model answering for him."""
         with self._lock:
             self._turn += 1
+
+    def names_playlist(self, said: str) -> bool:
+        """Whether `said` is (about) one of his playlists' names (≥ NAME_MATCH, the numbers
+        alike), from the index only: for forcing music_playlist on "add this to X", so "add
+        this to my shopping list" or "...my notes" is left to the model. Stricter than an
+        edit's lookup (no single-word rule): a reminder or a note mustn't become a playlist
+        edit. Never raises, never waits."""
+        try:
+            q = _plain(said)
+            if not q:
+                return False
+            for p in self._library.playlists():
+                n = _plain(p.get("name", ""))
+                if n and _digits(n) == _digits(q) and _name_score(q, n) >= NAME_MATCH:
+                    return True
+        except Exception:
+            pass
+        return False
 
     def clear_pending(self) -> None:
         """Forget an unanswered "Remove X from Y?": the conversation moved on (another
@@ -389,7 +412,7 @@ class Playlists:
                 continue
             if n == q:
                 exact.append(p)
-            score = 100.0 if n == q else max(fuzz.ratio(q, n), fuzz.token_sort_ratio(q, n))
+            score = _name_score(q, n)
             if by_words and needed <= set(n.split()):
                 score = max(score, WORDS_MATCH)
             scored.append((score, p))

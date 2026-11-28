@@ -307,6 +307,31 @@ class AddTests(PlaylistTestCase):
         self.assertEqual(list(got), ["error"])
 
 
+class NamesPlaylistTests(PlaylistTestCase):
+    """DJ.names_playlist: whether words are (about) one of his playlists, from the index,
+    for forcing music_playlist on "add this to X" (never Spotify on the turn's path)."""
+
+    def test_close_names_count(self):
+        dj = self.dj()
+        for words in ("rock and shit", "Rock & shit", "prog and shit", "VULF", "60s cruising", "Plini"):
+            with self.subTest(words=words):
+                self.assertTrue(dj.names_playlist(words))
+
+    def test_other_lists_do_not(self):
+        dj = self.dj()
+        for words in ("shopping list", "todo list", "reminders", "calendar", "notes", "oven",
+                      "list", "", "70s cruising"):
+            with self.subTest(words=words):
+                self.assertFalse(dj.names_playlist(words))
+        self.assertEqual(self.sp.calls, [])  # the index only
+
+    def test_never_raises(self):
+        dj = self.dj()
+        self.lib.playlists = lambda: 1 / 0
+        self.assertFalse(dj.names_playlist("rock and shit"))
+        self.assertFalse(DJ(FakeRiff(), self.sp, sleep=lambda s: None).names_playlist("rock and shit"))
+
+
 class RemoveTests(PlaylistTestCase):
     def setUp(self):
         super().setUp()
