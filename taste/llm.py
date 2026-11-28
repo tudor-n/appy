@@ -1,5 +1,6 @@
 """A small JSON-in-a-schema adapter over the OpenAI-compatible client (LM Studio), shared
-by the taste features. Background threads only: never call it on a turn's path."""
+by the taste features. Background threads only, except with a short per-call `timeout`
+(vibes.map_words): never call it unbounded on a turn's path."""
 import json
 
 
@@ -13,7 +14,8 @@ class JsonLLM:
         self._model = model
         self._max_tokens = max_tokens  # ~60 tokens per artist for a batch of 40, with headroom
 
-    def complete_json(self, prompt: str, schema: dict) -> dict:
+    def complete_json(self, prompt: str, schema: dict, timeout: float | None = None) -> dict:
+        extra = {} if timeout is None else {"timeout": timeout}
         try:
             resp = self._client.chat.completions.create(
                 model=self._model,
@@ -23,6 +25,7 @@ class JsonLLM:
                 temperature=0.1,
                 max_tokens=self._max_tokens,
                 reasoning_effort="none",
+                **extra,
             )
             choice = resp.choices[0]
             if getattr(choice, "finish_reason", None) == "length":
