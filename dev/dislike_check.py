@@ -161,7 +161,7 @@ def main():
         try:
             for p in sp.my_playlists_full():
                 if p.get("name") == RADIO_NAME and p.get("id"):
-                    sp._request("DELETE", f"/playlists/{p['id']}/followers")
+                    sp.unfollow_playlist(p['id'])
         except Exception as e:
             print(f"[FAIL]   cleanup: {e}")
         background.stop()

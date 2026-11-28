@@ -3,8 +3,28 @@ on Riff. Transport (pause/skip/volume) doesn't come through here; that's riff.py
 
 Every error is a SpotifyError (or SpotifyAuthError) whose message is one sentence Appy
 can say. Results carry Spotify URIs for dj.py, which keeps them out of what the LLM sees.
+
+Rate limits (seen live: 429 QUOTA_EXCEEDED, Retry-After 56743, ~15.8 h, on the playlist
+endpoints while /me and /me/player still worked): a 429 blocks that endpoint `family`
+(playlists, search, player, other) until its Retry-After (DEFAULT_RETRY_AFTER_S when
+missing). While a family is blocked, a call to it raises SpotifyRateLimited at once, with no
+request. The blocks are kept in LIMITS_PATH so a restart doesn't call again, and each one
+is printed once, when it starts.
+
+`my_playlists_full` (and `my_playlists`) serve one list of his playlists for
+PLAYLISTS_TTL_S: the library build, Appy Radio and the playlist edits all list them. A
+create, an unfollow or `forget_playlists()` drops it. The client is shared by the turn and
+the background threads: one lock guards the blocks and the list.
 """
+import json
+import math
+import os
+import re
+import tempfile
+import threading
 import time
+from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 
@@ -13,6 +33,12 @@ from spotify_auth import NEED_SCOPE, SpotifyAuthError, TokenStore
 API = "https://api.spotify.com/v1"
 SEARCH_KINDS = ("track", "artist", "album", "playlist")
 PLAYLIST_BATCH = 100  # most URIs one playlist write takes
+LIMITS_PATH = Path.home() / ".cache" / "appy" / "spotify_limits.json"
+DEFAULT_RETRY_AFTER_S = 30
+PLAYLISTS_TTL_S = 60.0
+FAMILIES = ("playlists", "search", "player", "other")
+_SAID_AS = {"playlists": " on playlists", "search": " on searches", "player": " on playback"}
+_USER_PLAYLISTS = re.compile(r"^/users/[^/]+/playlists(/|$)")
 
 
 class SpotifyError(Exception):
@@ -22,6 +48,68 @@ class SpotifyError(Exception):
     def __init__(self, message: str = "", status: int | None = None):
         super().__init__(message)
         self.status = status
+
+
+def _until_said(until: float, now: float) -> str:
+    """"09:40", "09:40 tomorrow" or "09:40 on Friday": the minute it's over, rounded up."""
+    at = time.localtime(math.ceil(until / 60) * 60)
+    today = time.localtime(now)
+    days = (time.mktime(at[:3] + (12, 0, 0, 0, 0, -1)) - time.mktime(today[:3] + (12, 0, 0, 0, 0, -1)))
+    days = round(days / 86400)
+    clock = time.strftime("%H:%M", at)
+    return clock if days <= 0 else f"{clock} tomorrow" if days == 1 else f"{clock} on {time.strftime('%A', at)}"
+
+
+class SpotifyRateLimited(SpotifyError):
+    """Spotify asked Appy to slow down on `family` until `until` (time.time() seconds);
+    `retry_in`: the seconds left when this was raised. Raised at once, with no request,
+    while the block lasts."""
+
+    def __init__(self, until: float, family: str = "other", now: float | None = None):
+        now = time.time() if now is None else now
+        self.until, self.family = float(until), family
+        self.retry_in = max(0.0, self.until - now)
+        if self.retry_in < 60:
+            message = "Spotify's rate-limiting me, try again in a moment."
+        else:
+            message = (f"Spotify's asked me to slow down{_SAID_AS.get(family, '')} "
+                       f"until about {_until_said(self.until, now)}.")
+        super().__init__(message, 429)
+
+
+def family(path: str) -> str:
+    """The rate-limit family of an API path (or a full `next` URL)."""
+    if path.startswith("http"):
+        path = urlparse(path).path
+    path = path.split("?", 1)[0]
+    if path.startswith("/v1/"):
+        path = path[3:]
+    if path.startswith(("/me/playlists", "/playlists/")) or _USER_PLAYLISTS.match(path):
+        return "playlists"
+    if path == "/search" or path.startswith("/search/"):
+        return "search"
+    if path == "/me/player" or path.startswith("/me/player/"):
+        return "player"
+    return "other"
+
+
+def rate_limited(client, family: str) -> "SpotifyRateLimited | None":
+    """What a call to `family` on `client` would raise now, if it's blocked; None for a
+    client that doesn't keep rate limits (a test double)."""
+    check = getattr(client, "rate_limit", None)
+    return check(family) if callable(check) else None
+
+
+def _retry_after(response: httpx.Response) -> float:
+    try:
+        return max(1.0, float(response.headers.get("Retry-After", "")))
+    except ValueError:
+        return float(DEFAULT_RETRY_AFTER_S)
+
+
+def _hours(seconds: float) -> str:
+    return f"{seconds / 3600:.1f} h" if seconds >= 3600 else f"{max(1, round(seconds / 60))} min" \
+        if seconds >= 60 else f"{seconds:.0f} s"
 
 
 def _error(response: httpx.Response) -> SpotifyError:
@@ -42,25 +130,103 @@ def _error(response: httpx.Response) -> SpotifyError:
         return SpotifyError("Riff isn't showing up on Spotify.", status)
     if status == 404:
         return SpotifyError("Spotify couldn't find that.", status)
-    if status == 429:
-        return SpotifyError("Spotify's rate-limiting me, try again in a moment.", status)
     return SpotifyError(f"Spotify had a problem ({status}).", status)
 
 
 class Spotify:
     def __init__(self, tokens: TokenStore, http: httpx.Client | None = None,
-                 sleep=time.sleep):
+                 sleep=time.sleep, limits_path: Path | None = LIMITS_PATH, clock=time.time):
+        """`limits_path`: where rate-limit blocks are kept across restarts (None: memory
+        only); `clock`: time.time-like, for the blocks and the playlist list."""
         self._tokens = tokens
         self._http = http or httpx.Client(base_url=API, timeout=8.0)
         self._sleep = sleep
+        self._clock = clock
+        self._limits_path = Path(limits_path) if limits_path is not None else None
+        self._lock = threading.Lock()
+        self._blocked: dict[str, float] = self._load_limits()  # family -> until
+        self._lists: tuple[float, list[dict]] | None = None  # (fetched at, his playlists)
+        self._lists_gen = 0  # bumped by forget_playlists(): a fetch out then isn't kept
         self._user_id: str | None = None
         # Which playlist-create path works on this account ("/me/playlists", else the
         # older "/users/{id}/playlists"), learned on the first create; logged for live checks
         self.create_endpoint: str | None = None
         self._legacy_remove = False  # DELETE .../items wanted the old {"tracks": [...]} body
 
+    # rate limits
+
+    def _load_limits(self) -> dict[str, float]:
+        if self._limits_path is None:
+            return {}
+        try:
+            data = json.loads(self._limits_path.read_text())
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        now = self._clock()
+        blocked = {f: float(u) for f, u in data.items() if f in FAMILIES
+                   and isinstance(u, (int, float)) and not isinstance(u, bool) and u > now}
+        for f, until in blocked.items():
+            print(f"[music] Spotify rate limit on {f} still on from before: no {f} calls "
+                  f"until {_until_said(until, now)} ({_hours(until - now)})", flush=True)
+        return blocked
+
+    def _save_limits(self) -> None:
+        """With the lock held. Atomic; a write that fails leaves the block in memory only."""
+        if self._limits_path is None:
+            return
+        try:
+            self._limits_path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self._limits_path.parent, prefix=".spotify_limits-")
+            try:
+                with os.fdopen(fd, "w") as f:
+                    json.dump(self._blocked, f)
+                os.replace(tmp, self._limits_path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        except OSError as e:
+            print(f"[music] couldn't save the Spotify rate limit: {e}", flush=True)
+
+    def rate_limit(self, family: str) -> SpotifyRateLimited | None:
+        """The error a call to `family` would raise now, or None if it isn't blocked."""
+        now = self._clock()
+        with self._lock:
+            until = self._blocked.get(family)
+            if until is not None and until <= now:
+                del self._blocked[family]
+                until = None
+        return None if until is None else SpotifyRateLimited(until, family, now=now)
+
+    def _limited(self, fam: str, response: httpx.Response) -> SpotifyRateLimited:
+        """A 429: block `fam` until its Retry-After, said once on the console."""
+        now = self._clock()
+        until = now + _retry_after(response)
+        try:
+            reason = ((response.json() or {}).get("error") or {}).get("reason") or ""
+        except (ValueError, AttributeError):
+            reason = ""
+        with self._lock:
+            known = self._blocked.get(fam)
+            new = known is None or known <= now
+            self._blocked[fam] = max(until, known or 0.0)
+            until = self._blocked[fam]
+            self._save_limits()
+        if new:
+            print(f"[music] Spotify rate limit on {fam}{f' ({reason})' if reason else ''}: "
+                  f"no {fam} calls until {_until_said(until, now)} ({_hours(until - now)})",
+                  flush=True)
+        return SpotifyRateLimited(until, fam, now=now)
+
     def _request(self, method: str, path: str, retry: bool = True, **kwargs) -> dict | None:
         """`retry=False`: no second try after a 5xx (a 401 still refreshes the token)."""
+        fam = family(path)
+        if (blocked := self.rate_limit(fam)) is not None:
+            raise blocked
         refreshed, retried = False, not retry
         while True:
             headers = {"Authorization": f"Bearer {self._tokens.access_token()}"}
@@ -82,6 +248,8 @@ class Spotify:
             if r.status_code == 401:
                 self._tokens.forget()  # pick up a new login without a restart
                 raise SpotifyAuthError("Spotify logged me out. Run appy spotify-login again.")
+            if r.status_code == 429:
+                raise self._limited(fam, r)
             if r.status_code >= 400:
                 raise _error(r)
             if r.status_code == 204 or not r.content:
@@ -118,17 +286,30 @@ class Spotify:
         return out
 
     def my_playlists(self) -> list[dict]:
-        out: list[dict] = []
-        url, params = "/me/playlists", {"limit": 50}
-        while url:
-            body = self._request("GET", url, params=params) or {}
-            out += [{"name": p.get("name", ""), "uri": p.get("uri", "")}
-                    for p in body.get("items") or [] if p]
-            url, params = body.get("next"), None
-        return out
+        """His playlists as {name, uri} (from the shared list)."""
+        return [{"name": p["name"], "uri": p["uri"]} for p in self.my_playlists_full()]
 
     def my_playlists_full(self) -> list[dict]:
-        """Like my_playlists, plus what the taste index needs: id, owner, description."""
+        """His playlists (all pages) as {id, name, uri, owner_id, description}: one list
+        for PLAYLISTS_TTL_S, a copy for each caller. A failed fetch isn't kept."""
+        with self._lock:
+            gen, cached = self._lists_gen, self._lists
+        if cached is not None and self._clock() - cached[0] < PLAYLISTS_TTL_S:
+            return [dict(p) for p in cached[1]]
+        fetched_at = self._clock()
+        out = self._fetch_playlists()
+        with self._lock:
+            if self._lists_gen == gen:
+                self._lists = (fetched_at, out)
+        return [dict(p) for p in out]
+
+    def forget_playlists(self) -> None:
+        """The next my_playlists_full asks Spotify (one was made or deleted elsewhere)."""
+        with self._lock:
+            self._lists_gen += 1
+            self._lists = None
+
+    def _fetch_playlists(self) -> list[dict]:
         out: list[dict] = []
         url, params = "/me/playlists", {"limit": 50}
         while url:
@@ -261,18 +442,28 @@ class Spotify:
         body = {"name": name, "description": description, "public": bool(public)}
         path = self.create_endpoint or "/me/playlists"
         try:
-            made = self._request("POST", path, json=body)
-        except SpotifyError as e:
-            if self.create_endpoint or e.status not in (404, 405):
-                raise
-            path = f"/users/{self.user_id()}/playlists"
-            made = self._request("POST", path, json=body)
+            try:
+                made = self._request("POST", path, json=body)
+            except SpotifyError as e:
+                if self.create_endpoint or e.status not in (404, 405):
+                    raise
+                path = f"/users/{self.user_id()}/playlists"
+                made = self._request("POST", path, json=body)
+        finally:  # even a failed POST may have made it
+            self.forget_playlists()
         if self.create_endpoint != path:
             self.create_endpoint = path
             print(f"[music] playlists are created with POST {path}", flush=True)
         if not (made or {}).get("id") or not made.get("uri"):
             raise SpotifyError("Spotify didn't make the playlist.")
         return {"id": made["id"], "uri": made["uri"]}
+
+    def unfollow_playlist(self, playlist_id: str) -> None:
+        """Take it off his library (for his own playlist, that's deleting it)."""
+        try:
+            self._request("DELETE", f"/playlists/{playlist_id}/followers")
+        finally:
+            self.forget_playlists()
 
     def add_to_playlist(self, playlist_id: str, uris: list[str], position: int | None = None) -> None:
         """Add at the end, or from `position` (0 is first) when given."""

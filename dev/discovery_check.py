@@ -87,7 +87,7 @@ def main():
         print("       whole playlist:", [f"{t['title']} - {t['artists'][0]}" for t in tracks], flush=True)
     finally:
         if made:
-            sp._request("DELETE", f"/playlists/{made['id']}/followers")
+            sp.unfollow_playlist(made['id'])
             library.mark_stale()
             check("test playlist deleted", not any(p.get("name") == NAME for p in sp.my_playlists_full()))
     print(f"\n{'ALL OK' if not failures else 'FAILED: ' + ', '.join(failures)}")

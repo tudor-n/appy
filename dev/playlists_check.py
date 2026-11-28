@@ -51,7 +51,7 @@ def find(sp, name):
 
 
 def delete(sp, playlist_id):
-    sp._request("DELETE", f"/playlists/{playlist_id}/followers")  # unfollowing your own = delete
+    sp.unfollow_playlist(playlist_id)  # unfollowing your own = delete
 
 
 def wait_for(fn, timeout=15.0, step=1.0):

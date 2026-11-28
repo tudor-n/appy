@@ -1,11 +1,14 @@
 """Spotify Web API client, against httpx.MockTransport."""
 import json
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from urllib.parse import parse_qs
 
 import httpx
 
-from spotify import Spotify, SpotifyError
+from spotify import Spotify, SpotifyError, SpotifyRateLimited, family, rate_limited
 from spotify_auth import SpotifyAuthError
 from tests.fakes import capture_stdout
 
@@ -33,16 +36,19 @@ class Api:
     def __call__(self, request):
         self.requests.append(request)
         handler = self.routes[(request.method, request.url.path)]
-        status, body = handler(request) if callable(handler) else handler
+        status, body, *rest = handler(request) if callable(handler) else handler
+        headers = rest[0] if rest else None
         if body is None:
-            return httpx.Response(status)
-        return httpx.Response(status, json=body)
+            return httpx.Response(status, headers=headers)
+        return httpx.Response(status, json=body, headers=headers)
 
 
-def client(routes, tokens=None):
+def client(routes, tokens=None, limits_path=None, clock=time.time):
+    """`limits_path` None: no rate-limit file (never the real ~/.cache one in tests)."""
     api = Api(routes)
     http = httpx.Client(transport=httpx.MockTransport(api), base_url="https://api.spotify.com/v1")
-    return Spotify(tokens or FakeTokens(), http=http, sleep=lambda s: None), api
+    return Spotify(tokens or FakeTokens(), http=http, sleep=lambda s: None,
+                   limits_path=limits_path, clock=clock), api
 
 
 TRACK = {"name": "Hello", "uri": "spotify:track:h", "artists": [{"name": "Adele"}],
@@ -395,6 +401,9 @@ class PlaylistWriteTests(unittest.TestCase):
 
 
 class ErrorMappingTests(unittest.TestCase):
+    def setUp(self):
+        self.printed = capture_stdout(self)
+
     def check(self, status, body, expected, path=("PUT", "/v1/me/player/play"), **play):
         sp, _ = client({path: (status, body)})
         with self.assertRaises(SpotifyError) as ctx:
@@ -423,7 +432,7 @@ class ErrorMappingTests(unittest.TestCase):
 
         http = httpx.Client(transport=httpx.MockTransport(boom), base_url="https://api.spotify.com/v1")
         with self.assertRaises(SpotifyError) as ctx:
-            Spotify(FakeTokens(), http=http, sleep=lambda s: None).devices()
+            Spotify(FakeTokens(), http=http, sleep=lambda s: None, limits_path=None).devices()
         self.assertEqual(str(ctx.exception), "I can't reach Spotify right now.")
 
     def test_other_errors_are_generic(self):
@@ -431,6 +440,259 @@ class ErrorMappingTests(unittest.TestCase):
         with self.assertRaises(SpotifyError) as ctx:
             sp.devices()
         self.assertEqual(str(ctx.exception), "Spotify had a problem (500).")
+
+
+QUOTA = {"error": {"status": 429, "message": "Too many requests", "reason": "QUOTA_EXCEEDED"}}
+PLAYLIST_PAGE = {"items": [{"id": "a", "name": "A", "uri": "spotify:playlist:a",
+                            "owner": {"id": "tudor"}, "description": ""}], "next": None}
+
+
+class Clock:
+    def __init__(self, now=1_000_000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+class RateLimitTests(unittest.TestCase):
+    """Finding: Spotify answered 429 QUOTA_EXCEEDED with Retry-After: 56743 and Appy kept
+    calling. A 429 blocks that endpoint family until Retry-After is up."""
+
+    def setUp(self):
+        self.printed = capture_stdout(self)
+        self.clock = Clock()
+        self.dir = Path(tempfile.mkdtemp())
+        self.path = self.dir / "spotify_limits.json"
+        self.limited = True
+
+        def lists(req):
+            if self.limited:
+                return 429, QUOTA, {"Retry-After": "56743"}
+            return 200, PLAYLIST_PAGE
+        self.routes = {("GET", "/v1/me/playlists"): lists,
+                       ("GET", "/v1/me/player"): (200, {"item": {"uri": "spotify:track:h", "name": "Hello"}}),
+                       ("GET", "/v1/me"): (200, {"id": "tudor"}),
+                       ("GET", "/v1/playlists/a/items"): (200, {"items": [], "next": None}),
+                       ("GET", "/v1/search"): (200, {"tracks": {"items": []}})}
+
+    def make(self):
+        return client(self.routes, limits_path=self.path, clock=self.clock)
+
+    def test_families(self):
+        for path, fam in [("/me/playlists", "playlists"), ("/playlists/a/items", "playlists"),
+                          ("/playlists/a/followers", "playlists"), ("/users/tudor/playlists", "playlists"),
+                          ("https://api.spotify.com/v1/me/playlists?offset=50&limit=50", "playlists"),
+                          ("/search", "search"), ("/me/player", "player"),
+                          ("/me/player/play", "player"), ("/me", "other"), ("/me/tracks", "other")]:
+            with self.subTest(path=path):
+                self.assertEqual(family(path), fam)
+
+    def test_a_429_blocks_only_its_family_without_http_and_lifts_after(self):
+        sp, api = self.make()
+        with self.assertRaises(SpotifyRateLimited) as ctx:
+            sp.my_playlists_full()
+        self.assertEqual(ctx.exception.status, 429)
+        self.assertEqual(ctx.exception.family, "playlists")
+        self.assertEqual(ctx.exception.until, self.clock.now + 56743)
+        self.assertEqual(ctx.exception.retry_in, 56743)
+        sent = len(api.requests)
+        for call in (sp.my_playlists_full, lambda: sp.playlist_tracks("a"),
+                     lambda: sp.create_playlist("X", "Made by Appy")):
+            with self.assertRaises(SpotifyRateLimited):
+                call()
+        self.assertEqual(len(api.requests), sent)  # no HTTP while blocked
+        self.assertEqual(sp.user_id(), "tudor")  # other families still work
+        self.assertEqual(sp.currently_playing()["uri"], "spotify:track:h")
+        self.assertEqual(sp.search("hello", "track"), [])
+        self.assertIsNotNone(rate_limited(sp, "playlists"))
+        self.assertIsNone(rate_limited(sp, "search"))
+        self.limited = False
+        self.clock.now += 56742
+        with self.assertRaises(SpotifyRateLimited) as ctx:
+            sp.my_playlists_full()
+        self.assertEqual(ctx.exception.retry_in, 1)
+        self.clock.now += 1
+        self.assertEqual([p["id"] for p in sp.my_playlists_full()], ["a"])
+        self.assertIsNone(rate_limited(sp, "playlists"))
+
+    def test_rate_limited_tolerates_clients_without_limits(self):
+        self.assertIsNone(rate_limited(object(), "playlists"))
+        self.assertIsNone(rate_limited(None, "search"))
+
+    def test_missing_retry_after_blocks_for_30_seconds(self):
+        self.routes[("GET", "/v1/search")] = (429, {"error": {"status": 429}})
+        sp, api = self.make()
+        with self.assertRaises(SpotifyRateLimited) as ctx:
+            sp.search("x", "track")
+        self.assertEqual(ctx.exception.until, self.clock.now + 30)
+        self.assertEqual(str(ctx.exception), "Spotify's rate-limiting me, try again in a moment.")
+        self.clock.now += 30
+        self.routes[("GET", "/v1/search")] = (200, {"tracks": {"items": []}})
+        self.assertEqual(sp.search("x", "track"), [])
+
+    def test_message_names_the_time(self):
+        sp, _ = self.make()
+        with self.assertRaises(SpotifyRateLimited) as ctx:
+            sp.my_playlists_full()
+        until = self.clock.now + 56743
+        at = time.strftime("%H:%M", time.localtime(-(-until // 60) * 60))
+        day = "" if time.localtime(until)[:3] == time.localtime(self.clock.now)[:3] else " tomorrow"
+        self.assertEqual(str(ctx.exception),
+                         f"Spotify's asked me to slow down on playlists until about {at}{day}.")
+
+    def test_message_per_family(self):
+        now = 1_000_000.0
+        self.assertIn("slow down on searches until about",
+                      str(SpotifyRateLimited(now + 600, "search", now=now)))
+        self.assertIn("slow down on playback until about",
+                      str(SpotifyRateLimited(now + 600, "player", now=now)))
+        self.assertIn("slow down until about", str(SpotifyRateLimited(now + 600, "other", now=now)))
+        self.assertEqual(str(SpotifyRateLimited(now + 59, "playlists", now=now)),
+                         "Spotify's rate-limiting me, try again in a moment.")
+
+    def test_one_console_line_per_block(self):
+        sp, _ = self.make()
+        for _ in range(5):
+            with self.assertRaises(SpotifyRateLimited):
+                sp.my_playlists_full()
+        lines = [l for l in self.printed.getvalue().splitlines() if "rate limit" in l]
+        self.assertEqual(len(lines), 1, self.printed.getvalue())
+        self.assertTrue(lines[0].startswith("[music] "))
+        self.assertIn("playlists", lines[0])
+        self.assertIn("QUOTA_EXCEEDED", lines[0])
+
+    def test_block_persists_across_a_new_client(self):
+        sp, _ = self.make()
+        with self.assertRaises(SpotifyRateLimited):
+            sp.my_playlists_full()
+        self.assertEqual(json.loads(self.path.read_text()), {"playlists": self.clock.now + 56743})
+        again, api = self.make()  # a restart
+        with self.assertRaises(SpotifyRateLimited) as ctx:
+            again.my_playlists_full()
+        self.assertEqual(ctx.exception.until, self.clock.now + 56743)
+        self.assertEqual(api.requests, [])
+
+    def test_expired_entries_are_dropped_at_load(self):
+        self.path.write_text(json.dumps({"playlists": self.clock.now - 1, "search": self.clock.now + 100}))
+        self.limited = False
+        sp, api = self.make()
+        self.assertEqual([p["id"] for p in sp.my_playlists_full()], ["a"])
+        self.assertIsNotNone(rate_limited(sp, "search"))
+
+    def test_missing_or_corrupt_file_is_no_block(self):
+        self.limited = False
+        for text in (None, "not json", "[1, 2]", '{"playlists": "soon"}'):
+            with self.subTest(text=text):
+                if text is None:
+                    self.path.unlink(missing_ok=True)
+                else:
+                    self.path.write_text(text)
+                sp, _ = self.make()
+                self.assertEqual([p["id"] for p in sp.my_playlists_full()], ["a"])
+
+    def test_unwritable_file_still_blocks_in_memory(self):
+        self.path = self.dir / "file" / "spotify_limits.json"
+        (self.dir / "file").write_text("a file, not a directory")
+        sp, api = self.make()
+        with self.assertRaises(SpotifyRateLimited):
+            sp.my_playlists_full()
+        with self.assertRaises(SpotifyRateLimited):
+            sp.my_playlists_full()
+        self.assertEqual(len(api.requests), 1)
+
+    def test_blocks_are_thread_safe(self):
+        import threading
+        sp, api = self.make()
+        errors = []
+
+        def call():
+            try:
+                sp.my_playlists_full()
+            except SpotifyRateLimited as e:
+                errors.append(e)
+        threads = [threading.Thread(target=call) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(errors), 8)
+        lines = [l for l in self.printed.getvalue().splitlines() if "rate limit" in l]
+        self.assertEqual(len(lines), 1)
+
+
+class PlaylistCacheTests(unittest.TestCase):
+    """my_playlists_full is shared by the library build, Appy Radio and playlist edits:
+    one fetch serves them all for PLAYLISTS_TTL_S."""
+
+    def setUp(self):
+        self.printed = capture_stdout(self)
+        self.clock = Clock()
+        self.routes = {("GET", "/v1/me/playlists"): (200, PLAYLIST_PAGE),
+                       ("POST", "/v1/me/playlists"): (201, {"id": "n", "uri": "spotify:playlist:n"}),
+                       ("DELETE", "/v1/playlists/a/followers"): (200, None)}
+        self.sp, self.api = client(self.routes, clock=self.clock)
+
+    def lists(self) -> int:
+        return sum(1 for r in self.api.requests if r.method == "GET" and r.url.path == "/v1/me/playlists")
+
+    def test_two_calls_within_60s_fetch_once(self):
+        self.sp.my_playlists_full()
+        self.clock.now += 59
+        self.sp.my_playlists_full()
+        self.sp.my_playlists()  # the names-only list shares it
+        self.assertEqual(self.lists(), 1)
+
+    def test_refetch_after_expiry(self):
+        self.sp.my_playlists_full()
+        self.clock.now += 60
+        self.sp.my_playlists_full()
+        self.assertEqual(self.lists(), 2)
+
+    def test_refetch_after_create(self):
+        self.sp.my_playlists_full()
+        self.sp.create_playlist("New", "Made by Appy")
+        self.sp.my_playlists_full()
+        self.assertEqual(self.lists(), 2)
+
+    def test_refetch_after_unfollow(self):
+        self.sp.my_playlists_full()
+        self.sp.unfollow_playlist("a")
+        self.sp.my_playlists_full()
+        self.assertEqual(self.lists(), 2)
+        self.assertEqual(self.api.requests[1].method, "DELETE")
+        self.assertEqual(self.api.requests[1].url.path, "/v1/playlists/a/followers")
+
+    def test_refetch_after_forget(self):
+        self.sp.my_playlists_full()
+        self.sp.forget_playlists()
+        self.sp.my_playlists_full()
+        self.assertEqual(self.lists(), 2)
+
+    def test_callers_get_copies(self):
+        first = self.sp.my_playlists_full()
+        first[0]["name"] = "changed"
+        first.append({"id": "x"})
+        self.assertEqual(self.sp.my_playlists_full(), [{"id": "a", "name": "A", "uri": "spotify:playlist:a",
+                                                        "owner_id": "tudor", "description": ""}])
+
+    def test_a_failed_fetch_is_not_cached(self):
+        self.routes[("GET", "/v1/me/playlists")] = (500, {"error": {"status": 500}})
+        with self.assertRaises(SpotifyError):
+            self.sp.my_playlists_full()
+        self.routes[("GET", "/v1/me/playlists")] = (200, PLAYLIST_PAGE)
+        self.assertEqual([p["id"] for p in self.sp.my_playlists_full()], ["a"])
+
+    def test_a_fetch_racing_an_invalidation_is_not_cached(self):
+        # a create landing while a fetch is out: that fetch may predate the new playlist
+        def slow(req):
+            self.sp.forget_playlists()
+            return 200, PLAYLIST_PAGE
+        self.routes[("GET", "/v1/me/playlists")] = slow
+        self.sp.my_playlists_full()
+        self.routes[("GET", "/v1/me/playlists")] = (200, PLAYLIST_PAGE)
+        self.sp.my_playlists_full()
+        self.assertEqual(self.lists(), 2)
 
 
 if __name__ == "__main__":
