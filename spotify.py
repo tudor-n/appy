@@ -9,7 +9,8 @@ endpoints while /me and /me/player still worked): a 429 blocks that endpoint `fa
 (playlists, search, player, other) until its Retry-After (DEFAULT_RETRY_AFTER_S when
 missing). While a family is blocked, a call to it raises SpotifyRateLimited at once, with no
 request. The blocks are kept in LIMITS_PATH so a restart doesn't call again, and each one
-is printed once, when it starts.
+is printed once, when it starts. Several processes (Appy, a dev check) may share the file:
+each write merges what's there (the later end per family wins, ended ones go).
 
 `my_playlists_full` (and `my_playlists`) serve one list of his playlists for
 PLAYLISTS_TTL_S: the library build, Appy Radio and the playlist edits all list them. A
@@ -163,24 +164,34 @@ class Spotify:
     def _load_limits(self) -> dict[str, float]:
         if self._limits_path is None:
             return {}
+        now = self._clock()
+        blocked = self._read_limits(now)
+        for f, until in blocked.items():
+            print(f"[music] Spotify rate limit on {f} still on from before: no {f} calls "
+                  f"until {_until_said(until, now)} ({_hours(until - now)})", flush=True)
+        return blocked
+
+    def _read_limits(self, now: float) -> dict[str, float]:
+        """The blocks on file still on at `now` ({} for a missing or unreadable file)."""
         try:
             data = json.loads(self._limits_path.read_text())
         except (OSError, ValueError):
             return {}
         if not isinstance(data, dict):
             return {}
-        now = self._clock()
-        blocked = {f: float(u) for f, u in data.items() if f in FAMILIES
-                   and isinstance(u, (int, float)) and not isinstance(u, bool) and u > now}
-        for f, until in blocked.items():
-            print(f"[music] Spotify rate limit on {f} still on from before: no {f} calls "
-                  f"until {_until_said(until, now)} ({_hours(until - now)})", flush=True)
-        return blocked
+        return {f: float(u) for f, u in data.items() if f in FAMILIES
+                and isinstance(u, (int, float)) and not isinstance(u, bool) and u > now}
 
     def _save_limits(self) -> None:
-        """With the lock held. Atomic; a write that fails leaves the block in memory only."""
+        """With the lock held. Merges what's on file (another process's blocks: the later
+        end per family, ended ones dropped) into memory, then writes atomically. A write
+        that fails leaves the blocks in memory only."""
         if self._limits_path is None:
             return
+        now = self._clock()
+        for f, until in self._read_limits(now).items():
+            self._blocked[f] = max(until, self._blocked.get(f, 0.0))
+        self._blocked = {f: u for f, u in self._blocked.items() if u > now}
         try:
             self._limits_path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=self._limits_path.parent, prefix=".spotify_limits-")
@@ -219,8 +230,8 @@ class Spotify:
             known = self._blocked.get(fam)
             new = known is None or known <= now
             self._blocked[fam] = max(until, known or 0.0)
-            until = self._blocked[fam]
             self._save_limits()
+            until = self._blocked.get(fam, until)
         if new:
             print(f"[music] Spotify rate limit on {fam}{f' ({reason})' if reason else ''}: "
                   f"no {fam} calls until {_until_said(until, now)} ({_hours(until - now)})",

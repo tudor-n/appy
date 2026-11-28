@@ -602,6 +602,30 @@ class RateLimitTests(unittest.TestCase):
             sp.my_playlists_full()
         self.assertEqual(len(api.requests), 1)
 
+    def test_two_clients_on_one_file_keep_each_others_blocks(self):
+        # Round 1: two processes (Appy and a dev check) must not drop each other's blocks
+        self.routes[("GET", "/v1/search")] = (429, QUOTA, {"Retry-After": "600"})
+        self.path.write_text(json.dumps({"player": self.clock.now + 5}))
+        a, _ = self.make()
+        b, _ = self.make()
+        self.clock.now += 10  # the player block is over
+        with self.assertRaises(SpotifyRateLimited):
+            a.my_playlists_full()
+        with self.assertRaises(SpotifyRateLimited):
+            b.search("x", "track")
+        self.assertEqual(json.loads(self.path.read_text()),
+                         {"playlists": self.clock.now + 56743, "search": self.clock.now + 600})
+        self.assertIsNotNone(rate_limited(b, "playlists"))  # b learnt a's block when it wrote
+
+    def test_a_shorter_block_never_shortens_a_longer_one_on_file(self):
+        self.path.write_text(json.dumps({"search": self.clock.now + 9999}))
+        self.routes[("GET", "/v1/search")] = (429, QUOTA, {"Retry-After": "600"})
+        sp, _ = client(self.routes, limits_path=None, clock=self.clock)
+        sp._limits_path = self.path  # it started before the file had that block
+        with self.assertRaises(SpotifyRateLimited):
+            sp.search("x", "track")
+        self.assertEqual(json.loads(self.path.read_text()), {"search": self.clock.now + 9999})
+
     def test_blocks_are_thread_safe(self):
         import threading
         sp, api = self.make()
