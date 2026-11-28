@@ -277,6 +277,366 @@ class ForcedCallTests(unittest.TestCase):
             self.assertEqual(tools.weather_day(text, thursday), day, text)
 
 
+class StateDJ:
+    """A DJ stand-in that only reports Riff's state ("closed", "paused", "playing")."""
+
+    def __init__(self, state="playing", playlists=("Gym", "Late Night Coding", "rock and shit",
+                                                   "Heavy Hitters")):
+        self.state = state
+        self.playlists = {p.lower() for p in playlists}
+
+    def riff_state(self):
+        return self.state
+
+    def names_playlist(self, words):
+        return words.lower() in self.playlists
+
+
+class MusicForcedCallTests(unittest.TestCase):
+    def setUp(self):
+        tools.set_dj(StateDJ("playing"))
+
+    def tearDown(self):
+        tools.set_dj(None)
+
+    def forced(self, text, **kw):
+        call = tools.forced_call(text, frozenset(), **kw)
+        return (call.name, call.fallback_args) if call else None
+
+    def test_music_commands(self):
+        control = lambda action: ("music_control", {"action": action})  # noqa: E731
+        play = lambda **args: ("play_music", args)  # noqa: E731
+        cases = {
+            "Pause.": control("pause"),
+            "pause the music": control("pause"),
+            "Appy, stop the music please": control("pause"),
+            "resume": control("resume"),
+            "unpause it": control("resume"),
+            "Play.": control("resume"),
+            "Skip.": control("next"),
+            "skip this song": control("next"),
+            "next song": control("next"),
+            "next track please": control("next"),
+            "previous song": control("previous"),
+            "go back a song": control("previous"),
+            "turn it up": control("volume_up"),
+            "louder!": control("volume_up"),
+            "turn it down": control("volume_down"),
+            "quieter please": control("volume_down"),
+            "what's playing?": control("now_playing"),
+            "What song is this?": control("now_playing"),
+            "what's this song": control("now_playing"),
+            # seen live: "rn" and the past tense weren't checked, and the model answered
+            # from memory (wrongly)
+            "play something else from the same album": play(kind="same_album"),
+            "can you play another one from this album?": play(kind="same_album"),
+            "a different song from this album please": play(kind="same_album"),
+            "play another song off this album": play(kind="same_album"),
+            "what's playing rn?": control("now_playing"),
+            "what's playing right now": control("now_playing"),
+            "What was playing?": control("now_playing"),
+            "what was that song": control("now_playing"),
+            "what song was that?": control("now_playing"),
+            "what was the last song": control("now_playing"),
+            "what are we listening to": control("now_playing"),
+            "play my liked songs": play(kind="liked"),
+            "play some music": play(kind="liked"),
+            "Play my gym playlist.": play(query="gym", kind="playlist"),
+            "play the late night coding playlist": play(query="late night coding", kind="playlist"),
+            "play some Radiohead": play(query="Radiohead", kind="artist"),
+            "play something by Daft Punk": play(query="Daft Punk", kind="artist"),
+            "queue Paranoid Android": play(query="Paranoid Android", kind="track", queue=True),
+            "add Hello by Adele to the queue": play(query="Hello by Adele", kind="track", queue=True),
+            "Play Karma Police.": play(query="Karma Police", kind="track"),
+            "hey appy, can you play Bohemian Rhapsody": play(query="Bohemian Rhapsody", kind="track"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+
+    def test_repeat_phrases(self):
+        control = lambda action: ("music_control", {"action": action})  # noqa: E731
+        cases = {
+            "put this on repeat": control("repeat_song"),
+            "repeat this song": control("repeat_song"),
+            "loop this": control("repeat_song"),
+            "repeat the playlist": control("repeat_all"),
+            "repeat the album": control("repeat_all"),
+            "stop repeating": control("repeat_off"),
+            "turn off repeat": control("repeat_off"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+        tools.set_dj(StateDJ("closed"))
+        for text in cases:
+            with self.subTest(closed=text):
+                self.assertIsNone(self.forced(text))
+
+    def test_playlist_edits_pin_their_action(self):
+        # seen live: "add this to my qwerty bench test playlist" called create, and a
+        # second playlist of that name was made; the model's other args are kept
+        for text in ("add this to my Gym playlist", "remove this from Gym"):
+            with self.subTest(text=text):
+                self.assertEqual(tools.forced_call(text, frozenset()).pinned, ("action",))
+        for text in ("make me a heavy playlist", "save this as a playlist", "skip", "play hello"):
+            with self.subTest(unpinned=text):
+                self.assertEqual(tools.forced_call(text, frozenset()).pinned, ())
+
+    def test_new_playlists_and_two_requests_are_not_forced_edits(self):
+        # re-review: these were forced as add (with the whole rest as the name), and the
+        # pin turned the model's create into an add, maybe into an existing playlist
+        for text in ("add this to my gym playlist and make me a chill one",
+                     "add this to my gym playlist and then make me a chill playlist",
+                     "add this to a new playlist called Winter Bench",
+                     "add this to a new playlist", "add this to a new chill playlist",
+                     "add it to my new one", "put this in a new one",
+                     "remove this from gym and play something chill"):
+            with self.subTest(text=text):
+                forced = self.forced(text)
+                self.assertFalse(forced and forced[1].get("action") in ("add", "remove"), forced)
+        # a name that merely has "and" in it still counts
+        self.assertEqual(self.forced("add it to the rock and shit playlist"),
+                         ("music_playlist", {"action": "add", "name": "rock and shit"}))
+
+    def test_pin_only_for_the_same_playlist(self):
+        force = tools.forced_call("add this to my qwerty bench test playlist", frozenset())
+        self.assertTrue(force.pins({"action": "create", "name": "Qwerty Bench Test"}))
+        self.assertTrue(force.pins({"action": "create", "name": "my Qwerty bench-test playlist"}))
+        self.assertTrue(force.pins({"action": "create"}))
+        self.assertFalse(force.pins({"action": "create", "name": "Chill Mix"}))
+
+    def test_playlist_phrases(self):
+        pl = lambda **args: ("music_playlist", args)  # noqa: E731
+        cases = {
+            "make me a heavy playlist": pl(action="create", vibe="heavy"),
+            "Appy, make a chill playlist.": pl(action="create", vibe="chill"),
+            "can you create a new workout playlist": pl(action="create", vibe="workout"),
+            "make me a playlist for soldering": pl(action="create", vibe="soldering"),
+            "make a playlist of sad songs": pl(action="create", vibe="sad songs"),
+            "save this as a playlist": pl(action="save_session"),
+            "save this session as a playlist": pl(action="save_session"),
+            "save these songs to a playlist": pl(action="save_session"),
+            "save this as a playlist called Friday Bench": pl(action="save_session", name="Friday Bench"),
+            "make this a playlist": pl(action="save_session"),
+            "make a playlist of this": pl(action="save_session"),
+            "make me a playlist out of these songs": pl(action="save_session"),
+            "turn this into a playlist": pl(action="save_session"),
+            "add this to my Gym playlist": pl(action="add", name="Gym"),
+            "add this song to Late Night Coding": pl(action="add", name="Late Night Coding"),
+            "add it to the rock and shit playlist": pl(action="add", name="rock and shit"),
+            "remove this from Gym": pl(action="remove", name="Gym"),
+            "take this song off my gym playlist": pl(action="remove", name="gym"),
+            "remove this song from my Heavy Hitters playlist": pl(action="remove", name="Heavy Hitters"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+        # the queue and the liked songs aren't playlists
+        self.assertEqual(self.forced("add this to my queue"),
+                         ("play_music", {"query": "this", "kind": "track", "queue": True}))
+        self.assertIsNone(self.forced("add this to my liked songs"))
+        self.assertIsNone(self.forced("add this to a playlist"))  # which one: the model asks
+        self.assertIsNone(self.forced("add this to my playlist"))
+        self.assertIsNone(self.forced("make me a playlist"))  # what kind: the model asks
+        self.assertIsNone(self.forced("I made a playlist for the gym"))
+        # not a playlist he has, nor the word "playlist": a task, a note, a reminder... the
+        # model decides (reminders and notes are Appy's core features)
+        for text in ("add this to my shopping list", "add that to my todo list",
+                     "add it to my reminders", "add this to my calendar", "add it to my notes",
+                     "delete this from my notes", "take it out of the oven",
+                     "remove that from my list", "add this to my to-do list"):
+            with self.subTest(not_a_playlist=text):
+                self.assertIsNone(self.forced(text))
+        # no playlist names to check against (none indexed yet): only "playlist" said counts
+        tools.set_dj(StateDJ("playing", playlists=()))
+        self.assertIsNone(self.forced("add this song to Late Night Coding"))
+        self.assertEqual(self.forced("add this to my Gym playlist"), pl(action="add", name="Gym"))
+        tools.set_dj(StateDJ("playing"))
+        # editing needs something playing in a player that's open; making one doesn't
+        tools.set_dj(StateDJ("closed"))
+        self.assertIsNone(self.forced("add this to my Gym playlist"))
+        self.assertIsNone(self.forced("remove this from Gym"))
+        self.assertEqual(self.forced("make me a heavy playlist"), pl(action="create", vibe="heavy"))
+        self.assertEqual(self.forced("save this as a playlist"), pl(action="save_session"))
+
+    def test_vibe_phrases(self):
+        vibe = lambda q: ("play_music", {"query": q, "kind": "vibe"})  # noqa: E731
+        play = lambda **args: ("play_music", args)  # noqa: E731
+        cases = {
+            "play something heavy": vibe("heavy"),
+            "put on something chill": vibe("chill"),
+            "play me some smooth music": vibe("smooth"),
+            "play me something chill": vibe("chill"),
+            "Appy, play something for soldering at 2 am.": vibe("for soldering at 2 am"),
+            "can you put on some chill songs": vibe("chill"),
+            "play some heavy stuff": vibe("heavy"),
+            "play some music for coding": vibe("coding"),
+            "play music for a rainy day": vibe("a rainy day"),
+            # not vibes: an artist, a song, plain music
+            "play something by Daft Punk": play(query="Daft Punk", kind="artist"),
+            "play something else by Metallica": play(query="Metallica", kind="artist"),
+            "play some Radiohead": play(query="Radiohead", kind="artist"),
+            "play some Metallica songs": play(query="Metallica songs", kind="artist"),
+            "play some music by Queen": play(query="Queen", kind="artist"),
+            "play something": play(kind="liked"),
+            "play some music": play(kind="liked"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+        self.assertIsNone(self.forced("play something different"))
+        self.assertIsNone(self.forced("put on something warm"))  # clothes, not music
+        # a source after the vibe words, or a name with a vibe word in it: not a vibe
+        not_vibes = {
+            "play something heavy by Metallica": play(query="something heavy by Metallica", kind="track"),
+            "play something from OK Computer": play(query="something from OK Computer", kind="track"),
+            "play something off the new album": play(query="something off the new album", kind="track"),
+            "play some Dark Tranquillity songs": play(query="Dark Tranquillity songs", kind="artist"),
+            "put on some music of the eighties": None,
+        }
+        for text, expected in not_vibes.items():
+            with self.subTest(not_vibe=text):
+                self.assertEqual(self.forced(text), expected)
+        artists = StateDJ("playing")
+        artists.names_artist = lambda words: words.lower() == "nirvana"  # one of his artists
+        tools.set_dj(artists)
+        self.assertEqual(self.forced("play something Nirvana"), play(query="something Nirvana", kind="track"))
+        self.assertEqual(self.forced("play something heavy"), vibe("heavy"))
+        tools.set_dj(StateDJ("closed"))  # starting music needs no open player
+        self.assertEqual(self.forced("play something heavy"), vibe("heavy"))
+
+    def test_play_me_phrasings(self):
+        # Seen live: "play me some Prince", "play me something different by Prince"
+        play = lambda **args: ("play_music", args)  # noqa: E731
+        cases = {
+            "Play me some Prince.": play(query="Prince", kind="artist"),
+            "play me something different by Prince": play(query="Prince", kind="artist"),
+            "play something else by Metallica": play(query="Metallica", kind="artist"),
+            "play music by Plini": play(query="Plini", kind="artist"),
+            "play me Kiss": play(query="Kiss", kind="track"),
+            "Can you play me Karma Police?": play(query="Karma Police", kind="track"),
+            "play me my gym playlist": play(query="gym", kind="playlist"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+
+    def test_by_artist_phrasings(self):
+        play = lambda **args: ("play_music", args)  # noqa: E731
+        cases = {
+            "play some music by Queen": play(query="Queen", kind="artist"),
+            "play music by Plini": play(query="Plini", kind="artist"),
+            "play me a song by Kiss": play(query="Kiss", kind="artist"),
+            "play a song by Prince": play(query="Prince", kind="artist"),
+            "play songs by Metallica": play(query="Metallica", kind="artist"),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+
+    def test_vague_changes_are_left_to_the_model(self):
+        # It knows what's playing; a regex guess would search for "something different"
+        for text in ["play something different", "play me something else",
+                     "play a different song", "play a different one"]:
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
+
+    def test_music_mentions_do_not_force(self):
+        for text in ["I was listening to music earlier", "my sister plays guitar",
+                     "what should I play tonight", "let's play a game", "can we play twenty questions",
+                     "the next step is hard", "don't stop believing in yourself", "skip the small talk"]:
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
+
+    # HEARING-WORKAROUND(respeaker): delete with the workaround
+    def test_strict_music_rejects_long_lyrics(self):
+        lyric = "don't stop, play it again, play it all night long baby"
+        self.assertIsNone(self.forced(lyric, strict_music=True))
+        self.assertIsNone(self.forced("play that funky music white boy, play that funky music",
+                                      strict_music=True))
+        self.assertEqual(self.forced("skip", strict_music=True), ("music_control", {"action": "next"}))
+        self.assertEqual(self.forced("play my gym playlist", strict_music=True),
+                         ("play_music", {"query": "gym", "kind": "playlist"}))
+
+    # HEARING-WORKAROUND(respeaker): delete with the workaround
+    def test_strict_music_counts_the_command_not_his_name(self):
+        # while music plays he must say "Appy": the name (and "hey", "can you") isn't
+        # part of the length limit, so these are still forced
+        for text, call in {
+            "Hey Appy, play another one from this album": ("play_music", {"kind": "same_album"}),
+            "Appy, play something else from the same album": ("play_music", {"kind": "same_album"}),
+            "Hey happy, play another song from this album": ("play_music", {"kind": "same_album"}),
+            "Hey Appy, can you skip this song?": ("music_control", {"action": "next"}),
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text, strict_music=True), call)
+
+    def test_long_requests_are_fine_when_not_strict(self):
+        self.assertEqual(self.forced("play that funky music white boy, play that funky music"),
+                         ("play_music", {"query": "that funky music white boy, play that funky music",
+                                         "kind": "track"}))
+
+    def test_controls_need_riff_running(self):
+        tools.set_dj(StateDJ("closed"))
+        for text in ["skip", "pause", "turn it up", "what's playing", "play", "resume"]:
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
+        self.assertEqual(self.forced("play Karma Police"),
+                         ("play_music", {"query": "Karma Police", "kind": "track"}))
+
+    def test_ambiguous_controls_need_music_playing(self):
+        tools.set_dj(StateDJ("paused"))
+        for text in ["stop", "next", "go back", "what is this", "who is this", "what's this"]:
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
+        self.assertEqual(self.forced("skip this song"), ("music_control", {"action": "next"}))
+        self.assertEqual(self.forced("pause"), ("music_control", {"action": "pause"}))
+        self.assertEqual(self.forced("play"), ("music_control", {"action": "resume"}))
+        tools.set_dj(StateDJ("playing"))
+        self.assertEqual(self.forced("next"), ("music_control", {"action": "next"}))
+        self.assertEqual(self.forced("stop"), ("music_control", {"action": "pause"}))
+
+    def test_games_are_not_music(self):
+        for text in ["play chess", "play hangman with me", "play a word game",
+                     "play rock paper scissors", "play the role of a pirate",
+                     "play devil's advocate", "let's play I spy", "play a quiz with me",
+                     "play riddles"]:
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
+
+    def test_titles_keep_their_words(self):
+        cases = {
+            "play Happy": "Happy",
+            "play Thanks": "Thanks",
+            "play Please Please Please": "Please Please Please",
+            "play Hello, please": "Hello",
+            "play Hey Appy": "Hey Appy",
+        }
+        for text, query in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), ("play_music", {"query": query, "kind": "track"}))
+        self.assertEqual(self.forced("skip please"), ("music_control", {"action": "next"}))
+        self.assertEqual(self.forced("pause, thanks"), ("music_control", {"action": "pause"}))
+
+    def test_appy_misheard_as_happy_still_addresses_him(self):
+        # seen live: Whisper wrote "Happy what's playing." and the model didn't check
+        self.assertEqual(self.forced("Happy what's playing."), ("music_control", {"action": "now_playing"}))
+        self.assertEqual(self.forced("Happy, skip"), ("music_control", {"action": "next"}))
+        self.assertEqual(self.forced("Hey happy, play Karma Police"),
+                         ("play_music", {"query": "Karma Police", "kind": "track"}))
+        self.assertEqual(self.forced("play Happy"), ("play_music", {"query": "Happy", "kind": "track"}))
+        self.assertIsNone(self.forced("happy birthday"))
+
+    def test_no_dj_no_music_forcing(self):
+        tools.set_dj(None)
+        self.assertIsNone(self.forced("skip"))
+        self.assertIsNone(self.forced("play Karma Police"))
+
+    def test_weather_still_forced_with_dj(self):
+        self.assertEqual(self.forced("what's the weather")[0], "get_weather")
+
+
 class WeatherCardTests(unittest.TestCase):
     def result(self, **current):
         cur = {"temp_c": 21.4, "condition": "clear sky", "code": 0, "is_day": True, **current}
@@ -346,6 +706,111 @@ class RunToolTests(unittest.TestCase):
         self.assertIn("TypeError", self.error("boom", '{"x": 1}'))
 
 
+class MainShutdownTests(unittest.TestCase):
+    def test_music_is_restored_first_on_shutdown(self):
+        # bin/appy SIGTERMs Appy 5 s after Ctrl+C; the log upload to the Mac can take
+        # longer, so the music must come back up before anything slow
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parent.parent / "main.py").read_text()
+        final = src[src.rindex("    finally:\n"):]
+        first, second = (line.strip() for line in final.splitlines()[1:3])
+        self.assertTrue(first.startswith("ducker.close()"), first)
+        self.assertTrue(second.startswith("background.stop()"), second)
+
+    def test_sigterm_runs_the_shutdown(self):
+        # bin/appy's SIGTERM would otherwise skip `finally` and leave spotifyd running
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parent.parent / "main.py").read_text()
+        self.assertIn("signal.signal(signal.SIGTERM", src)
+
+    def test_appys_player_is_found_by_its_pid(self):
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parent.parent / "main.py").read_text()
+        self.assertIn("SpotifydPlayer(pid=background.pid)", src)
+        self.assertIn("own_player=appy_player", src)
+
+    def test_volume_steps_use_the_ducker_level(self):
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parent.parent / "main.py").read_text()
+        self.assertIn("dj.set_volume_hook(ducker.on_volume_change, ducker.saved_volume)", src)
+
+
+class DJToolTests(unittest.TestCase):
+    def tearDown(self):
+        tools.set_dj(None)
+
+    def test_dj_tools_without_dj_return_error(self):
+        tools.set_dj(None)
+        for name in ("play_music", "music_control"):
+            with self.subTest(name=name):
+                self.assertEqual(json.loads(tools.run_tool(name, "{}")),
+                                 {"error": "Music isn't set up."})
+
+    def test_dj_tools_route_to_the_dj(self):
+        calls = []
+
+        class FakeDJ:
+            def play_music(self, query="", kind="track", queue=False):
+                calls.append(("play", query, kind, queue))
+                return "{}"
+
+            def music_control(self, action="", value=None):
+                calls.append(("control", action, value))
+                return "{}"
+
+        tools.set_dj(FakeDJ())
+        tools.run_tool("play_music", json.dumps({"query": "gym", "kind": "playlist"}))
+        tools.run_tool("music_control", json.dumps({"action": "set_volume", "value": 40}))
+        self.assertEqual(calls, [("play", "gym", "playlist", False), ("control", "set_volume", 40)])
+
+    def test_music_schemas_are_registered(self):
+        names = [s["function"]["name"] for s in tools.TOOL_SCHEMAS]
+        self.assertIn("play_music", names)
+        self.assertIn("music_control", names)
+        play = next(s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "play_music")
+        self.assertEqual(play["function"]["parameters"]["properties"]["kind"]["enum"],
+                         ["track", "artist", "album", "playlist", "liked", "vibe", "same_album"])
+        control = next(s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "music_control")
+        self.assertEqual(control["function"]["parameters"]["properties"]["action"]["enum"],
+                         ["pause", "resume", "next", "previous", "volume_up", "volume_down",
+                          "set_volume", "shuffle_on", "shuffle_off", "now_playing",
+                          "repeat_song", "repeat_all", "repeat_off"])
+
+    def test_music_control_results_go_stale(self):
+        self.assertIn("music_control", tools.STALE_TOOLS)
+
+    def test_music_playlist_routes_to_the_dj(self):
+        calls = []
+
+        class FakeDJ:
+            def music_playlist(self, action="", name="", vibe="", size=25, confirm=False):
+                calls.append((action, name, vibe, size, confirm))
+                return "{}"
+
+        tools.set_dj(FakeDJ())
+        tools.run_tool("music_playlist", json.dumps({"action": "remove", "name": "gym", "confirm": True}))
+        tools.run_tool("music_playlist", json.dumps({"action": "create", "vibe": "heavy", "size": 10}))
+        self.assertEqual(calls, [("remove", "gym", "", 25, True), ("create", "", "heavy", 10, False)])
+        tools.set_dj(None)
+        self.assertEqual(json.loads(tools.run_tool("music_playlist", "{}")), {"error": "Music isn't set up."})
+
+    def test_music_playlist_schema(self):
+        schema = next(s for s in tools.TOOL_SCHEMAS if s["function"]["name"] == "music_playlist")
+        props = schema["function"]["parameters"]["properties"]
+        self.assertEqual(props["action"]["enum"], ["create", "save_session", "add", "remove"])
+        self.assertEqual(set(props), {"action", "name", "vibe", "size", "confirm"})
+        self.assertEqual(schema["function"]["parameters"]["required"], ["action"])
+        text = schema["function"]["description"]
+        self.assertIn("confirm: true only after Tudor says yes", text)
+        self.assertIn("offer to play it", text)
+        # its confirm question has to stay in the history for the yes to make sense
+        self.assertNotIn("music_playlist", tools.STALE_TOOLS)
+
+
 class ModeTests(unittest.TestCase):
     def setUp(self):
         tools.reset_mode()
@@ -387,6 +852,43 @@ class ModeTests(unittest.TestCase):
 
     def test_banter_stamp(self):
         self.assertEqual(tools.turn_stamp("09:00 AM"), "[09:00 AM \u00b7 BANTER]")
+
+
+class DislikeForcedCallTests(unittest.TestCase):
+    def tearDown(self):
+        tools.set_dj(None)
+
+    def forced(self, text):
+        call = tools.forced_call(text, frozenset())
+        return (call.name, call.fallback_args) if call else None
+
+    def test_dislike_phrases(self):
+        tools.set_dj(StateDJ("playing"))
+        song, artist = ("music_dislike", {"target": "song"}), ("music_dislike", {"target": "artist"})
+        cases = {
+            "I don't like this song": song, "I don't like this track.": song,
+            "I do not like this song": song, "I hate this song": song,
+            "never play this again": song, "Appy, I don't like this song please": song,
+            "I don't like this artist": artist, "I don't like this band": artist,
+            "I don't like this guy": artist, "I don't like this singer": artist,
+            "I hate this band": artist,
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), expected)
+        for text in ("I don't like this weather", "I don't like this", "I hate this song so much, play more"):
+            with self.subTest(text=text):
+                self.assertNotEqual((self.forced(text) or ("",))[0], "music_dislike")
+        for state in ("paused", "closed"):
+            tools.set_dj(StateDJ(state))
+            for text in cases:
+                with self.subTest(state=state, text=text):
+                    self.assertIsNone(self.forced(text))
+
+    def test_schema_and_map(self):
+        names = {s["function"]["name"] for s in tools.TOOL_SCHEMAS}
+        self.assertIn("music_dislike", names)
+        self.assertIn("music_dislike", tools.TOOL_MAP)
 
 
 if __name__ == "__main__":

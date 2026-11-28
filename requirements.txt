@@ -4,6 +4,9 @@ python-dotenv
 fastapi
 uvicorn
 httpx
+jeepney  # D-Bus (MPRIS) for Riff
+rapidfuzz  # matching misheard song names to Tudor's library
+jellyfish  # ...by how they sound (Metaphone)
 
 # Speech out (TTS)
 kokoro-onnx

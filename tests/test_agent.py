@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import unittest
 
 import agent as agent_mod
@@ -207,6 +208,30 @@ class AgentTurnTests(unittest.TestCase):
         self.assertIn('You already told the user: "Good afternoon, sir."', tool_msg["content"])
         self.assertEqual(seen, ['{"temp_c":3}'])  # the UI hook still gets the raw result
 
+    def test_a_sentence_said_before_the_tool_call_is_not_said_again(self):
+        # seen live: the model repeated its pre-tool sentence after the result, note or not
+        said = "I'm assuming you meant more heavy and not a typo for something else."
+        agent, _, speaker, ui = make_agent([
+            [text_chunk(f"[skeptical] {said}"), tool_chunk(0, "c1", "play_music", "{}")],
+            [text_chunk(f"[surprised] Waiting for the End by Linkin Park is playing. {said}")],
+        ], run_tool=lambda n, a: '{"playing":"Waiting for the End by Linkin Park"}')
+        run_quietly(agent, "can you play something more heavy")
+        self.assertEqual(sum(said in chunk for chunk in speaker.spoken), 1)
+        responses = [e[1] for e in ui.events if e[0] == "response"]
+        self.assertEqual(responses[-1], "Waiting for the End by Linkin Park is playing.")
+        self.assertEqual(agent.messages[-1]["content"], "Waiting for the End by Linkin Park is playing.")
+
+    def test_a_reply_that_only_repeats_itself_says_nothing_more(self):
+        agent, _, speaker, ui = make_agent([
+            [text_chunk("Done."), tool_chunk(0, "c1", "get_weather", "{}")],
+            [text_chunk("Done!")],
+        ], run_tool=lambda n, a: '{"temp_c":3}')
+        run_quietly(agent, "weather?")
+        self.assertEqual(speaker.spoken, ["Done."])
+        self.assertEqual([e[1] for e in ui.events if e[0] == "response"], ["Done."])
+        # the exchange still ends on Appy's words, not on the tool result
+        self.assertEqual(agent.messages[-1], {"role": "assistant", "content": "Done."})
+
     def test_no_note_without_a_preamble(self):
         agent, client, _, _ = make_agent([
             [tool_chunk(0, "c1", "get_weather", "{}")],
@@ -264,6 +289,76 @@ class AgentTurnTests(unittest.TestCase):
         # The second round saw a well-formed call/result pair
         sent = client.calls[1]["messages"]
         self.assertEqual(sent[-2]["tool_calls"][0]["id"], sent[-1]["tool_call_id"])
+
+    def test_pinned_forced_args_win_over_the_models(self):
+        # seen live: "add this to my qwerty bench test playlist" -> the model called create
+        ran = []
+        agent, _, _, _ = make_agent([
+            [tool_chunk(0, "c1", "music_playlist",
+                        '{"action":"create","name":"Qwerty Bench Test","vibe":"chill"}')],
+            [text_chunk("Added.")],
+        ], run_tool=lambda n, a: ran.append((n, json.loads(a))) or '{"added":"x"}')
+        force = ForcedCall("music_playlist", {"action": "add", "name": "qwerty bench test"},
+                           pinned=("action",))
+        run_quietly(agent, "add this to my qwerty bench test playlist", force=force)
+        self.assertEqual(ran, [("music_playlist", {"action": "add", "name": "Qwerty Bench Test",
+                                                   "vibe": "chill"})])
+        call = next(m for m in agent.messages if m.get("tool_calls"))["tool_calls"][0]
+        self.assertEqual(json.loads(call["function"]["arguments"])["action"], "add")
+
+    def test_a_pinned_call_without_a_name_gets_the_forced_one(self):
+        ran = []
+        agent, _, _, _ = make_agent([
+            [tool_chunk(0, "c1", "music_playlist", '{"action":"create"}')],
+            [text_chunk("Added.")],
+        ], run_tool=lambda n, a: ran.append(json.loads(a)) or '{"added":"x"}')
+        force = ForcedCall("music_playlist", {"action": "add", "name": "gym"}, pinned=("action",))
+        run_quietly(agent, "add this to my gym playlist", force=force)
+        self.assertEqual(ran, [{"action": "add", "name": "gym"}])
+
+    def test_unpinned_or_agreeing_calls_are_left_as_the_model_made_them(self):
+        for force, args in ((ForcedCall("get_weather", {"day": 0}), '{"day":2}'),
+                            (ForcedCall("music_playlist", {"action": "add", "name": "gym"},
+                                        pinned=("action",)), '{"action":"add","name":"Gym Mix"}')):
+            with self.subTest(force=force.name):
+                ran = []
+                agent, _, _, _ = make_agent([
+                    [tool_chunk(0, "c1", force.name, args)], [text_chunk("Done.")],
+                ], run_tool=lambda n, a: ran.append(a) or "{}")
+                run_quietly(agent, "x", force=force)
+                self.assertEqual(ran, [args])
+
+    def pinned_run(self, chunks, name="qwerty bench test"):
+        """A turn forced as music_playlist add to `name` (as tools.forced_call makes it)."""
+        ran, log = [], RecordingLogger()
+        agent, _, _, _ = make_agent([chunks, [text_chunk("Done.")]],
+                                    run_tool=lambda n, a: ran.append(json.loads(a)) or "{}", log=log)
+        force = ForcedCall("music_playlist", {"action": "add", "name": name}, pinned=("action",))
+        run_quietly(agent, f"add this to my {name} playlist", force=force)
+        return ran, [kw for kind, kw in log.events if kind == "tool_call"]
+
+    def test_a_pin_rewrite_is_in_the_session_log(self):
+        ran, logged = self.pinned_run(
+            [tool_chunk(0, "c1", "music_playlist", '{"action":"create","name":"Qwerty Bench Test"}')])
+        self.assertEqual(ran, [{"action": "add", "name": "Qwerty Bench Test"}])
+        self.assertEqual(logged[0]["pinned_from"], {"action": "create"})
+        self.assertEqual(json.loads(logged[0]["args"])["action"], "add")
+
+    def test_two_playlist_calls_are_left_alone(self):
+        # "add this to my gym playlist and make me a chill one": both calls are meant
+        ran, logged = self.pinned_run(
+            [tool_chunk(0, "c1", "music_playlist", '{"action":"add","name":"gym"}'),
+             tool_chunk(1, "c2", "music_playlist", '{"action":"create","vibe":"chill"}')],
+            name="gym")
+        self.assertEqual(ran, [{"action": "add", "name": "gym"}, {"action": "create", "vibe": "chill"}])
+        self.assertTrue(all("pinned_from" not in kw for kw in logged))
+
+    def test_a_call_for_another_playlist_is_left_alone(self):
+        ran, logged = self.pinned_run(
+            [tool_chunk(0, "c1", "music_playlist", '{"action":"create","name":"Chill Mix","vibe":"chill"}')],
+            name="gym")
+        self.assertEqual(ran, [{"action": "create", "name": "Chill Mix", "vibe": "chill"}])
+        self.assertNotIn("pinned_from", logged[0])
 
     def test_forced_round_preamble_is_spoken_once_the_call_is_confirmed(self):
         agent, _, speaker, ui = make_agent([

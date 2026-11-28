@@ -1,0 +1,27 @@
+# Appy
+
+A voice-first desktop assistant: Python brain (`main.py`, `agent.py`, `tools.py`, `hearing.py`,
+`voice.py`), Rust/GTK4 overlay (`appy-ui/`), Plasma panel pill (`appy-pill/`). README.md has
+the overview, PROTOCOL.md the messages between the parts.
+
+## Tests
+
+```sh
+.venv/bin/python -m unittest discover -s tests -t .
+cd appy-ui && cargo test
+```
+
+## Temporary hearing workaround
+
+There's a temporary workaround in place until the ReSpeaker mic array arrives, for the
+laptop mic hearing the music. Read docs/hearing-workaround.md before touching
+`hearing.py`, the music forced calls in `tools.py`, or `MIC_DEVICE`. Every piece of it is
+tagged `HEARING-WORKAROUND(respeaker)`.
+
+## Music taste (`taste/`)
+
+`taste/` holds the DJ's taste: `library.py` (index of his library), `match.py` (mishearing fix),
+`tags.py`/`vibes.py`/`llm.py` (artist vibe tags from the local model), `picker.py` (song picks),
+`playlists.py` and `radio.py` (playlists, Appy Radio), `autodj.py` (keeps songs lined up),
+`note.py` (the `music` memory note, Dislike lines), `discovery.py` (new songs), `history.py`.
+`dj.py` wires them into the music tools.

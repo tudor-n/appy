@@ -80,6 +80,119 @@ Set `APPY_DUMP_COMPACTION=1` to also write each compaction's exact prompt and th
 came back to `<session>.compaction-N.txt` next to the log; `COMPACT_AT=2500` makes it happen
 sooner when testing.
 
+## Music (Spotify, Riff)
+
+Appy is a DJ: "play Karma Police", "put on some Radiohead", "play my gym playlist", "play my
+liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's playing?".
+
+- **Playing by name** goes to Appy's own background player,
+  [spotifyd](https://github.com/Spotifyd/spotifyd), which shows up in Spotify as the device
+  **Appy**. It starts with Appy and stops when he quits. (Riff, the GTK Spotify client,
+  can't be told to play a specific song.)
+- **Pause, skip, volume and "what's playing"** go over MPRIS to whichever player is
+  playing: Appy's, or [Riff](https://flathub.org/apps/dev.diegovsky.Riff) when you've put
+  something on yourself. To move Appy's music into Riff, pick "This Device" in Riff's
+  Device Selector (Preferences > Experimental Features).
+- **Playlists**: "make me a heavy playlist" (25 songs from your library for the vibe,
+  private, named by Appy unless you name it, description `Made by Appy`), "save this as a
+  playlist" (what played this session on Appy's own player, in order, each song once: he
+  doesn't see what you play in Riff), "add this to my gym playlist", "remove this from gym".
+  Removing from one of your own playlists asks first, and only your answer in your next
+  message counts; Appy's own (`Made by Appy`) he edits freely. Playlists other people made
+  can't be changed. "Add this to my shopping list" or "...to my notes" is left to Appy to
+  understand, not taken for a playlist. A new playlist never gets the name of one you
+  already have: Appy asks whether to add the song to that one instead.
+- **Auto-DJ**: after a single song ("play Karma Police") or a vibe ("play something
+  heavy", "put on something chill", "play music for soldering at 2 am") Appy keeps playing
+  by himself, songs from your library in that vibe, two always lined up. He stops adding
+  songs when you play a playlist, album, artist or your liked songs, after 30 minutes
+  paused, or when the music moves to Riff; a song on repeat gets no new ones after it.
+  "queue X" still plays next, ahead of his picks.
+- **Appy Radio** is the private playlist Appy plays from when he picks the songs himself,
+  named `Appy Radio` with the description `Made by Appy`. He keeps two songs lined up after
+  the one playing, so the "next" button always has something. Delete or rename it in Spotify
+  whenever you like: he makes a new one the next time he looks (at most every 10 minutes).
+- **Vibes**: "play something chill" or "something heavy" picks songs from your library by
+  the artists' tags (heavy, chill, smooth, focus, ...), which Appy's local model writes once
+  per artist. Free-form asks ("music for soldering at 2 am") are mapped to those tags.
+- **Misheard names**: the microphone turns "Heart-Shaped Box" into "heart shaped bucks".
+  When what Appy heard is a close match for a song or artist in your library and Spotify's
+  own search isn't sure, he plays the library one. Names that aren't in your library go to
+  Spotify's search unchanged. The same goes for a "vibe" that is really a misheard name
+  ("play some plenty" plays Plini).
+- **Repeat**: "put this on repeat" loops the song, "repeat the playlist" loops the
+  playlist or album, "stop repeating" turns it off. Each shows the music card, with a small
+  loop mark while the song repeats.
+- **Not liking something**: "I don't like this song", "never play this again" or "I don't
+  like this artist" saves it to your music note, skips it, and shows a chip with **Undo**.
+  Appy only does this when you say it outright, and acts on whatever the active player
+  plays (so with Riff playing, it's Riff's song; on Appy's own player, what Spotify says
+  is playing there).
+- **Discovery**: up to a fifth of a playlist Appy makes is new to you: the local model
+  suggests songs in the same vein, Spotify checks they exist, and anything you already have
+  or dislike is dropped. This takes seconds, so the playlist is made straight away from
+  your own songs and the new ones are swapped in in the background, about half a minute
+  later. The auto-DJ does the same: once it has found some, one song in every five it lines
+  up is new to you.
+- **Spotify's rate limits**: when Spotify says "too many requests" (it once asked for
+  almost 16 hours, for playlists only), Appy stops calling that part of Spotify (playlists,
+  search or playback) until the time it gave, also across restarts
+  (`~/.cache/appy/spotify_limits.json`), says when it ends ("until about 09:40"), and
+  leaves Appy Radio and your library index as they are until then.
+
+The music note: Appy keeps a `music` note in [long-term memory](#long-term-memory). Lines
+like `- Heavy: Owl Nest and Megadeth` (a vibe, then the artists you want more of) tilt
+the picks, and dislikes are written in this form, one per song or artist:
+
+```
+- Dislike: Tudor doesn't like "Paranoid Android" by "Radiohead".
+- Dislike: Tudor doesn't like "Sorority Noise".
+```
+
+Appy makes the note the first time he needs it. Disliked songs and artists are never
+picked. To take a dislike back, tap **Undo** on the chip right after, or ask Appy to forget
+it ("forget that I dislike Radiohead"); the memory review panel only shows what the
+consolidator proposes, so dislikes aren't edited there.
+
+Appy keeps an index of your library (liked songs, your playlists' songs, top artists)
+and the artist tags in `~/.cache/appy/library.json` and `~/.cache/appy/artist_tags.json`.
+A background check every couple of minutes keeps them fresh: the index is rebuilt when
+it's missing, older than a day, or Appy has just changed a playlist, new artists get
+tagged, and the music note is read again every 10 minutes. When Spotify, the model or the
+Mac is down at start, he tries again later (less often the longer it stays down), so
+deleting the files is safe. Playlists someone else made can't be read, so their songs
+aren't in the index.
+
+Setup, once:
+
+1. Install spotifyd: download `spotifyd-linux-x86_64-full.tar.gz` and its `.sha512` from
+   the [latest release](https://github.com/Spotifyd/spotifyd/releases), check it with
+   `sha512sum -c`, and put the `spotifyd` binary at `~/.local/bin/spotifyd`.
+2. At [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), create an
+   app (any name; tick "Web API") with the redirect URI `http://127.0.0.1:8898/callback`.
+   Put its client ID in `.env` as `SPOTIFY_CLIENT_ID` (no secret needed).
+3. Run `appy spotify-login` and approve twice in the browser: once for search and playing
+   (saved to `~/.config/appy/spotify.json`), once for the background player (saved in
+   `~/.cache/appy/spotifyd/`).
+
+Making and editing playlists needs extra Spotify permissions. Without them Appy says
+"I need one more Spotify permission: run appy spotify-login."; run it again and it only
+repeats the Web API approval in the browser (the background player stays logged in).
+
+Spotify-made playlists (Discover Weekly, Daily Mixes, ...) can't be played: Spotify doesn't
+give new apps access to them.
+
+The music is turned down to a quarter while you talk to Appy and while he answers. Add these
+to `prompt.txt` (it's gitignored, so it isn't in the repo):
+
+```
+Music: for anything about music use play_music, music_control, music_playlist or music_dislike. Say what actually started, from the tool result, in one short sentence. Never read out links or IDs. Never say you played, skipped, paused or changed the music unless you called the tool for it this turn; if Tudor says you got it wrong, call play_music again. Moods and genres ("something heavy", "chill music") are play_music kind vibe. After making a playlist, offer to play it. To remove a song from one of his own playlists, call music_playlist remove again with confirm true only after Tudor says yes. When a tool returns ask, ask Tudor exactly that. When a music tool returns an error, tell Tudor that reason plainly, without adding advice it didn't give. "I don't like this" is music_dislike; never guess what's playing or what he dislikes.
+```
+
+While the mic can hear the speakers, music leaks into what Appy hears. A temporary
+workaround (stricter rules while music plays) is described in
+[docs/hearing-workaround.md](docs/hearing-workaround.md).
+
 ## Long-term memory
 
 Durable facts live on the Mac mini, in a git repo at `~/appy-data` (`memory/core.md` plus one

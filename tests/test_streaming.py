@@ -95,3 +95,14 @@ class ExpressionTagParserTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DropRepeatsTests(unittest.TestCase):
+    def test_drops_sentences_already_said(self):
+        from streaming import drop_repeats
+        said = "I'm assuming you meant heavy. Here we go!"
+        self.assertEqual(drop_repeats("Waiting for the End is playing. I'm assuming you meant heavy.", said),
+                         "Waiting for the End is playing.")
+        self.assertEqual(drop_repeats("here we go", said), "")  # case and punctuation aside
+        self.assertEqual(drop_repeats("Something new.", said), "Something new.")
+        self.assertEqual(drop_repeats("Anything.", ""), "Anything.")
