@@ -1,0 +1,308 @@
+{
+ "metallica": {
+  "vibes": [
+   "heavy",
+   "energetic"
+  ],
+  "genres": [
+   "metal"
+  ]
+ },
+ "gary moore": {
+  "vibes": [
+   "mellow",
+   "smooth"
+  ],
+  "genres": [
+   "blues"
+  ]
+ },
+ "phil lynott": {
+  "vibes": [
+   "energetic"
+  ],
+  "genres": [
+   "rock"
+  ]
+ },
+ "plini": {
+  "vibes": [
+   "focus",
+   "chill"
+  ],
+  "genres": [
+   "prog"
+  ]
+ },
+ "anomalie": {
+  "vibes": [
+   "focus",
+   "chill"
+  ],
+  "genres": [
+   "electronic"
+  ]
+ },
+ "radiohead": {
+  "vibes": [
+   "sad",
+   "dark"
+  ],
+  "genres": [
+   "alt rock"
+  ]
+ },
+ "turnover": {
+  "vibes": [
+   "mellow",
+   "sad"
+  ],
+  "genres": [
+   "emo"
+  ]
+ },
+ "sorority noise": {
+  "vibes": [
+   "sad"
+  ],
+  "genres": [
+   "emo"
+  ]
+ },
+ "modern baseball": {
+  "vibes": [
+   "upbeat",
+   "nostalgic"
+  ],
+  "genres": [
+   "emo"
+  ]
+ },
+ "the cars": {
+  "vibes": [
+   "upbeat",
+   "nostalgic"
+  ],
+  "genres": [
+   "new wave"
+  ]
+ },
+ "aerosmith": {
+  "vibes": [
+   "energetic",
+   "party"
+  ],
+  "genres": [
+   "rock"
+  ]
+ },
+ "d'angelo": {
+  "vibes": [
+   "smooth",
+   "chill"
+  ],
+  "genres": [
+   "soul"
+  ]
+ },
+ "sade": {
+  "vibes": [
+   "smooth",
+   "romantic"
+  ],
+  "genres": [
+   "soul"
+  ]
+ },
+ "barrett strong": {
+  "vibes": [
+   "nostalgic",
+   "upbeat"
+  ],
+  "genres": [
+   "soul"
+  ]
+ },
+ "simple minds": {
+  "vibes": [
+   "nostalgic"
+  ],
+  "genres": [
+   "new wave"
+  ]
+ },
+ "guns n' roses": {
+  "vibes": [
+   "heavy",
+   "energetic"
+  ],
+  "genres": [
+   "hard rock"
+  ]
+ },
+ "ac/dc": {
+  "vibes": [
+   "heavy",
+   "energetic",
+   "party"
+  ],
+  "genres": [
+   "hard rock"
+  ]
+ },
+ "fort minor": {
+  "vibes": [
+   "energetic"
+  ],
+  "genres": [
+   "hip hop"
+  ]
+ },
+ "kenna": {
+  "vibes": [
+   "smooth"
+  ],
+  "genres": [
+   "pop"
+  ]
+ },
+ "jonah matranga": {
+  "vibes": [
+   "sad"
+  ],
+  "genres": [
+   "emo"
+  ]
+ },
+ "styles of beyond": {
+  "vibes": [
+   "energetic"
+  ],
+  "genres": [
+   "hip hop"
+  ]
+ },
+ "twista": {
+  "vibes": [
+   "party"
+  ],
+  "genres": [
+   "hip hop"
+  ]
+ },
+ "kanye west": {
+  "vibes": [
+   "smooth"
+  ],
+  "genres": [
+   "hip hop"
+  ]
+ },
+ "jamie foxx": {
+  "vibes": [
+   "smooth",
+   "romantic"
+  ],
+  "genres": [
+   "r&b"
+  ]
+ },
+ "queen": {
+  "vibes": [
+   "energetic",
+   "nostalgic"
+  ],
+  "genres": [
+   "rock"
+  ]
+ },
+ "vulfpeck": {
+  "vibes": [
+   "smooth",
+   "upbeat",
+   "chill"
+  ],
+  "genres": [
+   "funk"
+  ]
+ },
+ "joey dosik": {
+  "vibes": [
+   "smooth"
+  ],
+  "genres": [
+   "soul"
+  ]
+ },
+ "chamillionaire": {
+  "vibes": [
+   "party"
+  ],
+  "genres": [
+   "hip hop"
+  ]
+ },
+ "slick rick": {
+  "vibes": [
+   "chill"
+  ],
+  "genres": [
+   "hip hop"
+  ]
+ },
+ "player": {
+  "vibes": [
+   "smooth",
+   "romantic",
+   "nostalgic"
+  ],
+  "genres": [
+   "soft rock"
+  ]
+ },
+ "john mayer": {
+  "vibes": [
+   "chill",
+   "romantic"
+  ],
+  "genres": [
+   "blues"
+  ]
+ },
+ "ozzy osbourne": {
+  "vibes": [
+   "heavy",
+   "dark"
+  ],
+  "genres": [
+   "metal"
+  ]
+ },
+ "basement": {
+  "vibes": [
+   "sad",
+   "mellow"
+  ],
+  "genres": [
+   "emo"
+  ]
+ },
+ "prince": {
+  "vibes": [
+   "smooth",
+   "party"
+  ],
+  "genres": [
+   "funk"
+  ]
+ },
+ "scorpions": {
+  "vibes": [
+   "romantic",
+   "heavy"
+  ],
+  "genres": [
+   "hard rock"
+  ]
+ }
+}

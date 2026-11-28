@@ -8,7 +8,9 @@ from typing import Callable
 import time
 import httpx
 
-from dj import CONTROL_ACTIONS, PLAY_KINDS
+from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
+from taste.playlists import _plain as plain_playlist_name
+from taste.vibes import only_vibes
 
 WMO_CODES = {
     0: "clear sky",
@@ -112,13 +114,16 @@ TOOL_SCHEMAS = [
             "description": (
                 "Play or queue music in Riff (Spotify). kind: track (default), artist, "
                 "album, playlist (Tudor's own playlists first), liked (his liked songs; no "
-                "query needed). queue=true adds one song to the queue instead of playing it "
-                "now. Tell Tudor what actually started, from the result."
+                "query needed), vibe (songs from his music that sound like the query, e.g. "
+                "'heavy', 'chill' or 'soldering at 2am'), same_album (another song from the "
+                "album of the one playing; no query needed). After a track or a vibe Appy keeps "
+                "playing similar songs by himself. queue=true adds one song to the queue "
+                "instead of playing it now. Tell Tudor what actually started, from the result."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "What to search for, e.g. 'Karma Police' or 'gym'."},
+                    "query": {"type": "string", "description": "What to search for, e.g. 'Karma Police' or 'gym'; for a vibe, Tudor's words for it."},
                     "kind": {"type": "string", "enum": list(PLAY_KINDS)},
                     "queue": {"type": "boolean"},
                 },
@@ -131,14 +136,58 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "music_control",
             "description": (
-                "Pause, resume, skip, go back, change the volume, shuffle, or check what's "
-                "playing in Riff. set_volume takes value 0-100."
+                "Pause, resume, skip, go back, change the volume, shuffle, repeat the song or the "
+                "playlist (or turn repeat off), or check what's playing (now_playing: the song "
+                "now and the one before it, on Appy's player or Riff; call it whenever Tudor asks "
+                "what's or what was playing, never answer that from memory). next and previous "
+                "name the song that started. set_volume takes value 0-100."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": list(CONTROL_ACTIONS)},
                     "value": {"type": "number", "minimum": 0, "maximum": 100},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "music_dislike",
+            "description": (
+                "Tudor says he doesn't like the song or artist playing now (\"I don't like this "
+                "song\", \"never play this again\"). Saves it to his music note, so it is never "
+                "picked again, and skips it. target: song (default) or artist. Only for what he "
+                "says outright, never guess a dislike. Say what you did, from the result."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"target": {"type": "string", "enum": ["song", "artist"]}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "music_playlist",
+            "description": (
+                "Make or change Tudor's Spotify playlists. create: a new playlist for a vibe "
+                "(vibe: his words, e.g. 'heavy' or 'soldering at 2am'; name only if he gave "
+                "one; size default 25); then offer to play it. save_session: the songs played "
+                "this session as a playlist. add / remove: the song playing now, to or from "
+                "the playlist called name. When remove answers with confirm, ask Tudor that "
+                "question and call again with confirm: true only after Tudor says yes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": list(PLAYLIST_ACTIONS)},
+                    "name": {"type": "string", "description": "The playlist's name, as Tudor said it."},
+                    "vibe": {"type": "string", "description": "What the new playlist should sound like."},
+                    "size": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "confirm": {"type": "boolean"},
                 },
                 "required": ["action"],
             },
@@ -347,6 +396,17 @@ def music_control(action: str = "", value: float | None = None) -> str:
     return _dj.music_control(action=action, value=value) if _dj else _NO_DJ
 
 
+def music_dislike(target: str = "song") -> str:
+    return _dj.music_dislike(target=target) if _dj else _NO_DJ
+
+
+def music_playlist(action: str = "", name: str = "", vibe: str = "", size: int = 25,
+                   confirm: bool = False) -> str:
+    if not _dj:
+        return _NO_DJ
+    return _dj.music_playlist(action=action, name=name, vibe=vibe, size=size, confirm=confirm)
+
+
 # How Appy talks: "banter" (default) or "focus". Kept here rather than in the system
 # prompt, which must stay byte-for-byte the same all run (KV cache); every user message
 # carries the mode in its stamp instead (see turn_stamp).
@@ -392,6 +452,8 @@ TOOL_MAP = {
     "set_mode": set_mode,
     "play_music": play_music,
     "music_control": music_control,
+    "music_dislike": music_dislike,
+    "music_playlist": music_playlist,
 }
 
 # Words that make a message unmistakably about the weather. Deliberately excludes
@@ -435,8 +497,9 @@ _FORGET_TRAILER = re.compile(r"(\s+(anymore|any more|please))?[\s.!?]*$", re.IGN
 # music ("I was listening to music") or a game ("let's play chess") isn't forced. Controls
 # are only forced while Riff is open, and the words that also mean something else in a
 # conversation ("stop", "next", "go back", "what is this") only while music is playing.
+# Whisper often writes "Appy" as "Happy" (seen live), so a leading "Happy" counts too.
 _MUSIC_PREFIX = re.compile(
-    r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo)[,.!]?\s+)*(?:appy[,.:!]?\s+)?"
+    r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo)[,.!]?\s+)*(?:h?appy[,.:!]?\s+)?"
     r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)?",
     re.IGNORECASE,
 )
@@ -447,6 +510,12 @@ _PUNCT_TRAILER = re.compile(r"[\s.!?]*$")
 _POLITE_TRAILER = re.compile(r"\s+please$", re.IGNORECASE)
 _COMMA_TRAILER = re.compile(r",\s*(?:please|thanks|appy)$", re.IGNORECASE)
 _SONG = r"(?:the\s+)?(?:song|track|one|music|tune)"
+# "I don't like this song": saved and skipped, only while something is playing
+_DISLIKE_THIS = r"(?:i\s+(?:don'?t|do\s+not)\s+like|i\s+hate)\s+this\s+"
+_DISLIKES = [
+    (re.compile(rf"{_DISLIKE_THIS}(?:song|track)|never\s+play\s+this(?:\s+(?:song|track))?\s+again"), "song"),
+    (re.compile(rf"{_DISLIKE_THIS}(?:artist|band|guy|singer)"), "artist"),
+]
 # (pattern, action, when): "running" = Riff open, "playing" = music playing right now
 _MUSIC_CONTROLS = [
     (re.compile(rf"pause(?:\s+(?:it|this|that|{_SONG}|the\s+music))?"), "pause", "running"),
@@ -465,16 +534,42 @@ _MUSIC_CONTROLS = [
                 r"louder|volume\s+up"), "volume_up", "running"),
     (re.compile(r"turn\s+(?:it|this|the\s+music|the\s+volume)\s+down|turn\s+down\s+the\s+(?:music|volume)|"
                 r"quieter|softer|volume\s+down"), "volume_down", "running"),
-    (re.compile(r"what(?:'s|\s+is)\s+(?:this\s+song|playing|the\s+song(?:\s+playing)?)|"
-                r"what\s+song\s+is\s+(?:this|playing)|who(?:'s|\s+is)\s+singing"), "now_playing", "running"),
+    (re.compile(r"(?:what(?:'s|\s+is)\s+(?:this\s+song|playing|the\s+song(?:\s+playing)?)|"
+                r"what\s+song\s+is\s+(?:this|playing)|who(?:'s|\s+is)\s+singing|"
+                r"what\s+are\s+we\s+listening\s+to)(?:\s+(?:right\s+now|rn|now))?|"
+                # the song before: the result names it too ("before")
+                r"what\s+was\s+(?:playing|that\s+song|the\s+(?:last|previous)\s+song)|"
+                r"what\s+song\s+was\s+(?:that|playing)"), "now_playing", "running"),
+    (re.compile(rf"(?:put\s+(?:it|this|that|(?:this\s+)?{_SONG})\s+on\s+repeat|repeat\s+(?:it|this|that|(?:this\s+)?{_SONG})|"
+                rf"loop\s+(?:it|this|that|(?:this\s+)?{_SONG}))"), "repeat_song", "running"),
+    (re.compile(r"repeat\s+(?:the|this)\s+(?:playlist|album)|(?:put\s+)?(?:the\s+)?(?:playlist|album)\s+on\s+repeat"),
+     "repeat_all", "running"),
+    (re.compile(rf"stop\s+repeating(?:\s+(?:it|this|that|(?:this\s+)?{_SONG}))?|turn\s+(?:off|the)\s+repeat(?:\s+off)?|"
+                r"repeat\s+off|no\s+more\s+repeat"), "repeat_off", "running"),
     (re.compile(r"what(?:'s|\s+is)\s+this|who(?:'s|\s+is)\s+this"), "now_playing", "playing"),
 ]
 _PLAY_LIKED = re.compile(r"play\s+(?:my\s+)?(?:liked\s+songs|likes|favou?rites)|"
                          r"play\s+(?:some\s+)?music|play\s+something|play\s+me\s+(?:a\s+song|something)")
+# Tudor's taste picks (kind vibe): "play something heavy", "play music for soldering" are
+# a vibe in any words (the model maps free words); "play some X music" and "put on
+# something X" only when X is vibe words alone ("some Metallica songs" and "some Dark
+# Tranquillity songs" are artists, "put on something warm" isn't music). Never a vibe: words
+# that name one of his artists, or point at a source ("heavy by Metallica", "from OK
+# Computer", "off the new album"): those are a song, an album or an artist.
+_VIBE_ANY = re.compile(r"play\s+something\s+(?!(?:by|different|else|like)\b)(?P<x>.+)|"
+                       r"(?:play|put\s+on)\s+(?:some\s+)?music\s+for\s+(?P<y>.+)")
+_VIBE_NAMED = re.compile(r"(?:play|put\s+on)\s+some\s+(?P<x>.+?)\s+(?:music|songs|stuff|tunes)|"
+                         r"put\s+on\s+something\s+(?P<y>.+)")
+_VIBE_SOURCE = re.compile(r"\b(?:by|from|off|of)\b")
 _PLAY_PLAYLIST = re.compile(r"play\s+(?:my|the)\s+(?P<x>.+?)\s+playlist")
 _PLAY_ARTIST = re.compile(r"play\s+(?:(?:some\s+)?music\s+by|(?:a\s+)?songs?\s+by|"
                           r"something(?:\s+(?:different|else))?\s+by|some)\s+(?P<x>.+)")
 # A change of song with no name: the model knows what's playing, a regex guess doesn't
+# "another one from this album": a different song from the album of the one playing (seen
+# live: the model made it a skip, which played what was queued instead)
+_SAME_ALBUM = re.compile(r"(?:play\s+(?:me\s+)?)?(?:something\s+else|another(?:\s+(?:one|song|track))?|"
+                         r"a\s+different\s+(?:one|song|track)|something)\s+(?:from|off|on)\s+"
+                         r"(?:the\s+same|this|that)\s+album")
 _VAGUE_CHANGE = re.compile(r"play\s+(?:something\s+(?:different|else)|"
                            r"(?:a\s+)?different\s+(?:one|song|track))")
 # "play me X" is "play X" (but "play me something" alone stays a generic request)
@@ -488,29 +583,117 @@ _NOT_MUSIC = re.compile(
     r"\briddles?\b|\bquiz\b|\bi\s+spy\b|\btic\s*-?\s*tac\s*-?\s*toe\b|\bcards\b|\bdumb\b|"
     r"^play\s+(?:a\s+|an\s+)?(?:round|around|along|it\s+cool|it\s+safe|nice|fair)\b"
 )
+# Playlist commands (music_playlist). Making one needs no player; adding or removing "this"
+# means the song playing now, so only while a player is open, and only when he says
+# "playlist" or names one of his (DJ.names_playlist): "add this to my shopping list / notes /
+# calendar" is a task or a note for the model. "add this to my queue" is the queue, and the
+# liked songs aren't a playlist.
+_THIS = r"(?:this|it|that|this\s+(?:song|track|one)|the\s+(?:song|track))"
+_PL_CREATE = re.compile(r"(?:make|create|build)\s+(?:me\s+)?(?:a\s+|an\s+)?(?:new\s+)?"
+                        r"(?:(?P<x>.+?)\s+playlist|playlist\s+(?:of|with|for)\s+(?P<y>.+))")
+_PL_SAVE = re.compile(r"save\s+(?:this(?:\s+session)?|these(?:\s+songs)?|the\s+session|"
+                      r"what\s+(?:we|i)(?:'ve|\s+have)?\s+(?:been\s+)?(?:listened\s+to|listening\s+to|played|heard))"
+                      r"\s+(?:as|to|into)\s+(?:a\s+)?(?:new\s+)?playlist(?:\s+called\s+(?P<x>.+))?")
+# "make this a playlist", "make a playlist of this", "turn these songs into a playlist"
+_PL_SAVE_THIS = re.compile(r"(?:make|turn)\s+(?:this(?:\s+session)?|these(?:\s+songs)?)\s+(?:into\s+)?a\s+playlist|"
+                           r"make\s+(?:me\s+)?a\s+playlist\s+(?:of|from|out\s+of|with)\s+"
+                           r"(?:this(?:\s+session)?|these(?:\s+songs)?|what\s+(?:we|i)(?:'ve|\s+have)?\s+played)")
+_PL_ADD = re.compile(rf"add\s+{_THIS}\s+to\s+(?:my\s+|the\s+)?(?P<x>.+?)(?:\s+playlist)?")
+_PL_REMOVE = re.compile(rf"(?:remove|take|delete)\s+{_THIS}\s+(?:from|off|out\s+of)\s+"
+                        rf"(?:my\s+|the\s+)?(?P<x>.+?)(?:\s+playlist)?")
+_NOT_A_PLAYLIST = re.compile(r"queue|liked\s+songs|likes|favou?rites|library|a|(?:a\s+)?(?:play)?lists?")
+_FILLER_WORDS = re.compile(r"^(?:(?:me|a|an|new)(?:\s+|$))+", re.IGNORECASE)
+
+
+_SAYS_PLAYLIST = re.compile(r"\bplay\s*list\b")
+# Not an edit of one of his playlists: a new one ("add this to a new playlist called X",
+# "...to a new chill playlist", "...to my new one"), or a second request after it ("add this
+# to my gym playlist and make me a chill one"); the model sorts those out
+_NEW_PLAYLIST = re.compile(r"^(?:a\s+)?new$|^a\s+new\b|\bnew\s+(?:play\s*list|one)\b")
+_SECOND_REQUEST = re.compile(r"\b(?:and|then)\s+(?:then\s+)?(?:also\s+)?(?:make|create|build|play|put|start|"
+                             r"save|add|remove|take|delete|skip)\b")
+
+
+def _playlist_call(command: str, riff_state: Callable[[], str],
+                   names_playlist: Callable[[str], bool] = lambda words: False) -> "ForcedCall | None":
+    low = command.lower()
+
+    def said(m, group="x"):
+        return command[m.start(group):m.end(group)].strip()
+
+    if _PL_SAVE_THIS.fullmatch(low):
+        return ForcedCall("music_playlist", {"action": "save_session"})
+    if m := _PL_CREATE.fullmatch(low):
+        vibe = _FILLER_WORDS.sub("", said(m, "x" if m.group("x") else "y"))  # "make me a playlist"
+        return ForcedCall("music_playlist", {"action": "create", "vibe": vibe}) if vibe else None
+    if m := _PL_SAVE.fullmatch(low):
+        args = {"action": "save_session"}
+        if m.group("x"):
+            args["name"] = said(m)
+        return ForcedCall("music_playlist", args)
+    for pattern, action in ((_PL_ADD, "add"), (_PL_REMOVE, "remove")):
+        if (m := pattern.fullmatch(low)) and not _NOT_A_PLAYLIST.fullmatch(m.group("x")):
+            if _NEW_PLAYLIST.search(m.group("x")) or _SECOND_REQUEST.search(m.group("x")):
+                return None
+            # "add this to my shopping list / notes / calendar" is a task or a note, not a
+            # playlist: forced only when he said "playlist" or named one of his
+            if not (_SAYS_PLAYLIST.search(low) or names_playlist(said(m))):
+                return None
+            if riff_state() == "closed":
+                return None
+            # the action is clear from his words; seen live, the model called create for
+            # an add (a second playlist of that name)
+            return ForcedCall("music_playlist", {"action": action, "name": said(m)}, pinned=("action",))
+    return None
+
+
+def _vibe_words(command: str, low: str, names_artist: Callable[[str], bool]) -> str | None:
+    """What Tudor said the music should be like, for a vibe request; else None."""
+    for pattern, named in ((_VIBE_ANY, False), (_VIBE_NAMED, True)):
+        if m := pattern.fullmatch(low):
+            group = "x" if m.group("x") else "y"
+            words = command[m.start(group):m.end(group)].strip()
+            if _VIBE_SOURCE.search(words.lower()) or (named and not only_vibes(words)):
+                return None
+            return None if names_artist(words) else words
+    return None
+
+
 # HEARING-WORKAROUND(respeaker): while the mic hears music, only short commands count
-STRICT_MUSIC_MAX_WORDS = 6
+# (not counting "hey Appy, can you": he must be named while music plays)
+STRICT_MUSIC_MAX_WORDS = 8
 
 
 def music_call(user_text: str, strict: bool = False,
-               riff_state: Callable[[], str] = lambda: "playing") -> "ForcedCall | None":
+               riff_state: Callable[[], str] = lambda: "playing",
+               names_artist: Callable[[str], bool] = lambda words: False,
+               names_playlist: Callable[[str], bool] = lambda words: False) -> "ForcedCall | None":
     """The music tool a clear command must call, or None. `riff_state()` ("closed",
-    "paused", "playing") is only asked when a control matches. `strict` (the mic hears
+    "paused", "playing") is only asked when a control matches; `names_artist(words)`
+    (one of Tudor's artists?) only for what looks like a vibe; `names_playlist(words)` (one
+    of his playlists?) only for "add this to X" / "remove this from X" without "playlist". `strict` (the mic hears
     the music) also requires a short message, so a sung lyric doesn't skip the song."""
     text = user_text.replace("’", "'").strip()
-    if strict and len(text.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
-        return None
     rest = _PUNCT_TRAILER.sub("", _MUSIC_PREFIX.sub("", text, count=1))
+    if strict and len(rest.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
+        return None
     command = _PUNCT_TRAILER.sub("", _COMMA_TRAILER.sub("", rest))  # "play X" requests
     control = _POLITE_TRAILER.sub("", command).lower()  # "skip please"
     low = command.lower()
     state = None
+    for pattern, target in _DISLIKES:
+        if pattern.fullmatch(control):
+            return ForcedCall("music_dislike", {"target": target}) if riff_state() == "playing" else None
     for pattern, action, when in _MUSIC_CONTROLS:
         if pattern.fullmatch(control):
             state = state or riff_state()
             if state == "playing" or (when == "running" and state != "closed"):
                 return ForcedCall("music_control", {"action": action})
             return None
+    if playlist := _playlist_call(command, riff_state, names_playlist):
+        return playlist
+    if _SAME_ALBUM.fullmatch(_POLITE_TRAILER.sub("", low)):
+        return ForcedCall("play_music", {"kind": "same_album"})
     if _NOT_MUSIC.search(low):
         return None
     if m := _PLAY_ME.match(low):
@@ -520,6 +703,8 @@ def music_call(user_text: str, strict: bool = False,
         return None
     if _PLAY_LIKED.fullmatch(low):
         return ForcedCall("play_music", {"kind": "liked"})
+    if vibe := _vibe_words(command, low, names_artist):
+        return ForcedCall("play_music", {"query": vibe, "kind": "vibe"})
     for pattern, kind in ((_PLAY_PLAYLIST, "playlist"), (_PLAY_ARTIST, "artist")):
         if m := pattern.fullmatch(low):
             return ForcedCall("play_music", {"query": command[m.start("x"):m.end("x")], "kind": kind})
@@ -557,10 +742,23 @@ def weather_day(user_text: str, today: datetime.date | None = None) -> int:
 @dataclass(frozen=True)
 class ForcedCall:
     """A tool the next turn must call. The model still gets to pick the arguments;
-    `fallback_args` are used only if it skips the call anyway."""
+    `fallback_args` are used only if it skips the call anyway, except the `pinned` ones,
+    which win over the model's (and then its missing ones are filled in from them too)."""
 
     name: str
     fallback_args: dict
+    pinned: tuple[str, ...] = ()
+
+    def pins(self, args: dict) -> bool:
+        """Whether the pinned args win over the model's `args` (its one call to this tool
+        that round): only for a call about the same playlist, one it names as Tudor did (as
+        playlist names compare) or not at all. "Chill Mix" is another request, left alone."""
+        if not self.pinned:
+            return False
+        theirs, said = args.get("name"), self.fallback_args.get("name")
+        if theirs in (None, "") or said in (None, ""):
+            return True
+        return plain_playlist_name(str(theirs)) == plain_playlist_name(str(said))
 
 
 def forced_call(user_text: str, recent_tools: frozenset[str],
@@ -581,7 +779,11 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
         what = _FORGET_TRAILER.sub("", forget.group("what")).strip()
         return ForcedCall("memory_forget", {"slug": "core", "text": what})
     if _dj is not None and (music := music_call(user_text, strict=strict_music,
-                                                riff_state=_dj.riff_state)):
+                                                riff_state=_dj.riff_state,
+                                                names_artist=getattr(_dj, "names_artist",
+                                                                     lambda words: False),
+                                                names_playlist=getattr(_dj, "names_playlist",
+                                                                       lambda words: False))):
         return music
     weather = bool(_WEATHER_WORDS.search(user_text)) or (
         "get_weather" in recent_tools and bool(_TIME_FOLLOW_UP.search(user_text))
@@ -597,6 +799,12 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
 STALE_TOOLS = frozenset({"get_weather", "music_control"})
 
 
+def new_turn() -> None:
+    """A message from Tudor (voice or typed) starts a turn; main calls this once per message."""
+    if new := getattr(_dj, "new_turn", None):
+        new()
+
+
 def run_tool(name: str, arguments: str) -> str:
     """Run a tool by name. Errors come back as JSON for the model, never as exceptions."""
     fn = TOOL_MAP.get(name)
@@ -608,6 +816,8 @@ def run_tool(name: str, arguments: str) -> str:
         return json.dumps({"error": f"Invalid JSON arguments for {name}: {e}"})
     if not isinstance(args, dict):
         return json.dumps({"error": f"Arguments for {name} must be a JSON object"})
+    if name != "music_playlist" and (clear := getattr(_dj, "clear_pending", None)):
+        clear()  # a remove question is only answered by the very next playlist call
     try:
         return fn(**args)
     except Exception as e:

@@ -1,12 +1,18 @@
-"""Appy's DJ: the play_music and music_control tools, and the now-playing card.
+"""Appy's DJ: the play_music, music_control and music_playlist tools, and the
+now-playing card.
 
 Finding and starting music by name goes through the Spotify Web API (spotify.py), aimed
 at Appy's own background player (spotifyd, player.py), the Spotify Connect device "Appy";
 Riff can't be told to play a specific song. Transport, volume and "what's playing" go
-over MPRIS (riff.py) to whichever player is playing, his or Tudor's Riff (ActivePlayer).
-Tool results are JSON for the LLM and never contain Spotify URIs or device IDs.
+over MPRIS (riff.py) to whichever player is playing, his or Tudor's Riff (ActivePlayer);
+the song on Appy's own player is read from the Web API first (its MPRIS can lag).
+A single song or a vibe plays inside Appy Radio, where the auto-DJ (taste.autodj) carries
+on after it; anything else ends the auto-DJ. Tool results are JSON for the LLM and never
+contain Spotify URIs or device IDs.
 """
 import json
+import random
+from collections import deque
 import queue
 import threading
 import time
@@ -16,16 +22,40 @@ from player import DEVICE_NAME
 from riff import Riff, RiffError, RiffNotRunning
 from spotify import Spotify, SpotifyError
 from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
+from taste.library import Track
+from taste.note import dislike_line
+from taste.match import Matcher, can_be_misheard, normalize, text_score
+from taste.picker import NOT_READY, TasteNotReady
+from taste.playlists import ACTIONS as PLAYLIST_ACTIONS
+from taste.playlists import PlaylistError
 
-PLAY_KINDS = ("track", "artist", "album", "playlist", "liked")
+PLAY_KINDS = ("track", "artist", "album", "playlist", "liked", "vibe", "same_album")
+NO_QUERY_KINDS = ("liked", "same_album")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
-                   "set_volume", "shuffle_on", "shuffle_off", "now_playing")
+                   "set_volume", "shuffle_on", "shuffle_off", "now_playing",
+                   "repeat_song", "repeat_all", "repeat_off")
+# repeat action -> MPRIS LoopStatus, and LoopStatus -> the word in tool results
+LOOP_MODES = {"repeat_song": "Track", "repeat_all": "Playlist", "repeat_off": "None"}
+REPEAT_WORDS = {"Track": "song", "Playlist": "all", "None": "off"}
 # Appy's background player, among Spotify's devices (exactly; "Happy Speaker" isn't it)
 PLAYER_DEVICE_NAME = DEVICE_NAME
 VOLUME_STEP = 0.15
 DEVICE_POLLS = 5  # spotifyd may still be connecting: look this many times, 1 s apart
 NOW_PLAYING_WAIT_S = 4.0  # a playlist can take >2 s to load on spotifyd (seen live)
+SKIP_WAIT_S = 3.0  # how long next/previous wait for the player to show the new song
+WEB_NOW_TIMEOUT_S = 2.0  # asking the Web API what Appy's player plays; MPRIS is the fallback
 LIKED_FALLBACK = 100
+# Whisper mishears names over music; a track or artist is looked for in Tudor's library
+# too (scores 0-100 from taste.match, which also say how a name sounds):
+LIBRARY_SURE = 95  # his library has (nearly) exactly this: play his, skip the search
+SPOTIFY_SURE = 90  # else Spotify's top hit is what was asked for: a real request
+LIBRARY_MISHEARD = 80  # else his closest-sounding song or artist: it was misheard
+# A vibe that may be a misheard artist ("play some plenty" is Plini): its words without
+# these, and close in letters as well as sound ("plenty"/Plini 55; "acoustic" sounds like
+# AC/DC but is 46, "coffee shop"/CASIOPEA 42)
+VIBE_FILLER = frozenset("something some music songs song for a an the me my play put on kind "
+                        "of stuff vibes ish".split())
+VIBE_NAME_LETTERS = 50
 CARD_STATES = ("playing", "paused")  # the `state` values of the music card
 # How far the music goes down while someone talks. Riff and spotifyd map MPRIS volume
 # logarithmically over ~60 dB, so a step (not a fraction) is a fixed loudness drop:
@@ -34,6 +64,13 @@ DUCK_STEP = 0.3
 # While Tudor talks the laptop mic needs the music almost gone (~45 dB down); it's only
 # for the few seconds of his sentence, then Appy's reply uses DUCK_STEP.
 LISTEN_DUCK_STEP = 0.75
+
+
+def _same_title(a: str, b: str) -> bool:
+    """The same song, as MPRIS and the Web API name it ("Enter Sandman" and "Enter Sandman -
+    Remastered 2021" both count)."""
+    a, b = normalize(a), normalize(b)
+    return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
 
 
 def _error(message: str) -> str:
@@ -46,9 +83,13 @@ class DJ:
                  player_running: Callable[[], bool] = lambda: True,
                  pause_others: Callable[[], None] = lambda: None,
                  own_player=None,
-                 start_player: Callable[[], bool] = lambda: False):
+                 start_player: Callable[[], bool] = lambda: False,
+                 matcher: Matcher | None = None, playlists=None, auto_dj=None):
         """`riff`: the MPRIS side (an ActivePlayer in main); `player_running()`: whether
-        the background player process is up (no point waiting for its device if not)."""
+        the background player process is up (no point waiting for its device if not);
+        `matcher`: Tudor's library, for names Whisper misheard (None: Spotify only);
+        `playlists`: a taste.playlists.Playlists for music_playlist (None: not set up);
+        `auto_dj`: a taste.autodj.AutoDJ (None: songs play the old way, no vibes)."""
         self.riff = riff
         self._player_running = player_running
         self._start_player = start_player  # brings spotifyd back if it died mid-session
@@ -58,9 +99,17 @@ class DJ:
         # player was active before (Riff's track differs from his stale one, too)
         self._own = own_player
         self.spotify = spotify
+        self._matcher = matcher
+        self._playlists = playlists
+        self._auto_dj = auto_dj
         self._sleep = sleep
+        self._memory = None  # for music_dislike (set_taste)
+        self._pickers: list = []
+        self._refresh_note: Callable[[], None] = lambda: None
         self._volume_hook: Callable[[float], bool] | None = None
         self._volume_source: Callable[[], float | None] | None = None
+        self._seen: deque[tuple] = deque(maxlen=8)  # (player, title, artist), newest last
+        self._rng = random.Random()
 
     def set_volume_hook(self, fn: Callable[[float], bool],
                         current: Callable[[], float | None] | None = None) -> None:
@@ -70,11 +119,40 @@ class DJ:
         self._volume_hook = fn
         self._volume_source = current
 
+    def set_taste(self, memory, pickers, refresh: Callable[[], None] = lambda: None) -> None:
+        """What music_dislike needs: the memory client (None: memory is off), every picker
+        that must stop choosing a disliked song, and `refresh()`, which re-reads the music
+        note (called off the turn's thread)."""
+        self._memory, self._pickers, self._refresh_note = memory, list(pickers), refresh
+
+    def names_artist(self, words: str) -> bool:
+        """Whether `words` are (nearly exactly) one of Tudor's artists; for tools.forced_call,
+        so "play something Nirvana" isn't taken for a vibe."""
+        match = self._library_match(words, "artist")
+        return bool(match) and match[1] >= LIBRARY_SURE
+
+    def names_playlist(self, words: str) -> bool:
+        """Whether `words` are (about) one of Tudor's playlists; for tools.forced_call, so
+        "add this to my notes" isn't forced into a playlist edit."""
+        return self._playlists is not None and self._playlists.names_playlist(words)
+
     def riff_state(self) -> str:
         """"closed", "paused" (open, not playing) or "playing"; for tools.forced_call."""
         if not self.riff.is_running():
             return "closed"
         return "playing" if self.riff.is_playing() else "paused"
+
+    def repeating_song(self) -> bool:
+        try:
+            return self.riff.loop() == "Track"
+        except RiffError:
+            return False
+
+    def _repeat(self) -> str:
+        try:
+            return REPEAT_WORDS.get(self.riff.loop(), "off")
+        except RiffError:  # a player without LoopStatus still reports its track
+            return "off"
 
     # play_music
 
@@ -82,7 +160,7 @@ class DJ:
         query, kind = str(query or "").strip(), str(kind or "track").strip().lower()
         if kind not in PLAY_KINDS:
             return _error(f"Unknown kind {kind}; use one of {', '.join(PLAY_KINDS)}.")
-        if kind != "liked" and not query:
+        if kind not in NO_QUERY_KINDS and not query:
             return _error("What should I play?")
         if queue and kind != "track":
             return _error("I can only queue single songs.")
@@ -96,26 +174,98 @@ class DJ:
                 return _error("My music player isn't running.")
             if kind == "liked":
                 return self._play_liked(device)
+            if kind == "same_album":
+                return self._play_same_album(device)
+            if kind == "vibe":
+                return self._play_vibe(query, device)
             target = self._find(query, kind)
             if target is None:
                 return _error(f"I couldn't find {query} on Spotify.")
-            label, uri, hit, name = target
-            # what the card shows under the song: the playlist or album it's from
-            context = name if kind in ("playlist", "album") else None
-            if queue:
-                self.spotify.queue(uri, device)
-                return json.dumps({"playing": label, "queued": True})
-            before = self._now()
-            if kind == "track" and hit.get("album_uri"):
-                self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
-            elif kind == "track":
-                self.spotify.play(device, uris=[uri])
-            else:
-                self.spotify.play(device, context_uri=uri)
-            self._pause_others()
-            return self._started(label, before, hit, context)
+            return self._play_found(kind, target, device, queue)
         except (SpotifyError, SpotifyAuthError, RiffError) as e:
             return _error(str(e))
+
+    def _play_found(self, kind: str, target, device: str, queue: bool = False) -> str:
+        """Play (or queue) a _find result of `kind`."""
+        label, uri, hit, name = target
+        # what the card shows under the song: the playlist or album it's from
+        context = name if kind in ("playlist", "album") else None
+        if queue:
+            self.spotify.queue(uri, device)
+            return json.dumps({"playing": label, "queued": True})
+        before = self._now()
+        self._repeat_off()
+        if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
+            self._pause_others()  # the auto-DJ carries on after it
+            return json.dumps(self._radio_result(label, first))
+        if kind == "track" and hit.get("album_uri"):
+            self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
+        elif kind == "track":
+            self.spotify.play(device, uris=[uri])
+        else:
+            self.spotify.play(device, context_uri=uri)
+            self._auto_dj_off(f"Tudor asked for the {kind} {name}")
+        self._pause_others()
+        return self._started(label, before, hit, context)
+
+    def _on_radio(self, uri: str, hit: dict, device: str) -> Track | None:
+        """Start the song inside Appy Radio with the auto-DJ after it: the Track it
+        starts with. None (nothing played) when that can't be done: no auto-DJ, the library
+        or its tags aren't ready, nothing to pick, or the radio failed; then the song plays
+        the old way."""
+        if self._auto_dj is None:
+            return None
+        seed = Track(uri=uri, title=hit["name"], artists=(hit["artist"],) if hit.get("artist") else (),
+                     album="", album_uri=hit.get("album_uri") or "", liked=False, playlists=())
+        try:
+            return self._auto_dj.start(seed, set(), device)
+        except TasteNotReady:
+            print("[music] taste not ready yet: playing the song on its own", flush=True)
+        except Exception as e:  # never lose the song itself over the radio
+            print(f"[music] Appy Radio failed ({type(e).__name__}: {e}); playing the song on its own",
+                  flush=True)
+        return None
+
+    @staticmethod
+    def _radio_result(label: str, first) -> dict:
+        """The play_music result for Appy Radio: the song it starts with is known, so it's
+        named as is. Appy's player can still show the old song for seconds (seen live: a
+        vibe play's card showed the song before it)."""
+        return {"playing": label, "queued": False, "title": first.title, "artist": first.artist}
+
+    def _play_vibe(self, query: str, device: str) -> str:
+        """"Something chill": 3 picks from Tudor's music start Appy Radio. Words that
+        aren't vibe words but one of his artists or songs (the model sends a misheard name
+        as a vibe: "play some plenty" is Plini) play that instead."""
+        if self._auto_dj is None:
+            return _error("I can't pick music by vibe yet.")
+        if not self._auto_dj.keyword_vibes(query) and (named := self._library_named(query)):
+            kind, target = named
+            print(f'[music] vibe "{query}" is {target[0]} from the library: playing that', flush=True)
+            result = json.loads(self._play_found(kind, target, device))
+            result["note"] = f"{query} isn't a vibe: it's {target[0]}, from your music, so I played that."
+            return json.dumps(result)
+        if not self._auto_dj.ready:  # at once: no model call for the words, no repeat change
+            return _error(NOT_READY)
+        self._repeat_off()
+        try:
+            vibes = self._auto_dj.vibes_for(query)
+            first = self._auto_dj.start(None, vibes, device)
+        except TasteNotReady as e:
+            return _error(str(e))
+        except (SpotifyError, SpotifyAuthError):
+            raise
+        except Exception as e:  # never a traceback for the model to read out
+            print(f"[music] vibe play failed: {type(e).__name__}: {e}", flush=True)
+            return _error("Something went wrong picking that music.")
+        if first is None:
+            return _error("I couldn't find anything like that in your music.")
+        self._pause_others()
+        return json.dumps({**self._radio_result(first.label, first), "vibe": ", ".join(sorted(vibes))})
+
+    def _auto_dj_off(self, reason: str) -> None:
+        if self._auto_dj is not None:
+            self._auto_dj.stop(reason)
 
     def _player_device(self) -> str | None:
         for attempt in range(DEVICE_POLLS):
@@ -135,18 +285,115 @@ class DJ:
                 next((p for p in mine if q in p["name"].lower()), None)
             if match:
                 return match["name"], match["uri"], None, match["name"]
+        mine = self._library_match(query, kind)
+        if mine and mine[1] >= LIBRARY_SURE:
+            if found := self._from_library(kind, mine[0]):
+                return found
         hits = self.spotify.search(query, kind)
-        if not hits:
+        asked_for = bool(hits) and self._hit_score(query, hits[0]) >= SPOTIFY_SURE
+        if mine and mine[1] >= LIBRARY_MISHEARD and not asked_for and can_be_misheard(query):
+            if found := self._from_library(kind, mine[0]):
+                print(f'[music] heard "{query}": playing {found[0]} from the library '
+                      f'({mine[1]:.0f})', flush=True)
+                return found
+        return self._from_hit(hits[0], kind) if hits else None
+
+    def _library_named(self, query: str) -> tuple[str, tuple] | None:
+        """(kind, _find result) when a vibe's words, without the vibe filler ("something",
+        "music", ...), are one of Tudor's artists: near exactly, or misheard (as _find's
+        rules, and close in letters too, VIBE_NAME_LETTERS) with no sure Spotify hit for
+        them. A song only by its (nearly) exact title: mood words sound like titles
+        ("something rainy" ~ Something Right, "morning" ~ Mononokay). Else None: a vibe."""
+        words = " ".join(w for w in query.split() if w.lower().strip(".,!?'\"") not in VIBE_FILLER)
+        if not words:
             return None
-        hit = hits[0]
+        artist = self._library_match(words, "artist")
+        if artist and artist[1] >= LIBRARY_SURE:
+            if target := self._from_library("artist", artist[0]):
+                return "artist", target
+        track = self._library_match(words, "track")
+        if track and track[1] >= LIBRARY_SURE:
+            if target := self._from_library("track", track[0]):
+                return "track", target
+        if artist and LIBRARY_MISHEARD <= artist[1] < LIBRARY_SURE and can_be_misheard(words) \
+                and text_score(words, artist[0]) >= VIBE_NAME_LETTERS:
+            hits = self.spotify.search(words, "artist")
+            if not (hits and self._hit_score(words, hits[0]) >= SPOTIFY_SURE):
+                if target := self._from_library("artist", artist[0]):
+                    return "artist", target
+        return None
+
+    def _library_match(self, query: str, kind: str):
+        """The library's closest (track or artist, score), or None: no library, not
+        indexed yet, a kind it doesn't cover, or it failed (then it's Spotify only)."""
+        if self._matcher is None:
+            return None
+        try:
+            return self._matcher.best(query, kind)
+        except Exception as e:  # never lose the plain search over the library
+            print(f"[music] library match failed: {type(e).__name__}: {e}", flush=True)
+            return None
+
+    @staticmethod
+    def _hit_score(query: str, hit: dict) -> float:
+        """How well a Spotify hit's words match the query (its title alone or with its
+        artist, so "hello" and "hello by adele" both match Hello by Adele)."""
+        return text_score(query, hit["name"], [hit["artist"]] if hit.get("artist") else [])
+
+    @staticmethod
+    def _from_hit(hit: dict, kind: str) -> tuple[str, str, dict | None, str]:
         if kind in ("track", "album") and hit.get("artist"):
             label = f"{hit['name']} by {hit['artist']}"
         else:
             label = hit["name"]
         return label, hit["uri"], hit if kind == "track" else None, hit["name"]
 
+    def _from_library(self, kind: str, match) -> tuple[str, str, dict | None, str] | None:
+        """A library match as a _find result: the Track itself, or that artist on
+        Spotify. None if Spotify has no artist by exactly that name (its top hit for the
+        name may be someone else: "Plínio Profeta" for Plini)."""
+        if kind == "track":
+            hit = {"name": match.title, "uri": match.uri, "artist": match.artist,
+                   "album_uri": match.album_uri}
+        else:
+            hits = self.spotify.search(match, "artist")
+            hit = next((h for h in hits if normalize(h["name"]) == normalize(match)), None)
+            if hit is None:
+                return None
+        return self._from_hit(hit, kind)
+
+    def _play_same_album(self, device: str) -> str:
+        """Another song (at random) from the album of the song playing now, in that album."""
+        # the album comes from Spotify, which covers every device (and lags): it must be
+        # showing the song the active player plays, else it's some other device's
+        try:
+            heard = self._player().now_playing()
+        except RiffError:
+            heard = None
+        now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
+        if not now or not now.get("album_uri"):
+            return _error("Nothing from an album is playing right now.")
+        if heard and heard.get("title") and not _same_title(heard["title"], now.get("title") or ""):
+            return _error("I can't tell which album that song is from right now.")
+        playing = normalize(now.get("title") or "")
+        others = [t for t in self.spotify.album_tracks(now["album_uri"])
+                  if t["uri"] != now.get("uri") and normalize(t["title"]) != playing]
+        if not others:
+            return _error(f"{now.get('album') or 'That album'} has no other songs.")
+        pick = self._rng.choice(others)
+        artist = pick["artists"][0] if pick["artists"] else ""
+        before = self._now()
+        self._repeat_off()
+        self.spotify.play(device, context_uri=now["album_uri"], offset_uri=pick["uri"])
+        self._auto_dj_off("Tudor asked for another song from the album")
+        self._pause_others()
+        label = f"{pick['title']} by {artist}" if artist else pick["title"]
+        return self._started(label, before, {"name": pick["title"], "artist": artist},
+                             now.get("album") or None)
+
     def _play_liked(self, device: str) -> str:
         before = self._now()
+        self._repeat_off()
         try:
             self.spotify.play(device, context_uri=f"spotify:user:{self.spotify.user_id()}:collection")
         except SpotifyError:
@@ -155,8 +402,16 @@ class DJ:
                 return _error("You don't have any liked songs yet.")
             self.spotify.play(device, uris=uris)
             self.spotify.shuffle(True, device)
+        self._auto_dj_off("Tudor asked for his liked songs")
         self._pause_others()
         return self._started("your liked songs", before, None, "Liked Songs")
+
+    def _repeat_off(self) -> None:
+        """A new song shouldn't inherit the last one's repeat. Best effort."""
+        try:
+            (self._own or self.riff).set_loop("None")
+        except RiffError:
+            pass
 
     def _now(self) -> dict | None:
         try:
@@ -168,7 +423,8 @@ class DJ:
                  context: str | None = None) -> str:
         """The play_music result, naming the track the player actually started. A track
         that never changed from `before` is the old one still showing: left out, never
-        reported as the new one (seen live: a playlist reported the previous song)."""
+        reported as the new one (seen live: a playlist reported the previous song); for a
+        single song (`hit`), neither is one with another title: then it's the hit itself."""
         now = None
         waited = 0.0
         while waited < NOW_PLAYING_WAIT_S:
@@ -177,7 +433,10 @@ class DJ:
                 break
             self._sleep(0.25)
             waited += 0.25
-        if not (now and now != before):
+        changed = bool(now) and now != before
+        if changed and hit and normalize(now.get("title") or "") != normalize(hit["name"]):
+            changed = False  # another old song still showing, not the one asked for
+        if not changed:
             now = {"title": hit["name"], "artist": hit.get("artist", "")} if hit else None
         result = {"playing": label, "queued": False}
         if now:
@@ -185,6 +444,37 @@ class DJ:
         if context:
             result["context"] = context
         return json.dumps(result)
+
+    # music_playlist
+
+    def new_turn(self) -> None:
+        """Tudor sent a message (voice or typed): a yes to a remove question only counts in a
+        later turn than the question, never in the turn that asked it."""
+        if self._playlists is not None:
+            self._playlists.new_turn()
+
+    def clear_pending(self) -> None:
+        """Another tool ran: an unanswered "Remove X from Y?" is no longer what a yes means."""
+        if self._playlists is not None:
+            self._playlists.clear_pending()
+
+    def music_playlist(self, action: str = "", name: str = "", vibe: str = "",
+                       size=25, confirm=False) -> str:
+        action = str(action or "").strip().lower()
+        if action not in PLAYLIST_ACTIONS:
+            return _error(f"Unknown action {action}; use one of {', '.join(PLAYLIST_ACTIONS)}.")
+        if self.spotify is None:
+            return _error(NOT_LOGGED_IN)
+        if self._playlists is None:
+            return _error("Playlists aren't set up yet.")
+        yes = confirm is True or str(confirm).strip().lower() in ("true", "yes", "1")
+        try:
+            return json.dumps(self._playlists.run(action, name=name, vibe=vibe, size=size, confirm=yes))
+        except (PlaylistError, SpotifyError, SpotifyAuthError, TasteNotReady) as e:
+            return _error(str(e))
+        except Exception as e:  # never a traceback for the model to read out
+            print(f"[music] music_playlist {action} failed: {type(e).__name__}: {e}", flush=True)
+            return _error("Something went wrong with that playlist.")
 
     # music_control
 
@@ -199,10 +489,8 @@ class DJ:
                 self.riff.pause()
             elif action == "resume":
                 self.riff.play()
-            elif action == "next":
-                self.riff.next()
-            elif action == "previous":
-                self.riff.previous()
+            elif action in ("next", "previous"):
+                return self._skip(action)
             elif action in ("volume_up", "volume_down"):
                 step = VOLUME_STEP if action == "volume_up" else -VOLUME_STEP
                 base = self._volume_source() if self._volume_source else None
@@ -213,11 +501,85 @@ class DJ:
                 self._set_volume(float(value) / 100.0)
             elif action in ("shuffle_on", "shuffle_off"):
                 self.riff.shuffle(action == "shuffle_on")
+            elif action in LOOP_MODES:
+                self.riff.set_loop(LOOP_MODES[action])
             # The player reports a pause/resume a moment later; say what was just done
             state = {"pause": "paused", "resume": "playing"}.get(action) or self.riff.status().lower()
-            return json.dumps({"ok": True, "state": state})
+            result = {"ok": True, "state": state}
+            if action in LOOP_MODES:
+                result["repeat"] = REPEAT_WORDS[LOOP_MODES[action]]
+                # the song it's about, so the card (and its loop mark) shows
+                if state != "stopped" and (song := self._song_now()):
+                    result.update(title=song["title"], artist=song.get("artist", ""))
+            return json.dumps(result)
         except (RiffError, ValueError, TypeError) as e:
             return _error(str(e) if isinstance(e, RiffError) else f"Bad value for {action}.")
+
+    def music_dislike(self, target: str = "song") -> str:
+        """Tudor doesn't like what's playing: save it to his music note, stop the pickers
+        choosing it, skip it. Only a saved dislike changes anything else."""
+        target = str(target or "song").strip().lower()
+        if target not in ("song", "artist"):
+            return _error("target is song or artist.")
+        now = self._song_now()
+        title = str((now or {}).get("title") or "").strip()
+        artist = str((now or {}).get("artist") or "").strip()
+        if not title or (target == "artist" and not artist):
+            return _error("Nothing's playing.")
+        # a song with no known artist can't be told apart from another by its title alone
+        if target == "song" and not artist:
+            return _error("Nothing's playing.")
+        failed = _error("I couldn't save that, so I'll leave the song on.")
+        if self._memory is None:
+            return failed
+        line = dislike_line(title if target == "song" else None, artist).removeprefix("- ")
+        try:
+            saved = json.loads(self._memory.remember(line, slug="music"))
+        except Exception:
+            return failed
+        if not isinstance(saved, dict) or "error" in saved or "line" not in saved:
+            return failed
+        for picker in self._pickers:
+            picker.add_dislike((title, artist) if target == "song" else None,
+                               artist if target == "artist" else None)
+        threading.Thread(target=self._refresh_note, daemon=True).start()
+        note = None
+        if self._auto_dj is not None:  # what's lined up in Appy Radio must not hold it
+            note = self._auto_dj.drop_disliked((title, artist) if target == "song" else None,
+                                               artist if target == "artist" else None)
+        # a rate limit kept Appy Radio as it was: said, so a lined-up song isn't a surprise
+        extra = {"note": note} if isinstance(note, str) and note else {}
+        try:
+            self.riff.next()
+        except RiffError as e:
+            return json.dumps({**saved, "skipped": False, "error_skip": str(e), **extra})
+        return json.dumps({"slug": saved.get("slug"), "line": saved["line"],
+                           "commit": saved.get("commit"), "skipped": True, **extra})
+
+    def _skip(self, action: str) -> str:
+        """next / previous, naming the song that started once the player shows a new one
+        (within SKIP_WAIT_S); left out if it doesn't, so the old song is never reported as
+        the new one (seen live: with no song named, the model made one up)."""
+        player = self._player()
+        try:
+            before = player.now_playing()
+        except RiffError:
+            before = None
+        player.next() if action == "next" else player.previous()
+        result = {"ok": True}
+        now, waited = None, 0.0
+        while waited < SKIP_WAIT_S:
+            try:
+                now = player.now_playing()
+            except RiffError:
+                now = None
+            if now and now.get("title") and now != before:
+                result.update(title=now["title"], artist=now.get("artist", ""))
+                break
+            self._sleep(0.25)
+            waited += 0.25
+        result["state"] = player.status().lower()
+        return json.dumps(result)
 
     def _set_volume(self, level: float) -> None:
         level = min(1.0, max(0.0, level))
@@ -225,12 +587,74 @@ class DJ:
             return
         self.riff.set_volume(level)
 
+    def saw_song(self, now: dict | None, player=None) -> None:
+        """The player watcher: `player` moved to `now` ({title, artist}), for the "before"
+        of now_playing ("what was playing?"). Never raises."""
+        try:
+            song = ((now or {}).get("title") or "", (now or {}).get("artist") or "")
+            last = next((s for p, *s in reversed(list(self._seen)) if p is player), None)
+            if song[0] and (last is None or tuple(last) != song):
+                self._seen.append((player, *song))
+        except Exception:
+            pass
+
+    def _before(self, now: dict, player=None) -> str | None:
+        """The song that played before `now` on `player`, as "Title by Artist", or None."""
+        playing = normalize(now.get("title") or "")
+        for seen_on, title, artist in reversed(list(self._seen)):  # the watcher appends meanwhile
+            if seen_on not in (player, None):
+                continue
+            if normalize(title) != playing:
+                return f"{title} by {artist}" if artist else title
+        return None
+
     def _now_playing(self) -> str:
-        state = self.riff.status().lower()
-        now = self.riff.now_playing()
+        player = self._player()
+        state = player.status().lower()
+        now = self._song_now(player)
         if not now or state == "stopped":
             return _error("Nothing's playing in Riff.")
-        return json.dumps({**now, "state": state})
+        result = {**now, "state": state, "repeat": self._repeat()}
+        if before := self._before(now, player):
+            result["before"] = before
+        return json.dumps(result)
+
+    def _player(self):
+        """The player music_control and music_dislike act on (ActivePlayer.current: the
+        one playing, else the one that played last). Raises RiffNotRunning."""
+        current = getattr(self.riff, "current", None)
+        return current() if current is not None else self.riff
+
+    def _song_now(self, player=None) -> dict | None:
+        """{title, artist, album} of what `player` (default: the active one) plays, or
+        None. On Appy's own player from the Web API when it reports his device: exact and
+        fresh (spotifyd's MPRIS was seen still on a song removed from a playlist after the
+        next one had started). Otherwise, and always for Riff (its MPRIS was seen ahead of
+        the Web API), from MPRIS."""
+        try:
+            player = player if player is not None else self._player()
+        except RiffError:
+            return None
+        if player is self._own and self.spotify is not None and (now := self._web_now()):
+            return now
+        try:
+            return player.now_playing()
+        except RiffError:
+            return None
+
+    def _web_now(self) -> dict | None:
+        """What the Web API says Appy's own player plays; None if it's down or slow (over
+        WEB_NOW_TIMEOUT_S, no retry), says nothing, or reports another device."""
+        try:  # briefly and once: the turn waits on it, and MPRIS is right there
+            now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
+        except Exception as e:  # MPRIS is the fallback, never an error
+            print(f"[music] couldn't ask Spotify what's playing ({type(e).__name__}: {e}); "
+                  "using the player's own", flush=True)
+            return None
+        if not now or not now.get("title") or \
+                str(now.get("device") or "").strip().lower() != PLAYER_DEVICE_NAME.lower():
+            return None
+        return {"title": now["title"], "artist": now.get("artist") or "", "album": now.get("album") or ""}
 
     # the overlay's card
 
@@ -258,7 +682,8 @@ class DJ:
         return {"widget": "music", "title": title or context,
                 "artist": data.get("artist", "") if title else "",
                 "state": state if state in CARD_STATES else "paused",
-                "context": context if title else None}
+                "context": context if title else None,
+                "repeat": data.get("repeat") == "song"}
 
 
 class Ducker:

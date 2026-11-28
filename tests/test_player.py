@@ -79,6 +79,12 @@ class BackgroundPlayerTests(unittest.TestCase):
         self.assertEqual(self.launched, [])
         self.assertIn("spotify-login", player.problem)
 
+    def test_logged_in_means_credentials_exist(self):
+        player = self.player()
+        self.assertFalse(player.logged_in())
+        self.login()
+        self.assertTrue(player.logged_in())
+
     def test_stop_terminates(self):
         self.login()
         player = self.player()

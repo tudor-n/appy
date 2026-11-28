@@ -232,6 +232,9 @@ pub struct MusicReport {
     /// The playlist or album it plays from, if any (a small third line on the card).
     #[serde(default)]
     pub context: Option<String>,
+    /// The song is on repeat (a small loop mark on the card).
+    #[serde(default)]
+    pub repeat: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -452,6 +455,21 @@ mod tests {
             (track.title.as_str(), track.artist.as_str(), track.state),
             ("Karma Police", "Radiohead", PlaybackState::Playing)
         );
+    }
+
+    #[test]
+    fn music_widget_repeat_defaults_false() {
+        let parse = |json: &str| {
+            let BackendEvent::Widget(Widget::Music(track)) = serde_json::from_str(json).unwrap()
+            else {
+                panic!("not a music widget");
+            };
+            track
+        };
+        let plain = r#"{"type":"widget","widget":"music","title":"A","artist":"","state":"playing"}"#;
+        let looped = r#"{"type":"widget","widget":"music","title":"A","artist":"","state":"playing","repeat":true}"#;
+        assert!(!parse(plain).repeat);
+        assert!(parse(looped).repeat);
     }
 
     #[test]

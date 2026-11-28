@@ -62,12 +62,16 @@ class BackgroundPlayer:
     def _credentials(self) -> Path:
         return self.cache / "oauth" / "credentials.json"
 
+    def logged_in(self) -> bool:
+        """Whether `spotifyd authenticate` has been done (its credentials are cached)."""
+        return self._credentials().is_file()
+
     def start(self) -> bool:
         """Start spotifyd; False (and `problem` set) if it isn't installed or logged in."""
         if not self.binary.is_file():
             self.problem = f"spotifyd not installed ({self.binary}); see README, 'Music'"
             return False
-        if not self._credentials().is_file():
+        if not self.logged_in():
             self.problem = "spotifyd isn't logged in; run appy spotify-login"
             return False
         self.cache.mkdir(parents=True, exist_ok=True)

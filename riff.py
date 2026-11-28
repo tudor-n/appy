@@ -171,6 +171,14 @@ class MprisPlayer:
         self._require()
         self._bus.set("Shuffle", "b", bool(on))
 
+    def loop(self) -> str:
+        """"None", "Track" or "Playlist"."""
+        return str(self._get("LoopStatus"))
+
+    def set_loop(self, mode: str):
+        self._require()
+        self._bus.set("LoopStatus", "s", mode)
+
     def now_playing(self) -> dict | None:
         meta = self._get("Metadata") or {}
         title = meta.get("xesam:title")
@@ -218,6 +226,7 @@ class ActivePlayer:
     def __init__(self, players: list):
         self.players = players
         self._last = None
+        self._songs: dict[int, dict] = {}  # id(player) -> the song it last played (watch)
 
     def observe(self) -> None:
         """Note which player is playing right now (called every few seconds by `watch`),
@@ -231,12 +240,42 @@ class ActivePlayer:
                 self._last = p
                 return
 
-    def watch(self, interval: float = 3.0) -> None:
-        """Run `observe` in the background for the rest of the run."""
+    def tick(self, on_track_change: Callable | None = None,
+             on_tick: Callable[[], None] | None = None) -> None:
+        """One look: `observe`, then `on_track_change(player, now)` for each player that is
+        playing a different song than the last one it was seen playing (a song changed
+        while paused counts once it plays), then `on_tick()`. Errors in the callbacks are
+        logged, never raised: this runs on the watcher thread."""
+        self.observe()
+        for p in self.players:
+            try:
+                now = p.now_playing() if p.is_playing() else None
+            except Exception:
+                now = None
+            if now is None or self._songs.get(id(p)) == now:
+                continue
+            self._songs[id(p)] = now
+            if on_track_change is not None:
+                try:
+                    on_track_change(p, now)
+                except Exception as e:
+                    print(f"[music] track change: {type(e).__name__}: {e}", flush=True)
+        if on_tick is not None:
+            try:
+                on_tick()
+            except Exception as e:
+                print(f"[music] player watch: {type(e).__name__}: {e}", flush=True)
+
+    def watch(self, interval: float = 3.0, on_track_change: Callable | None = None,
+              on_tick: Callable[[], None] | None = None) -> None:
+        """Run `tick` in the background for the rest of the run."""
         def loop():
             while True:
                 time.sleep(interval)
-                self.observe()
+                try:
+                    self.tick(on_track_change, on_tick)
+                except Exception as e:  # the watch never dies
+                    print(f"[music] player watch: {type(e).__name__}: {e}", flush=True)
         threading.Thread(target=loop, daemon=True, name="player-watch").start()
 
     def current(self):
@@ -280,6 +319,12 @@ class ActivePlayer:
 
     def shuffle(self, on: bool):
         self.current().shuffle(on)
+
+    def loop(self) -> str:
+        return self.current().loop()
+
+    def set_loop(self, mode: str):
+        self.current().set_loop(mode)
 
     def now_playing(self) -> dict | None:
         return self.current().now_playing()

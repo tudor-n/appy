@@ -1,4 +1,6 @@
 """Riff's MPRIS client, against a fake session bus."""
+import contextlib
+import io
 import unittest
 
 from riff import (BUS_NAME, ActivePlayer, JeepneyBus, Riff, RiffError, RiffNotRunning,
@@ -90,6 +92,13 @@ class RiffTransportTests(unittest.TestCase):
         bus = FakeBus()
         Riff(bus=bus).shuffle(True)
         self.assertEqual(bus.sets, [("Shuffle", "b", True)])
+
+    def test_set_loop_sets_loopstatus(self):
+        bus = FakeBus(props={"LoopStatus": "None"})
+        riff = Riff(bus=bus)
+        riff.set_loop("Track")
+        self.assertEqual(bus.sets, [("LoopStatus", "s", "Track")])
+        self.assertEqual(riff.loop(), "Track")
 
     def test_now_playing_reads_metadata(self):
         bus = FakeBus(props={"Metadata": {
@@ -212,9 +221,14 @@ class SpotifydPlayerTests(unittest.TestCase):
 
 
 class StubPlayer:
-    def __init__(self, name, running=True, status="Paused"):
-        self.name, self.running, self._status = name, running, status
+    def __init__(self, name, running=True, status="Paused", now=None):
+        self.name, self.running, self._status, self.now = name, running, status, now
         self.calls = []
+
+    def now_playing(self):
+        if not self.running:
+            raise RiffNotRunning()
+        return self.now
 
     def is_running(self):
         return self.running
@@ -277,6 +291,45 @@ class ActivePlayerTests(unittest.TestCase):
     def test_delegates_reads(self):
         self.assertEqual(ActivePlayer([StubPlayer("riff")]).volume(), 0.5)
         self.assertEqual(ActivePlayer([StubPlayer("riff")]).status(), "Paused")
+
+
+class WatchTests(unittest.TestCase):
+    def test_track_changes_are_reported_per_player(self):
+        appy = StubPlayer("appy", status="Playing", now={"title": "A", "artist": "X", "album": ""})
+        riff = StubPlayer("riff", now={"title": "R", "artist": "Y", "album": ""})
+        active = ActivePlayer([appy, riff])
+        changes, ticks = [], []
+        look = lambda: active.tick(lambda p, now: changes.append((p.name, now["title"])),  # noqa: E731
+                                   lambda: ticks.append(1))
+        look()
+        self.assertEqual(changes, [("appy", "A")])  # Riff is paused: not a play
+        look()
+        self.assertEqual(changes, [("appy", "A")])  # same song: no change
+        appy.now = {"title": "B", "artist": "X", "album": ""}
+        riff._status = "Playing"
+        look()
+        self.assertEqual(changes, [("appy", "A"), ("appy", "B"), ("riff", "R")])
+        self.assertEqual(len(ticks), 3)
+
+    def test_a_song_changed_while_paused_counts_once_it_plays(self):
+        appy = StubPlayer("appy", now={"title": "A", "artist": "X", "album": ""})
+        active = ActivePlayer([appy])
+        changes = []
+        active.tick(lambda p, now: changes.append(now["title"]))
+        self.assertEqual(changes, [])
+        appy._status = "Playing"
+        active.tick(lambda p, now: changes.append(now["title"]))
+        self.assertEqual(changes, ["A"])
+
+    def test_callback_errors_never_stop_the_watch(self):
+        appy = StubPlayer("appy", status="Playing", now={"title": "A", "artist": "X", "album": ""})
+        active = ActivePlayer([appy])
+
+        def broken(*args):
+            raise RuntimeError("bug")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            active.tick(broken, broken)  # logged, not raised
+        self.assertIn("RuntimeError", out.getvalue())
 
 
 if __name__ == "__main__":

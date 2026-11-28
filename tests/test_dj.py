@@ -1,11 +1,13 @@
 """The DJ tools (play_music, music_control), with fake Riff and Spotify."""
 import json
+import time
 import unittest
 
 from dj import DJ, Ducker
 from riff import RiffError, RiffNotRunning
 from spotify import SpotifyError
 from spotify_auth import SpotifyAuthError
+from tests.fakes import capture_stdout
 
 
 class FakeRiff:
@@ -14,6 +16,7 @@ class FakeRiff:
         self._status = status
         self._volume = volume
         self.now = now
+        self._loop = "None"
         self.calls: list[tuple] = []
 
     def _require(self):
@@ -58,6 +61,14 @@ class FakeRiff:
 
     def shuffle(self, on):
         self._record("shuffle", on)
+
+    def loop(self):
+        self._require()
+        return self._loop
+
+    def set_loop(self, mode):
+        self._record("set_loop", mode)
+        self._loop = mode
 
     def now_playing(self):
         self._require()
@@ -106,12 +117,35 @@ class FakeSpotify:
     def queue(self, uri, device_id):
         self.calls.append(("queue", uri, device_id))
 
+    web_now = None  # what currently_playing returns
+    album = ()  # what album_tracks returns
+
+    def currently_playing(self, timeout=None, retry=True):
+        self.calls.append(("currently_playing",))
+        return self.web_now
+
+    def album_tracks(self, album_uri):
+        self.calls.append(("album_tracks", album_uri))
+        return list(self.album)
+
     def shuffle(self, on, device_id):
         self.calls.append(("shuffle", on, device_id))
 
 
 HELLO = {"name": "Hello", "uri": "spotify:track:hello", "artist": "Adele",
          "album_uri": "spotify:album:25"}
+
+
+def assert_no_ids(test: unittest.TestCase, raw: str, ids=()) -> None:
+    """A tool result (play_music, music_control, music_playlist) never carries a Spotify
+    URI, the player's device ID or any of `ids` (e.g. the test's playlist IDs)."""
+    test.assertNotIn("spotify:", raw)
+    test.assertNotIn("appy-id", raw)
+    for value in json.loads(raw).values():
+        for i in ids:
+            test.assertNotEqual(value, i)
+            if isinstance(value, str):
+                test.assertNotRegex(value, rf"\b{i}\b")
 
 
 class DJTestCase(unittest.TestCase):
@@ -130,8 +164,7 @@ class DJTestCase(unittest.TestCase):
 
     def tearDown(self):
         for raw in self.results:  # tool results never carry Spotify URIs or IDs
-            self.assertNotIn("spotify:", raw)
-            self.assertNotIn("appy-id", raw)
+            assert_no_ids(self, raw)
 
     def spotify_calls(self, name):
         return [c for c in self.spotify.calls if c[0] == name]
@@ -145,6 +178,16 @@ class PlayMusicTests(DJTestCase):
         self.assertEqual(result["playing"], "Hello by Adele")
         self.assertFalse(result["queued"])
         self.assertEqual((result["title"], result["artist"]), ("Hello", "Adele"))
+
+    def test_playing_by_name_turns_repeat_off_first_but_queueing_does_not(self):
+        riff = FakeRiff(now={"title": "Hello", "artist": "Adele"})
+        riff._loop = "Track"
+        dj = self.dj(riff=riff)
+        self.run_tool(dj.play_music, "hello", "track", True)
+        self.assertEqual(riff.calls, [])
+        self.run_tool(dj.play_music, "hello", "track")
+        self.assertEqual(riff.calls, [("set_loop", "None")])
+        self.assertEqual(riff._loop, "None")
 
     def test_track_without_album_plays_bare(self):
         sp = FakeSpotify(search={"track": [{"name": "Hello", "uri": "spotify:track:hello", "artist": "Adele"}]})
@@ -299,6 +342,51 @@ class PlayMusicTests(DJTestCase):
         self.assertEqual(self.riff.calls, [("pause",)])
 
 
+BLACK = [{"uri": f"spotify:track:b{n}", "title": t, "artists": ["Metallica"]}
+         for n, t in enumerate(["Enter Sandman", "Sad But True", "Holier Than Thou"], 1)]
+
+
+class SameAlbumTests(DJTestCase):
+    # seen live: "something else from the same album" became a skip, which played
+    # whatever was queued instead
+    def dj_playing(self, album=BLACK, now=BLACK[0]):
+        dj = self.dj(riff=FakeRiff(now={"title": now["title"], "artist": "Metallica"}))
+        self.spotify.web_now = {"uri": now["uri"], "title": now["title"], "artist": "Metallica",
+                                "album": "Metallica", "album_uri": "spotify:album:blk"}
+        self.spotify.album = album
+        return dj
+
+    def test_plays_another_song_from_the_album_in_it(self):
+        for _ in range(10):
+            dj = self.dj_playing()
+            result = self.run_tool(dj.play_music, kind="same_album")
+            play = self.spotify_calls("play")[-1]
+            self.assertEqual(play[:4], ("play", "appy-id", "spotify:album:blk", None))
+            self.assertIn(play[4], {"spotify:track:b2", "spotify:track:b3"})
+            self.assertNotEqual(result.get("title"), "Enter Sandman")
+            self.assertEqual(result["context"], "Metallica")
+
+    def test_nothing_playing_or_no_album_says_so(self):
+        dj = self.dj()
+        self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
+        dj = self.dj_playing()
+        self.spotify.web_now = {**self.spotify.web_now, "album_uri": ""}
+        self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
+        self.assertEqual(self.spotify_calls("play"), [])
+
+    def test_spotify_showing_another_song_than_the_player_plays_nothing(self):
+        # e.g. Riff plays one song while Spotify still shows Appy's paused old one (or a phone)
+        dj = self.dj_playing()
+        self.riff.now = {"title": "Karma Police", "artist": "Radiohead"}
+        self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
+        self.assertEqual(self.spotify_calls("play"), [])
+
+    def test_an_album_of_one_song_says_so(self):
+        dj = self.dj_playing(album=BLACK[:1])
+        self.assertIn("error", self.run_tool(dj.play_music, kind="same_album"))
+        self.assertEqual(self.spotify_calls("play"), [])
+
+
 class MusicControlTests(DJTestCase):
     def test_transport_actions(self):
         dj = self.dj()
@@ -308,6 +396,60 @@ class MusicControlTests(DJTestCase):
                 self.assertTrue(self.run_tool(dj.music_control, action)["ok"])
                 self.assertEqual(self.riff.calls[-1], (call,))
         self.assertEqual(self.spotify.calls, [])  # transport never touches the Web API
+
+    def test_now_playing_also_names_the_song_before(self):
+        # for "what was playing?": the watcher tells the DJ each song a player moves to
+        dj = self.dj(riff=FakeRiff(now={"title": "Sad But True", "artist": "Metallica"}))
+        self.assertNotIn("before", self.run_tool(dj.music_control, "now_playing"))
+        dj.saw_song({"title": "Enter Sandman", "artist": "Metallica"})
+        dj.saw_song({"title": "Enter Sandman", "artist": "Metallica"})  # a repeat isn't a change
+        dj.saw_song({"title": "Sad But True", "artist": "Metallica"})
+        result = self.run_tool(dj.music_control, "now_playing")
+        self.assertEqual(result["title"], "Sad But True")
+        self.assertEqual(result["before"], "Enter Sandman by Metallica")
+
+    def test_now_playing_before_is_never_the_song_playing(self):
+        # the watcher hasn't seen the newest song yet: the last one it saw is the one before
+        dj = self.dj(riff=FakeRiff(now={"title": "Sad But True", "artist": "Metallica"}))
+        dj.saw_song({"title": "Enter Sandman", "artist": "Metallica"})
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing")["before"],
+                         "Enter Sandman by Metallica")
+        dj.saw_song({"title": "Sad But True", "artist": "Metallica"})
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing")["before"],
+                         "Enter Sandman by Metallica")
+
+    def test_now_playing_before_is_from_the_same_player(self):
+        # the watcher sees every player: Riff's song isn't what played before on Appy's
+        dj = self.dj(riff=FakeRiff(now={"title": "Sad But True", "artist": "Metallica"}))
+        dj.saw_song({"title": "Enter Sandman", "artist": "Metallica"}, self.riff)
+        dj.saw_song({"title": "Karma Police", "artist": "Radiohead"}, object())  # another player
+        dj.saw_song({"title": "Sad But True", "artist": "Metallica"}, self.riff)
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing")["before"],
+                         "Enter Sandman by Metallica")
+
+    def test_skip_and_back_name_the_song_that_started(self):
+        # seen live: "next" said nothing about the new song and the model made one up
+        class Changing(FakeRiff):
+            def next(self):
+                super().next()
+                self.now = {"title": "Sad But True", "artist": "Metallica", "album": "Metallica"}
+
+            def previous(self):
+                super().previous()
+                self.now = {"title": "Enter Sandman", "artist": "Metallica", "album": "Metallica"}
+
+        dj = self.dj(riff=Changing(now={"title": "Enter Sandman", "artist": "Metallica"}))
+        result = self.run_tool(dj.music_control, "next")
+        self.assertEqual((result["title"], result["artist"]), ("Sad But True", "Metallica"))
+        result = self.run_tool(dj.music_control, "previous")
+        self.assertEqual((result["title"], result["artist"]), ("Enter Sandman", "Metallica"))
+
+    def test_skip_names_no_song_when_the_player_never_changes(self):
+        # the old song still showing is never reported as the new one
+        dj = self.dj(riff=FakeRiff(now={"title": "Enter Sandman", "artist": "Metallica"}))
+        result = self.run_tool(dj.music_control, "next")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("title", result)
 
     def test_pause_and_resume_report_the_state_they_set(self):
         # MPRIS reports the new state a moment later (seen live: "playing" right after a pause)
@@ -357,7 +499,61 @@ class MusicControlTests(DJTestCase):
                                         "album": "OK Computer"}))
         self.assertEqual(self.run_tool(dj.music_control, "now_playing"),
                          {"title": "Karma Police", "artist": "Radiohead",
-                          "album": "OK Computer", "state": "playing"})
+                          "album": "OK Computer", "state": "playing", "repeat": "off"})
+
+    def test_repeat_actions_map_to_loopstatus(self):
+        dj = self.dj()
+        for action, mode, repeat in (("repeat_song", "Track", "song"),
+                                     ("repeat_all", "Playlist", "all"),
+                                     ("repeat_off", "None", "off")):
+            with self.subTest(action=action):
+                result = self.run_tool(dj.music_control, action)
+                self.assertEqual(self.riff.calls[-1], ("set_loop", mode))
+                self.assertEqual(result, {"ok": True, "state": "playing", "repeat": repeat})
+
+    def test_now_playing_reports_repeat(self):
+        now = {"title": "Karma Police", "artist": "Radiohead", "album": "OK Computer"}
+        dj = self.dj(riff=FakeRiff(now=now))
+        for mode, repeat in (("Track", "song"), ("Playlist", "all"), ("None", "off")):
+            with self.subTest(mode=mode):
+                self.riff._loop = mode
+                self.assertEqual(self.run_tool(dj.music_control, "now_playing")["repeat"], repeat)
+
+    def test_now_playing_survives_a_player_without_loopstatus(self):
+        class NoLoop(FakeRiff):
+            def loop(self):
+                raise RiffError("no LoopStatus")
+
+        now = {"title": "Karma Police", "artist": "Radiohead", "album": "OK Computer"}
+        dj = self.dj(riff=NoLoop(now=now))
+        result = self.run_tool(dj.music_control, "now_playing")
+        self.assertEqual((result["title"], result["repeat"]), ("Karma Police", "off"))
+
+    def test_play_still_happens_when_turning_repeat_off_fails(self):
+        class NoLoop(FakeRiff):
+            def set_loop(self, mode):
+                raise RiffError("no LoopStatus")
+
+        riff = NoLoop(now={"title": "Hello", "artist": "Adele"})
+        result = self.run_tool(self.dj(riff=riff).play_music, "hello", "track")
+        self.assertEqual(result["title"], "Hello")
+        self.assertEqual(len(self.spotify_calls("play")), 1)
+
+    def test_repeating_song(self):
+        dj = self.dj()
+        self.assertFalse(dj.repeating_song())
+        self.riff._loop = "Track"
+        self.assertTrue(dj.repeating_song())
+        self.riff.running = False
+        self.assertFalse(dj.repeating_song())
+
+    def test_card_marks_repeat_only_for_a_repeated_song(self):
+        dj = self.dj()
+        card = lambda repeat: dj.music_card("music_control", json.dumps(  # noqa: E731
+            {"title": "A", "artist": "B", "state": "playing", "repeat": repeat}))
+        self.assertTrue(card("song")["repeat"])
+        self.assertFalse(card("all")["repeat"])
+        self.assertFalse(card("off")["repeat"])
 
     def test_now_playing_nothing(self):
         result = self.run_tool(self.dj(riff=FakeRiff(status="Stopped")).music_control, "now_playing")
@@ -407,6 +603,21 @@ class PlayResultTests(DJTestCase):
         self.assertEqual((result["title"], result["artist"], result["context"]),
                          ("Ichiban", "B", "Japanese TikTok Songs"))
 
+    def test_a_song_is_never_paired_with_another_songs_title(self):
+        # the player moved off the old song, but to another stale one, not the hit
+        class Switching(FakeRiff):
+            def now_playing(self):
+                self.reads = getattr(self, "reads", 0) + 1
+                return {"title": "Old", "artist": "A", "album": ""} if self.reads == 1 else \
+                    {"title": "new year old me", "artist": "risy", "album": ""}
+
+        dj = self.dj(riff=Switching())
+        raw = dj.play_music("hello", "track")
+        result = json.loads(raw)
+        self.assertEqual((result["playing"], result["title"], result["artist"]),
+                         ("Hello by Adele", "Hello", "Adele"))
+        self.assertEqual(dj.music_card("play_music", raw)["title"], "Hello")
+
     def test_liked_and_album_have_a_context_but_tracks_dont(self):
         sp = FakeSpotify(search={"track": [HELLO], "album": [{"name": "25", "uri": "spotify:album:25",
                                                                "artist": "Adele"}]})
@@ -423,20 +634,20 @@ class MusicCardTests(DJTestCase):
             {"playing": "Gym", "queued": False, "title": "Pain", "artist": "Three Days Grace",
              "context": "Gym"}))
         self.assertEqual(card, {"widget": "music", "title": "Pain", "artist": "Three Days Grace",
-                                "state": "playing", "context": "Gym"})
+                                "state": "playing", "context": "Gym", "repeat": False})
 
     def test_card_with_only_the_playlist_known(self):
         card = self.dj().music_card("play_music", json.dumps(
             {"playing": "Japanese TikTok Songs", "queued": False, "context": "Japanese TikTok Songs"}))
         self.assertEqual(card, {"widget": "music", "title": "Japanese TikTok Songs", "artist": "",
-                                "state": "playing", "context": None})
+                                "state": "playing", "context": None, "repeat": False})
 
     def test_music_card_for_play_and_now_playing_only(self):
         dj = self.dj(riff=FakeRiff(now={"title": "Hello", "artist": "Adele", "album": "25"}))
         played = dj.play_music("hello", "track")
         self.assertEqual(dj.music_card("play_music", played),
                          {"widget": "music", "title": "Hello", "artist": "Adele", "state": "playing",
-                          "context": None})
+                          "context": None, "repeat": False})
         now = dj.music_card("music_control", dj.music_control("now_playing"))
         self.assertEqual(now["title"], "Hello")
         self.assertIsNone(dj.music_card("music_control", dj.music_control("pause")))
@@ -470,6 +681,7 @@ class FakeTimer:
 
 class DuckerTests(unittest.TestCase):
     def setUp(self):
+        self.printed = capture_stdout(self)  # "[music] ducking failed: ..." and the like
         FakeTimer.made = []
         self.riff = FakeRiff(volume=0.8)
         self.ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn())
@@ -706,6 +918,257 @@ class DuckerTests(unittest.TestCase):
         self.ducker.restore_now()
         self.ducker.hold("user")
         self.assertFalse(self.ducker.on_volume_change(0.3))
+
+
+class FakeMemory:
+    def __init__(self, reply=None):
+        self.reply = reply
+        self.calls: list[tuple] = []
+
+    def remember(self, text, slug=None):
+        self.calls.append((text, slug))
+        if self.reply is not None:
+            return self.reply
+        return json.dumps({"slug": slug, "line": f"- {text}", "commit": "abc123"})
+
+
+class FakePicker:
+    def __init__(self):
+        self.added: list[tuple] = []
+
+    def add_dislike(self, song=None, artist=None):
+        self.added.append((song, artist))
+
+
+class DislikeTests(DJTestCase):
+    def disliker(self, memory="default", now="default", **kw):
+        now = {"title": "Hello", "artist": "Adele", "album": "25"} if now == "default" else now
+        dj = self.dj(FakeRiff(now=now, **kw))
+        self.memory = FakeMemory() if memory == "default" else memory
+        self.pickers = [FakePicker(), FakePicker()]
+        self.refreshed = []
+        dj.set_taste(self.memory, self.pickers, refresh=lambda: self.refreshed.append(1))
+        return dj
+
+    def test_dislike_song_saves_skips_and_excludes(self):
+        from taste.note import parse
+        dj = self.disliker()
+        out = self.run_tool(dj.music_dislike, "song")
+        text, slug = self.memory.calls[0]
+        self.assertEqual(slug, "music")
+        self.assertEqual(text, "Dislike: Tudor doesn't like \"Hello\" by \"Adele\".")
+        note = parse("- " + text, None)
+        self.assertEqual((note.dislike_songs, note.dislike_artists), ({("Hello", "Adele")}, set()))
+        self.assertTrue(out["skipped"])
+        self.assertEqual(out["commit"], "abc123")
+        for p in self.pickers:
+            self.assertEqual(p.added, [(("Hello", "Adele"), None)])
+        self.assertIn(("next",), self.riff.calls)
+        for _ in range(100):  # the note is re-read off the turn's thread
+            if self.refreshed:
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.refreshed, [1])
+
+    def test_dislike_already_noted_still_succeeds(self):
+        dj = self.disliker(memory=FakeMemory(json.dumps({"slug": "music", "line": "- x", "commit": None})))
+        out = self.run_tool(dj.music_dislike, "song")
+        self.assertTrue(out["skipped"])
+        self.assertEqual(len(self.pickers[0].added), 1)
+
+    def test_dislike_artist(self):
+        dj = self.disliker()
+        out = self.run_tool(dj.music_dislike, "artist")
+        self.assertEqual(self.memory.calls[0][0], "Dislike: Tudor doesn't like \"Adele\".")
+        for p in self.pickers:
+            self.assertEqual(p.added, [(None, "Adele")])
+        self.assertTrue(out["skipped"])
+        self.assertIn(("next",), self.riff.calls)
+
+    def test_artist_unknown_saves_nothing(self):
+        dj = self.disliker(now={"title": "Hello", "artist": "", "album": ""})
+        out = self.run_tool(dj.music_dislike, "artist")
+        self.assertEqual(out, {"error": "Nothing's playing."})
+        self.assertEqual(self.memory.calls, [])
+
+    def test_nothing_playing_is_friendly(self):
+        dj = self.disliker(now=None)
+        out = self.run_tool(dj.music_dislike, "song")
+        self.assertEqual(out, {"error": "Nothing's playing."})
+        self.assertEqual(self.memory.calls, [])
+        self.assertEqual(self.riff.calls, [])
+        self.assertEqual([p.added for p in self.pickers], [[], []])
+
+    def test_memory_down_changes_nothing(self):
+        failing = [None, FakeMemory(json.dumps({"error": "I can't reach my memory right now."})),
+                   FakeMemory("not json")]
+        for memory in failing:
+            with self.subTest(memory=memory):
+                dj = self.disliker(memory=memory)
+                out = self.run_tool(dj.music_dislike, "song")
+                self.assertEqual(out, {"error": "I couldn't save that, so I'll leave the song on."})
+                self.assertEqual(self.riff.calls, [])
+                self.assertEqual([p.added for p in self.pickers], [[], []])
+                self.assertEqual(self.refreshed, [])
+
+    def test_bad_target(self):
+        dj = self.disliker()
+        self.assertIn("error", self.run_tool(dj.music_dislike, "album"))
+        self.assertEqual(self.memory.calls, [])
+
+
+class NowSpotify(FakeSpotify):
+    """FakeSpotify plus what the Web API says is playing (`now`; an exception is raised)."""
+
+    def __init__(self, now=None, **kw):
+        super().__init__(**kw)
+        self.now = now
+
+    def currently_playing(self, **kw):
+        self.calls.append(("currently_playing", kw))
+        if isinstance(self.now, Exception):
+            raise self.now
+        return dict(self.now) if self.now else None
+
+
+# Seen live: a song removed from a playlist stayed in spotifyd's MPRIS metadata while the
+# Web API (and the speakers) had moved on to the next one
+STALE = {"title": "Para Machuchar Meu Coracao", "artist": "Stan Getz", "album": "Getz/Gilberto"}
+FRESH = {"uri": "spotify:track:riders", "context_uri": None, "progress_ms": 0,
+         "title": "Riders On The Storm", "artist": "The Doors", "artists": ["The Doors"],
+         "album": "L.A. Woman", "device": "Appy"}
+
+
+class OwnPlayerSongTests(DJTestCase):
+    """What's playing on Appy's own player comes from the Web API (exact, fresh) when it
+    reports his device; MPRIS otherwise. Riff's MPRIS was seen ahead of the Web API."""
+
+    def setUp(self):
+        super().setUp()
+        from riff import ActivePlayer
+        self.printed = capture_stdout(self)
+        self.own = FakeRiff(now=STALE)
+        self.tudors = FakeRiff(now={"title": "Riff Song", "artist": "Riff Artist", "album": ""},
+                               status="Paused")
+        self.riff = ActivePlayer([self.own, self.tudors])
+        self.spotify = NowSpotify(now=FRESH)
+        self.memory = FakeMemory()
+
+    def make(self):
+        dj = DJ(self.riff, self.spotify, sleep=lambda s: None, own_player=self.own)
+        dj.set_taste(self.memory, [FakePicker()])
+        return dj
+
+    def disliked(self):
+        self.run_tool(self.make().music_dislike, "song")
+        return self.memory.calls[0][0]
+
+    def test_dislike_on_his_player_names_the_web_api_song(self):
+        self.assertEqual(self.disliked(), 'Dislike: Tudor doesn\'t like "Riders On The Storm" by "The Doors".')
+        self.assertIn(("next",), self.own.calls)
+
+    def test_dislike_falls_back_to_mpris_when_the_web_api_fails_or_is_elsewhere(self):
+        for now in (SpotifyError("I can't reach Spotify right now."), None,
+                    {**FRESH, "device": "Tudor's Phone"}):
+            with self.subTest(now=now):
+                self.spotify.now, self.memory = now, FakeMemory()
+                self.assertIn('"Para Machuchar Meu Coracao" by "Stan Getz"', self.disliked())
+
+    def test_the_web_api_is_asked_briefly_and_once(self):
+        self.disliked()
+        self.assertEqual(self.spotify_calls("currently_playing"),
+                         [("currently_playing", {"timeout": 2.0, "retry": False})])
+
+    def test_a_slow_web_api_means_mpris(self):
+        import httpx
+        from tests.test_spotify import client
+
+        def slow(request):
+            raise httpx.ReadTimeout("slow", request=request)
+        self.spotify, _ = client({("GET", "/v1/me/player"): slow})
+        self.assertIn('"Para Machuchar Meu Coracao" by "Stan Getz"', self.disliked())
+
+    def test_dislike_on_riff_uses_riffs_mpris(self):
+        self.own._status, self.tudors._status = "Paused", "Playing"
+        self.assertIn('"Riff Song" by "Riff Artist"', self.disliked())
+        self.assertEqual(self.spotify_calls("currently_playing"), [])
+
+    def test_now_playing_and_its_card_on_his_player(self):
+        dj = self.make()
+        raw = dj.music_control("now_playing")
+        self.assertEqual(self.run_tool(lambda: raw),
+                         {"title": "Riders On The Storm", "artist": "The Doors", "album": "L.A. Woman",
+                          "state": "playing", "repeat": "off"})
+        self.assertEqual(dj.music_card("music_control", raw)["title"], "Riders On The Storm")
+        self.spotify.now = SpotifyError("down")
+        self.assertEqual(json.loads(dj.music_control("now_playing"))["title"], STALE["title"])
+
+    def test_repeat_shows_the_card_for_the_song_playing(self):
+        # (f) seen live: "put this on repeat" showed no card, so its loop mark never showed
+        dj = self.make()
+        for action, repeat, marked in (("repeat_song", "song", True), ("repeat_all", "all", False),
+                                       ("repeat_off", "off", False)):
+            with self.subTest(action=action):
+                raw = dj.music_control(action)
+                self.results.append(raw)
+                card = dj.music_card("music_control", raw)
+                self.assertEqual((card["title"], card["artist"], card["repeat"]),
+                                 ("Riders On The Storm", "The Doors", marked))
+                self.assertEqual(json.loads(raw)["repeat"], repeat)
+
+    def test_repeat_on_riff_shows_riffs_song(self):
+        self.own._status, self.tudors._status = "Paused", "Playing"
+        dj = self.make()
+        card = dj.music_card("music_control", dj.music_control("repeat_song"))
+        self.assertEqual((card["title"], card["repeat"]), ("Riff Song", True))
+
+    def test_repeat_with_nothing_known_still_repeats_without_a_card(self):
+        self.own.now, self.spotify.now = None, None
+        dj = self.make()
+        raw = dj.music_control("repeat_song")
+        self.assertEqual(json.loads(raw), {"ok": True, "state": "playing", "repeat": "song"})
+        self.assertIsNone(dj.music_card("music_control", raw))
+
+
+class RateLimitTurnTests(DJTestCase):
+    def test_a_playlist_play_while_blocked_says_when(self):
+        from spotify import SpotifyRateLimited
+        block = SpotifyRateLimited(time.time() + 3600, "playlists")
+        sp = FakeSpotify()
+
+        def blocked():
+            raise block
+        sp.my_playlists = blocked
+        result = self.run_tool(self.dj(spotify=sp).play_music, "Gym", "playlist")
+        self.assertEqual(result, {"error": str(block)})
+        self.assertEqual(self.spotify_calls("play"), [])
+
+
+class DislikeRadioTests(DislikeTests):
+    def test_radio_is_cleared_before_the_skip(self):
+        events = []
+
+        class Auto:
+            def drop_disliked(_, song, artist):
+                events.append(("drop", song, artist))
+        dj = self.disliker()
+        dj._auto_dj = Auto()
+        real_next = self.riff.next
+        self.riff.next = lambda: (events.append(("next",)), real_next())
+        self.run_tool(dj.music_dislike, "artist")
+        self.assertEqual(events, [("drop", None, "Adele"), ("next",)])
+        self.run_tool(self.disliker(memory=None).music_dislike, "song")
+
+    def test_a_rate_limited_radio_is_said(self):
+        # the dislike is saved and skipped; Appy Radio couldn't drop the songs lined up
+        class Auto:
+            def drop_disliked(_, song, artist):
+                return "Spotify's asked me to slow down on playlists until about 09:40."
+        dj = self.disliker()
+        dj._auto_dj = Auto()
+        out = self.run_tool(dj.music_dislike, "song")
+        self.assertTrue(out["skipped"])
+        self.assertEqual(out["note"], "Spotify's asked me to slow down on playlists until about 09:40.")
 
 
 if __name__ == "__main__":

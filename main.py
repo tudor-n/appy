@@ -1,8 +1,10 @@
+import json
 import math
 import os
 import queue
 import signal
 import threading
+import time  # HEARING-WORKAROUND(respeaker): only for replied_at
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -19,11 +21,23 @@ from hearing import Ear
 from memory_client import MemoryClient, system_prompt
 from memory_review import MemoryReview
 from note_attach import NoteAttacher
+from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
 from spotify import Spotify
 from spotify_auth import TokenStore
 from session_log import SessionLogger, default_logs_dir
 from status import StatusTracker
+from taste.autodj import AutoDJ
+from taste.discovery import Discovery
+from taste.history import History
+from taste.library import Library
+from taste.llm import JsonLLM
+from taste.maintenance import Maintenance
+from taste.match import Matcher
+from taste.picker import Picker
+from taste.playlists import Playlists
+from taste.radio import AppyRadio
+from taste.tags import ArtistTags
 from voice import Speaker
 from ui_bridge import UiBridge, VALID_EFFORTS
 
@@ -121,7 +135,6 @@ def main():
     riff = Riff()
     appy_player = SpotifydPlayer(pid=background.pid)  # his own instance only
     music = ActivePlayer([appy_player, riff])
-    music.watch()  # so "resume" follows what Tudor last played, also by hand in Riff
 
     def pause_riff():
         """Appy's player took over; Spotify doesn't stop Riff by itself."""
@@ -132,9 +145,56 @@ def main():
             pass
 
     spotify = Spotify(TokenStore()) if os.getenv("SPOTIFY_CLIENT_ID", "").strip() else None
+    library = Library(spotify=spotify)
+    taste_llm = JsonLLM(client, os.getenv("MODEL", "google/gemma-4-26b-a4b"))
+    tags = ArtistTags(llm=taste_llm, library=library)
+    matcher = Matcher(library)  # names Whisper misheard -> the closest in his library
+    history = History()  # what played this session (fed by the auto-DJ's watcher)
+    # his music note (in long-term memory) shapes both pickers; the memory client joins below
+    note_reader = NoteReader(None, library)
+    playlist_picker, radio_picker = (Picker(library, tags, note=note_reader) for _ in range(2))
+    # a few songs he doesn't have yet, in the same vein: named by the model, checked on Spotify
+    # (one cache, shared by new playlists and the auto-DJ; both pickers hold the same dislikes)
+    discovery = Discovery(taste_llm, spotify, library, tags=tags,
+                          disliked=radio_picker.is_disliked) if spotify else None
+    playlists = Playlists(spotify, library, playlist_picker, history,
+                          llm=taste_llm, discovery=discovery) if spotify else None
+
+    def own_repeating() -> bool:
+        try:
+            return appy_player.loop() == "Track"
+        except RiffError:
+            return False
+    # after a single song or a vibe, Appy keeps playing by himself on his own player
+    # (its own picker: what played in the last 2 hours isn't picked again, but may still go
+    # into a new playlist)
+    auto_dj = AutoDJ(radio_picker, AppyRadio(spotify, library), spotify, history, tags=tags,
+                     library=library, llm=taste_llm, repeating=own_repeating,
+                     discovery=discovery) if spotify else None
     dj = DJ(music, spotify, player_running=background.running, pause_others=pause_riff,
-            own_player=appy_player, start_player=restart_player)
+            own_player=appy_player, start_player=restart_player, matcher=matcher,
+            playlists=playlists, auto_dj=auto_dj)
     tools.set_dj(dj)
+
+    def on_track_change(player, now: dict):
+        """A new song on a player (the watcher thread): Appy's own songs go into the
+        session's history, and the auto-DJ keeps Appy Radio two songs ahead; the card
+        shows each song the radio moves on to."""
+        dj.saw_song(now, player)  # every player's, for "what was playing?" on that one
+        if player is not appy_player or auto_dj is None:
+            return
+        if moved_on := auto_dj.on_track_change(now):
+            card = dj.music_card("play_music", json.dumps({"playing": moved_on["title"], "queued": False,
+                                                           **moved_on}))
+            if card:
+                ui.widget(card)
+
+    def on_player_tick():
+        if auto_dj is not None:  # the pause and moved-to-Riff stop rules
+            auto_dj.tick(own_playing=appy_player.is_playing(), riff_playing=riff.is_playing())
+
+    # so "resume" follows what Tudor last played (also by hand in Riff), and for the auto-DJ
+    music.watch(on_track_change=on_track_change, on_tick=on_player_tick)
     # Riff goes quiet while Tudor talks to Appy and while Appy answers
     # The saved volumes live on disk while ducked, so a crash can't leave the music down
     ducker = Ducker(music, state_file=Path.home() / ".cache" / "appy" / "ducked.json")
@@ -178,8 +238,14 @@ def main():
             return
         ear.set_hotwords(", ".join(names))
         print(f"[music] Whisper knows {len(names)} artist/playlist names")
+
+    # The library index, its artists' tags and the music note, kept fresh in the background
+    # (rebuilt when old or after Appy edits a playlist; retried after a bad boot); never
+    # blocks boot or a turn
+    maintenance = Maintenance(library, matcher, tags, note_reader)
     if spotify:
         threading.Thread(target=load_music_names, daemon=True).start()
+        maintenance.start()
 
     def show_tool_card(name: str, result: str):
         """Pop a card out next to Appy for tools that have one."""
@@ -191,9 +257,11 @@ def main():
             ui.mode(tools.current_mode())
         if review_box["review"]:  # "Remembered: ..." chip with Undo
             review_box["review"].tool_committed(name, result)
-        if attacher and name in ("memory_remember", "memory_forget"):
+        if attacher and name in ("memory_remember", "memory_forget", "music_dislike"):
             # a new or changed note: re-read the index off the turn's thread
             threading.Thread(target=attacher.refresh, daemon=True).start()
+        if name in ("memory_remember", "memory_forget"):  # the music note may have changed
+            threading.Thread(target=note_reader.refresh, daemon=True).start()
 
     model = os.getenv("MODEL", "google/gemma-4-26b-a4b")
     log = SessionLogger(default_logs_dir())
@@ -204,6 +272,11 @@ def main():
     # during the run reach Appy as a note on his next message (Agent.note_memory_change).
     memory = MemoryClient.from_env(log.session_id)
     tools.set_memory(memory)
+    note_reader.memory = memory
+    note_reader.pickers = [playlist_picker, radio_picker]
+    dj.set_taste(memory, [playlist_picker, radio_picker], refresh=note_reader.refresh)
+    if memory:  # the maintenance loop makes sure the music note exists and reads it
+        maintenance.wake()
     context = memory.context() if memory else None
     if context is not None:
         notes = len(context["index"].splitlines())
@@ -251,6 +324,7 @@ def main():
         agent.note_memory_change(line)
         if attacher:
             attacher.refresh()
+        threading.Thread(target=note_reader.refresh, daemon=True).start()
     if memory:  # the overlay's review panel for what the consolidator learned
         review_box["review"] = MemoryReview(memory, ui.memory_proposals, ui.memory_committed,
                                             emit_error=ui.memory_error,
@@ -264,8 +338,9 @@ def main():
             if spoken is None:
                 turn_queue.put(("quit", ""))
                 break
-            if spoken:
-                turn_queue.put(("voice", spoken))
+            if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
+                turn_queue.put(("voice", spoken, getattr(spoken, "began", None),
+                                getattr(spoken, "utterance", None)))
 
     threading.Thread(target=_voice_forwarder, daemon=True).start()
     # Pre-heat the LLM server's KV cache in the background
@@ -277,12 +352,26 @@ def main():
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 
     reason = "quit"
+    # HEARING-WORKAROUND(respeaker): when Appy last finished replying to a spoken turn
+    # that counted on its own ("ok"), on time.monotonic
+    replied_at: float | None = None
     try:
         while True:
-            source, user_input = turn_queue.get()
+            source, user_input, *heard_meta = turn_queue.get()
             if source == "compact":  # the UI's compact button; runs between turns
                 agent.maybe_compact(force=True)
                 agent.report_context()  # also when there was nothing to fold
+                continue
+            # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
+            # Before the quit words, so a lyric can't quit Appy either.
+            began, count = heard_meta if heard_meta else (None, None)
+            verdict = hearing_workaround.judge(
+                source, music, user_input or "",
+                None if replied_at is None or began is None else began - replied_at)
+            if user_input and verdict == "drop":
+                print(f"[hearing] not for me (music playing, no \"Appy\"): {user_input!r}", flush=True)
+                if count is not None and count == ear.utterance:  # nobody has started talking since
+                    on_speech_discarded()
                 continue
             if source == "quit" or user_input.lower().strip(".!?") in QUIT_WORDS:
                 print("\nExiting...")
@@ -295,6 +384,7 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
+            tools.new_turn()  # a yes to "Remove X from Y?" counts from this message on
             now = datetime.now().strftime("%I:%M %p")
             log.user(text=user_input, source=source)
             if memory:  # the Mac's consolidator yields to live chat
@@ -312,6 +402,8 @@ def main():
                         strict_music=hearing_workaround.strict_music(source, music)),
                 )
                 speaker.wait()
+                if source == "voice" and verdict == "ok":  # HEARING-WORKAROUND(respeaker)
+                    replied_at = time.monotonic()  # an answer to this needs no name
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own

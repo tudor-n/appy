@@ -88,7 +88,8 @@ class MemoryReview:
 
     def tool_committed(self, name: str, result: str) -> None:
         """A chip for an explicit remember/forget that actually changed memory."""
-        kinds = {"memory_remember": "remember", "memory_forget": "forget"}
+        kinds = {"memory_remember": "remember", "memory_forget": "forget",
+                 "music_dislike": "remember"}  # a saved dislike is a remembered line
         if name not in kinds:
             return
         try:
@@ -99,7 +100,7 @@ class MemoryReview:
             line = str(data["line"])
             fact = [line.removeprefix("- ").strip()]
             commit = str(data["commit"])
-            if name == "memory_remember":
+            if name != "memory_forget":
                 self.emit_committed(kinds[name], line, fact, [], commit)
             else:
                 self.emit_committed(kinds[name], line, [], fact, commit)

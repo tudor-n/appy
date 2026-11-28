@@ -28,10 +28,11 @@ straight into the laptop won't be cancelled.
 
 | Piece | Where | What it does |
 |-------|-------|--------------|
-| The switch | `.env`: `APPY_MIC_HEARS_MUSIC=1`; `hearing_workaround.py` | Turns on the two code rules below, and only while music is playing (Riff or Appy's player). Unset gives the old behaviour. |
-| Strict music commands | `tools.py` (`music_call`, `STRICT_MUSIC_MAX_WORDS`), `main.py` (`strict_music=`) | While the switch is on and music plays, a spoken message only forces a music tool if it's at most 6 words. |
+| The switch | `.env`: `APPY_MIC_HEARS_MUSIC=1`; `hearing_workaround.py` | Turns on the code rules below, and only while music is playing (Riff or Appy's player). Unset gives the old behaviour. |
+| His name while music plays | `hearing_workaround.py` (`judge`, `FOLLOW_UP_S`), `hearing.py` (`Heard`, `Ear._starts`, `Ear.utterance`), `main.py` (the voice forwarder's extra fields, the check at the top of the turn loop, `replied_at`) | While the switch is on and music plays, a spoken turn counts only if it says "Appy" (or "Happy"/"Abby", Whisper's spellings of it, first or after a last comma), or if Tudor started saying it within 8 s of Appy's reply to a turn that did. Such an answer opens no window of its own, so a lyric that slips in can't keep the door open. Everything else is logged as `[hearing] not for me` and dropped, quit words included. `APPY_MUSIC_NEEDS_NAME=0` turns just this rule off. Seen live: Appy answered lyrics and noise ("Oh, my God.", "Bravas!"). |
+| Strict music commands | `tools.py` (`music_call`, `STRICT_MUSIC_MAX_WORDS`), `main.py` (`strict_music=`) | While the switch is on and music plays, a spoken message only forces a music tool if it's at most 8 words, not counting a leading "hey Appy, can you". |
 | Utterance cap | `hearing.py` (`over_cap`, `Ear(utterance_cap=)`, the capped block in `_vad_loop`), `main.py` (`utterance_cap=`) | While the switch is on and music plays, a spoken turn is closed after 15 s of non-stop "speech". |
-| Tests | `tests/test_hearing_workaround.py`, `UtteranceCapTests` in `tests/test_hearing.py`, `test_strict_music_rejects_long_lyrics` in `tests/test_misc.py` | |
+| Tests | `tests/test_hearing_workaround.py` (incl. `NameWhileMusicTests`), `UtteranceCapTests` in `tests/test_hearing.py`, `test_strict_music_rejects_long_lyrics` in `tests/test_misc.py` | |
 
 ## Turning it on
 
@@ -47,12 +48,15 @@ talks, the raw mic is good enough until the ReSpeaker arrives.
 ## Removing it (once the ReSpeaker is in)
 
 1. In `.env`, set `MIC_DEVICE` to the ReSpeaker's source (or clear it), and delete
-   `APPY_MIC_HEARS_MUSIC`.
+   `APPY_MIC_HEARS_MUSIC` and `APPY_MUSIC_NEEDS_NAME`.
 2. Delete `hearing_workaround.py`, `tests/test_hearing_workaround.py` and this doc.
 3. Remove every remaining tagged spot (the grep above):
    - `hearing.py`: `over_cap`, the `utterance_cap` parameter and attribute, `cap`, and
      the capped block in `_vad_loop`
-   - `main.py`: the import, `utterance_cap=` and `strict_music=`
+   - `hearing.py` also: `Heard` (queue plain text again), `_starts` and `utterance`
+   - `main.py`: the import, `utterance_cap=`, `strict_music=`, the voice forwarder's extra fields (back to `("voice", spoken)`,
+     and `source, user_input = turn_queue.get()`), the "not for me" check at the top of
+     the turn loop, `replied_at` and `import time`
    - `tools.py`: `STRICT_MUSIC_MAX_WORDS`, the `strict` parameter of `music_call` and its
      check, and the `strict_music` parameter of `forced_call`
    - `.env.example`
@@ -60,5 +64,6 @@ talks, the raw mic is good enough until the ReSpeaker arrives.
 4. Drop the pointer to this doc from `CLAUDE.md` and the README's Music section.
 5. Run the tests.
 
-**Keep:** ducking (`dj.Ducker`). Turning the music down while Tudor or Appy talks is part
+**Keep:** the leading "Happy" in `tools._MUSIC_PREFIX` (Whisper writes "Appy" that way
+with any mic), and ducking (`dj.Ducker`). Turning the music down while Tudor or Appy talks is part
 of DJ mode, not of this workaround.

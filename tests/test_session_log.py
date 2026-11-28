@@ -53,6 +53,16 @@ class SessionLoggerTests(unittest.TestCase):
         self.assertEqual(lines[1]["text"], "hi")
         self.assertEqual(lines[1]["source"], "voice")
 
+    def test_a_rewritten_tool_call_says_what_the_model_sent(self):
+        log = make_logger(self.dir)
+        log.tool_call(call_id="c1", name="music_playlist", args='{"action": "add"}',
+                      pinned_from={"action": "create"})
+        log.tool_call(call_id="c2", name="get_weather", args="{}")
+        log.end(reason="quit")
+        first, second, _ = read_lines(log)
+        self.assertEqual(first["pinned_from"], {"action": "create"})
+        self.assertNotIn("pinned_from", second)
+
     def test_turn_error_event(self):
         log = make_logger(self.dir)
         log.turn_error(error="ConnectionError: down", reply="Sorry, I couldn't reach my model.")

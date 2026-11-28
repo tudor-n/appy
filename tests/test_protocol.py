@@ -73,7 +73,8 @@ class ProtocolDriftTests(unittest.TestCase):
                 return {"title": "Karma Police", "artist": "Radiohead", "album": "OK Computer"}
 
         card = DJ(Riff(), None).music_card("music_control", json.dumps(
-            {"title": "Karma Police", "artist": "Radiohead", "album": "OK Computer", "state": "playing"}))
+            {"title": "Karma Police", "artist": "Radiohead", "album": "OK Computer", "state": "playing",
+             "repeat": "song"}))
         self.assertEqual(card.pop("widget"), "music")
         self.assertEqual(set(card), rust_struct_fields("MusicReport"))
 

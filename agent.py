@@ -11,7 +11,7 @@ from compaction import (
     compact, estimate_tokens, split,
 )
 from session_log import NullLogger
-from streaming import ExpressionTagParser, SpeechChunker
+from streaming import ExpressionTagParser, SpeechChunker, drop_repeats
 from tools import TOOL_SCHEMAS, run_tool as default_run_tool
 
 KEEP_RECENT_TOOL_OUTPUTS = 6
@@ -308,6 +308,7 @@ class Agent:
         return True
 
     def _run_rounds(self, effort: str, speak_aloud: bool, force=None):
+        said = ""  # what Appy already said this turn, before tool calls: never said again
         for round_no in range(MAX_TOOL_ROUNDS + 1):
             allow_tools = round_no < MAX_TOOL_ROUNDS
             forced = force if round_no == 0 else None
@@ -315,11 +316,15 @@ class Agent:
             # actually called the tool: LM Studio's tool_choice="required" is only a
             # hint, and a skipped call means an answer made up from stale context.
             reply, expression, tool_calls = self._stream_round(
-                effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced)
+                effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced),
+                said=said,
             )
             if forced and not tool_calls:
                 print(f"[model skipped {forced.name}; calling it directly] ", end="", flush=True)
                 reply, tool_calls = "", [self._synthetic_call(forced)]
+            pinned_from: dict[str, dict] = {}  # call id -> what the model had sent instead
+            if forced and tool_calls and forced.pinned:
+                tool_calls, pinned_from = self._pin(tool_calls, forced)
             if forced and reply:
                 self._deliver(reply, expression, speak_aloud)
 
@@ -335,7 +340,8 @@ class Agent:
                     name = call["function"]["name"]
                     print(f"[tool: {name}] ", end="", flush=True)
                     args = call["function"]["arguments"]
-                    self.log.tool_call(call_id=call["id"], name=name, args=args)
+                    extra = {"pinned_from": pinned_from[call["id"]]} if call["id"] in pinned_from else {}
+                    self.log.tool_call(call_id=call["id"], name=name, args=args, **extra)
                     result = self.run_tool(name, args)
                     self.log.tool_result(call_id=call["id"], name=name, result=result)
                     self.messages.append(
@@ -344,6 +350,7 @@ class Agent:
                     self._notify_tool_result(name, result)
                 if reply:
                     self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=reply)
+                    said = f"{said} {reply}".strip()
                 continue  # Loop back so Appy speaks the tool result
 
             if tool_calls:
@@ -355,6 +362,8 @@ class Agent:
                 self.ui.response(reply, expression)
                 self.log.assistant(text=reply, expression=expression)
                 self.messages.append({"role": "assistant", "content": reply})
+            elif said:  # all of it was a repeat: end the exchange on what he did say
+                self.messages.append({"role": "assistant", "content": said})
             return
 
     def _synthetic_call(self, forced) -> dict:
@@ -364,6 +373,34 @@ class Agent:
             "type": "function",
             "function": {"name": forced.name, "arguments": json.dumps(forced.fallback_args)},
         }
+
+    @staticmethod
+    def _pin(tool_calls: list, forced) -> tuple[list, dict]:
+        """The round's calls with `forced.pinned` args put back (e.g. an add the model made a
+        create) and its missing ones filled in, and {call id: the model's pinned args}. Only
+        when the model made exactly one call to the forced tool and `forced.pins` it (about
+        the same playlist); else, and for every other call, as the model made them."""
+        mine = [c for c in tool_calls if c["function"]["name"] == forced.name]
+        if len(mine) != 1:
+            return tool_calls, {}
+        call = mine[0]
+        try:
+            args = json.loads(call["function"]["arguments"] or "{}")
+        except (TypeError, ValueError):
+            args = None
+        if not isinstance(args, dict):
+            args = {}
+        wrong = {k: args.get(k) for k in forced.pinned if args.get(k) != forced.fallback_args.get(k)}
+        if not wrong or not forced.pins(args):
+            return tool_calls, {}
+        pinned = {k: forced.fallback_args[k] for k in forced.pinned if k in forced.fallback_args}
+        print(f"[model called {forced.name} with {wrong}; using {pinned}] ", end="", flush=True)
+        fixed = {**args, **pinned}
+        for k, v in forced.fallback_args.items():
+            if fixed.get(k) in (None, ""):
+                fixed[k] = v
+        new = {**call, "function": {**call["function"], "arguments": json.dumps(fixed)}}
+        return [new if c is call else c for c in tool_calls], {call["id"]: wrong}
 
     def _deliver(self, reply: str, expression: str, speak_aloud: bool):
         """Print and speak text that was held back during streaming."""
@@ -391,11 +428,13 @@ class Agent:
         allow_tools: bool = True,
         force_tool: str | None = None,
         hold: bool = False,
+        said: str = "",
     ) -> tuple[str, str, list[dict]]:
         """Stream one completion. Returns (stripped reply, expression, tool calls).
 
         Normally text is printed and spoken as it streams; with `hold` it's only
-        collected, for the caller to `_deliver` (or drop)."""
+        collected, for the caller to `_deliver` (or drop). Sentences already in `said`
+        (spoken earlier this turn) are neither spoken nor returned."""
         tools = self.tools
         if force_tool:
             # LM Studio rejects tool_choice naming a function (HTTP 400), so offer only
@@ -442,7 +481,8 @@ class Agent:
             reply += text
             if speak_aloud:
                 for chunk in chunker.feed(text):
-                    self.speaker.speak(chunk)
+                    if chunk := drop_repeats(chunk, said):
+                        self.speaker.speak(chunk)
 
         for chunk in stream:
             usage = getattr(chunk, "usage", None)
@@ -463,9 +503,9 @@ class Agent:
         if leftover:
             on_text(leftover)
 
-        tail = chunker.flush()
+        tail = drop_repeats(chunker.flush(), said)
         if speak_aloud and tail:
             self.speaker.speak(tail)
 
         expression = self.pinned_expression() or tags.expression
-        return reply.strip(), expression, [tool_calls[i] for i in sorted(tool_calls)]
+        return drop_repeats(reply.strip(), said), expression, [tool_calls[i] for i in sorted(tool_calls)]
