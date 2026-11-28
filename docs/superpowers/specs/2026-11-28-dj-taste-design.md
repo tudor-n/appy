@@ -202,3 +202,5 @@ boundaries inside `taste/`, how the MPRIS track-change watch is shared with
 
 ## Live findings (taste)
 - Task 0 (repeat): Riff and spotifyd both set and read back MPRIS `LoopStatus` (`Track`, `Playlist`, `None`); no Web API fallback needed.
+- Task 1 (library): `/playlists/{id}/tracks` is retired (403 for every playlist); `/playlists/{id}/items` works for Tudor's own playlists (22 of 25). Playlists owned by others (e.g. "Symbiote Spiderman Gym" by eren, NFS Most Wanted, Metallica: Complete) can't be read at all (403), though they still play by name; they're skipped by the index. Playlist objects name the count field `items`.
+- Task 1 (library, after the fix): 768 tracks, 181 artists, 25 playlists (3 skipped), 369 liked, built in ~9 s. Top artists: Metallica, Nirvana, John Mayer, AC/DC, Gary Moore, Plini, Chon, Owl Nest. None of the songs misheard during the DJ-mode test (Karma Police, Purple Rain, Kiss, No One Like You, Covet) are in the library, so the mishearing fix helps for library music; other names rely on Spotify's own fuzzy search.
