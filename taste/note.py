@@ -19,7 +19,11 @@ GIST = ("Lines labelled with a vibe list what Tudor plays for it; "
         "'Dislike:' lines list what he never wants.")
 _VIBE_LABELS = {v.lower() for v in VIBES}
 # words in front of what he dislikes ("never play Hello by Adele") that aren't the name
-_LEAD = re.compile(r"^(?:never\s+(?:play|wants?)|don'?t\s+play|no|skip|hates?|dislikes?)\s+", re.I)
+_LEAD = re.compile(
+    r"^(?:(?:i|tudor|he)\s+)?(?:never\s+(?:play|wants?|listens?\s+to|likes?)"
+    r"|(?:don'?t|doesn'?t|do\s+not|does\s+not)\s+(?:play|like|want|listen\s+to)"
+    r"|hates?|dislikes?)\s+|^(?:no|skip)\s+", re.I)
+_SPLIT = re.compile(r"\s*(?:[,;]|\s&\s|\band\b)\s*", re.I)
 
 
 @dataclass
@@ -45,29 +49,53 @@ def _clean(text: str) -> str:
     return text.strip().strip("*_\"'“”").strip().rstrip(".").strip().strip("\"'“”").strip()
 
 
+def _dislike_items(rest: str, library_names) -> list[str]:
+    """"Hello by Adele and Creep by Radiohead" -> two items. Library names that hold an
+    "and" or "&" ("Simon & Garfunkel") are kept whole."""
+    rest = rest.replace("\u2019", "'")
+    kept = {}
+    for name in sorted({n for n in library_names if re.search(r"&|\band\b", n, re.I)},
+                       key=len, reverse=True):
+        hit = re.search(re.escape(name), rest, re.I)
+        if hit:
+            token = f"\x00{len(kept)}\x00"
+            kept[token] = hit.group(0)
+            rest = rest[:hit.start()] + token + rest[hit.end():]
+    items = []
+    for item in _SPLIT.split(rest):
+        for token, name in kept.items():
+            item = item.replace(token, name)
+        if item := _LEAD.sub("", item.strip()):
+            items.append(item)
+    return items
+
+
 def parse(text: str, library) -> MusicNote:
     """The note's lines against his library. Anything unreadable is skipped, never fatal."""
     note = MusicNote()
     try:
         artists, playlists = library.artists(), [p["name"] for p in library.playlists()]
+        titles = [t.title for t in library.tracks()]
     except Exception:
-        artists, playlists = [], []
+        artists, playlists, titles = [], [], []
     for raw in (text or "").splitlines():
         try:
-            line = raw.strip().lstrip("-*• ").strip()
+            line = raw.strip().lstrip("-*\u2022 ").strip()
             label, sep, rest = line.partition(":")
             if not sep:
                 continue
             label = label.strip().strip("*_ ").lower()
-            if label == "dislike":
-                rest = _LEAD.sub("", rest.strip())
-                if " by " in rest.lower():
-                    i = rest.lower().rindex(" by ")
-                    title, artist = _clean(rest[:i]), _clean(rest[i + 4:])
-                    if title and artist:
-                        note.dislike_songs.add((title, artist))
-                elif _clean(rest):
-                    note.dislike_artists.add(_clean(rest))
+            if label in ("dislike", "dislikes"):
+                rest = _LEAD.sub("", rest.replace("\u2019", "'").strip())
+                for item in _dislike_items(rest, artists + titles):
+                    item = _LEAD.sub("", item)
+                    if " by " in item.lower():
+                        i = item.lower().rindex(" by ")
+                        title, artist = _clean(item[:i]), _clean(item[i + 4:])
+                        if title and artist:
+                            note.dislike_songs.add((title, artist))
+                    elif _clean(item):
+                        note.dislike_artists.add(_clean(item))
             elif label in _VIBE_LABELS:
                 if found := _found(rest, artists):
                     note.vibe_artists.setdefault(label, set()).update(found)
