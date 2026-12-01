@@ -22,6 +22,8 @@ MAX_REFRESHES = 3  # redos in a row for a proposal whose note keeps changing
 # Tries for a window that crashes LM Studio (e.g. out of GPU memory) before it's skipped,
 # so one window the Mac can't handle doesn't hold up every later session forever
 MAX_CRASHES = 3
+# The window size proposals made before it was stored with them were cut at
+LEGACY_WINDOW_TOKENS = 5000
 
 ROUTE_SCHEMA = {
     "type": "object",
@@ -276,6 +278,15 @@ class Consolidator:
             sids = self.vault.sessions_to_consolidate()
         return [self.run_session(sid) for sid in sids]
 
+    def _crashed_too_often(self, key, exc) -> bool:
+        """Counts a crash of this window (`key`) and says whether to give up on it. Only
+        crashes it caused count (exc.counts): "the model has crashed" reports an earlier
+        one, which may have been live chat's."""
+        if not exc.counts:
+            return False
+        self._crashes[key] = self._crashes.get(key, 0) + 1
+        return self._crashes[key] >= MAX_CRASHES
+
     def run_session(self, sid: str) -> dict:
         from .transcript import load_log, render_turns, windows
 
@@ -296,11 +307,10 @@ class Consolidator:
                 try:
                     self._window(sid, k, wins[k], stats)
                 except ModelCrashed as exc:
-                    crashes = self._crashes[(sid, k)] = self._crashes.get((sid, k), 0) + 1
-                    if crashes < MAX_CRASHES:
+                    if not self._crashed_too_often((sid, k), exc):
                         raise  # the model died mid-request: retry later, like unreachable
-                    stats["rejected"].append(f"window {k} crashed the model {crashes} times "
-                                             f"(last: {exc}); skipped")
+                    stats["rejected"].append(f"window {k} crashed the model {MAX_CRASHES} "
+                                             f"times (last: {exc}); skipped")
                 except LLMError:
                     raise  # the model is unreachable: stop here, retry later
                 except Exception as exc:
@@ -340,8 +350,10 @@ class Consolidator:
             current = ""
         title = item.get("title") or slug
         text, summaries = current, []
+        # Sources are window numbers: cut the logs the way they were cut then
+        size = item.get("window_tokens") or LEGACY_WINDOW_TOKENS
         for sid, k in item.get("sources", []):
-            wins = windows(render_turns(logs[sid]), self.window_tokens)
+            wins = windows(render_turns(logs[sid]), size)
             if k >= len(wins):
                 continue
             self._wait_quiet()
@@ -349,6 +361,12 @@ class Consolidator:
                 text, summary, _ = rewrite(self.llm, slug, text, title, wins[k], forgotten)
             except Rejected as exc:
                 print(f"[consolidator] refresh {slug} ({sid} w{k}): {exc.reason}", flush=True)
+                continue
+            except ModelCrashed as exc:
+                if not self._crashed_too_often((slug, sid, k), exc):
+                    raise  # retry later; the worker keeps the redo queued
+                print(f"[consolidator] refresh {slug} ({sid} w{k}): crashed the model "
+                      f"{MAX_CRASHES} times; skipped", flush=True)
                 continue
             summaries.append(summary)
             if slug != CORE:
@@ -472,7 +490,8 @@ class Consolidator:
             with self.lock:
                 now = (self.vault.note_hash(slug), (self.vault.proposal(slug) or {}).get("updated"))
                 if now == seen:
-                    self.vault.save_proposal(slug, title, text, summary, sid, k)
+                    self.vault.save_proposal(slug, title, text, summary, sid, k,
+                                             window_tokens=self.window_tokens)
                     stats["proposals"] += 1
                     self._auto_commit(slug)
                     return

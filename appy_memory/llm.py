@@ -19,15 +19,23 @@ class BadRequest(LLMError):
     same request won't help."""
 
 
-class ModelCrashed(LLMError):
-    """LM Studio's backend died mid-request. It says so with a 400, but the request was
-    fine: seen live when the Mac ran out of GPU memory ("Insufficient Memory"), with
-    "The model has crashed" on the next one. Worth trying again later."""
-
-
 # What LM Studio's 400s say when its backend died, not when the request was bad
 _CRASHED = re.compile(r"fatal exception in the backend|model has crashed|Insufficient Memory"
                       r"|OutOfMemory|Channel Error", re.IGNORECASE)
+_DIED_HERE = re.compile(r"fatal exception|Insufficient Memory|OutOfMemory", re.IGNORECASE)
+
+
+class ModelCrashed(LLMError):
+    """LM Studio's backend died mid-request. It says so with a 400, but the request was
+    fine: seen live when the Mac ran out of GPU memory ("Insufficient Memory"), with
+    "The model has crashed" on the next one. Worth trying again later.
+
+    `counts`: whether it died on this request (out of memory, fatal exception) rather than
+    just reporting an earlier death, which may have been another client's request."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.counts = bool(_DIED_HERE.search(message))
 
 
 class EmptyOutput(LLMError):
