@@ -354,6 +354,30 @@ class MusicForcedCallTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.forced(text), expected)
 
+    def test_restart_phrases(self):
+        # seen live: "restart it" reached music_control as the action "play_music"
+        restart = ("music_control", {"action": "restart"})
+        texts = ("restart it", "restart the song", "restart this song", "restart that one",
+                 "replay the song", "replay this track", "replay that song",
+                 "play it again from the start", "play this song from the beginning",
+                 "play that song again from the start", "play that one from the start",
+                 "start it over", "start the song over", "start that song over",
+                 "play it from the top", "ok restart it", "can you restart it?")
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), restart)
+        self.assertEqual(self.forced("play it again"), ("music_control", {"action": "resume"}))
+        # (review) "replay that" can be "say that again"; not forced
+        for text in ("replay that", "replay it", "replay this"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
+        # only while music plays: open but paused, "restart" may be about something else
+        for state in ("paused", "closed"):
+            tools.set_dj(StateDJ(state))
+            for text in texts:
+                with self.subTest(state=state, text=text):
+                    self.assertIsNone(self.forced(text))  # never a play_music with a junk query
+
     def test_repeat_phrases(self):
         control = lambda action: ("music_control", {"action": action})  # noqa: E731
         cases = {
@@ -778,7 +802,7 @@ class DJToolTests(unittest.TestCase):
         self.assertEqual(control["function"]["parameters"]["properties"]["action"]["enum"],
                          ["pause", "resume", "next", "previous", "volume_up", "volume_down",
                           "set_volume", "shuffle_on", "shuffle_off", "now_playing",
-                          "repeat_song", "repeat_all", "repeat_off"])
+                          "repeat_song", "repeat_all", "repeat_off", "restart"])
 
     def test_music_control_results_go_stale(self):
         self.assertIn("music_control", tools.STALE_TOOLS)

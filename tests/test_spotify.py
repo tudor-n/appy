@@ -80,6 +80,12 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(sp.search("radiohead", "artist"),
                          [{"name": "Radiohead", "uri": "spotify:artist:r"}])
 
+    def test_search_artist_has_popularity_when_spotify_gives_it(self):
+        body = {"artists": {"items": [{"name": "Kenny Loggins", "uri": "spotify:artist:k", "popularity": 68}]}}
+        sp, _ = client({("GET", "/v1/search"): (200, body)})
+        self.assertEqual(sp.search("kenny loggins", "artist"),
+                         [{"name": "Kenny Loggins", "uri": "spotify:artist:k", "popularity": 68}])
+
 
 class LibraryTests(unittest.TestCase):
     def test_my_playlists_follows_next_pages(self):
@@ -316,7 +322,7 @@ class PlaylistWriteTests(unittest.TestCase):
                          {"uri": "spotify:track:h", "context_uri": "spotify:playlist:r",
                           "progress_ms": 1234, "title": "Under Pressure", "artist": "Queen",
                           "artists": ["Queen", "David Bowie"], "album": "Hot Space",
-                          "album_uri": "spotify:album:hs", "device": "Appy"})
+                          "album_uri": "spotify:album:hs", "device": "Appy", "is_playing": True})
 
     def test_album_tracks(self):
         # for "another song from this album"
@@ -327,6 +333,19 @@ class PlaylistWriteTests(unittest.TestCase):
         self.assertEqual(sp.album_tracks("spotify:album:blk"), [
             {"uri": "spotify:track:a", "title": "Enter Sandman", "artists": ["Metallica"]},
             {"uri": "spotify:track:b", "title": "Sad But True", "artists": ["Metallica"]}])
+
+    def test_play_can_be_quick(self):
+        # the DJ's second try of a start that didn't take: bounded, never retried
+        seen = []
+
+        def bad_gateway(request):
+            seen.append(request.extensions["timeout"])
+            return 502, {"error": {"status": 502}}
+        sp, api = client({("PUT", "/v1/me/player/play"): bad_gateway})
+        with self.assertRaises(SpotifyError):
+            sp.play("d1", context_uri="spotify:playlist:r", offset_uri="spotify:track:h",
+                    timeout=4.0, retry=False)
+        self.assertEqual((len(api.requests), seen[0]["read"]), (1, 4.0))
 
     def test_currently_playing_can_be_quick(self):
         # what's playing on Appy's own player: ~2 s at most, never retried (MPRIS is the

@@ -20,7 +20,7 @@ from typing import Callable
 
 from player import DEVICE_NAME
 from riff import Riff, RiffError, RiffNotRunning
-from spotify import Spotify, SpotifyError
+from spotify import Spotify, SpotifyError, rate_limited
 from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
 from taste.library import Track
 from taste.note import dislike_line
@@ -33,7 +33,7 @@ PLAY_KINDS = ("track", "artist", "album", "playlist", "liked", "vibe", "same_alb
 NO_QUERY_KINDS = ("liked", "same_album")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
                    "set_volume", "shuffle_on", "shuffle_off", "now_playing",
-                   "repeat_song", "repeat_all", "repeat_off")
+                   "repeat_song", "repeat_all", "repeat_off", "restart")
 # repeat action -> MPRIS LoopStatus, and LoopStatus -> the word in tool results
 LOOP_MODES = {"repeat_song": "Track", "repeat_all": "Playlist", "repeat_off": "None"}
 REPEAT_WORDS = {"Track": "song", "Playlist": "all", "None": "off"}
@@ -44,7 +44,15 @@ DEVICE_POLLS = 5  # spotifyd may still be connecting: look this many times, 1 s 
 NOW_PLAYING_WAIT_S = 4.0  # a playlist can take >2 s to load on spotifyd (seen live)
 SKIP_WAIT_S = 3.0  # how long next/previous wait for the player to show the new song
 WEB_NOW_TIMEOUT_S = 2.0  # asking the Web API what Appy's player plays; MPRIS is the fallback
+# After an Appy Radio start: look for its first song on the Web API for CONFIRM_S, every
+# CONFIRM_STEP_S (the Web API can lag the player, and spotifyd can take over 2 s to start:
+# NOW_PLAYING_WAIT_S), before sending the play once more (within REPLAY_TIMEOUT_S), then
+# look as long again. A start that shows takes one read or a few; one that never does holds
+# the turn at most 2 x (CONFIRM_S + WEB_NOW_TIMEOUT_S) + REPLAY_TIMEOUT_S = 18 s
+CONFIRM_S, CONFIRM_STEP_S = 5.0, 1.0
+REPLAY_TIMEOUT_S = 4.0
 LIKED_FALLBACK = 100
+ARTIST_SONGS = 3  # an artist play: this many of their songs first, then the auto-DJ
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
 # too (scores 0-100 from taste.match, which also say how a name sounds):
 LIBRARY_SURE = 95  # his library has (nearly) exactly this: play his, skip the search
@@ -53,9 +61,14 @@ LIBRARY_MISHEARD = 80  # else his closest-sounding song or artist: it was mishea
 # A vibe that may be a misheard artist ("play some plenty" is Plini): its words without
 # these, and close in letters as well as sound ("plenty"/Plini 55; "acoustic" sounds like
 # AC/DC but is 46, "coffee shop"/CASIOPEA 42)
+# ("Kenny Loggins hits", "more Kenny Loggins", "the best of ...": an artist all the same)
 VIBE_FILLER = frozenset("something some music songs song for a an the me my play put on kind "
-                        "of stuff vibes ish".split())
+                        "of stuff vibes ish hit hits more best top greatest".split())
 VIBE_NAME_LETTERS = 50
+# A vibe that's exactly an artist's name on Spotify (not one of Tudor's): only their top hit,
+# and only one people listen to (Spotify's 0-100 popularity, when it's given): "rainy
+# day", "coffee shop", "night drive" are all some little-heard artist's name too
+NAMED_ARTIST_POPULARITY = 40
 CARD_STATES = ("playing", "paused")  # the `state` values of the music card
 # How far the music goes down while someone talks. Riff and spotifyd map MPRIS volume
 # logarithmically over ~60 dB, so a step (not a fraction) is a fixed loudness drop:
@@ -73,6 +86,12 @@ def _same_title(a: str, b: str) -> bool:
     return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
 
 
+def _track(hit: dict) -> Track:
+    """A Spotify track hit as a Track, for Appy Radio."""
+    return Track(uri=hit["uri"], title=hit["name"], artists=(hit["artist"],) if hit.get("artist") else (),
+                 album="", album_uri=hit.get("album_uri") or "", liked=False, playlists=())
+
+
 def _error(message: str) -> str:
     return json.dumps({"error": message})
 
@@ -84,7 +103,8 @@ class DJ:
                  pause_others: Callable[[], None] = lambda: None,
                  own_player=None,
                  start_player: Callable[[], bool] = lambda: False,
-                 matcher: Matcher | None = None, playlists=None, auto_dj=None):
+                 matcher: Matcher | None = None, playlists=None, auto_dj=None,
+                 clock: Callable[[], float] = time.monotonic):
         """`riff`: the MPRIS side (an ActivePlayer in main); `player_running()`: whether
         the background player process is up (no point waiting for its device if not);
         `matcher`: Tudor's library, for names Whisper misheard (None: Spotify only);
@@ -103,6 +123,7 @@ class DJ:
         self._playlists = playlists
         self._auto_dj = auto_dj
         self._sleep = sleep
+        self._clock = clock  # how long a Web API read took, for the start check's bound
         self._memory = None  # for music_dislike (set_taste)
         self._pickers: list = []
         self._refresh_note: Callable[[], None] = lambda: None
@@ -195,9 +216,13 @@ class DJ:
             return json.dumps({"playing": label, "queued": True})
         before = self._now()
         self._repeat_off()
+        if kind == "artist" and (first := self._artist_radio(name, device)) is not None:
+            self._pause_others()
+            return json.dumps(self._radio_result(first.label, first, self._radio_started(first, device)))
         if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
             self._pause_others()  # the auto-DJ carries on after it
-            return json.dumps(self._radio_result(label, first))
+            return json.dumps(self._radio_result(label, first, self._radio_started(first, device)))
+        web_before = self._web_before()
         if kind == "track" and hit.get("album_uri"):
             self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
         elif kind == "track":
@@ -206,7 +231,40 @@ class DJ:
             self.spotify.play(device, context_uri=uri)
             self._auto_dj_off(f"Tudor asked for the {kind} {name}")
         self._pause_others()
-        return self._started(label, before, hit, context)
+        return self._started(label, before, hit, context, artist=name if kind == "artist" else None,
+                             web_before=web_before)
+
+    def _artist_songs(self, name: str) -> list[dict]:
+        """Track hits by `name` for an artist play: up to ARTIST_SONGS of their most popular
+        ones that aren't playing now or seen lately (else just their top one); [] when the
+        search finds none of theirs."""
+        hits = self.spotify.search(f'artist:"{name}"', "track", limit=10)
+        theirs = [h for h in hits if normalize(name) in
+                  {normalize(a) for a in (h.get("artists") or [h.get("artist") or ""])}]
+        lately = [title for _, title, _ in self._seen]
+        if theirs and (now := self._song_now()) and now.get("title"):
+            lately.append(now["title"])
+        fresh = [h for h in theirs if not any(_same_title(h["name"], t) for t in lately)]
+        return fresh[:ARTIST_SONGS] or theirs[:1]
+
+    def _artist_radio(self, name: str, device: str) -> Track | None:
+        """An artist play inside Appy Radio: their songs not played lately first, then
+        the auto-DJ in their vibe. An artist's own context always starts at their top
+        song (seen live: Footloose every time, so "a different one from Kenny" played it
+        again) and can't be started anywhere else. Returns the Track it starts with; None
+        (nothing played: the artist's context plays) without the auto-DJ, while taste isn't
+        ready, when none of their songs is found, or when the radio fails."""
+        if self._auto_dj is None or not self._auto_dj.ready:
+            return None
+        songs = [_track(h) for h in self._artist_songs(name)]
+        if not songs:
+            return None
+        try:
+            return self._auto_dj.start(songs[0], set(), device, then=songs[1:])
+        except Exception as e:  # the artist's context still plays
+            print(f"[music] Appy Radio for {name} failed ({type(e).__name__}: {e}); playing the artist",
+                  flush=True)
+            return None
 
     def _on_radio(self, uri: str, hit: dict, device: str) -> Track | None:
         """Start the song inside Appy Radio with the auto-DJ after it: the Track it
@@ -215,10 +273,8 @@ class DJ:
         the old way."""
         if self._auto_dj is None:
             return None
-        seed = Track(uri=uri, title=hit["name"], artists=(hit["artist"],) if hit.get("artist") else (),
-                     album="", album_uri=hit.get("album_uri") or "", liked=False, playlists=())
         try:
-            return self._auto_dj.start(seed, set(), device)
+            return self._auto_dj.start(_track({**hit, "uri": uri}), set(), device)
         except TasteNotReady:
             print("[music] taste not ready yet: playing the song on its own", flush=True)
         except Exception as e:  # never lose the song itself over the radio
@@ -227,11 +283,63 @@ class DJ:
         return None
 
     @staticmethod
-    def _radio_result(label: str, first) -> dict:
+    def _radio_result(label: str, first, started: bool = True) -> dict:
         """The play_music result for Appy Radio: the song it starts with is known, so it's
-        named as is. Appy's player can still show the old song for seconds (seen live: a
-        vibe play's card showed the song before it)."""
+        named as is (Appy's player can still show the old song for seconds; seen live: a
+        vibe play's card showed the song before it). Unless Spotify showed another song
+        playing even after a second try (`started` False): then no song is named."""
+        if not started:
+            return {"playing": label, "queued": False,
+                    "note": f"Spotify didn't confirm {first.label} started; the song before "
+                            "may still be playing."}
         return {"playing": label, "queued": False, "title": first.title, "artist": first.artist}
+
+    def _radio_started(self, first, device: str) -> bool:
+        """Whether Appy Radio's start took: the Web API shows `first` on Appy's player
+        within a few seconds, else the play is sent once more and looked for again. Seen
+        live: spotifyd resolved the first song against Appy Radio as it was before its
+        songs were replaced ("Failed to resolve index") and played the old first song on,
+        while the result named the new one; the same play a little later worked. True
+        too when the Web API can't tell (down, rate-limited, nothing reported)."""
+        for attempt in range(2):
+            if self._shows(first) is not False:
+                return True
+            if attempt == 0:
+                print(f"[music] {first.label} didn't start: sending the play again", flush=True)
+                try:
+                    self._auto_dj.replay(device, timeout=REPLAY_TIMEOUT_S)
+                except (SpotifyError, SpotifyAuthError) as e:
+                    print(f"[music] couldn't send the play again: {e}", flush=True)
+                    return False
+        return False
+
+    def _shows(self, first) -> bool | None:
+        """True once the Web API shows `first` playing on Appy's player (looked for over
+        CONFIRM_S); False if it showed something else all along; None if it couldn't be
+        asked, is rate-limited (no more calls then, also while the auto-DJ waits one out),
+        or reported nothing (no sign either way)."""
+        other, waited = None, 0.0
+        while True:
+            if rate_limited(self.spotify, "player") is not None or self._auto_dj.player_held():
+                return None
+            started = self._clock()
+            try:
+                now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
+            except Exception as e:  # never lose the play over the check
+                print(f"[music] couldn't check the song started ({type(e).__name__}: {e})", flush=True)
+                return None
+            waited += max(0.0, self._clock() - started)
+            if now:
+                device = str(now.get("device") or "").strip().lower()
+                on_appy = device in ("", PLAYER_DEVICE_NAME.lower())
+                if on_appy and (now.get("uri") == first.uri or
+                                _same_title(now.get("title") or "", first.title)):
+                    return True
+                other = now
+            if waited >= CONFIRM_S:
+                return False if other is not None else None
+            self._sleep(CONFIRM_STEP_S)
+            waited += CONFIRM_STEP_S
 
     def _play_vibe(self, query: str, device: str) -> str:
         """"Something chill": 3 picks from Tudor's music start Appy Radio. Words that
@@ -239,12 +347,18 @@ class DJ:
         as a vibe: "play some plenty" is Plini) play that instead."""
         if self._auto_dj is None:
             return _error("I can't pick music by vibe yet.")
-        if not self._auto_dj.keyword_vibes(query) and (named := self._library_named(query)):
-            kind, target = named
-            print(f'[music] vibe "{query}" is {target[0]} from the library: playing that', flush=True)
-            result = json.loads(self._play_found(kind, target, device))
-            result["note"] = f"{query} isn't a vibe: it's {target[0]}, from your music, so I played that."
-            return json.dumps(result)
+        if not self._auto_dj.keyword_vibes(query):
+            if named := self._library_named(query):
+                kind, target = named
+                print(f'[music] vibe "{query}" is {target[0]} from the library: playing that', flush=True)
+                result = json.loads(self._play_found(kind, target, device))
+                result["note"] = f"{query} isn't a vibe: it's {target[0]}, from your music, so I played that."
+                return json.dumps(result)
+            if target := self._spotify_artist_named(query):
+                print(f'[music] vibe "{query}" is the artist {target[0]}: playing that', flush=True)
+                result = json.loads(self._play_found("artist", target, device))
+                result["note"] = f"{query} isn't a vibe: it's the artist {target[0]}, so I played them."
+                return json.dumps(result)
         if not self._auto_dj.ready:  # at once: no model call for the words, no repeat change
             return _error(NOT_READY)
         self._repeat_off()
@@ -261,7 +375,8 @@ class DJ:
         if first is None:
             return _error("I couldn't find anything like that in your music.")
         self._pause_others()
-        return json.dumps({**self._radio_result(first.label, first), "vibe": ", ".join(sorted(vibes))})
+        started = self._radio_started(first, device)
+        return json.dumps({**self._radio_result(first.label, first, started), "vibe": ", ".join(sorted(vibes))})
 
     def _auto_dj_off(self, reason: str) -> None:
         if self._auto_dj is not None:
@@ -304,8 +419,7 @@ class DJ:
         rules, and close in letters too, VIBE_NAME_LETTERS) with no sure Spotify hit for
         them. A song only by its (nearly) exact title: mood words sound like titles
         ("something rainy" ~ Something Right, "morning" ~ Mononokay). Else None: a vibe."""
-        words = " ".join(w for w in query.split() if w.lower().strip(".,!?'\"") not in VIBE_FILLER)
-        if not words:
+        if not (words := self._name_words(query)):
             return None
         artist = self._library_match(words, "artist")
         if artist and artist[1] >= LIBRARY_SURE:
@@ -322,6 +436,33 @@ class DJ:
                 if target := self._from_library("artist", artist[0]):
                     return "artist", target
         return None
+
+    @staticmethod
+    def _name_words(query: str) -> str:
+        """A vibe's words without the vibe filler: what may be a name."""
+        return " ".join(w for w in query.split() if w.lower().strip(".,!?'\"") not in VIBE_FILLER)
+
+    def _spotify_artist_named(self, query: str) -> tuple[str, str, None, str] | None:
+        """An artist _find result when a vibe's words, without the filler, are exactly an
+        artist's name on Spotify (seen live: "play some more kenny hits" came as the vibe
+        "Kenny Loggins hits", who isn't in Tudor's library, and Frank Sinatra played).
+        Only for two words or more: a mood word alone can be some artist's name ("Funky");
+        and only Spotify's top hit, a popular one (NAMED_ARTIST_POPULARITY). None also when
+        the search fails: the vibe plays then."""
+        words = self._name_words(query)
+        if len(words.split()) < 2:
+            return None
+        try:
+            hits = self.spotify.search(words, "artist")
+        except Exception as e:  # never lose the vibe over this lookup
+            print(f"[music] couldn't look for an artist named {words!r} ({type(e).__name__}: {e})",
+                  flush=True)
+            return None
+        hit = hits[0] if hits else None
+        if hit is None or normalize(hit["name"]) != normalize(words) or \
+                hit.get("popularity", NAMED_ARTIST_POPULARITY) < NAMED_ARTIST_POPULARITY:
+            return None
+        return self._from_hit(hit, "artist")
 
     def _library_match(self, query: str, kind: str):
         """The library's closest (track or artist, score), or None: no library, not
@@ -389,10 +530,10 @@ class DJ:
         self._pause_others()
         label = f"{pick['title']} by {artist}" if artist else pick["title"]
         return self._started(label, before, {"name": pick["title"], "artist": artist},
-                             now.get("album") or None)
+                             now.get("album") or None, web_before=now)
 
     def _play_liked(self, device: str) -> str:
-        before = self._now()
+        before, web_before = self._now(), self._web_before()
         self._repeat_off()
         try:
             self.spotify.play(device, context_uri=f"spotify:user:{self.spotify.user_id()}:collection")
@@ -413,6 +554,11 @@ class DJ:
         except RiffError:
             pass
 
+    def _web_before(self) -> dict | None:
+        """Before a play: the Web API's song on Appy's own player (None: no own player, or
+        it can't say), so `_started` never takes it, lagging, for the new one."""
+        return self._web_now() if self._own is not None and self.spotify is not None else None
+
     def _now(self) -> dict | None:
         try:
             return (self._own or self.riff).now_playing()
@@ -420,11 +566,13 @@ class DJ:
             return None
 
     def _started(self, label: str, before: dict | None, hit: dict | None,
-                 context: str | None = None) -> str:
+                 context: str | None = None, artist: str | None = None,
+                 web_before: dict | None = None) -> str:
         """The play_music result, naming the track the player actually started. A track
         that never changed from `before` is the old one still showing: left out, never
         reported as the new one (seen live: a playlist reported the previous song); for a
-        single song (`hit`), neither is one with another title: then it's the hit itself."""
+        single song (`hit`), neither is one with another title: then it's the hit itself;
+        for an `artist`, neither is a song by someone else."""
         now = None
         waited = 0.0
         while waited < NOW_PLAYING_WAIT_S:
@@ -433,9 +581,20 @@ class DJ:
                 break
             self._sleep(0.25)
             waited += 0.25
+        # On Appy's own player the Web API has the song once it's there; its MPRIS can
+        # still show an older one (seen live after spotifyd reconnected: Marvin Gaye
+        # reported for a Masayoshi Takanaka play that did start). It lags too, so only a
+        # song it shows playing that's neither MPRIS's nor its own from before the play
+        if self._own is not None and (web := self._web_now(with_state=True)) and \
+                web.pop("state") == "playing" and \
+                not any(old and _same_title(web["title"], old.get("title") or "")
+                        for old in (before, web_before)):
+            now = web
         changed = bool(now) and now != before
         if changed and hit and normalize(now.get("title") or "") != normalize(hit["name"]):
             changed = False  # another old song still showing, not the one asked for
+        if changed and artist and normalize(now.get("artist") or "") != normalize(artist):
+            changed = False  # someone else's song: an old one still showing
         if not changed:
             now = {"title": hit["name"], "artist": hit.get("artist", "")} if hit else None
         result = {"playing": label, "queued": False}
@@ -485,6 +644,8 @@ class DJ:
         try:
             if action == "now_playing":
                 return self._now_playing()
+            if action == "restart":
+                return self._restart()
             if action == "pause":
                 self.riff.pause()
             elif action == "resume":
@@ -581,6 +742,58 @@ class DJ:
         result["state"] = player.status().lower()
         return json.dumps(result)
 
+    def _restart(self) -> str:
+        """The song playing from its start. On Appy's own player its play is sent again
+        (in its playlist or album; an artist's context takes no song to start at, so then
+        its album): that also loads it anew, which brings back a song spotifyd never got
+        going (seen live: it lost the song's audio key and played silence). Elsewhere, and
+        when the Web API can't say, MPRIS goes back to the start. Raises RiffError."""
+        try:
+            player = self._player()
+        except RiffNotRunning:  # spotifyd's MPRIS name can be gone while it plays (seen live)
+            player = None
+            if self._own is None:
+                raise
+        if player is None or player is self._own:
+            try:
+                if (result := self._replay_own()) is not None:
+                    return json.dumps(result)
+            except (SpotifyError, SpotifyAuthError) as e:
+                return _error(str(e))
+        if player is None:
+            raise RiffNotRunning("No music player is open.")
+        player.restart()
+        result = {"ok": True, "state": "playing"}
+        if song := self._song_now(player):
+            result.update(title=song["title"], artist=song.get("artist", ""))
+        return json.dumps(result)
+
+    def _replay_own(self) -> dict | None:
+        """music_control's restart result after sending the play of the song on Appy's
+        own player again, or None if the Web API doesn't show one there."""
+        if self.spotify is None:
+            return None
+        try:
+            now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
+        except Exception as e:  # MPRIS is the fallback
+            print(f"[music] couldn't ask Spotify what's playing ({type(e).__name__}: {e})", flush=True)
+            return None
+        if not now or not now.get("uri") or \
+                str(now.get("device") or "").strip().lower() != PLAYER_DEVICE_NAME.lower():
+            return None
+        device = self._player_device()
+        if device is None:
+            return None
+        context = now.get("context_uri") or ""
+        if not context.startswith(("spotify:playlist:", "spotify:album:")):
+            context = now.get("album_uri") or ""
+        if context:
+            self.spotify.play(device, context_uri=context, offset_uri=now["uri"])
+        else:
+            self.spotify.play(device, uris=[now["uri"]])
+        return {"ok": True, "state": "playing", "title": now.get("title") or "",
+                "artist": now.get("artist") or ""}
+
     def _set_volume(self, level: float) -> None:
         level = min(1.0, max(0.0, level))
         if self._volume_hook and self._volume_hook(level):
@@ -609,7 +822,15 @@ class DJ:
         return None
 
     def _now_playing(self) -> str:
-        player = self._player()
+        try:
+            player = self._player()
+        except RiffNotRunning:
+            # Seen live: right after spotifyd's Spotify connection dropped and came back,
+            # its MPRIS name was gone while it played; the Web API still knows
+            if self._own is None or not (now := self._web_now(with_state=True)):
+                raise
+            state = now.pop("state")
+            return json.dumps({**now, "state": state, "repeat": "off"})
         state = player.status().lower()
         now = self._song_now(player)
         if not now or state == "stopped":
@@ -642,8 +863,9 @@ class DJ:
         except RiffError:
             return None
 
-    def _web_now(self) -> dict | None:
-        """What the Web API says Appy's own player plays; None if it's down or slow (over
+    def _web_now(self, with_state: bool = False) -> dict | None:
+        """What the Web API says Appy's own player plays ({title, artist, album}, and its
+        `state` "playing"/"paused" if `with_state`); None if it's down or slow (over
         WEB_NOW_TIMEOUT_S, no retry), says nothing, or reports another device."""
         try:  # briefly and once: the turn waits on it, and MPRIS is right there
             now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
@@ -654,7 +876,10 @@ class DJ:
         if not now or not now.get("title") or \
                 str(now.get("device") or "").strip().lower() != PLAYER_DEVICE_NAME.lower():
             return None
-        return {"title": now["title"], "artist": now.get("artist") or "", "album": now.get("album") or ""}
+        song = {"title": now["title"], "artist": now.get("artist") or "", "album": now.get("album") or ""}
+        if with_state:
+            song["state"] = "playing" if now.get("is_playing", True) else "paused"
+        return song
 
     # the overlay's card
 

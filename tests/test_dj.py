@@ -62,6 +62,10 @@ class FakeRiff:
     def shuffle(self, on):
         self._record("shuffle", on)
 
+    def restart(self):
+        self._record("restart")
+        self._status = "Playing"
+
     def loop(self):
         self._require()
         return self._loop
@@ -107,7 +111,7 @@ class FakeSpotify:
         self.device_polls += 1
         return self._devices if self.device_polls >= self.device_polls_until_found else []
 
-    def play(self, device_id, context_uri=None, uris=None, offset_uri=None):
+    def play(self, device_id, context_uri=None, uris=None, offset_uri=None, **kw):
         self.calls.append(("play", device_id, context_uri, uris) +
                           ((offset_uri,) if offset_uri else ()))
         if self.play_error:
@@ -223,6 +227,16 @@ class PlayMusicTests(DJTestCase):
         result = self.run_tool(self.dj(spotify=sp).play_music, "radiohead", "artist")
         self.assertEqual(self.spotify_calls("play"), [("play", "appy-id", "spotify:artist:r", None)])
         self.assertEqual(result["playing"], "Radiohead")
+
+    def test_artist_without_the_auto_dj_plays_their_context(self):
+        # (a song of theirs plays inside Appy Radio; without it, the artist stays the artist)
+        sp = FakeSpotify(search={"artist": [{"name": "Kenny Loggins", "uri": "spotify:artist:kenny"}],
+                                 "track": [{"name": "Danger Zone", "uri": "spotify:track:danger",
+                                            "artist": "Kenny Loggins", "artists": ["Kenny Loggins"],
+                                            "album_uri": "spotify:album:topgun"}]})
+        result = self.run_tool(self.dj(spotify=sp).play_music, "Kenny Loggins", "artist")
+        self.assertEqual(self.spotify_calls("play"), [("play", "appy-id", "spotify:artist:kenny", None)])
+        self.assertEqual(result["playing"], "Kenny Loggins")
 
     def test_playlist_prefers_own_playlists(self):
         sp = FakeSpotify(playlists=[{"name": "Gym Mix", "uri": "spotify:playlist:mine2"},
@@ -617,6 +631,54 @@ class PlayResultTests(DJTestCase):
         self.assertEqual((result["playing"], result["title"], result["artist"]),
                          ("Hello by Adele", "Hello", "Adele"))
         self.assertEqual(dj.music_card("play_music", raw)["title"], "Hello")
+
+    class Reconnected(FakeRiff):
+        """spotifyd's MPRIS as seen live after its Spotify connection came back: gone at
+        first, then still on the last song it played before."""
+        def now_playing(self):
+            self.reads = getattr(self, "reads", 0) + 1
+            return None if self.reads == 1 else {"title": "Just To Keep You Satisfied",
+                                                  "artist": "Marvin Gaye", "album": ""}
+
+    def test_an_artist_play_never_names_another_artists_song(self):
+        # Seen live: "Masayoshi Takanaka" was reported as Marvin Gaye's song (his did play)
+        sp = FakeSpotify(search={"artist": [{"name": "Masayoshi Takanaka", "uri": "spotify:artist:mt"}]})
+        dj = DJ(FakeRiff(), sp, sleep=lambda s: None, own_player=self.Reconnected())
+        result = self.run_tool(dj.play_music, "Masayoshi Takanaka", "artist")
+        self.assertEqual(result["playing"], "Masayoshi Takanaka")
+        self.assertNotIn("title", result)
+
+    TAKANAKA = {"uri": "spotify:track:tr", "title": "トーキョーレギー", "artist": "Masayoshi Takanaka",
+                "album": "", "device": "Appy", "is_playing": True}
+    MARVIN = {"uri": "spotify:track:mg", "title": "Just To Keep You Satisfied", "artist": "Marvin Gaye",
+              "album": "", "device": "Appy", "is_playing": True}
+
+    def city_pop(self, before, after, own=None):
+        """A playlist play on Appy's player: the Web API shows `before` until the play,
+        then `after`."""
+        class Switching(FakeSpotify):
+            def currently_playing(self, timeout=None, retry=True):
+                return dict(after if any(c[0] == "play" for c in self.calls) else before or {}) or None
+        sp = Switching(search={"playlist": [{"name": "City Pop", "uri": "spotify:playlist:cp"}]})
+        dj = DJ(FakeRiff(), sp, sleep=lambda s: None, own_player=own or self.Reconnected())
+        return self.run_tool(dj.play_music, "city pop", "playlist")
+
+    def test_appys_player_song_comes_from_the_web_api_over_stale_mpris(self):
+        for before in (self.MARVIN, None):
+            with self.subTest(before=before):
+                result = self.city_pop(before, self.TAKANAKA)
+                self.assertEqual((result["title"], result["artist"]), ("トーキョーレギー", "Masayoshi Takanaka"))
+
+    def test_the_web_apis_song_must_be_new_playing_and_on_appy(self):
+        # (review) the Web API lags too: what it showed before the play isn't the new song
+        stale_mpris = FakeRiff(now=None)
+        for after in ({**self.TAKANAKA, "device": "Tudor's Phone"},  # another device's song
+                      {**self.TAKANAKA, "is_playing": False},  # paused there: not started
+                      self.MARVIN):  # still the song from before the play
+            with self.subTest(after=after):
+                self.assertNotIn("title", self.city_pop(self.MARVIN, after, own=stale_mpris))
+        old = FakeRiff(now={"title": "Old", "artist": "A", "album": ""})
+        self.assertNotIn("title", self.city_pop(None, {**self.TAKANAKA, "title": "Old", "artist": "A"}, own=old))
 
     def test_liked_and_album_have_a_context_but_tracks_dont(self):
         sp = FakeSpotify(search={"track": [HELLO], "album": [{"name": "25", "uri": "spotify:album:25",
@@ -1036,7 +1098,8 @@ class NowSpotify(FakeSpotify):
 STALE = {"title": "Para Machuchar Meu Coracao", "artist": "Stan Getz", "album": "Getz/Gilberto"}
 FRESH = {"uri": "spotify:track:riders", "context_uri": None, "progress_ms": 0,
          "title": "Riders On The Storm", "artist": "The Doors", "artists": ["The Doors"],
-         "album": "L.A. Woman", "device": "Appy"}
+         "album": "L.A. Woman", "album_uri": "spotify:album:law", "device": "Appy",
+         "is_playing": True}
 
 
 class OwnPlayerSongTests(DJTestCase):
@@ -1102,6 +1165,65 @@ class OwnPlayerSongTests(DJTestCase):
         self.assertEqual(dj.music_card("music_control", raw)["title"], "Riders On The Storm")
         self.spotify.now = SpotifyError("down")
         self.assertEqual(json.loads(dj.music_control("now_playing"))["title"], STALE["title"])
+
+    def test_now_playing_asks_the_web_api_when_no_player_is_on_the_bus(self):
+        # Seen live: right after spotifyd's Spotify connection dropped and came back, its
+        # MPRIS name was gone (Riff closed) while it played: "No music player is open."
+        self.own.running = self.tudors.running = False
+        dj = self.make()
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing"),
+                         {"title": "Riders On The Storm", "artist": "The Doors", "album": "L.A. Woman",
+                          "state": "playing", "repeat": "off"})
+        self.spotify.now = {**FRESH, "is_playing": False}
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing")["state"], "paused")
+        for now in (None, {**FRESH, "device": "Tudor's Phone"}, SpotifyError("down")):
+            with self.subTest(now=now):
+                self.spotify.now = now
+                self.assertEqual(self.run_tool(dj.music_control, "now_playing"),
+                                 {"error": "No music player is open."})
+
+    def test_restart_on_his_player_plays_the_song_again_in_its_context(self):
+        # seen live: a song that never started (spotifyd lost its audio key) had no way to
+        # be started again; sending its play again loads it anew
+        for context, played in (("spotify:playlist:radio", "spotify:playlist:radio"),
+                                ("spotify:album:law", "spotify:album:law"),
+                                ("spotify:artist:doors", "spotify:album:law"),  # no offset in an artist
+                                (None, "spotify:album:law")):
+            with self.subTest(context=context):
+                self.spotify.calls.clear()
+                self.spotify.now = {**FRESH, "context_uri": context}
+                dj = self.make()
+                raw = dj.music_control("restart")
+                result = self.run_tool(lambda: raw)
+                self.assertEqual(self.spotify_calls("play"),
+                                 [("play", "appy-id", played, None, "spotify:track:riders")])
+                self.assertEqual((result["ok"], result["state"], result["title"], result["artist"]),
+                                 (True, "playing", "Riders On The Storm", "The Doors"))
+                self.assertEqual(dj.music_card("music_control", raw)["title"], "Riders On The Storm")
+        self.assertNotIn(("restart",), self.own.calls)
+
+    def test_restart_works_with_no_player_on_the_bus(self):
+        self.own.running = self.tudors.running = False
+        self.spotify.now = {**FRESH, "context_uri": "spotify:playlist:radio"}
+        self.assertTrue(self.run_tool(self.make().music_control, "restart")["ok"])
+        self.assertEqual(len(self.spotify_calls("play")), 1)
+
+    def test_restart_on_riff_goes_over_mpris(self):
+        self.own._status, self.tudors._status = "Paused", "Playing"
+        result = self.run_tool(self.make().music_control, "restart")
+        self.assertIn(("restart",), self.tudors.calls)
+        self.assertEqual(self.spotify_calls("play"), [])
+        self.assertEqual((result["state"], result["title"]), ("playing", "Riff Song"))
+
+    def test_restart_with_nothing_anywhere_is_an_error(self):
+        self.own.running = self.tudors.running = False
+        self.spotify.now = None
+        self.assertEqual(self.run_tool(self.make().music_control, "restart"),
+                         {"error": "No music player is open."})
+        self.spotify.now = {**FRESH, "context_uri": "spotify:playlist:radio"}
+        self.spotify.play_error = SpotifyError("Spotify didn't answer.")
+        self.assertEqual(self.run_tool(self.make().music_control, "restart"),
+                         {"error": "Spotify didn't answer."})
 
     def test_repeat_shows_the_card_for_the_song_playing(self):
         # (f) seen live: "put this on repeat" showed no card, so its loop mark never showed

@@ -85,6 +85,7 @@ class AutoDJ:
         # family -> (until, on self._clock; what was raised): Spotify's rate limits, waited out
         self._holds: dict[str, tuple[float, SpotifyRateLimited]] = {}
         self._since_found = 0  # songs lined up since the last new one
+        self._replay: tuple[str, str] | None = None  # the last start's (context, first song)
 
     @property
     def active(self) -> bool:
@@ -115,9 +116,10 @@ class AutoDJ:
 
     # turns
 
-    def start(self, seed, vibes, device):
+    def start(self, seed, vibes, device, then=()):
         """Fill Appy Radio and play it on `device`: `seed` (a Track, or anything with its
-        uri/title/artists) then 2 picks in its vibe, or with no seed 3 picks for `vibes`.
+        uri/title/artists), then the Tracks `then` (an artist play: more of theirs), then
+        picks in its vibe up to 2 ahead; or with no seed 3 picks for `vibes`.
         Returns the Track it starts with, or None when nothing could be picked (nothing
         changed then). Raises TasteNotReady, and SpotifyError for a seed (a vibe's picks
         play on their own if the radio fails). Any earlier auto-DJ is over either way."""
@@ -129,7 +131,12 @@ class AutoDJ:
         if seed is not None:
             seed = (self._library.by_uri(seed.uri) if self._library is not None else None) or seed
             vibes |= self._seed_vibes(seed, session)
-            picks = self._picker.pick(vibes, AHEAD, seed=seed)
+            then = list(then)
+            need = AHEAD - len(then)
+            # the in-a-row rule counts from the seed, or from what's lined up after it
+            after = [seed.uri] + [t.uri for t in then] if then else None
+            picks = then + (self._picker.pick(vibes, need, seed=seed, exclude=[t.uri for t in then],
+                                              after=after) if need > 0 else [])
             first, upcoming = seed, picks
         else:
             picks = self._picker.pick(vibes, AHEAD + 1)
@@ -144,9 +151,12 @@ class AutoDJ:
             print(f"[music] Appy Radio failed ({e}); playing the picks on their own", flush=True)
             first = self._play_on_their_own(picks, device)
             self._in_order(device)
+            with self._lock:
+                self._replay = (first.album_uri, first.uri)
             return first
         self._in_order(device)
         with self._lock:
+            self._replay = (self._radio.context_uri, first.uri)
             if self._session == session:
                 self._active = True
                 self._seed, self._vibes = seed, vibes
@@ -158,6 +168,22 @@ class AutoDJ:
               f"{first.label}, then {', '.join(t.label for t in upcoming)}", flush=True)
         self._new_song(session, vibes, seed, [first.uri] + [t.uri for t in upcoming])  # finds some meanwhile
         return first
+
+    def replay(self, device, timeout: float | None = None) -> None:
+        """Send the last start's play once more, within `timeout` seconds and not retried
+        (the DJ found it didn't take: spotifyd can resolve the first song against Appy
+        Radio as it was before `start` replaced its songs, and play the old first song
+        instead). Raises SpotifyError."""
+        with self._lock:
+            replay = self._replay
+        if replay is None or not replay[0]:
+            raise SpotifyError("Nothing to play again.")
+        self._spotify.play(device, context_uri=replay[0], offset_uri=replay[1], timeout=timeout,
+                           retry=False)
+
+    def player_held(self) -> bool:
+        """Whether Spotify's player calls are rate-limited now (waited out here)."""
+        return self._held("player") is not None
 
     def _play_on_their_own(self, picks, device):
         """Appy Radio is down: spotifyd can't play bare tracks, so the first pick with an

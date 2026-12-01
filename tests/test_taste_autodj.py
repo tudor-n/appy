@@ -96,10 +96,11 @@ class AutoSpotify(FakeSpotify):
         self.now: dict | None = None
         self.limits: dict[str, SpotifyRateLimited] = {}  # family -> what a call would raise
 
-    def currently_playing(self):
+    def currently_playing(self, timeout=None, retry=True):
         if "player" in self.limits:
             raise self.limits["player"]
-        return dict(self.now) if self.now else None
+        now = self.now() if callable(self.now) else self.now
+        return dict(now) if now else None
 
     def rate_limit(self, family):
         return self.limits.get(family)
@@ -396,8 +397,7 @@ class StopRuleTests(AutoDJTestCase):
         return DJ(self.own, self.sp, sleep=lambda s: None, auto_dj=self.auto)
 
     def test_each_stop_rule(self):
-        plays = {"playlist": ("gym", "playlist"), "album": ("25", "album"),
-                 "artist": ("adele", "artist"), "liked": ("", "liked")}
+        plays = {"playlist": ("gym", "playlist"), "album": ("25", "album"), "liked": ("", "liked")}
         for name, (query, kind) in plays.items():
             with self.subTest(play=name):
                 dj = self.dj()
@@ -406,6 +406,14 @@ class StopRuleTests(AutoDJTestCase):
                 assert_no_ids(self, raw)
                 self.assertNotIn("error", json.loads(raw))
                 self.assertFalse(self.auto.active)
+
+        with self.subTest("an artist starts one of their songs inside the radio"):
+            dj = self.dj()
+            self.auto.start(SEED, set(), "appy-id")
+            result = json.loads(dj.play_music("adele", "artist"))
+            self.assertEqual(self.radio.named("start")[-1][1], HELLO["uri"])
+            self.assertEqual(result["title"], "Hello")
+            self.assertTrue(self.auto.active)
 
         with self.subTest("queueing a song keeps it going"):
             dj = self.dj()
@@ -636,6 +644,148 @@ class DJRadioTests(AutoDJTestCase):
         self.assertTrue(dj.names_artist("nirvana"))
         self.assertFalse(dj.names_artist("heavy"))
         self.assertFalse(DJ(FakeRiff(), self.sp).names_artist("nirvana"))  # no library: never
+
+    # Seen live: spotifyd resolved the radio's first song against the playlist as it was
+    # before Appy Radio's songs were replaced ("Failed to resolve index"), so the song
+    # before it played on while the result named the new one
+    OLD = {"uri": "spotify:track:imfree", "context_uri": RADIO, "title": "I'm Free",
+           "artist": "Kenny Loggins", "device": "Appy"}
+
+    def test_a_radio_start_that_never_shows_is_sent_once_more_then_not_named(self):
+        self.sp.now = self.OLD
+        raw = self.dj().play_music("hello", "track")
+        assert_no_ids(self, raw)
+        result = json.loads(raw)
+        self.assertEqual(self.plays(), [("play", "appy-id", RADIO, None, HELLO["uri"])])  # once more
+        self.assertNotIn("title", result)
+        self.assertIn("note", result)
+        self.assertIsNone(self.dj().music_card("play_music", raw))  # no card for an unknown song
+
+    def test_a_vibe_start_sent_again_that_shows_is_named(self):
+        plays = self.plays
+        self.sp.now = lambda: (self.OLD if not plays() else
+                               {"uri": POOL[0].uri, "context_uri": RADIO, "title": "Song 1",
+                                "artist": "Artist 1", "device": "Appy"})
+        result = json.loads(self.dj().play_music("something chill", "vibe"))
+        self.assertEqual(self.plays(), [("play", "appy-id", RADIO, None, POOL[0].uri)])
+        self.assertEqual((result["title"], result["artist"]), ("Song 1", "Artist 1"))
+        self.assertNotIn("note", result)
+
+    def test_a_start_that_shows_or_cant_be_checked_is_left_alone(self):
+        hello = {"uri": HELLO["uri"], "context_uri": RADIO, "title": "Hello", "artist": "Adele",
+                 "device": "Appy"}
+        for now in (hello, None, SpotifyError("I can't reach Spotify right now.")):
+            with self.subTest(now=now):
+                self.sp.calls.clear()
+                if isinstance(now, Exception):
+                    self.sp.now = None
+                    self.sp.limits["player"] = now
+                else:
+                    self.sp.now = now
+                result = json.loads(self.dj().play_music("hello", "track"))
+                self.sp.limits.clear()
+                self.assertEqual(self.plays(), [])
+                self.assertEqual(result["title"], "Hello")
+                self.assertNotIn("note", result)
+
+    def reads_then(self, n_old, then):
+        """What the Web API answers: the old song for `n_old` reads, then `then` (a song,
+        or an exception to raise). Returns the list of reads."""
+        reads = []
+        hello = {"uri": HELLO["uri"], "context_uri": RADIO, "title": "Hello", "artist": "Adele",
+                 "device": "Appy"}
+
+        def now():
+            reads.append(1)
+            if len(reads) <= n_old:
+                return self.OLD
+            if isinstance(then, Exception):
+                raise then
+            return then or hello
+        self.sp.now = now
+        return reads
+
+    def timed_dj(self):
+        self.own = FakeRiff(now={"title": "Hello", "artist": "Adele"})
+        self.dj_slept = []
+        return DJ(self.own, self.sp, sleep=self.dj_slept.append, auto_dj=self.auto)
+
+    def test_a_slow_start_is_waited_for_not_sent_again(self):
+        # (review) spotifyd can take over 2 s to start a playlist: no second play for that
+        self.reads_then(4, None)  # it shows on the 5th read, 4 s in
+        result = json.loads(self.timed_dj().play_music("hello", "track"))
+        self.assertEqual(self.plays(), [])
+        self.assertEqual(result["title"], "Hello")
+
+    def test_a_rate_limit_stops_the_check_and_sends_nothing_again(self):
+        reads = self.reads_then(1, SpotifyRateLimited(self.clock.t + 60, "player", now=self.clock.t))
+        result = json.loads(self.timed_dj().play_music("hello", "track"))
+        self.assertEqual((len(reads), self.plays()), (2, []))
+        self.assertEqual(result["title"], "Hello")
+        # while the auto-DJ waits out a rate limit on the player, nothing is asked at all
+        reads = self.reads_then(99, None)
+        self.auto._hold(SpotifyRateLimited(self.clock.t + 60, "player", now=self.clock.t))
+        result = json.loads(self.timed_dj().play_music("hello", "track"))
+        self.assertEqual((reads, self.plays()), ([], []))
+        self.assertEqual(result["title"], "Hello")
+
+    def test_the_check_is_bounded(self):
+        from dj import CONFIRM_S
+        reads = self.reads_then(99, None)  # never shows
+        result = json.loads(self.timed_dj().play_music("hello", "track"))
+        self.assertEqual(len(self.plays()), 1)  # sent once more, no more
+        self.assertNotIn("title", result)
+        self.assertEqual(sum(self.dj_slept), 2 * CONFIRM_S)  # two looks, CONFIRM_S each
+        self.assertLessEqual(len(reads), 2 * (CONFIRM_S + 1))
+
+    KENNY = {"name": "Kenny Loggins", "uri": "spotify:artist:kenny"}
+
+    @staticmethod
+    def kenny(title, n, artist="Kenny Loggins"):
+        return {"name": title, "uri": f"spotify:track:k{n}", "artist": artist, "artists": [artist],
+                "album_uri": f"spotify:album:k{n}"}
+
+    def artist_dj(self, tracks, playing="Footloose"):
+        self.sp._search = {"artist": [self.KENNY], "track": tracks}
+        return self.dj(FakeRiff(now={"title": playing, "artist": "Kenny Loggins"}))
+
+    def test_an_artist_play_lines_up_their_songs_not_played_lately(self):
+        # Seen live: an artist's context always starts at their top song (Footloose), so "a
+        # different one from Kenny" played it again. Their songs not played lately go first,
+        # in Appy Radio; the auto-DJ carries on after them in their vibe
+        dj = self.artist_dj([self.kenny("Footloose", 1), self.kenny("Top Gun Anthem", 2, "Harold Faltermeyer"),
+                             self.kenny("Danger Zone", 3), self.kenny("I'm Free", 4),
+                             self.kenny("This Is It", 5), self.kenny("Alright", 6)])
+        dj.saw_song({"title": "Danger Zone - Remastered", "artist": "Kenny Loggins"})
+        raw = dj.play_music("Kenny Loggins", "artist")
+        assert_no_ids(self, raw)
+        result = json.loads(raw)
+        self.assertIn(("search", 'artist:"Kenny Loggins"', "track"), self.sp.calls)
+        self.assertEqual(self.radio.named("start"),
+                         [("start", "spotify:track:k4", ["spotify:track:k5", "spotify:track:k6"], "appy-id")])
+        self.assertEqual((result["title"], result["artist"]), ("I'm Free", "Kenny Loggins"))
+        self.assertTrue(self.auto.active)
+
+    def test_an_artist_with_few_new_songs_gets_picks_after_them(self):
+        dj = self.artist_dj([self.kenny("Footloose", 1), self.kenny("Danger Zone", 3)])
+        dj.play_music("Kenny Loggins", "artist")
+        self.assertEqual(self.radio.named("start"),
+                         [("start", "spotify:track:k3", [POOL[0].uri, POOL[1].uri], "appy-id")])
+        dj = self.artist_dj([self.kenny("Footloose", 1)])  # only the one playing: that again
+        dj.play_music("Kenny Loggins", "artist")
+        self.assertEqual(self.radio.named("start")[-1][1], "spotify:track:k1")
+
+    def test_an_artist_plays_their_context_when_taste_isnt_ready_or_none_of_theirs_is_found(self):
+        self.picker.ready = False
+        dj = self.artist_dj([self.kenny("Danger Zone", 3), self.kenny("I'm Free", 4), self.kenny("Alright", 6)])
+        result = json.loads(dj.play_music("Kenny Loggins", "artist"))
+        self.assertEqual(self.plays(), [("play", "appy-id", "spotify:artist:kenny", None)])
+        self.assertEqual(result["playing"], "Kenny Loggins")
+        self.picker.ready = True
+        self.sp.calls.clear()
+        self.artist_dj([self.kenny("Top Gun Anthem", 2, "Harold Faltermeyer")]).play_music("Kenny Loggins", "artist")
+        self.assertEqual(self.plays(), [("play", "appy-id", "spotify:artist:kenny", None)])
+        self.assertEqual(self.radio.named("start"), [])
 
     def test_vibe_without_auto_dj_is_an_error(self):
         dj = DJ(FakeRiff(), self.sp, sleep=lambda s: None)
