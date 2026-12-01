@@ -536,7 +536,8 @@ _DISLIKES = [
     (re.compile(rf"{_DISLIKE_THIS}(?:song|track)|never\s+play\s+this(?:\s+(?:song|track))?\s+again"), "song"),
     (re.compile(rf"{_DISLIKE_THIS}(?:artist|band|guy|singer)"), "artist"),
 ]
-_IT = rf"(?:it|this|that|(?:this\s+)?{_SONG}|this\s+(?:song|track))"  # the song playing
+_THE_SONG = rf"(?:(?:this|that)\s+(?:song|track|one)|{_SONG})"
+_IT = rf"(?:it|this|that|{_THE_SONG})"  # the song playing
 # (pattern, action, when): "running" = Riff open, "playing" = music playing right now
 _MUSIC_CONTROLS = [
     (re.compile(rf"pause(?:\s+(?:it|this|that|{_SONG}|the\s+music))?"), "pause", "running"),
@@ -544,9 +545,10 @@ _MUSIC_CONTROLS = [
     (re.compile(r"stop(?:\s+(?:it|this|that))?"), "pause", "playing"),
     (re.compile(rf"(?:resume|unpause)(?:\s+(?:it|{_SONG}|playing))?"), "resume", "running"),
     (re.compile(r"play|play\s+(?:it|the\s+music)\s+again|keep\s+playing"), "resume", "running"),
-    # from the start: "play it again" alone stays a resume
-    (re.compile(rf"(?:restart|replay)(?:\s+{_IT})?|(?:play|start)\s+{_IT}(?:\s+again)?\s+from\s+the\s+"
-                rf"(?:start|beginning|top)|start\s+{_IT}\s+over"), "restart", "running"),
+    # from the start, only while music plays ("restart it" may be about something else
+    # then); "play it again" alone stays a resume, and "replay that" may be "say that again"
+    (re.compile(rf"restart(?:\s+{_IT})?|replay\s+{_THE_SONG}|(?:play|start)\s+{_IT}(?:\s+again)?\s+"
+                rf"from\s+the\s+(?:start|beginning|top)|start\s+{_IT}\s+over"), "restart", "playing"),
     (re.compile(rf"(?:skip|next)\s+(?:{_SONG}|this\s+(?:song|track|one))|skip(?:\s+(?:it|this|that))?|"
                 rf"play\s+the\s+next\s+(?:song|track|one)"), "next", "running"),
     (re.compile(r"next"), "next", "playing"),
