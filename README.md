@@ -193,6 +193,19 @@ While the mic can hear the speakers, music leaks into what Appy hears. A tempora
 workaround (stricter rules while music plays) is described in
 [docs/hearing-workaround.md](docs/hearing-workaround.md).
 
+## Lab power strip
+
+Appy can switch the outlets of the lab's Nedis power strip and read its power meter, over the
+local network only (no Tuya cloud). The strip itself is handled by a separate project,
+`~/nedis-strip` (its README has the outlet map and the "never re-pair" warning); Appy runs that
+project's CLI (`strip --json ...`, see `power_strip.py`) rather than importing it, so its
+dependencies stay out of this venv.
+
+`.env`: `POWER_STRIP_CMD=~/nedis-strip/.venv/bin/strip`. Empty turns the tools off. At startup
+Appy reads the outlet names from `~/nedis-strip/config.toml` and gives the model two tools,
+`power_strip_status` and `power_strip_switch`. Renaming an outlet there takes effect at the next
+start. If the strip is unreachable, the tool result says why (connection busy, IP changed, offline).
+
 ## Long-term memory
 
 Durable facts live on the Mac mini, in a git repo at `~/appy-data` (`memory/core.md` plus one
