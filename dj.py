@@ -212,7 +212,7 @@ class DJ:
             self.spotify.play(device, context_uri=uri)
             self._auto_dj_off(f"Tudor asked for the {kind} {name}")
         self._pause_others()
-        return self._started(label, before, hit, context)
+        return self._started(label, before, hit, context, artist=name if kind == "artist" else None)
 
     def _artist_song(self, name: str) -> tuple[str, str, dict, str] | None:
         """A song by `name` for an artist play, as a track _find result: their most popular
@@ -512,11 +512,12 @@ class DJ:
             return None
 
     def _started(self, label: str, before: dict | None, hit: dict | None,
-                 context: str | None = None) -> str:
+                 context: str | None = None, artist: str | None = None) -> str:
         """The play_music result, naming the track the player actually started. A track
         that never changed from `before` is the old one still showing: left out, never
         reported as the new one (seen live: a playlist reported the previous song); for a
-        single song (`hit`), neither is one with another title: then it's the hit itself."""
+        single song (`hit`), neither is one with another title: then it's the hit itself;
+        for an `artist`, neither is a song by someone else."""
         now = None
         waited = 0.0
         while waited < NOW_PLAYING_WAIT_S:
@@ -525,9 +526,17 @@ class DJ:
                 break
             self._sleep(0.25)
             waited += 0.25
+        # On Appy's own player the Web API has the song once it's there; its MPRIS can
+        # still show an older one (seen live after spotifyd reconnected: Marvin Gaye
+        # reported for a Masayoshi Takanaka play that did start)
+        if self._own is not None and (web := self._web_now()) and \
+                not (before and _same_title(web["title"], before.get("title") or "")):
+            now = web
         changed = bool(now) and now != before
         if changed and hit and normalize(now.get("title") or "") != normalize(hit["name"]):
             changed = False  # another old song still showing, not the one asked for
+        if changed and artist and normalize(now.get("artist") or "") != normalize(artist):
+            changed = False  # someone else's song: an old one still showing
         if not changed:
             now = {"title": hit["name"], "artist": hit.get("artist", "")} if hit else None
         result = {"playing": label, "queued": False}

@@ -654,6 +654,37 @@ class PlayResultTests(DJTestCase):
                          ("Hello by Adele", "Hello", "Adele"))
         self.assertEqual(dj.music_card("play_music", raw)["title"], "Hello")
 
+    class Reconnected(FakeRiff):
+        """spotifyd's MPRIS as seen live after its Spotify connection came back: gone at
+        first, then still on the last song it played before."""
+        def now_playing(self):
+            self.reads = getattr(self, "reads", 0) + 1
+            return None if self.reads == 1 else {"title": "Just To Keep You Satisfied",
+                                                  "artist": "Marvin Gaye", "album": ""}
+
+    def test_an_artist_play_never_names_another_artists_song(self):
+        # Seen live: "Masayoshi Takanaka" was reported as Marvin Gaye's song (his did play)
+        sp = FakeSpotify(search={"artist": [{"name": "Masayoshi Takanaka", "uri": "spotify:artist:mt"}]})
+        dj = DJ(FakeRiff(), sp, sleep=lambda s: None, own_player=self.Reconnected())
+        result = self.run_tool(dj.play_music, "Masayoshi Takanaka", "artist")
+        self.assertEqual(result["playing"], "Masayoshi Takanaka")
+        self.assertNotIn("title", result)
+
+    def test_appys_player_song_comes_from_the_web_api_over_stale_mpris(self):
+        sp = FakeSpotify(search={"playlist": [{"name": "City Pop", "uri": "spotify:playlist:cp"}]})
+        sp.web_now = {"uri": "spotify:track:tr", "title": "トーキョーレギー", "artist": "Masayoshi Takanaka",
+                      "album": "", "device": "Appy"}
+        dj = DJ(FakeRiff(), sp, sleep=lambda s: None, own_player=self.Reconnected())
+        result = self.run_tool(dj.play_music, "city pop", "playlist")
+        self.assertEqual((result["title"], result["artist"]), ("トーキョーレギー", "Masayoshi Takanaka"))
+        for web in ({**sp.web_now, "device": "Tudor's Phone"},  # another device's song
+                    {**sp.web_now, "title": "Old", "artist": "A"}):  # the song before, still
+            with self.subTest(web=web):
+                sp.web_now = web
+                own = FakeRiff(now={"title": "Old", "artist": "A", "album": ""})
+                dj = DJ(FakeRiff(), sp, sleep=lambda s: None, own_player=own)
+                self.assertNotIn("title", self.run_tool(dj.play_music, "city pop", "playlist"))
+
     def test_liked_and_album_have_a_context_but_tracks_dont(self):
         sp = FakeSpotify(search={"track": [HELLO], "album": [{"name": "25", "uri": "spotify:album:25",
                                                                "artist": "Adele"}]})
