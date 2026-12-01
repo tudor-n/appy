@@ -295,12 +295,12 @@ class DJ:
         return {"playing": label, "queued": False, "title": first.title, "artist": first.artist}
 
     def _radio_started(self, first, device: str) -> bool:
-        """Whether Appy Radio's start took: the Web API shows `first` on Appy's player
-        within a few seconds, else the play is sent once more and looked for again. Seen
+        """Whether Appy Radio's start took: `first` shows on Appy's player within a few
+        seconds (_shows), else the play is sent once more and looked for again. Seen
         live: spotifyd resolved the first song against Appy Radio as it was before its
         songs were replaced ("Failed to resolve index") and played the old first song on,
         while the result named the new one; the same play a little later worked. True
-        too when the Web API can't tell (down, rate-limited, nothing reported)."""
+        too when nothing can tell (see _shows)."""
         for attempt in range(2):
             if self._shows(first) is not False:
                 return True
@@ -314,32 +314,65 @@ class DJ:
         return False
 
     def _shows(self, first) -> bool | None:
-        """True once the Web API shows `first` playing on Appy's player (looked for over
-        CONFIRM_S); False if it showed something else all along; None if it couldn't be
-        asked, is rate-limited (no more calls then, also while the auto-DJ waits one out),
-        or reported nothing (no sign either way)."""
-        other, waited = None, 0.0
+        """True once `first` shows playing on Appy's player (looked for over CONFIRM_S),
+        on the Web API and on spotifyd's MPRIS, each one that can say. Both count: seen
+        live, the Web API named the radio's new first song (spotifyd's Connect state had
+        moved to it) while spotifyd's audio player still played the song before, which
+        only its MPRIS showed. False if either showed something else all along; None if
+        neither could say: the Web API couldn't be asked, is rate-limited (not asked
+        again then, also while the auto-DJ waits one out) or reported nothing, and MPRIS
+        has no song id."""
+        web_out, other, waited = False, False, 0.0
         while True:
-            if rate_limited(self.spotify, "player") is not None or self._auto_dj.player_held():
-                return None
             started = self._clock()
-            try:
-                now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
-            except Exception as e:  # never lose the play over the check
-                print(f"[music] couldn't check the song started ({type(e).__name__}: {e})", flush=True)
-                return None
+            web = None
+            if not web_out:
+                web, web_out = self._web_shows(first)
+            own = self._own_shows(first)
             waited += max(0.0, self._clock() - started)
-            if now:
-                device = str(now.get("device") or "").strip().lower()
-                on_appy = device in ("", PLAYER_DEVICE_NAME.lower())
-                if on_appy and (now.get("uri") == first.uri or
-                                _same_title(now.get("title") or "", first.title)):
-                    return True
-                other = now
+            if web is not False and own is not False and (web or own):
+                return True
+            other = other or web is False or own is False
+            if web_out and own is None:  # nothing left that can say
+                return None
             if waited >= CONFIRM_S:
-                return False if other is not None else None
+                return False if other else None
             self._sleep(CONFIRM_STEP_S)
             waited += CONFIRM_STEP_S
+
+    def _web_shows(self, first) -> tuple[bool | None, bool]:
+        """(Whether the Web API shows `first` playing on Appy's player, None if it
+        reported nothing; whether it can't be asked again this time: rate-limited, or the
+        call failed)."""
+        if rate_limited(self.spotify, "player") is not None or self._auto_dj.player_held():
+            return None, True
+        try:
+            now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
+        except Exception as e:  # never lose the play over the check
+            print(f"[music] couldn't check the song started ({type(e).__name__}: {e})", flush=True)
+            return None, True
+        if not now:
+            return None, False
+        on_appy = str(now.get("device") or "").strip().lower() in ("", PLAYER_DEVICE_NAME.lower())
+        return on_appy and (now.get("uri") == first.uri or
+                            _same_title(now.get("title") or "", first.title)), False
+
+    def _own_shows(self, first) -> bool | None:
+        """Whether spotifyd's MPRIS has `first` loaded (by its id, or by title: a relinked
+        song has another id); None without Appy's player or a song id there."""
+        track_uri = getattr(self._own, "track_uri", None)
+        if track_uri is None:
+            return None
+        try:
+            uri = track_uri()
+        except RiffError:
+            return None
+        if not uri:
+            return None
+        if uri == first.uri:
+            return True
+        now = self._now()
+        return bool(now and _same_title(now.get("title") or "", first.title))
 
     def _play_vibe(self, query: str, device: str) -> str:
         """"Something chill": 3 picks from Tudor's music start Appy Radio. Words that
