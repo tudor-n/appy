@@ -44,6 +44,9 @@ DEVICE_POLLS = 5  # spotifyd may still be connecting: look this many times, 1 s 
 NOW_PLAYING_WAIT_S = 4.0  # a playlist can take >2 s to load on spotifyd (seen live)
 SKIP_WAIT_S = 3.0  # how long next/previous wait for the player to show the new song
 WEB_NOW_TIMEOUT_S = 2.0  # asking the Web API what Appy's player plays; MPRIS is the fallback
+# After an Appy Radio start: look this many times, this far apart, for its first song on the
+# Web API (which can lag the player by a moment) before sending the play once more
+CONFIRM_TRIES, CONFIRM_WAIT_S = 3, 1.0
 LIKED_FALLBACK = 100
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
 # too (scores 0-100 from taste.match, which also say how a name sounds):
@@ -197,7 +200,7 @@ class DJ:
         self._repeat_off()
         if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
             self._pause_others()  # the auto-DJ carries on after it
-            return json.dumps(self._radio_result(label, first))
+            return json.dumps(self._radio_result(label, first, self._radio_started(first, device)))
         if kind == "track" and hit.get("album_uri"):
             self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
         elif kind == "track":
@@ -227,11 +230,57 @@ class DJ:
         return None
 
     @staticmethod
-    def _radio_result(label: str, first) -> dict:
+    def _radio_result(label: str, first, started: bool = True) -> dict:
         """The play_music result for Appy Radio: the song it starts with is known, so it's
-        named as is. Appy's player can still show the old song for seconds (seen live: a
-        vibe play's card showed the song before it)."""
+        named as is (Appy's player can still show the old song for seconds; seen live: a
+        vibe play's card showed the song before it). Unless Spotify showed another song
+        playing even after a second try (`started` False): then no song is named."""
+        if not started:
+            return {"playing": label, "queued": False,
+                    "note": f"Spotify didn't confirm {first.label} started; the song before "
+                            "may still be playing."}
         return {"playing": label, "queued": False, "title": first.title, "artist": first.artist}
+
+    def _radio_started(self, first, device: str) -> bool:
+        """Whether Appy Radio's start took: the Web API shows `first` on Appy's player
+        within a few seconds, else the play is sent once more and looked for again. Seen
+        live: spotifyd resolved the first song against Appy Radio as it was before its
+        songs were replaced ("Failed to resolve index") and played the old first song on,
+        while the result named the new one; the same play a little later worked. True
+        too when the Web API can't tell (down, rate-limited, nothing reported)."""
+        for attempt in range(2):
+            if self._shows(first) is not False:
+                return True
+            if attempt == 0:
+                print(f"[music] {first.label} didn't start: sending the play again", flush=True)
+                try:
+                    self._auto_dj.replay(device)
+                except (SpotifyError, SpotifyAuthError) as e:
+                    print(f"[music] couldn't send the play again: {e}", flush=True)
+                    return False
+        return False
+
+    def _shows(self, first) -> bool | None:
+        """True once the Web API shows `first` playing on Appy's player (looked for
+        CONFIRM_TRIES times); False if it showed something else all along; None if it
+        couldn't be asked or reported nothing (no sign either way)."""
+        other = None
+        for attempt in range(CONFIRM_TRIES):
+            if attempt:
+                self._sleep(CONFIRM_WAIT_S)
+            try:
+                now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
+            except Exception as e:  # never lose the play over the check
+                print(f"[music] couldn't check the song started ({type(e).__name__}: {e})", flush=True)
+                return None
+            if not now:
+                continue
+            device = str(now.get("device") or "").strip().lower()
+            on_appy = device in ("", PLAYER_DEVICE_NAME.lower())
+            if on_appy and (now.get("uri") == first.uri or _same_title(now.get("title") or "", first.title)):
+                return True
+            other = now
+        return False if other is not None else None
 
     def _play_vibe(self, query: str, device: str) -> str:
         """"Something chill": 3 picks from Tudor's music start Appy Radio. Words that
@@ -261,7 +310,8 @@ class DJ:
         if first is None:
             return _error("I couldn't find anything like that in your music.")
         self._pause_others()
-        return json.dumps({**self._radio_result(first.label, first), "vibe": ", ".join(sorted(vibes))})
+        started = self._radio_started(first, device)
+        return json.dumps({**self._radio_result(first.label, first, started), "vibe": ", ".join(sorted(vibes))})
 
     def _auto_dj_off(self, reason: str) -> None:
         if self._auto_dj is not None:

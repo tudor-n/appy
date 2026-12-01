@@ -85,6 +85,7 @@ class AutoDJ:
         # family -> (until, on self._clock; what was raised): Spotify's rate limits, waited out
         self._holds: dict[str, tuple[float, SpotifyRateLimited]] = {}
         self._since_found = 0  # songs lined up since the last new one
+        self._replay: tuple[str, str] | None = None  # the last start's (context, first song)
 
     @property
     def active(self) -> bool:
@@ -144,9 +145,12 @@ class AutoDJ:
             print(f"[music] Appy Radio failed ({e}); playing the picks on their own", flush=True)
             first = self._play_on_their_own(picks, device)
             self._in_order(device)
+            with self._lock:
+                self._replay = (first.album_uri, first.uri)
             return first
         self._in_order(device)
         with self._lock:
+            self._replay = (self._radio.context_uri, first.uri)
             if self._session == session:
                 self._active = True
                 self._seed, self._vibes = seed, vibes
@@ -158,6 +162,16 @@ class AutoDJ:
               f"{first.label}, then {', '.join(t.label for t in upcoming)}", flush=True)
         self._new_song(session, vibes, seed, [first.uri] + [t.uri for t in upcoming])  # finds some meanwhile
         return first
+
+    def replay(self, device) -> None:
+        """Send the last start's play once more (the DJ found it didn't take: spotifyd can
+        resolve the first song against Appy Radio as it was before `start` replaced its
+        songs, and play the old first song instead). Raises SpotifyError."""
+        with self._lock:
+            replay = self._replay
+        if replay is None or not replay[0]:
+            raise SpotifyError("Nothing to play again.")
+        self._spotify.play(device, context_uri=replay[0], offset_uri=replay[1])
 
     def _play_on_their_own(self, picks, device):
         """Appy Radio is down: spotifyd can't play bare tracks, so the first pick with an

@@ -96,10 +96,11 @@ class AutoSpotify(FakeSpotify):
         self.now: dict | None = None
         self.limits: dict[str, SpotifyRateLimited] = {}  # family -> what a call would raise
 
-    def currently_playing(self):
+    def currently_playing(self, timeout=None, retry=True):
         if "player" in self.limits:
             raise self.limits["player"]
-        return dict(self.now) if self.now else None
+        now = self.now() if callable(self.now) else self.now
+        return dict(now) if now else None
 
     def rate_limit(self, family):
         return self.limits.get(family)
@@ -636,6 +637,49 @@ class DJRadioTests(AutoDJTestCase):
         self.assertTrue(dj.names_artist("nirvana"))
         self.assertFalse(dj.names_artist("heavy"))
         self.assertFalse(DJ(FakeRiff(), self.sp).names_artist("nirvana"))  # no library: never
+
+    # Seen live: spotifyd resolved the radio's first song against the playlist as it was
+    # before Appy Radio's songs were replaced ("Failed to resolve index"), so the song
+    # before it played on while the result named the new one
+    OLD = {"uri": "spotify:track:imfree", "context_uri": RADIO, "title": "I'm Free",
+           "artist": "Kenny Loggins", "device": "Appy"}
+
+    def test_a_radio_start_that_never_shows_is_sent_once_more_then_not_named(self):
+        self.sp.now = self.OLD
+        raw = self.dj().play_music("hello", "track")
+        assert_no_ids(self, raw)
+        result = json.loads(raw)
+        self.assertEqual(self.plays(), [("play", "appy-id", RADIO, None, HELLO["uri"])])  # once more
+        self.assertNotIn("title", result)
+        self.assertIn("note", result)
+        self.assertIsNone(self.dj().music_card("play_music", raw))  # no card for an unknown song
+
+    def test_a_vibe_start_sent_again_that_shows_is_named(self):
+        plays = self.plays
+        self.sp.now = lambda: (self.OLD if not plays() else
+                               {"uri": POOL[0].uri, "context_uri": RADIO, "title": "Song 1",
+                                "artist": "Artist 1", "device": "Appy"})
+        result = json.loads(self.dj().play_music("something chill", "vibe"))
+        self.assertEqual(self.plays(), [("play", "appy-id", RADIO, None, POOL[0].uri)])
+        self.assertEqual((result["title"], result["artist"]), ("Song 1", "Artist 1"))
+        self.assertNotIn("note", result)
+
+    def test_a_start_that_shows_or_cant_be_checked_is_left_alone(self):
+        hello = {"uri": HELLO["uri"], "context_uri": RADIO, "title": "Hello", "artist": "Adele",
+                 "device": "Appy"}
+        for now in (hello, None, SpotifyError("I can't reach Spotify right now.")):
+            with self.subTest(now=now):
+                self.sp.calls.clear()
+                if isinstance(now, Exception):
+                    self.sp.now = None
+                    self.sp.limits["player"] = now
+                else:
+                    self.sp.now = now
+                result = json.loads(self.dj().play_music("hello", "track"))
+                self.sp.limits.clear()
+                self.assertEqual(self.plays(), [])
+                self.assertEqual(result["title"], "Hello")
+                self.assertNotIn("note", result)
 
     def test_vibe_without_auto_dj_is_an_error(self):
         dj = DJ(FakeRiff(), self.sp, sleep=lambda s: None)
