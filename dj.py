@@ -52,6 +52,7 @@ WEB_NOW_TIMEOUT_S = 2.0  # asking the Web API what Appy's player plays; MPRIS is
 CONFIRM_S, CONFIRM_STEP_S = 5.0, 1.0
 REPLAY_TIMEOUT_S = 4.0
 LIKED_FALLBACK = 100
+ARTIST_SONGS = 3  # an artist play: this many of their songs first, then the auto-DJ
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
 # too (scores 0-100 from taste.match, which also say how a name sounds):
 LIBRARY_SURE = 95  # his library has (nearly) exactly this: play his, skip the search
@@ -83,6 +84,12 @@ def _same_title(a: str, b: str) -> bool:
     Remastered 2021" both count)."""
     a, b = normalize(a), normalize(b)
     return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
+
+
+def _track(hit: dict) -> Track:
+    """A Spotify track hit as a Track, for Appy Radio."""
+    return Track(uri=hit["uri"], title=hit["name"], artists=(hit["artist"],) if hit.get("artist") else (),
+                 album="", album_uri=hit.get("album_uri") or "", liked=False, playlists=())
 
 
 def _error(message: str) -> str:
@@ -207,10 +214,11 @@ class DJ:
         if queue:
             self.spotify.queue(uri, device)
             return json.dumps({"playing": label, "queued": True})
-        if kind == "artist" and (song := self._artist_song(name)):
-            return self._play_found("track", song, device)  # in Appy Radio, like any song
         before = self._now()
         self._repeat_off()
+        if kind == "artist" and (first := self._artist_radio(name, device)) is not None:
+            self._pause_others()
+            return json.dumps(self._radio_result(first.label, first, self._radio_started(first, device)))
         if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
             self._pause_others()  # the auto-DJ carries on after it
             return json.dumps(self._radio_result(label, first, self._radio_started(first, device)))
@@ -224,22 +232,37 @@ class DJ:
         self._pause_others()
         return self._started(label, before, hit, context, artist=name if kind == "artist" else None)
 
-    def _artist_song(self, name: str) -> tuple[str, str, dict, str] | None:
-        """A song by `name` for an artist play, as a track _find result: their most popular
-        one that isn't playing now or seen lately (else their top one). An artist's own
-        context always starts at their top song (seen live: Footloose every time, so "a
-        different one from Kenny" played it again), and can't be started anywhere else.
-        None when the search finds none of theirs: then the artist's context plays."""
+    def _artist_songs(self, name: str) -> list[dict]:
+        """Track hits by `name` for an artist play: up to ARTIST_SONGS of their most popular
+        ones that aren't playing now or seen lately (else just their top one); [] when the
+        search finds none of theirs."""
         hits = self.spotify.search(f'artist:"{name}"', "track", limit=10)
         theirs = [h for h in hits if normalize(name) in
                   {normalize(a) for a in (h.get("artists") or [h.get("artist") or ""])}]
-        if not theirs:
-            return None
         lately = [title for _, title, _ in self._seen]
-        if (now := self._song_now()) and now.get("title"):
+        if theirs and (now := self._song_now()) and now.get("title"):
             lately.append(now["title"])
         fresh = [h for h in theirs if not any(_same_title(h["name"], t) for t in lately)]
-        return self._from_hit((fresh or theirs)[0], "track")
+        return fresh[:ARTIST_SONGS] or theirs[:1]
+
+    def _artist_radio(self, name: str, device: str) -> Track | None:
+        """An artist play inside Appy Radio: their songs not played lately first, then
+        the auto-DJ in their vibe. An artist's own context always starts at their top
+        song (seen live: Footloose every time, so "a different one from Kenny" played it
+        again) and can't be started anywhere else. Returns the Track it starts with; None
+        (nothing played: the artist's context plays) without the auto-DJ, while taste isn't
+        ready, when none of their songs is found, or when the radio fails."""
+        if self._auto_dj is None or not self._auto_dj.ready:
+            return None
+        songs = [_track(h) for h in self._artist_songs(name)]
+        if not songs:
+            return None
+        try:
+            return self._auto_dj.start(songs[0], set(), device, then=songs[1:])
+        except Exception as e:  # the artist's context still plays
+            print(f"[music] Appy Radio for {name} failed ({type(e).__name__}: {e}); playing the artist",
+                  flush=True)
+            return None
 
     def _on_radio(self, uri: str, hit: dict, device: str) -> Track | None:
         """Start the song inside Appy Radio with the auto-DJ after it: the Track it
@@ -248,10 +271,8 @@ class DJ:
         the old way."""
         if self._auto_dj is None:
             return None
-        seed = Track(uri=uri, title=hit["name"], artists=(hit["artist"],) if hit.get("artist") else (),
-                     album="", album_uri=hit.get("album_uri") or "", liked=False, playlists=())
         try:
-            return self._auto_dj.start(seed, set(), device)
+            return self._auto_dj.start(_track({**hit, "uri": uri}), set(), device)
         except TasteNotReady:
             print("[music] taste not ready yet: playing the song on its own", flush=True)
         except Exception as e:  # never lose the song itself over the radio

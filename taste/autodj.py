@@ -116,9 +116,10 @@ class AutoDJ:
 
     # turns
 
-    def start(self, seed, vibes, device):
+    def start(self, seed, vibes, device, then=()):
         """Fill Appy Radio and play it on `device`: `seed` (a Track, or anything with its
-        uri/title/artists) then 2 picks in its vibe, or with no seed 3 picks for `vibes`.
+        uri/title/artists), then the Tracks `then` (an artist play: more of theirs), then
+        picks in its vibe up to 2 ahead; or with no seed 3 picks for `vibes`.
         Returns the Track it starts with, or None when nothing could be picked (nothing
         changed then). Raises TasteNotReady, and SpotifyError for a seed (a vibe's picks
         play on their own if the radio fails). Any earlier auto-DJ is over either way."""
@@ -130,7 +131,12 @@ class AutoDJ:
         if seed is not None:
             seed = (self._library.by_uri(seed.uri) if self._library is not None else None) or seed
             vibes |= self._seed_vibes(seed, session)
-            picks = self._picker.pick(vibes, AHEAD, seed=seed)
+            then = list(then)
+            need = AHEAD - len(then)
+            # the in-a-row rule counts from the seed, or from what's lined up after it
+            after = [seed.uri] + [t.uri for t in then] if then else None
+            picks = then + (self._picker.pick(vibes, need, seed=seed, exclude=[t.uri for t in then],
+                                              after=after) if need > 0 else [])
             first, upcoming = seed, picks
         else:
             picks = self._picker.pick(vibes, AHEAD + 1)

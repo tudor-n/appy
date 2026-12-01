@@ -228,41 +228,15 @@ class PlayMusicTests(DJTestCase):
         self.assertEqual(self.spotify_calls("play"), [("play", "appy-id", "spotify:artist:r", None)])
         self.assertEqual(result["playing"], "Radiohead")
 
-    KENNY = {"name": "Kenny Loggins", "uri": "spotify:artist:kenny"}
-    FOOTLOOSE = {"name": "Footloose", "uri": "spotify:track:foot", "artist": "Kenny Loggins",
-                 "artists": ["Kenny Loggins"], "album_uri": "spotify:album:foot"}
-    DANGER = {"name": "Danger Zone", "uri": "spotify:track:danger", "artist": "Kenny Loggins",
-              "artists": ["Kenny Loggins"], "album_uri": "spotify:album:topgun"}
-    FREE = {"name": "I'm Free (Heaven Helps the Man)", "uri": "spotify:track:free",
-            "artist": "Kenny Loggins", "artists": ["Kenny Loggins"], "album_uri": "spotify:album:foot"}
-
-    def test_artist_plays_a_song_of_theirs_not_the_one_playing(self):
-        # Seen live: an artist's context always starts at their top song (Footloose), so
-        # "a different one from Kenny" played the same song again
-        sp = FakeSpotify(search={"artist": [self.KENNY], "track": [self.FOOTLOOSE, self.DANGER]})
-        riff = FakeRiff(now={"title": "Footloose", "artist": "Kenny Loggins", "album": ""})
-        result = self.run_tool(self.dj(riff=riff, spotify=sp).play_music, "Kenny Loggins", "artist")
-        self.assertIn(("search", 'artist:"Kenny Loggins"', "track"), sp.calls)
-        self.assertEqual(self.spotify_calls("play"),
-                         [("play", "appy-id", "spotify:album:topgun", None, "spotify:track:danger")])
-        self.assertEqual((result["title"], result["artist"]), ("Danger Zone", "Kenny Loggins"))
-
-    def test_artist_skips_their_songs_played_lately_and_other_artists_songs(self):
-        other = {"name": "Top Gun Anthem", "uri": "spotify:track:anthem", "artist": "Harold Faltermeyer",
-                 "artists": ["Harold Faltermeyer"], "album_uri": "spotify:album:topgun"}
-        sp = FakeSpotify(search={"artist": [self.KENNY],
-                                 "track": [self.FOOTLOOSE, other, self.DANGER, self.FREE]})
-        dj = self.dj(riff=FakeRiff(now={"title": "Danger Zone", "artist": "Kenny Loggins"}), spotify=sp)
-        dj.saw_song({"title": "Footloose - Remastered", "artist": "Kenny Loggins"})
-        dj.saw_song({"title": "Danger Zone", "artist": "Kenny Loggins"})
-        self.run_tool(dj.play_music, "Kenny Loggins", "artist")
-        self.assertEqual(self.spotify_calls("play")[-1][-1], "spotify:track:free")
-
-    def test_artist_whose_songs_were_all_played_lately_starts_at_the_top(self):
-        sp = FakeSpotify(search={"artist": [self.KENNY], "track": [self.FOOTLOOSE]})
-        self.run_tool(self.dj(riff=FakeRiff(now={"title": "Footloose", "artist": "Kenny Loggins"}),
-                              spotify=sp).play_music, "Kenny Loggins", "artist")
-        self.assertEqual(self.spotify_calls("play")[-1][-1], "spotify:track:foot")
+    def test_artist_without_the_auto_dj_plays_their_context(self):
+        # (a song of theirs plays inside Appy Radio; without it, the artist stays the artist)
+        sp = FakeSpotify(search={"artist": [{"name": "Kenny Loggins", "uri": "spotify:artist:kenny"}],
+                                 "track": [{"name": "Danger Zone", "uri": "spotify:track:danger",
+                                            "artist": "Kenny Loggins", "artists": ["Kenny Loggins"],
+                                            "album_uri": "spotify:album:topgun"}]})
+        result = self.run_tool(self.dj(spotify=sp).play_music, "Kenny Loggins", "artist")
+        self.assertEqual(self.spotify_calls("play"), [("play", "appy-id", "spotify:artist:kenny", None)])
+        self.assertEqual(result["playing"], "Kenny Loggins")
 
     def test_playlist_prefers_own_playlists(self):
         sp = FakeSpotify(playlists=[{"name": "Gym Mix", "uri": "spotify:playlist:mine2"},

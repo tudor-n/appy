@@ -738,6 +738,55 @@ class DJRadioTests(AutoDJTestCase):
         self.assertEqual(sum(self.dj_slept), 2 * CONFIRM_S)  # two looks, CONFIRM_S each
         self.assertLessEqual(len(reads), 2 * (CONFIRM_S + 1))
 
+    KENNY = {"name": "Kenny Loggins", "uri": "spotify:artist:kenny"}
+
+    @staticmethod
+    def kenny(title, n, artist="Kenny Loggins"):
+        return {"name": title, "uri": f"spotify:track:k{n}", "artist": artist, "artists": [artist],
+                "album_uri": f"spotify:album:k{n}"}
+
+    def artist_dj(self, tracks, playing="Footloose"):
+        self.sp._search = {"artist": [self.KENNY], "track": tracks}
+        return self.dj(FakeRiff(now={"title": playing, "artist": "Kenny Loggins"}))
+
+    def test_an_artist_play_lines_up_their_songs_not_played_lately(self):
+        # Seen live: an artist's context always starts at their top song (Footloose), so "a
+        # different one from Kenny" played it again. Their songs not played lately go first,
+        # in Appy Radio; the auto-DJ carries on after them in their vibe
+        dj = self.artist_dj([self.kenny("Footloose", 1), self.kenny("Top Gun Anthem", 2, "Harold Faltermeyer"),
+                             self.kenny("Danger Zone", 3), self.kenny("I'm Free", 4),
+                             self.kenny("This Is It", 5), self.kenny("Alright", 6)])
+        dj.saw_song({"title": "Danger Zone - Remastered", "artist": "Kenny Loggins"})
+        raw = dj.play_music("Kenny Loggins", "artist")
+        assert_no_ids(self, raw)
+        result = json.loads(raw)
+        self.assertIn(("search", 'artist:"Kenny Loggins"', "track"), self.sp.calls)
+        self.assertEqual(self.radio.named("start"),
+                         [("start", "spotify:track:k4", ["spotify:track:k5", "spotify:track:k6"], "appy-id")])
+        self.assertEqual((result["title"], result["artist"]), ("I'm Free", "Kenny Loggins"))
+        self.assertTrue(self.auto.active)
+
+    def test_an_artist_with_few_new_songs_gets_picks_after_them(self):
+        dj = self.artist_dj([self.kenny("Footloose", 1), self.kenny("Danger Zone", 3)])
+        dj.play_music("Kenny Loggins", "artist")
+        self.assertEqual(self.radio.named("start"),
+                         [("start", "spotify:track:k3", [POOL[0].uri, POOL[1].uri], "appy-id")])
+        dj = self.artist_dj([self.kenny("Footloose", 1)])  # only the one playing: that again
+        dj.play_music("Kenny Loggins", "artist")
+        self.assertEqual(self.radio.named("start")[-1][1], "spotify:track:k1")
+
+    def test_an_artist_plays_their_context_when_taste_isnt_ready_or_none_of_theirs_is_found(self):
+        self.picker.ready = False
+        dj = self.artist_dj([self.kenny("Danger Zone", 3), self.kenny("I'm Free", 4), self.kenny("Alright", 6)])
+        result = json.loads(dj.play_music("Kenny Loggins", "artist"))
+        self.assertEqual(self.plays(), [("play", "appy-id", "spotify:artist:kenny", None)])
+        self.assertEqual(result["playing"], "Kenny Loggins")
+        self.picker.ready = True
+        self.sp.calls.clear()
+        self.artist_dj([self.kenny("Top Gun Anthem", 2, "Harold Faltermeyer")]).play_music("Kenny Loggins", "artist")
+        self.assertEqual(self.plays(), [("play", "appy-id", "spotify:artist:kenny", None)])
+        self.assertEqual(self.radio.named("start"), [])
+
     def test_vibe_without_auto_dj_is_an_error(self):
         dj = DJ(FakeRiff(), self.sp, sleep=lambda s: None)
         self.assertIn("error", json.loads(dj.play_music("chill", "vibe")))
