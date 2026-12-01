@@ -222,6 +222,7 @@ class DJ:
         if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
             self._pause_others()  # the auto-DJ carries on after it
             return json.dumps(self._radio_result(label, first, self._radio_started(first, device)))
+        web_before = self._web_before()
         if kind == "track" and hit.get("album_uri"):
             self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
         elif kind == "track":
@@ -230,7 +231,8 @@ class DJ:
             self.spotify.play(device, context_uri=uri)
             self._auto_dj_off(f"Tudor asked for the {kind} {name}")
         self._pause_others()
-        return self._started(label, before, hit, context, artist=name if kind == "artist" else None)
+        return self._started(label, before, hit, context, artist=name if kind == "artist" else None,
+                             web_before=web_before)
 
     def _artist_songs(self, name: str) -> list[dict]:
         """Track hits by `name` for an artist play: up to ARTIST_SONGS of their most popular
@@ -528,10 +530,10 @@ class DJ:
         self._pause_others()
         label = f"{pick['title']} by {artist}" if artist else pick["title"]
         return self._started(label, before, {"name": pick["title"], "artist": artist},
-                             now.get("album") or None)
+                             now.get("album") or None, web_before=now)
 
     def _play_liked(self, device: str) -> str:
-        before = self._now()
+        before, web_before = self._now(), self._web_before()
         self._repeat_off()
         try:
             self.spotify.play(device, context_uri=f"spotify:user:{self.spotify.user_id()}:collection")
@@ -552,6 +554,11 @@ class DJ:
         except RiffError:
             pass
 
+    def _web_before(self) -> dict | None:
+        """Before a play: the Web API's song on Appy's own player (None: no own player, or
+        it can't say), so `_started` never takes it, lagging, for the new one."""
+        return self._web_now() if self._own is not None and self.spotify is not None else None
+
     def _now(self) -> dict | None:
         try:
             return (self._own or self.riff).now_playing()
@@ -559,7 +566,8 @@ class DJ:
             return None
 
     def _started(self, label: str, before: dict | None, hit: dict | None,
-                 context: str | None = None, artist: str | None = None) -> str:
+                 context: str | None = None, artist: str | None = None,
+                 web_before: dict | None = None) -> str:
         """The play_music result, naming the track the player actually started. A track
         that never changed from `before` is the old one still showing: left out, never
         reported as the new one (seen live: a playlist reported the previous song); for a
@@ -575,9 +583,12 @@ class DJ:
             waited += 0.25
         # On Appy's own player the Web API has the song once it's there; its MPRIS can
         # still show an older one (seen live after spotifyd reconnected: Marvin Gaye
-        # reported for a Masayoshi Takanaka play that did start)
-        if self._own is not None and (web := self._web_now()) and \
-                not (before and _same_title(web["title"], before.get("title") or "")):
+        # reported for a Masayoshi Takanaka play that did start). It lags too, so only a
+        # song it shows playing that's neither MPRIS's nor its own from before the play
+        if self._own is not None and (web := self._web_now(with_state=True)) and \
+                web.pop("state") == "playing" and \
+                not any(old and _same_title(web["title"], old.get("title") or "")
+                        for old in (before, web_before)):
             now = web
         changed = bool(now) and now != before
         if changed and hit and normalize(now.get("title") or "") != normalize(hit["name"]):

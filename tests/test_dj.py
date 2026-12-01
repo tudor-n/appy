@@ -648,20 +648,37 @@ class PlayResultTests(DJTestCase):
         self.assertEqual(result["playing"], "Masayoshi Takanaka")
         self.assertNotIn("title", result)
 
+    TAKANAKA = {"uri": "spotify:track:tr", "title": "トーキョーレギー", "artist": "Masayoshi Takanaka",
+                "album": "", "device": "Appy", "is_playing": True}
+    MARVIN = {"uri": "spotify:track:mg", "title": "Just To Keep You Satisfied", "artist": "Marvin Gaye",
+              "album": "", "device": "Appy", "is_playing": True}
+
+    def city_pop(self, before, after, own=None):
+        """A playlist play on Appy's player: the Web API shows `before` until the play,
+        then `after`."""
+        class Switching(FakeSpotify):
+            def currently_playing(self, timeout=None, retry=True):
+                return dict(after if any(c[0] == "play" for c in self.calls) else before or {}) or None
+        sp = Switching(search={"playlist": [{"name": "City Pop", "uri": "spotify:playlist:cp"}]})
+        dj = DJ(FakeRiff(), sp, sleep=lambda s: None, own_player=own or self.Reconnected())
+        return self.run_tool(dj.play_music, "city pop", "playlist")
+
     def test_appys_player_song_comes_from_the_web_api_over_stale_mpris(self):
-        sp = FakeSpotify(search={"playlist": [{"name": "City Pop", "uri": "spotify:playlist:cp"}]})
-        sp.web_now = {"uri": "spotify:track:tr", "title": "トーキョーレギー", "artist": "Masayoshi Takanaka",
-                      "album": "", "device": "Appy"}
-        dj = DJ(FakeRiff(), sp, sleep=lambda s: None, own_player=self.Reconnected())
-        result = self.run_tool(dj.play_music, "city pop", "playlist")
-        self.assertEqual((result["title"], result["artist"]), ("トーキョーレギー", "Masayoshi Takanaka"))
-        for web in ({**sp.web_now, "device": "Tudor's Phone"},  # another device's song
-                    {**sp.web_now, "title": "Old", "artist": "A"}):  # the song before, still
-            with self.subTest(web=web):
-                sp.web_now = web
-                own = FakeRiff(now={"title": "Old", "artist": "A", "album": ""})
-                dj = DJ(FakeRiff(), sp, sleep=lambda s: None, own_player=own)
-                self.assertNotIn("title", self.run_tool(dj.play_music, "city pop", "playlist"))
+        for before in (self.MARVIN, None):
+            with self.subTest(before=before):
+                result = self.city_pop(before, self.TAKANAKA)
+                self.assertEqual((result["title"], result["artist"]), ("トーキョーレギー", "Masayoshi Takanaka"))
+
+    def test_the_web_apis_song_must_be_new_playing_and_on_appy(self):
+        # (review) the Web API lags too: what it showed before the play isn't the new song
+        stale_mpris = FakeRiff(now=None)
+        for after in ({**self.TAKANAKA, "device": "Tudor's Phone"},  # another device's song
+                      {**self.TAKANAKA, "is_playing": False},  # paused there: not started
+                      self.MARVIN):  # still the song from before the play
+            with self.subTest(after=after):
+                self.assertNotIn("title", self.city_pop(self.MARVIN, after, own=stale_mpris))
+        old = FakeRiff(now={"title": "Old", "artist": "A", "album": ""})
+        self.assertNotIn("title", self.city_pop(None, {**self.TAKANAKA, "title": "Old", "artist": "A"}, own=old))
 
     def test_liked_and_album_have_a_context_but_tracks_dont(self):
         sp = FakeSpotify(search={"track": [HELLO], "album": [{"name": "25", "uri": "spotify:album:25",
