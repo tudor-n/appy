@@ -305,6 +305,19 @@ class AgentTurnTests(unittest.TestCase):
         sent = client.calls[1]["messages"]
         self.assertEqual(sent[-2]["tool_calls"][0]["id"], sent[-1]["tool_call_id"])
 
+    def test_skipped_forced_call_without_fallback_says_it_wasnt_done(self):
+        # "remember it": only the model knows what to save. If it skips the call anyway,
+        # its "I've saved it" must not reach Tudor (seen live: three false claims in a row)
+        agent, client, speaker, ui = make_agent([[text_chunk("[focused] I've saved the UI bug.")]])
+        run_quietly(agent, "remember it", force=ForcedCall("memory_remember", None))
+
+        self.assertEqual(len(client.calls), 1)
+        self.assertNotIn("saved the UI bug", " ".join(speaker.spoken))
+        self.assertIn(("response", agent_mod.SKIPPED_FORCED_REPLY["memory_remember"], "skeptical"),
+                      ui.events)
+        self.assertEqual(agent.messages[-1],
+                         {"role": "assistant", "content": agent_mod.SKIPPED_FORCED_REPLY["memory_remember"]})
+
     def test_pinned_forced_args_win_over_the_models(self):
         # seen live: "add this to my qwerty bench test playlist" -> the model called create
         ran = []

@@ -119,3 +119,92 @@ class ForcedForgetTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForcedRememberTests(unittest.TestCase):
+    """In focus mode Gemma answered "I've saved the UI bug to my memory." three times
+    without calling memory_remember (seen live, 29 Nov), and each false claim in the
+    history made the next one likelier. So a clear request to remember forces the call."""
+
+    def setUp(self):
+        tools.set_memory(StubMemory())
+
+    def tearDown(self):
+        tools.set_memory(None)
+
+    def test_remember_with_the_fact_falls_back_to_it(self):
+        cases = {
+            "remember that my bench PSU is a Riden RD6024": "my bench PSU is a Riden RD6024",
+            "Appy, remember my girlfriend's name is Alexandra.": "my girlfriend's name is Alexandra",
+            "can you please remember that I use KiCad 9": "I use KiCad 9",
+            "note that the printer nozzle is 0.4": "the printer nozzle is 0.4",
+        }
+        for text, what in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(tools.forced_call(text, frozenset()),
+                                 tools.ForcedCall("memory_remember", {"text": what}))
+
+    def test_remember_it_leaves_the_fact_to_the_model(self):
+        # What to save is in the conversation, not the message: no fallback to make up
+        for text in ("remember it", "note that please", "save that", "write that down",
+                     "add it to memory", "add that to your memory, i'll look into it",
+                     "can you save that to your memory?", "make a note of that",
+                     "i have to fix a bug on your input UI field, note that please.",
+                     "BTW, the fume extractor is broken. Remember that!"):
+            with self.subTest(text=text):
+                self.assertEqual(tools.forced_call(text, frozenset()),
+                                 tools.ForcedCall("memory_remember", None))
+
+    def test_other_uses_of_remember_are_left_alone(self):
+        for text in ("I don't remember the name of that film", "do you remember my PSU?",
+                     "remember when Fifi drove off the desk?", "remember that time we fried the ESP32",
+                     "I can't remember", "note to self: buy solder", "save the file first",
+                     "I saved it on my desktop", "did you note down the UI bug?",
+                     "what do you remember about Fifi?"):
+            with self.subTest(text=text):
+                forced = tools.forced_call(text, frozenset())
+                self.assertFalse(forced and forced.name == "memory_remember", forced)
+
+    def test_no_forced_remember_without_memory(self):
+        tools.set_memory(None)
+        self.assertIsNone(tools.forced_call("remember that I use KiCad 9", frozenset()))
+
+
+class ForcedModeTests(unittest.TestCase):
+    """In focus mode, "chillax" got "Mode switched to banter." and "relax bud, you're still
+    hanging on focused" got "I'm back in banter mode now.", with no set_mode call (seen
+    live, 29 Nov; the second one replayed against the model: 0/4 calls)."""
+
+    def tearDown(self):
+        tools.reset_mode()
+
+    def forced(self, text):
+        return tools.forced_call(text, frozenset())
+
+    def test_switch_to_banter_from_focus(self):
+        tools.set_mode("focus")
+        for text in ("chillax", "relax.", "relax bud, you're still hanging on focused",
+                     "nope. go to banter mode", "ok we're done", "chill out bud", "at ease",
+                     "back to banter please", "switch to banter mode", "Appy, relax",
+                     "loosen up"):
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), tools.ForcedCall("set_mode", {"mode": "banter"}))
+
+    def test_switch_to_focus_from_banter(self):
+        for text in ("focus", "Focus.", "focus up", "lock in", "lock in bud", "focus mode",
+                     "go to focus mode", "ok, focus mode please", "let's lock in"):
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), tools.ForcedCall("set_mode", {"mode": "focus"}))
+
+    def test_no_switch_to_the_current_mode_or_from_ordinary_talk(self):
+        for text in ("relax", "chill out bud"):  # already in banter
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
+        for text in ("I need to focus on the battery test", "focus on Fifi's sensors first",
+                     "the camera won't focus", "I can't relax with this deadline",
+                     "how do I lock in the servo position?", "I'm done with the wiring"):
+            with self.subTest(text=text):
+                forced = self.forced(text)
+                self.assertFalse(forced and forced.name == "set_mode", forced)
+        tools.set_mode("focus")
+        self.assertIsNone(self.forced("focus up"))  # already focused

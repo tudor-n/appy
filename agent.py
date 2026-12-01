@@ -19,6 +19,12 @@ KEEP_RECENT_TOOL_OUTPUTS = 6
 # rounds the next request disables tools so the model has to answer.
 MAX_TOOL_ROUNDS = 4
 TOOL_LOOP_FALLBACK = "I got stuck going back and forth with my tools. Could you rephrase that?"
+# Said when a forced call with nothing to fall back on (tools.ForcedCall) was skipped anyway,
+# instead of the model's answer, which claims it was done (seen live: "I've saved the UI bug
+# to my memory." with no call)
+SKIPPED_FORCED_REPLY = {
+    "memory_remember": "That didn't get saved. Tell me again what to remember.",
+}
 # How many turns back a tool call still makes a time-only message ("and at 5 pm?") a
 # follow-up to it.
 RECENT_TURNS = 3
@@ -319,7 +325,11 @@ class Agent:
                 effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced),
                 said=said,
             )
-            if forced and not tool_calls:
+            if forced and not tool_calls and forced.fallback_args is None:
+                print(f"[model skipped {forced.name}; nothing to fall back on] ", end="", flush=True)
+                reply = SKIPPED_FORCED_REPLY.get(forced.name, TOOL_LOOP_FALLBACK)
+                expression = "skeptical"
+            elif forced and not tool_calls:
                 print(f"[model skipped {forced.name}; calling it directly] ", end="", flush=True)
                 reply, tool_calls = "", [self._synthetic_call(forced)]
             pinned_from: dict[str, dict] = {}  # call id -> what the model had sent instead

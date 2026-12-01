@@ -15,7 +15,8 @@ MEMORY_RULES = (
     "Notes the user mentions are attached to their message. For any other person/project "
     "in the index, use memory_read before answering about it. Never say you checked your "
     "memory unless you read the note (attached or with memory_read). "
-    "Only write memory when the user explicitly asks."
+    "Only write memory when the user explicitly asks. Never say you saved, noted or "
+    "remembered something unless you called memory_remember for it this turn."
 )
 UNREACHABLE = json.dumps({"error": "long-term memory is unreachable right now"})
 # The fields of a proposal as the overlay gets them (see PROTOCOL.md memory_proposals)
