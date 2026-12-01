@@ -60,6 +60,10 @@ LIBRARY_MISHEARD = 80  # else his closest-sounding song or artist: it was mishea
 VIBE_FILLER = frozenset("something some music songs song for a an the me my play put on kind "
                         "of stuff vibes ish hit hits more best top greatest".split())
 VIBE_NAME_LETTERS = 50
+# A vibe that's exactly an artist's name on Spotify (not one of Tudor's): only their top hit,
+# and only one people listen to (Spotify's 0-100 popularity, when it's given): "rainy
+# day", "coffee shop", "night drive" are all some little-heard artist's name too
+NAMED_ARTIST_POPULARITY = 40
 CARD_STATES = ("playing", "paused")  # the `state` values of the music card
 # How far the music goes down while someone talks. Riff and spotifyd map MPRIS volume
 # logarithmically over ~60 dB, so a step (not a fraction) is a fixed loudness drop:
@@ -407,13 +411,23 @@ class DJ:
         """An artist _find result when a vibe's words, without the filler, are exactly an
         artist's name on Spotify (seen live: "play some more kenny hits" came as the vibe
         "Kenny Loggins hits", who isn't in Tudor's library, and Frank Sinatra played).
-        Only for two words or more: a mood word alone can be some artist's name ("Funky")."""
+        Only for two words or more: a mood word alone can be some artist's name ("Funky");
+        and only Spotify's top hit, a popular one (NAMED_ARTIST_POPULARITY). None also when
+        the search fails: the vibe plays then."""
         words = self._name_words(query)
         if len(words.split()) < 2:
             return None
-        hits = self.spotify.search(words, "artist")
-        hit = next((h for h in hits if normalize(h["name"]) == normalize(words)), None)
-        return self._from_hit(hit, "artist") if hit else None
+        try:
+            hits = self.spotify.search(words, "artist")
+        except Exception as e:  # never lose the vibe over this lookup
+            print(f"[music] couldn't look for an artist named {words!r} ({type(e).__name__}: {e})",
+                  flush=True)
+            return None
+        hit = hits[0] if hits else None
+        if hit is None or normalize(hit["name"]) != normalize(words) or \
+                hit.get("popularity", NAMED_ARTIST_POPULARITY) < NAMED_ARTIST_POPULARITY:
+            return None
+        return self._from_hit(hit, "artist")
 
     def _library_match(self, query: str, kind: str):
         """The library's closest (track or artist, score), or None: no library, not

@@ -298,6 +298,8 @@ class Spotify:
                 hit["album_uri"] = item["album"]["uri"]
             elif kind == "playlist":
                 hit["owner"] = (item.get("owner") or {}).get("display_name", "")
+            elif kind == "artist" and isinstance(item.get("popularity"), int):
+                hit["popularity"] = item["popularity"]  # 0-100; not every app gets it
             out.append(hit)
         return out
 

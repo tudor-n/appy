@@ -80,6 +80,12 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(sp.search("radiohead", "artist"),
                          [{"name": "Radiohead", "uri": "spotify:artist:r"}])
 
+    def test_search_artist_has_popularity_when_spotify_gives_it(self):
+        body = {"artists": {"items": [{"name": "Kenny Loggins", "uri": "spotify:artist:k", "popularity": 68}]}}
+        sp, _ = client({("GET", "/v1/search"): (200, body)})
+        self.assertEqual(sp.search("kenny loggins", "artist"),
+                         [{"name": "Kenny Loggins", "uri": "spotify:artist:k", "popularity": 68}])
+
 
 class LibraryTests(unittest.TestCase):
     def test_my_playlists_follows_next_pages(self):

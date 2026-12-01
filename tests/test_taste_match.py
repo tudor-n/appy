@@ -396,7 +396,7 @@ class VibeNamesHisMusicTests(MatchDJTestCase):
     def test_an_artist_outside_his_music_sent_as_a_vibe_plays_that_artist(self):
         # Seen live: "play some more kenny hits" came as the vibe "Kenny Loggins hits" and
         # Frank Sinatra played; Kenny Loggins isn't in his music
-        kenny = [artist("Kenny Loggins"), artist("Loggins & Messina")]
+        kenny = [{**artist("Kenny Loggins"), "popularity": 68}, artist("Loggins & Messina")]
         searches = {("Kenny Loggins", "artist"): kenny, ("kenny loggins", "artist"): kenny}
         for query in ("Kenny Loggins hits", "more Kenny Loggins", "Kenny Loggins greatest hits",
                       "the best of kenny loggins", "top kenny loggins songs"):
@@ -416,6 +416,29 @@ class VibeNamesHisMusicTests(MatchDJTestCase):
             with self.subTest(query=query):
                 self.assert_vibe(self.vibe(query, spotify=SearchSpotify(sp)))
         self.assertNotIn(("search", "funky", "artist"), self.spotify.calls)
+
+    ARTIST_PHRASES = ["rainy day", "road trip", "late night drive", "night drive", "coffee shop",
+                      "sunday morning", "city pop", "yacht rock", "video game music"]
+
+    def test_mood_phrases_that_are_some_artists_name_stay_vibes(self):
+        # (review) each is exactly the name of some artist on Spotify: lower in its search,
+        # or at the top but hardly listened to; never a reason to leave the vibe
+        def obscure(name):
+            return {**artist(name.title()), "popularity": 9}
+        for query in self.ARTIST_PHRASES:
+            words = query.replace(" music", "")
+            for hits in ([{**artist("Someone Famous"), "popularity": 80}, obscure(words)],
+                         [obscure(words), {**artist("Someone Famous"), "popularity": 80}]):
+                with self.subTest(query=query, top=hits[0]["name"]):
+                    self.assert_vibe(self.vibe(query, spotify=SearchSpotify({(words, "artist"): hits})))
+
+    def test_a_failed_artist_lookup_still_plays_the_vibe(self):
+        from spotify import SpotifyRateLimited
+
+        class Failing(SearchSpotify):
+            def search(self, query, kind, limit=5):
+                raise SpotifyRateLimited(60.0, "search", now=0.0)
+        self.assert_vibe(self.vibe("rainy day", spotify=Failing()))
 
     def test_a_name_outside_his_music_is_still_a_vibe(self):
         # sounds as close to Plini as "plenty" does, but Spotify knows Blondie
