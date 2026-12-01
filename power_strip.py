@@ -13,8 +13,9 @@ import json
 import os
 import subprocess
 
-# The CLI tries the strip 3 times (5 s each, plus backoff) and a switch is a set + a check.
-TIMEOUT = 45
+# The CLI keeps retrying the strip for up to 40 s (it drops off Wi-Fi for ~35 s now and then),
+# and a switch is a set + a check, so leave room for both.
+TIMEOUT = 75
 ALL = "all"
 _TRUE = {"true", "on", "1", "yes"}
 
