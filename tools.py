@@ -424,6 +424,25 @@ def power_strip_switch(outlet: str = "", on: bool = True) -> str:
     return _power_strip.switch(outlet, on) if _power_strip else _NO_POWER_STRIP
 
 
+_led_strip = None  # a led_strip.LedStrip, set by main() when the strip CLI has a [light]
+_NO_LED_STRIP = json.dumps({"error": "The LED strip isn't set up."})
+
+
+def set_led_strip(strip) -> None:
+    global _led_strip
+    _led_strip = strip
+
+
+def led_strip_status() -> str:
+    return _led_strip.status() if _led_strip else _NO_LED_STRIP
+
+
+def led_strip_set(on=None, white=None, color=None, brightness=None) -> str:
+    if not _led_strip:
+        return _NO_LED_STRIP
+    return _led_strip.set(on=on, white=white, color=color, brightness=brightness)
+
+
 # How Appy talks: "banter" (default) or "focus". Kept here rather than in the system
 # prompt, which must stay byte-for-byte the same all run (KV cache); every user message
 # carries the mode in its stamp instead (see turn_stamp).
@@ -473,6 +492,8 @@ TOOL_MAP = {
     "music_playlist": music_playlist,
     "power_strip_status": power_strip_status,
     "power_strip_switch": power_strip_switch,
+    "led_strip_status": led_strip_status,
+    "led_strip_set": led_strip_set,
 }
 
 # Words that make a message unmistakably about the weather. Deliberately excludes
@@ -815,7 +836,7 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
 # Tools whose results go stale: the agent drops them from the history after each turn,
 # so asking again calls the tool again (and shows its card) instead of reusing old data.
 # "what's playing" answers go stale as fast as the weather
-STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status"})
+STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "led_strip_status"})
 
 
 def new_turn() -> None:

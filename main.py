@@ -21,6 +21,7 @@ from hearing import Ear
 from memory_client import MemoryClient, system_prompt
 from memory_review import MemoryReview
 from note_attach import NoteAttacher
+from led_strip import LedStrip
 from power_strip import PowerStrip
 from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
@@ -179,6 +180,9 @@ def main():
     # the lab power strip, over the local network (see power_strip.py)
     power_strip = PowerStrip.from_env()
     tools.set_power_strip(power_strip)
+    # the lab LED strip, through the same CLI (see led_strip.py)
+    led_strip = LedStrip.from_env()
+    tools.set_led_strip(led_strip)
 
     def on_track_change(player, now: dict):
         """A new song on a player (the watcher thread): Appy's own songs go into the
@@ -308,7 +312,8 @@ def main():
         temperature=float(os.getenv("TEMPERATURE", "0.4")),
         system_prompt=prompt,
         tools=(tools.TOOL_SCHEMAS + (tools.MEMORY_TOOL_SCHEMAS if memory else [])
-               + (power_strip.schemas() if power_strip else [])),
+               + (power_strip.schemas() if power_strip else [])
+               + (led_strip.schemas() if led_strip else [])),
         speaker=speaker,
         ui=ui,
         status=status,
