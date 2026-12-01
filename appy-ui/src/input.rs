@@ -24,12 +24,19 @@ use crate::state::per_frame;
 const INPUT_MIN_HEIGHT: i32 = 18;
 const INPUT_MAX_HEIGHT: i32 = 124;
 const INPUT_MARGIN: i32 = 4;
+/// After an edit, the cursor is kept in view until the text's height has held still for
+/// this many frames.
+const FOLLOW_FRAMES: u8 = 3;
 
 pub struct ChatInput {
     pub container: GtkBox,
     pub view: TextView,
     scroll: ScrolledWindow,
     pub buffer: TextBuffer,
+    /// Frames left to keep the cursor in view, set by every edit (see `fit_height`).
+    follow_cursor: Rc<Cell<u8>>,
+    /// The text's height last frame, to tell when it has settled.
+    last_natural: Cell<i32>,
     pub focus: EventControllerFocus,
     pub compact: ContextRing,
     pub effort: EffortPicker,
@@ -74,6 +81,11 @@ impl ChatInput {
             let placeholder = placeholder.clone();
             move |buf| placeholder.set_visible(buf.char_count() == 0)
         });
+        let follow_cursor = Rc::new(Cell::new(0));
+        buffer.connect_changed({
+            let follow_cursor = follow_cursor.clone();
+            move |_| follow_cursor.set(FOLLOW_FRAMES)
+        });
 
         let overlay = Overlay::new();
         overlay.set_hexpand(true);
@@ -116,6 +128,8 @@ impl ChatInput {
             view,
             scroll,
             buffer,
+            follow_cursor,
+            last_natural: Cell::new(0),
             focus,
             compact,
             effort,
@@ -134,31 +148,50 @@ impl ChatInput {
         }
         let (_, natural, _, _) = self.view.measure(Orientation::Vertical, width);
         // The cap is a whole number of lines, so a message past it scrolls by whole lines
-        // instead of leaving a sliver of one at the top
-        let (_, line) = self.view.line_yrange(&self.buffer.start_iter());
-        let max = whole_lines_cap(INPUT_MAX_HEIGHT, line).max(INPUT_MIN_HEIGHT);
+        // instead of leaving a sliver of one at the top. One *display* line: the cursor's
+        // height at the start. (Not line_yrange: that's the whole first paragraph with
+        // all its wrapped lines, and once a long first paragraph passed the cap, the cap
+        // came out as zero lines and the field shrank to one line.)
+        let line = self.view.iter_location(&self.buffer.start_iter()).height();
+        let (max, want) = field_height(natural, line);
         if self.scroll.max_content_height() != max {
             if self.scroll.min_content_height() > max {
                 self.scroll.set_min_content_height(INPUT_MIN_HEIGHT);
             }
             self.scroll.set_max_content_height(max);
         }
-        let want = natural.clamp(INPUT_MIN_HEIGHT, max);
         if self.scroll.min_content_height() != want {
             self.scroll.set_min_content_height(want);
         }
         // A TextView refreshes its scroll page when its text changes, not when it's
         // resized: grown to fit a new line, it would keep scrolling as if it were the old
         // height until the next keystroke. Keep the page at the height it's being given.
-        if let Some(adj) = self.view.vadjustment() {
-            let page = want as f64;
-            if (adj.page_size() - page).abs() > 0.5 {
-                adj.set_page_size(page);
-            }
-            let max = (adj.upper() - page).max(0.0);
-            if adj.value() > max {
-                adj.set_value(max);
-            }
+        let Some(adj) = self.view.vadjustment() else {
+            return;
+        };
+        let page = want as f64;
+        if (adj.page_size() - page).abs() > 0.5 {
+            adj.set_page_size(page);
+        }
+        // After an edit, keep the cursor (usually the last line) in view. The TextView
+        // scrolls to it itself, but against the height it had before this frame resized
+        // it, and the text is measured over a frame or two; so keep at it until the
+        // text's height has held still for a few frames. Not after that: scrolling back
+        // up through a long message with the wheel stays put.
+        let mut value = adj.value();
+        let follow = self.follow_cursor.get();
+        if follow > 0 {
+            let insert = self.buffer.iter_at_mark(&self.buffer.get_insert());
+            let cursor = self.view.iter_location(&insert);
+            value = keep_in_view(value, page, cursor.y() as f64, cursor.height() as f64);
+            let settling = self.last_natural.get() != natural;
+            self.follow_cursor
+                .set(if settling { FOLLOW_FRAMES } else { follow - 1 });
+        }
+        self.last_natural.set(natural);
+        let value = value.clamp(0.0, (adj.upper() - page).max(0.0));
+        if (adj.value() - value).abs() > 0.5 {
+            adj.set_value(value);
         }
     }
 
@@ -170,12 +203,31 @@ impl ChatInput {
     }
 }
 
-/// The tallest height up to `cap` that holds whole `line`-high lines.
+/// The text area's (cap, height) for text `natural` px tall in `line`-px display lines:
+/// as tall as the text, from one line up to the cap.
+fn field_height(natural: i32, line: i32) -> (i32, i32) {
+    let cap = whole_lines_cap(INPUT_MAX_HEIGHT, line).max(INPUT_MIN_HEIGHT);
+    (cap, natural.clamp(INPUT_MIN_HEIGHT, cap))
+}
+
+/// The tallest height up to `cap` that holds whole `line`-high lines (`line` is one
+/// display line; a line taller than the cap leaves the cap as it is).
 fn whole_lines_cap(cap: i32, line: i32) -> i32 {
-    if line <= 0 {
+    if line <= 0 || line > cap {
         return cap;
     }
     cap / line * line
+}
+
+/// The scroll offset closest to `value` that shows a `page`-high view of the rows
+/// `top`..`top + height` (the cursor). If it doesn't fit, its top shows.
+fn keep_in_view(value: f64, page: f64, top: f64, height: f64) -> f64 {
+    let value = if top + height > value + page {
+        top + height - page
+    } else {
+        value
+    };
+    value.min(top)
 }
 
 /// A chip at the bottom-right of the input pill that expands a row of effort options.
@@ -430,6 +482,31 @@ mod tests {
         // 16px lines: 7 fit in 124
         assert_eq!(whole_lines_cap(124, 16), 112);
         assert_eq!(whole_lines_cap(124, 0), 124); // no line measured yet
+        assert_eq!(whole_lines_cap(124, 200), 124); // a huge font: no lines fit
+    }
+
+    #[test]
+    fn input_grows_to_the_cap_then_stays_there() {
+        assert_eq!(field_height(16, 16), (112, INPUT_MIN_HEIGHT)); // one line
+        assert_eq!(field_height(80, 16), (112, 80)); // five lines: all of them
+        assert_eq!(field_height(240, 16), (112, 112)); // a pasted 15-line table: scrolls
+        // One long paragraph wrapping to 24 lines. Its height used to be taken for the
+        // line height (124 / 378 = 0 lines), shrinking the field to a single line.
+        assert_eq!(field_height(378, 16), (112, 112));
+        assert_eq!(field_height(378, 378), (124, 124)); // even with that mix-up
+    }
+
+    #[test]
+    fn cursor_is_kept_in_view() {
+        // 15 lines of 16px in a 112px field: the cursor on the last line scrolls to the
+        // bottom
+        assert_eq!(keep_in_view(0.0, 112.0, 224.0, 16.0), 128.0);
+        // Already in view: stays put
+        assert_eq!(keep_in_view(64.0, 112.0, 96.0, 16.0), 64.0);
+        // Above the view (editing the first line of a scrolled message): up to it
+        assert_eq!(keep_in_view(128.0, 112.0, 16.0, 16.0), 16.0);
+        // Taller than the view: its top shows
+        assert_eq!(keep_in_view(0.0, 10.0, 50.0, 16.0), 50.0);
     }
 
     #[test]
