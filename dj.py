@@ -196,6 +196,8 @@ class DJ:
         if queue:
             self.spotify.queue(uri, device)
             return json.dumps({"playing": label, "queued": True})
+        if kind == "artist" and (song := self._artist_song(name)):
+            return self._play_found("track", song, device)  # in Appy Radio, like any song
         before = self._now()
         self._repeat_off()
         if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
@@ -210,6 +212,23 @@ class DJ:
             self._auto_dj_off(f"Tudor asked for the {kind} {name}")
         self._pause_others()
         return self._started(label, before, hit, context)
+
+    def _artist_song(self, name: str) -> tuple[str, str, dict, str] | None:
+        """A song by `name` for an artist play, as a track _find result: their most popular
+        one that isn't playing now or seen lately (else their top one). An artist's own
+        context always starts at their top song (seen live: Footloose every time, so "a
+        different one from Kenny" played it again), and can't be started anywhere else.
+        None when the search finds none of theirs: then the artist's context plays."""
+        hits = self.spotify.search(f'artist:"{name}"', "track", limit=10)
+        theirs = [h for h in hits if normalize(name) in
+                  {normalize(a) for a in (h.get("artists") or [h.get("artist") or ""])}]
+        if not theirs:
+            return None
+        lately = [title for _, title, _ in self._seen]
+        if (now := self._song_now()) and now.get("title"):
+            lately.append(now["title"])
+        fresh = [h for h in theirs if not any(_same_title(h["name"], t) for t in lately)]
+        return self._from_hit((fresh or theirs)[0], "track")
 
     def _on_radio(self, uri: str, hit: dict, device: str) -> Track | None:
         """Start the song inside Appy Radio with the auto-DJ after it: the Track it

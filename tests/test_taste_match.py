@@ -262,7 +262,9 @@ class CorrectRequestTests(MatchDJTestCase):
 
     def test_exact_library_artist_skips_the_fuzzy_search(self):
         self.play("plini", "artist")
-        self.assertEqual(self.spotify_calls("search"), [("search", "Plini", "artist")])
+        # (then a song of Plini's is looked for: none here, so his context plays)
+        self.assertEqual([c for c in self.spotify_calls("search") if c[2] == "artist"],
+                         [("search", "Plini", "artist")])
         self.assertEqual(self.played(), "spotify:artist:plini")
 
     def test_sure_library_artist_spotify_lacks_takes_the_normal_path(self):

@@ -397,8 +397,7 @@ class StopRuleTests(AutoDJTestCase):
         return DJ(self.own, self.sp, sleep=lambda s: None, auto_dj=self.auto)
 
     def test_each_stop_rule(self):
-        plays = {"playlist": ("gym", "playlist"), "album": ("25", "album"),
-                 "artist": ("adele", "artist"), "liked": ("", "liked")}
+        plays = {"playlist": ("gym", "playlist"), "album": ("25", "album"), "liked": ("", "liked")}
         for name, (query, kind) in plays.items():
             with self.subTest(play=name):
                 dj = self.dj()
@@ -407,6 +406,14 @@ class StopRuleTests(AutoDJTestCase):
                 assert_no_ids(self, raw)
                 self.assertNotIn("error", json.loads(raw))
                 self.assertFalse(self.auto.active)
+
+        with self.subTest("an artist starts one of their songs inside the radio"):
+            dj = self.dj()
+            self.auto.start(SEED, set(), "appy-id")
+            result = json.loads(dj.play_music("adele", "artist"))
+            self.assertEqual(self.radio.named("start")[-1][1], HELLO["uri"])
+            self.assertEqual(result["title"], "Hello")
+            self.assertTrue(self.auto.active)
 
         with self.subTest("queueing a song keeps it going"):
             dj = self.dj()
