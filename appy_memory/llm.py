@@ -2,6 +2,8 @@
 consolidator needs; the service avoids the openai package to stay light on Python 3.9)."""
 from __future__ import annotations
 
+import re
+
 import httpx
 
 
@@ -15,6 +17,25 @@ class LLMError(Exception):
 class BadRequest(LLMError):
     """The server refused this request (4xx, e.g. too long for the context): retrying the
     same request won't help."""
+
+
+# What LM Studio's 400s say when its backend died, not when the request was bad
+_CRASHED = re.compile(r"fatal exception in the backend|model has crashed|Insufficient Memory"
+                      r"|OutOfMemory|Channel Error", re.IGNORECASE)
+_DIED_HERE = re.compile(r"fatal exception|Insufficient Memory|OutOfMemory", re.IGNORECASE)
+
+
+class ModelCrashed(LLMError):
+    """LM Studio's backend died mid-request. It says so with a 400, but the request was
+    fine: seen live when the Mac ran out of GPU memory ("Insufficient Memory"), with
+    "The model has crashed" on the next one. Worth trying again later.
+
+    `counts`: whether it died on this request (out of memory, fatal exception) rather than
+    just reporting an earlier death, which may have been another client's request."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.counts = bool(_DIED_HERE.search(message))
 
 
 class EmptyOutput(LLMError):
@@ -53,6 +74,8 @@ class LLM:
             }
         try:
             r = self.http.post("/chat/completions", json=body, headers=self.headers)
+            if r.status_code == 400 and _CRASHED.search(r.text):
+                raise ModelCrashed(f"HTTP 400: {_crash_reason(r.text)}")
             if 400 <= r.status_code < 500 and r.status_code not in (408, 429):
                 raise BadRequest(f"HTTP {r.status_code}: {r.text[:200]}")
             r.raise_for_status()
@@ -65,3 +88,10 @@ class LLM:
             raise EmptyOutput(f"empty output (finish_reason {choice.get('finish_reason')})")
         usage = data.get("usage") or {}
         return content, int(usage.get("total_tokens") or 0)
+
+
+def _crash_reason(text: str) -> str:
+    """The telling part of a crash message: the RuntimeError line of the traceback (e.g.
+    the Metal out-of-memory error) if there is one, else the start of it."""
+    m = re.search(r"RuntimeError: ([^\n\\]+)", text)
+    return (m.group(1) if m else text)[:200]

@@ -91,6 +91,22 @@ class LLMTests(unittest.TestCase):
                 self.make(lambda r, s=status: httpx.Response(s)).chat([], temperature=0.1, max_tokens=5)
             self.assertNotIsInstance(ctx.exception, BadRequest)
 
+    def test_model_crash_is_not_a_bad_request(self):
+        # LM Studio reports its own backend dying (seen live: Metal out of memory) as a 400.
+        # It isn't the request's fault, so it's worth trying again later.
+        from appy_memory.llm import BadRequest, ModelCrashed
+        for body in (
+            {"error": "Error in iterating prediction stream: Exception: Encountered fatal "
+                      "exception in the backend generation thread: Traceback (most recent "
+                      "call last): ... RuntimeError: [METAL] Command buffer execution failed: "
+                      "Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)."},
+            {"error": "The model has crashed without additional information. (Exit code: null)"},
+        ):
+            with self.subTest(body=body["error"][:30]), self.assertRaises(ModelCrashed) as ctx:
+                self.make(lambda r, b=body: httpx.Response(400, json=b)).chat(
+                    [], temperature=0.1, max_tokens=5)
+            self.assertNotIsInstance(ctx.exception, BadRequest)
+
     def test_route_and_rewrite_skip_bad_requests(self):
         from appy_memory.llm import BadRequest
         with self.assertRaises(Rejected):
@@ -605,6 +621,64 @@ class RunTests(RunBase):
         self.assertEqual(names, [f"{S1}-w0-rewrite-mark-i-suit.txt", f"{S1}-w0-route.txt"])
 
 
+class ModelCrashTests(RunBase):
+    def crash(self, message="HTTP 400: [METAL] Command buffer execution failed: Insufficient Memory"):
+        from appy_memory.llm import ModelCrashed
+        return ModelCrashed(message)
+
+    def test_crash_leaves_the_window_for_later(self):
+        self.vault.store_log(S1, log_bytes(("hey, how's it going?", "Fine, sir.")))
+        self.llm.responses = [self.crash()]
+        c = self.consolidator()
+        with self.assertRaises(LLMError), redirect_stdout(io.StringIO()):
+            c.run_pending()
+        self.assertEqual(self.vault.sessions_to_consolidate(), [S1])  # not marked done
+        self.llm.responses = [routed()]
+        self.run_quietly(c)
+        self.assertEqual(self.vault.sessions_to_consolidate(), [])
+
+    def test_window_that_keeps_crashing_the_model_is_skipped(self):
+        # A window that crashes the model every time mustn't block every later session
+        self.vault.store_log(S1, log_bytes(("hey, how's it going?", "Fine, sir.")))
+        self.vault.store_log(S2, log_bytes(("all good", "ok")))
+        c = self.consolidator()
+        for _ in range(2):
+            self.llm.responses = [self.crash()]
+            with self.assertRaises(LLMError), redirect_stdout(io.StringIO()):
+                c.run_pending()
+        self.llm.responses = [self.crash(), routed()]
+        stats, out = self.run_quietly(c)
+        self.assertEqual(self.vault.sessions_to_consolidate(), [])
+        self.assertIn("crashed the model 3 times", stats[0]["rejected"][0])
+        self.assertEqual(stats[1]["rejected"], [])
+
+
+    def test_the_crash_report_after_a_crash_never_skips_a_window(self):
+        # "The model has crashed" is what LM Studio says on the request after one died,
+        # which may have been live chat's: like unreachable, it's retried without a count
+        self.vault.store_log(S1, log_bytes(("hey, how's it going?", "Fine, sir.")))
+        c = self.consolidator()
+        for _ in range(4):
+            self.llm.responses = [self.crash("HTTP 400: The model has crashed without additional "
+                                             "information. (Exit code: null)")]
+            with self.assertRaises(LLMError), redirect_stdout(io.StringIO()):
+                c.run_pending()
+        self.assertEqual(self.vault.sessions_to_consolidate(), [S1])
+
+    def test_a_stale_proposal_redo_that_keeps_crashing_skips_that_source(self):
+        # review: the redo runs before every session, so a source that always crashes the
+        # model mustn't hold everything up either
+        RefreshTests.stale_proposal(self)
+        c = self.consolidator()
+        for _ in range(2):
+            self.llm.responses = [self.crash()]
+            with self.assertRaises(LLMError), redirect_stdout(io.StringIO()):
+                c.refresh("mark-i-suit")
+        self.llm.responses = [self.crash()]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(c.refresh("mark-i-suit"), "deleted")  # nothing new was left
+
+
 class WorkerTests(unittest.TestCase):
     def test_runs_on_kick_and_survives_errors(self):
         runs = []
@@ -655,6 +729,24 @@ class RefreshTests(RunBase):
         self.assertFalse(item.get("stale"))
         self.assertEqual(item["base_hash"], self.vault.note_hash("mark-i-suit"))
         self.assertEqual(item["sessions"], [S1])
+
+    def test_refresh_cuts_the_log_as_the_proposal_was_cut(self):
+        # review: the window size changed (5000 -> 2500); a proposal's sources are window
+        # numbers, so a redo has to cut the log the same way or it reads the wrong stretch
+        turns = [(f"suit detail number {i}: " + "x" * 300, "ok") for i in range(6)]
+        self.vault.store_log(S1, log_bytes(*turns))
+        self.llm.responses = [routed(), routed(("mark-i-suit", False, "", "detail")),
+                              HUD + "SUMMARY: s", routed()]
+        self.run_quietly(self.consolidator(window_tokens=250))
+        self.assertEqual(self.vault.proposal("mark-i-suit")["sources"], [[S1, 1]])
+        self.vault.remember("The suit has a 6S LiPo.", "mark-i-suit", "live")
+        self.vault.mark_stale("mark-i-suit")
+        self.llm.responses = [self.vault.note_text("mark-i-suit") + HUD.splitlines()[-1] + "\nSUMMARY: r"]
+        with redirect_stdout(io.StringIO()):
+            self.consolidator(window_tokens=2500).refresh("mark-i-suit")
+        redo = self.llm.prompt(-1)
+        self.assertIn("suit detail number 2", redo)
+        self.assertNotIn("suit detail number 0", redo)
 
     def test_refresh_deletes_when_nothing_new(self):
         self.stale_proposal()

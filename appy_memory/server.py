@@ -4,7 +4,7 @@ Run with `python -m appy_memory.server`, with these settings in the environment 
 in ./.env: MEMORY_TOKEN (required), MEMORY_DIR (default ~/appy-data),
 MEMORY_HOST (default 0.0.0.0) and MEMORY_PORT (default 8765). For the consolidator:
 BASE_URL and MODEL (LM Studio), optional API_KEY, CONSOLIDATOR_EFFORT (low),
-CONSOLIDATOR_WINDOW_TOKENS (5000), CONSOLIDATOR_IDLE_SECONDS (120) and
+CONSOLIDATOR_WINDOW_TOKENS (2500), CONSOLIDATOR_IDLE_SECONDS (120) and
 CONSOLIDATOR_DUMP=1 to write every prompt and output to MEMORY_DIR/dumps/.
 
 Every endpoint needs `Authorization: Bearer <MEMORY_TOKEN>`. All vault calls go through
@@ -259,7 +259,7 @@ def main() -> None:
         dumps = root / "dumps" if os.getenv("CONSOLIDATOR_DUMP") else None
         consolidator = Consolidator(
             vault, llm, app.state.lock,
-            window_tokens=int(os.getenv("CONSOLIDATOR_WINDOW_TOKENS") or "5000"),
+            window_tokens=int(os.getenv("CONSOLIDATOR_WINDOW_TOKENS") or "2500"),
             idle_seconds=float(os.getenv("CONSOLIDATOR_IDLE_SECONDS") or "120"),
             last_activity=lambda: app.state.last_activity, dump_dir=dumps)
         app.state.worker = Worker(consolidator)
