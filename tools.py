@@ -140,7 +140,8 @@ TOOL_SCHEMAS = [
                 "playlist (or turn repeat off), or check what's playing (now_playing: the song "
                 "now and the one before it, on Appy's player or Riff; call it whenever Tudor asks "
                 "what's or what was playing, never answer that from memory). next and previous "
-                "name the song that started. set_volume takes value 0-100."
+                "name the song that started. restart plays the song playing again from its start "
+                "(also when it seems stuck or silent). set_volume takes value 0-100."
             ),
             "parameters": {
                 "type": "object",
@@ -535,6 +536,7 @@ _DISLIKES = [
     (re.compile(rf"{_DISLIKE_THIS}(?:song|track)|never\s+play\s+this(?:\s+(?:song|track))?\s+again"), "song"),
     (re.compile(rf"{_DISLIKE_THIS}(?:artist|band|guy|singer)"), "artist"),
 ]
+_IT = rf"(?:it|this|that|(?:this\s+)?{_SONG}|this\s+(?:song|track))"  # the song playing
 # (pattern, action, when): "running" = Riff open, "playing" = music playing right now
 _MUSIC_CONTROLS = [
     (re.compile(rf"pause(?:\s+(?:it|this|that|{_SONG}|the\s+music))?"), "pause", "running"),
@@ -542,6 +544,9 @@ _MUSIC_CONTROLS = [
     (re.compile(r"stop(?:\s+(?:it|this|that))?"), "pause", "playing"),
     (re.compile(rf"(?:resume|unpause)(?:\s+(?:it|{_SONG}|playing))?"), "resume", "running"),
     (re.compile(r"play|play\s+(?:it|the\s+music)\s+again|keep\s+playing"), "resume", "running"),
+    # from the start: "play it again" alone stays a resume
+    (re.compile(rf"(?:restart|replay)(?:\s+{_IT})?|(?:play|start)\s+{_IT}(?:\s+again)?\s+from\s+the\s+"
+                rf"(?:start|beginning|top)|start\s+{_IT}\s+over"), "restart", "running"),
     (re.compile(rf"(?:skip|next)\s+(?:{_SONG}|this\s+(?:song|track|one))|skip(?:\s+(?:it|this|that))?|"
                 rf"play\s+the\s+next\s+(?:song|track|one)"), "next", "running"),
     (re.compile(r"next"), "next", "playing"),

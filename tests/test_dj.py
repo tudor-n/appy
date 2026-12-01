@@ -62,6 +62,10 @@ class FakeRiff:
     def shuffle(self, on):
         self._record("shuffle", on)
 
+    def restart(self):
+        self._record("restart")
+        self._status = "Playing"
+
     def loop(self):
         self._require()
         return self._loop
@@ -1186,6 +1190,49 @@ class OwnPlayerSongTests(DJTestCase):
                 self.spotify.now = now
                 self.assertEqual(self.run_tool(dj.music_control, "now_playing"),
                                  {"error": "No music player is open."})
+
+    def test_restart_on_his_player_plays_the_song_again_in_its_context(self):
+        # seen live: a song that never started (spotifyd lost its audio key) had no way to
+        # be started again; sending its play again loads it anew
+        for context, played in (("spotify:playlist:radio", "spotify:playlist:radio"),
+                                ("spotify:album:law", "spotify:album:law"),
+                                ("spotify:artist:doors", "spotify:album:law"),  # no offset in an artist
+                                (None, "spotify:album:law")):
+            with self.subTest(context=context):
+                self.spotify.calls.clear()
+                self.spotify.now = {**FRESH, "context_uri": context}
+                dj = self.make()
+                raw = dj.music_control("restart")
+                result = self.run_tool(lambda: raw)
+                self.assertEqual(self.spotify_calls("play"),
+                                 [("play", "appy-id", played, None, "spotify:track:riders")])
+                self.assertEqual((result["ok"], result["state"], result["title"], result["artist"]),
+                                 (True, "playing", "Riders On The Storm", "The Doors"))
+                self.assertEqual(dj.music_card("music_control", raw)["title"], "Riders On The Storm")
+        self.assertNotIn(("restart",), self.own.calls)
+
+    def test_restart_works_with_no_player_on_the_bus(self):
+        self.own.running = self.tudors.running = False
+        self.spotify.now = {**FRESH, "context_uri": "spotify:playlist:radio"}
+        self.assertTrue(self.run_tool(self.make().music_control, "restart")["ok"])
+        self.assertEqual(len(self.spotify_calls("play")), 1)
+
+    def test_restart_on_riff_goes_over_mpris(self):
+        self.own._status, self.tudors._status = "Paused", "Playing"
+        result = self.run_tool(self.make().music_control, "restart")
+        self.assertIn(("restart",), self.tudors.calls)
+        self.assertEqual(self.spotify_calls("play"), [])
+        self.assertEqual((result["state"], result["title"]), ("playing", "Riff Song"))
+
+    def test_restart_with_nothing_anywhere_is_an_error(self):
+        self.own.running = self.tudors.running = False
+        self.spotify.now = None
+        self.assertEqual(self.run_tool(self.make().music_control, "restart"),
+                         {"error": "No music player is open."})
+        self.spotify.now = {**FRESH, "context_uri": "spotify:playlist:radio"}
+        self.spotify.play_error = SpotifyError("Spotify didn't answer.")
+        self.assertEqual(self.run_tool(self.make().music_control, "restart"),
+                         {"error": "Spotify didn't answer."})
 
     def test_repeat_shows_the_card_for_the_song_playing(self):
         # (f) seen live: "put this on repeat" showed no card, so its loop mark never showed

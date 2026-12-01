@@ -160,6 +160,16 @@ class MprisPlayer:
     def previous(self):
         self._call("Previous")
 
+    def restart(self):
+        """The song playing from its start, playing. SetPosition needs the track's id;
+        without one, seek back by the position."""
+        track = (self._get("Metadata") or {}).get("mpris:trackid")
+        if track:
+            self._call("SetPosition", str(track), 0, signature="ox")
+        else:
+            self._call("Seek", -int(self._get("Position") or 0), signature="x")
+        self._call("Play")
+
     def volume(self) -> float:
         return float(self._get("Volume"))
 
@@ -310,6 +320,9 @@ class ActivePlayer:
 
     def previous(self):
         self.current().previous()
+
+    def restart(self):
+        self.current().restart()
 
     def volume(self) -> float:
         return self.current().volume()

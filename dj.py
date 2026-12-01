@@ -33,7 +33,7 @@ PLAY_KINDS = ("track", "artist", "album", "playlist", "liked", "vibe", "same_alb
 NO_QUERY_KINDS = ("liked", "same_album")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
                    "set_volume", "shuffle_on", "shuffle_off", "now_playing",
-                   "repeat_song", "repeat_all", "repeat_off")
+                   "repeat_song", "repeat_all", "repeat_off", "restart")
 # repeat action -> MPRIS LoopStatus, and LoopStatus -> the word in tool results
 LOOP_MODES = {"repeat_song": "Track", "repeat_all": "Playlist", "repeat_off": "None"}
 REPEAT_WORDS = {"Track": "song", "Playlist": "all", "None": "off"}
@@ -586,6 +586,8 @@ class DJ:
         try:
             if action == "now_playing":
                 return self._now_playing()
+            if action == "restart":
+                return self._restart()
             if action == "pause":
                 self.riff.pause()
             elif action == "resume":
@@ -681,6 +683,58 @@ class DJ:
             waited += 0.25
         result["state"] = player.status().lower()
         return json.dumps(result)
+
+    def _restart(self) -> str:
+        """The song playing from its start. On Appy's own player its play is sent again
+        (in its playlist or album; an artist's context takes no song to start at, so then
+        its album): that also loads it anew, which brings back a song spotifyd never got
+        going (seen live: it lost the song's audio key and played silence). Elsewhere, and
+        when the Web API can't say, MPRIS goes back to the start. Raises RiffError."""
+        try:
+            player = self._player()
+        except RiffNotRunning:  # spotifyd's MPRIS name can be gone while it plays (seen live)
+            player = None
+            if self._own is None:
+                raise
+        if player is None or player is self._own:
+            try:
+                if (result := self._replay_own()) is not None:
+                    return json.dumps(result)
+            except (SpotifyError, SpotifyAuthError) as e:
+                return _error(str(e))
+        if player is None:
+            raise RiffNotRunning("No music player is open.")
+        player.restart()
+        result = {"ok": True, "state": "playing"}
+        if song := self._song_now(player):
+            result.update(title=song["title"], artist=song.get("artist", ""))
+        return json.dumps(result)
+
+    def _replay_own(self) -> dict | None:
+        """music_control's restart result after sending the play of the song on Appy's
+        own player again, or None if the Web API doesn't show one there."""
+        if self.spotify is None:
+            return None
+        try:
+            now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
+        except Exception as e:  # MPRIS is the fallback
+            print(f"[music] couldn't ask Spotify what's playing ({type(e).__name__}: {e})", flush=True)
+            return None
+        if not now or not now.get("uri") or \
+                str(now.get("device") or "").strip().lower() != PLAYER_DEVICE_NAME.lower():
+            return None
+        device = self._player_device()
+        if device is None:
+            return None
+        context = now.get("context_uri") or ""
+        if not context.startswith(("spotify:playlist:", "spotify:album:")):
+            context = now.get("album_uri") or ""
+        if context:
+            self.spotify.play(device, context_uri=context, offset_uri=now["uri"])
+        else:
+            self.spotify.play(device, uris=[now["uri"]])
+        return {"ok": True, "state": "playing", "title": now.get("title") or "",
+                "artist": now.get("artist") or ""}
 
     def _set_volume(self, level: float) -> None:
         level = min(1.0, max(0.0, level))

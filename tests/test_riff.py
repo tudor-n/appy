@@ -50,6 +50,16 @@ class RiffTransportTests(unittest.TestCase):
         riff.previous()
         self.assertEqual([c[0] for c in bus.calls], ["Play", "Pause", "Next", "Previous"])
 
+    def test_restart_goes_to_the_start_of_the_song_and_plays(self):
+        bus = FakeBus(props={"Metadata": {"mpris:trackid": "/com/spotify/track/abc"}, "Position": 5_000_000})
+        Riff(bus=bus).restart()
+        self.assertEqual(bus.calls, [("SetPosition", "/com/spotify/track/abc", 0), ("Play",)])
+
+    def test_restart_without_a_track_id_seeks_back(self):
+        bus = FakeBus(props={"Metadata": {}, "Position": 5_000_000})
+        Riff(bus=bus).restart()
+        self.assertEqual(bus.calls, [("Seek", -5_000_000), ("Play",)])
+
     def test_not_running_raises(self):
         riff = Riff(bus=FakeBus(owner=False))
         with self.assertRaises(RiffNotRunning):

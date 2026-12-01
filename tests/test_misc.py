@@ -354,6 +354,19 @@ class MusicForcedCallTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.forced(text), expected)
 
+    def test_restart_phrases(self):
+        # seen live: "restart it" reached music_control as the action "play_music"
+        restart = ("music_control", {"action": "restart"})
+        for text in ("restart it", "restart the song", "restart this song", "replay it",
+                     "replay this track", "play it again from the start",
+                     "play this song from the beginning", "start it over",
+                     "start the song over", "play it from the top"):
+            with self.subTest(text=text):
+                self.assertEqual(self.forced(text), restart)
+        self.assertEqual(self.forced("play it again"), ("music_control", {"action": "resume"}))
+        tools.set_dj(StateDJ("closed"))
+        self.assertIsNone(self.forced("restart it"))
+
     def test_repeat_phrases(self):
         control = lambda action: ("music_control", {"action": action})  # noqa: E731
         cases = {
@@ -778,7 +791,7 @@ class DJToolTests(unittest.TestCase):
         self.assertEqual(control["function"]["parameters"]["properties"]["action"]["enum"],
                          ["pause", "resume", "next", "previous", "volume_up", "volume_down",
                           "set_volume", "shuffle_on", "shuffle_off", "now_playing",
-                          "repeat_song", "repeat_all", "repeat_off"])
+                          "repeat_song", "repeat_all", "repeat_off", "restart"])
 
     def test_music_control_results_go_stale(self):
         self.assertIn("music_control", tools.STALE_TOOLS)
