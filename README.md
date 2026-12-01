@@ -236,7 +236,7 @@ to its log.
 ### Learning from conversations (the consolidator)
 
 You don't have to say "remember". After a session's log reaches the Mac, the memory service
-reads it in the background: it cuts the transcript into ~5k-token windows, asks the model which
+reads it in the background: it cuts the transcript into ~2.5k-token windows, asks the model which
 notes each window adds durable facts to (project details, decisions, preferences; never small
 talk), and rewrites those notes with the new facts folded in. Code checks every rewrite (title and
 gist kept, bullets only, under the size cap, actually changed). The result waits as a proposal in
@@ -246,9 +246,28 @@ memory without that (unless auto-approve is on, below). While you're talking to 
 
 Mac `~/appy-memory/.env` additions: `BASE_URL=http://100.103.162.57:1234/v1` (LM Studio listens on
 the Tailscale IP only), `MODEL=google/gemma-4-26b-a4b`, optionally `CONSOLIDATOR_EFFORT` (default
-`none`: same quality as `low` here, 15x faster), `CONSOLIDATOR_WINDOW_TOKENS` (5000),
+`none`: same quality as `low` here, 15x faster), `CONSOLIDATOR_WINDOW_TOKENS` (2500),
 `CONSOLIDATOR_IDLE_SECONDS` (120), and `CONSOLIDATOR_DUMP=1` to write every prompt and output to
 `~/appy-data/dumps/`.
+
+If LM Studio crashes mid-request (it answers with a 400, e.g. out of GPU memory), the window is
+tried again later, like when the model is unreachable; a window that crashes it 3 times is
+skipped so it can't hold up later sessions.
+
+#### GPU memory on the Mac
+
+macOS lets the GPU use only about 16 GB of the Mac mini's 24 GB, and the model takes 15.6 GB, so a
+long prompt it hasn't cached (a consolidator window, or two requests at once) used to crash LM
+Studio with `Insufficient Memory`. `appy_memory/deploy/local.appy.gpu-limit.plist` raises the limit
+to 20 GB at every boot. Install it once (it needs your Mac password):
+
+```sh
+scp appy_memory/deploy/local.appy.gpu-limit.plist macmini:/tmp/
+ssh -t macmini 'sudo install -m 644 -o root -g wheel /tmp/local.appy.gpu-limit.plist /Library/LaunchDaemons/ && sudo launchctl bootstrap system /Library/LaunchDaemons/local.appy.gpu-limit.plist'
+ssh macmini sysctl iogpu.wired_limit_mb    # 20480
+```
+
+Reload the model afterwards (`lms unload --all && lms load …`) so LM Studio picks the new limit up.
 
 ```sh
 ssh macmini grep consolidator appy-memory/service.log    # one line per session processed

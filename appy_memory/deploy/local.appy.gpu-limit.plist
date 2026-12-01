@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Lets the GPU use 20 of the Mac mini's 24 GB at every boot (macOS default: about 16 GB,
+     which gemma-4-26b-a4b's 15.6 GB nearly fills, so long uncached prompts crashed LM Studio
+     with "Insufficient Memory"). A LaunchDaemon, since sysctl needs root and doesn't survive
+     a reboot. Install: see README, "GPU memory on the Mac". -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.appy.gpu-limit</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/sbin/sysctl</string><string>iogpu.wired_limit_mb=20480</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
