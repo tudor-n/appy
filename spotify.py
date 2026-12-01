@@ -438,7 +438,8 @@ class Spotify:
 
     def currently_playing(self, timeout: float | None = None, retry: bool = True) -> dict | None:
         """What Tudor's account is playing on any device: {uri, context_uri, progress_ms,
-        title, artist (the first), artists, album, device (its name, "" if unknown)}, or
+        title, artist (the first), artists, album, device (its name, "" if unknown),
+        is_playing (False: paused there)}, or
         None when nothing is. GET /me/player: currently-playing doesn't say the device.
         `timeout` (seconds) and `retry=False` for a caller with a fallback of its own."""
         extra = {"timeout": timeout} if timeout is not None else {}
@@ -452,7 +453,8 @@ class Spotify:
                 "title": item.get("name", ""), "artist": artists[0] if artists else "",
                 "artists": artists, "album": (item.get("album") or {}).get("name", "") or "",
                 "album_uri": (item.get("album") or {}).get("uri", "") or "",
-                "device": (body.get("device") or {}).get("name", "") or ""}
+                "device": (body.get("device") or {}).get("name", "") or "",
+                "is_playing": bool(body.get("is_playing"))}
 
     def album_tracks(self, album_uri: str) -> list[dict]:
         """The songs on an album (its first 50), in order: [{uri, title, artists}]."""

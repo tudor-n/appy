@@ -1036,7 +1036,8 @@ class NowSpotify(FakeSpotify):
 STALE = {"title": "Para Machuchar Meu Coracao", "artist": "Stan Getz", "album": "Getz/Gilberto"}
 FRESH = {"uri": "spotify:track:riders", "context_uri": None, "progress_ms": 0,
          "title": "Riders On The Storm", "artist": "The Doors", "artists": ["The Doors"],
-         "album": "L.A. Woman", "device": "Appy"}
+         "album": "L.A. Woman", "album_uri": "spotify:album:law", "device": "Appy",
+         "is_playing": True}
 
 
 class OwnPlayerSongTests(DJTestCase):
@@ -1102,6 +1103,22 @@ class OwnPlayerSongTests(DJTestCase):
         self.assertEqual(dj.music_card("music_control", raw)["title"], "Riders On The Storm")
         self.spotify.now = SpotifyError("down")
         self.assertEqual(json.loads(dj.music_control("now_playing"))["title"], STALE["title"])
+
+    def test_now_playing_asks_the_web_api_when_no_player_is_on_the_bus(self):
+        # Seen live: right after spotifyd's Spotify connection dropped and came back, its
+        # MPRIS name was gone (Riff closed) while it played: "No music player is open."
+        self.own.running = self.tudors.running = False
+        dj = self.make()
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing"),
+                         {"title": "Riders On The Storm", "artist": "The Doors", "album": "L.A. Woman",
+                          "state": "playing", "repeat": "off"})
+        self.spotify.now = {**FRESH, "is_playing": False}
+        self.assertEqual(self.run_tool(dj.music_control, "now_playing")["state"], "paused")
+        for now in (None, {**FRESH, "device": "Tudor's Phone"}, SpotifyError("down")):
+            with self.subTest(now=now):
+                self.spotify.now = now
+                self.assertEqual(self.run_tool(dj.music_control, "now_playing"),
+                                 {"error": "No music player is open."})
 
     def test_repeat_shows_the_card_for_the_song_playing(self):
         # (f) seen live: "put this on repeat" showed no card, so its loop mark never showed

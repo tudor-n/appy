@@ -659,7 +659,15 @@ class DJ:
         return None
 
     def _now_playing(self) -> str:
-        player = self._player()
+        try:
+            player = self._player()
+        except RiffNotRunning:
+            # Seen live: right after spotifyd's Spotify connection dropped and came back,
+            # its MPRIS name was gone while it played; the Web API still knows
+            if self._own is None or not (now := self._web_now(with_state=True)):
+                raise
+            state = now.pop("state")
+            return json.dumps({**now, "state": state, "repeat": "off"})
         state = player.status().lower()
         now = self._song_now(player)
         if not now or state == "stopped":
@@ -692,8 +700,9 @@ class DJ:
         except RiffError:
             return None
 
-    def _web_now(self) -> dict | None:
-        """What the Web API says Appy's own player plays; None if it's down or slow (over
+    def _web_now(self, with_state: bool = False) -> dict | None:
+        """What the Web API says Appy's own player plays ({title, artist, album}, and its
+        `state` "playing"/"paused" if `with_state`); None if it's down or slow (over
         WEB_NOW_TIMEOUT_S, no retry), says nothing, or reports another device."""
         try:  # briefly and once: the turn waits on it, and MPRIS is right there
             now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
@@ -704,7 +713,10 @@ class DJ:
         if not now or not now.get("title") or \
                 str(now.get("device") or "").strip().lower() != PLAYER_DEVICE_NAME.lower():
             return None
-        return {"title": now["title"], "artist": now.get("artist") or "", "album": now.get("album") or ""}
+        song = {"title": now["title"], "artist": now.get("artist") or "", "album": now.get("album") or ""}
+        if with_state:
+            song["state"] = "playing" if now.get("is_playing", True) else "paused"
+        return song
 
     # the overlay's card
 

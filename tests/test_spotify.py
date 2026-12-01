@@ -316,7 +316,7 @@ class PlaylistWriteTests(unittest.TestCase):
                          {"uri": "spotify:track:h", "context_uri": "spotify:playlist:r",
                           "progress_ms": 1234, "title": "Under Pressure", "artist": "Queen",
                           "artists": ["Queen", "David Bowie"], "album": "Hot Space",
-                          "album_uri": "spotify:album:hs", "device": "Appy"})
+                          "album_uri": "spotify:album:hs", "device": "Appy", "is_playing": True})
 
     def test_album_tracks(self):
         # for "another song from this album"
