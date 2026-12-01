@@ -146,7 +146,7 @@ class ForcedRememberTests(unittest.TestCase):
 
     def test_remember_it_leaves_the_fact_to_the_model(self):
         # What to save is in the conversation, not the message: no fallback to make up
-        for text in ("remember it", "note that please", "save that", "write that down",
+        for text in ("remember it", "note that please", "save that to memory", "write that down",
                      "add it to memory", "add that to your memory, i'll look into it",
                      "can you save that to your memory?", "make a note of that",
                      "i have to fix a bug on your input UI field, note that please.",
@@ -160,7 +160,16 @@ class ForcedRememberTests(unittest.TestCase):
                      "remember when Fifi drove off the desk?", "remember that time we fried the ESP32",
                      "I can't remember", "note to self: buy solder", "save the file first",
                      "I saved it on my desktop", "did you note down the UI bug?",
-                     "what do you remember about Fifi?"):
+                     "what do you remember about Fifi?",
+                     # review: questions and reminders aren't facts to save
+                     "Remember what I told you about the PSU?", "Can you remember what my GPU is?",
+                     "remember how we fixed the I2C bug?", "Remember the Kenny Loggins song?",
+                     "Remember Footloose", "Remember me?", "remember remember",
+                     "remember to buy milk", "remember the Kenny Loggins song",
+                     # review: "save it" is about songs and files more often than memory
+                     "this song is great, save it", "open the file and save it",
+                     "should I commit this and save it?", "yeah, save it",
+                     "Add that to the playlist, save it"):
             with self.subTest(text=text):
                 forced = tools.forced_call(text, frozenset())
                 self.assertFalse(forced and forced.name == "memory_remember", forced)
@@ -190,6 +199,26 @@ class ForcedModeTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.forced(text), tools.ForcedCall("set_mode", {"mode": "banter"}))
 
+    def test_questions_asking_to_switch(self):
+        # Whisper ends most "can you" requests with a question mark
+        tools.set_mode("focus")
+        self.assertEqual(self.forced("Can you go back to normal mode?"),
+                         tools.ForcedCall("set_mode", {"mode": "banter"}))
+        tools.set_mode("banter")
+        self.assertEqual(self.forced("Could you switch to focus mode?"),
+                         tools.ForcedCall("set_mode", {"mode": "focus"}))
+
+    def test_a_clause_after_the_switch_that_needs_its_own_tool_wins(self):
+        # Only one tool is offered in a forced round: the music must not be lost
+        from tests.test_misc import StateDJ
+        tools.set_dj(StateDJ("closed"))
+        try:
+            tools.set_mode("focus")
+            forced = self.forced("chill, play some lofi")
+            self.assertEqual(forced.name, "play_music")
+        finally:
+            tools.set_dj(None)
+
     def test_switch_to_focus_from_banter(self):
         for text in ("focus", "Focus.", "focus up", "lock in", "lock in bud", "focus mode",
                      "go to focus mode", "ok, focus mode please", "let's lock in"):
@@ -200,6 +229,10 @@ class ForcedModeTests(unittest.TestCase):
         for text in ("relax", "chill out bud"):  # already in banter
             with self.subTest(text=text):
                 self.assertIsNone(self.forced(text))
+        tools.set_mode("focus")
+        self.assertIsNone(self.forced("So we're done, right?"))  # review: a question, not a switch
+        self.assertIsNone(self.forced("we're done with the wiring, what's next"))
+        tools.set_mode("banter")
         for text in ("I need to focus on the battery test", "focus on Fifi's sensors first",
                      "the camera won't focus", "I can't relax with this deadline",
                      "how do I lock in the servo position?", "I'm done with the wiring"):

@@ -521,38 +521,51 @@ _LEAD = (r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo|nope|nah|no|btw)[,.!]?\s+
 # save to the model: the fact is in the conversation, not the message, so there's no
 # fallback to make up. "remember that <fact>" falls back to the fact. Never matched: a
 # sentence that only mentions remembering ("I don't remember", "do you remember my PSU?"),
-# reminiscing ("remember when…", "remember that time…"), "note to self".
+# a question ("remember what my GPU is?", "Remember Footloose?"), reminiscing ("remember
+# when…", "remember that time…"), a reminder ("remember to buy milk"), "note to self", and
+# a bare "save it" (more often a song or a file than memory).
 _REMEMBER_IT = re.compile(
     r"(?:^\s*|[.,;:!?]\s+|\b(?:and|also|so|btw|pls)\s+)"
     r"(?:(?:ok(?:ay)?|so|also|h?appy)[,.]?\s+)?"
     r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
-    r"(?:(?:remember|note|save)\s+(?:it|this|that)(?:\s+down)?"
+    r"(?:(?:remember|note)\s+(?:it|this|that)(?:\s+down)?"
     r"|write\s+(?:it|this|that)\s+down"
     r"|make\s+a\s+note\s+of\s+(?:it|this|that)"
     r"|(?:add|save|put|write)\s+(?:it|this|that)\s+(?:to|in|into)\s+(?:your\s+)?memory)"
     r"(?:\s+(?:please|pls|bud|appy))?\s*(?:[.!?]*\s*$|,.*$)",
     re.IGNORECASE,
 )
+_NOT_A_FACT = r"(?!(?:what|how|who|where|which|why|when|whether|if|time|to|me|it|this|that|down|remember)\b|the\s+time\b)"
 _REMEMBER_FACT = re.compile(
-    _LEAD + r"(?:remember|note)\s+(?!when\b|(?:that\s+|the\s+)?time\b|to\s+self\b|down\b)"
-    r"(?:that\s+)?(?P<what>(?!(?:it|this|that)\b)\w.*)",
+    _LEAD + r"(?:remember|note)\s+(?!to\s+self\b)"
+    rf"(?:that\s+{_NOT_A_FACT}(?P<that>\w.*)|{_NOT_A_FACT}(?P<what>\w.*))",
+    re.IGNORECASE,
+)
+# Without "that", only something that reads as a fact counts ("remember my PSU is a Riden"),
+# not a name ("Remember Footloose", "remember the Kenny Loggins song")
+_FACT_VERB = re.compile(
+    r"\b(?:is|are|was|were|has|have|had|uses?|likes?|loves?|hates?|lives?|works?|needs?"
+    r"|wants?|prefers?|owns?|drives?)\b|'(?:s|re|ve)\b",
     re.IGNORECASE,
 )
 # Clear requests to switch modes. In focus mode "chillax" got "Mode switched to banter." and
 # "relax bud, you're still hanging on focused" got "I'm back in banter mode now.", with no
-# set_mode call (seen live, 29 Nov; the second replayed against the model: 0/4). Only at the
+# set_mode call (seen live, 29 Nov; the second replayed against the model: 0/5). Only at the
 # start of the message, followed by nothing, a filler ("bud", "please") or a new clause, so
-# "focus on the sensors" or "I can't relax" never switch.
-_TO_BANTER = (r"relax|chill(?:\s+out)?|chillax|at\s+ease|loosen\s+up|we'?re\s+done"
+# "focus on the sensors" or "I can't relax" never switch. "we're done" only on its own: "so
+# we're done, right?" is a question.
+_TO_BANTER = (r"relax|chill(?:\s+out)?|chillax|at\s+ease|loosen\s+up"
               r"|banter(?:\s+mode)?|normal\s+mode|back\s+to\s+(?:banter|normal)(?:\s+mode)?"
               r"|(?:go|switch|get|come)\s+(?:back\s+)?(?:to|into)\s+(?:banter|normal)(?:\s+mode)?")
 _TO_FOCUS = (r"focus(?:\s+up|\s+mode)?|lock\s+(?:it\s+)?in|get\s+serious|back\s+to\s+focus"
              r"|(?:go|switch|get)\s+(?:back\s+)?(?:to|into)\s+focus(?:\s+mode)?")
+_MODE_FILLER = r"(?:\s+(?:bud|buddy|man|dude|bro|appy|please|pls|now|mode))*"
 _MODE = re.compile(
-    _LEAD + rf"(?:(?P<banter>{_TO_BANTER})|(?P<focus>{_TO_FOCUS}))"
-    r"(?:\s+(?:bud|buddy|man|dude|bro|appy|please|pls|now|mode))*\s*(?:[.!]*\s*$|[,;.!]\s*.*$)",
+    _LEAD + rf"(?:(?P<banter>{_TO_BANTER})|(?P<focus>{_TO_FOCUS}))" + _MODE_FILLER
+    + r"\s*(?:[.!?]*\s*$|[,;.!]\s*(?P<rest>.*?)\s*$)",
     re.IGNORECASE,
 )
+_DONE = re.compile(_LEAD + r"we'?re\s+done" + _MODE_FILLER + r"[\s.!]*$", re.IGNORECASE)
 
 # Clear music commands, addressed to Appy at the start of the message ("skip", "Appy,
 # play my gym playlist", "can you turn it up"). Forced like weather, because Gemma tends
@@ -848,11 +861,18 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
         return ForcedCall("memory_forget", {"slug": "core", "text": what})
     if _memory is not None and _REMEMBER_IT.search(text):
         return ForcedCall("memory_remember", None)
-    if _memory is not None and (fact := _REMEMBER_FACT.match(text)):
-        return ForcedCall("memory_remember",
-                          {"text": _FORGET_TRAILER.sub("", fact.group("what")).strip()})
-    if (mode := _MODE.match(text)):
-        target = "banter" if mode.group("banter") else "focus"
+    if (_memory is not None and not text.rstrip().endswith("?")
+            and (fact := _REMEMBER_FACT.match(text))
+            and (fact.group("that") or _FACT_VERB.search(fact.group("what")))):
+        what = fact.group("that") or fact.group("what")
+        return ForcedCall("memory_remember", {"text": _FORGET_TRAILER.sub("", what).strip()})
+    if (mode := _MODE.match(text)) or _DONE.match(text):
+        target = "banter" if not mode or mode.group("banter") else "focus"
+        rest = mode and mode.group("rest")
+        # A forced round offers one tool: what the rest asks for ("chill, play some lofi")
+        # mustn't be lost to the switch
+        if rest and (other := forced_call(rest, recent_tools, strict_music)):
+            return other
         if target != _mode["value"]:
             return ForcedCall("set_mode", {"mode": target})
     if _dj is not None and (music := music_call(user_text, strict=strict_music,

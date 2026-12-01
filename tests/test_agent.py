@@ -60,6 +60,21 @@ class AgentTurnTests(unittest.TestCase):
         call_msg = next(m for m in agent.messages if m.get("tool_calls"))
         self.assertIsNone(call_msg["content"])
 
+    def test_a_reply_that_was_only_a_hidden_channel_still_ends_the_turn(self):
+        # review: with nothing visible and no call, no assistant message was added, so the
+        # next turn had two user messages in a row, which Gemma's template rejects
+        agent, client, speaker, ui = make_agent([
+            [text_chunk("<|channel>[happy] Playing Kenny Loggins. way back in the 80s")],
+            [text_chunk("[happy] Sure.")],
+        ])
+        run_quietly(agent, "hey")
+        self.assertEqual(agent.messages[-1],
+                         {"role": "assistant", "content": agent_mod.EMPTY_REPLY_FALLBACK})
+        self.assertIn(("response", agent_mod.EMPTY_REPLY_FALLBACK, "skeptical"), ui.events)
+        run_quietly(agent, "again")
+        roles = [m["role"] for m in client.calls[1]["messages"]]
+        self.assertFalse(any(a == b == "user" for a, b in zip(roles, roles[1:])), roles)
+
     def test_no_pin_keeps_the_tag(self):
         agent, _, _, ui = make_agent([[text_chunk("[happy] Done.")]], pinned_expression=lambda: None)
         run_quietly(agent, "hi")
@@ -117,11 +132,13 @@ class AgentTurnTests(unittest.TestCase):
         self.assertEqual(speaker.spoken, ["It's 21 degrees."])
         self.assertEqual(len(client.calls), 2)
 
-    def test_empty_reply_does_not_record_assistant_message(self):
+    def test_empty_reply_ends_on_the_fallback(self):
+        # Ending the turn on the user's message would put two user messages in a row on the
+        # next turn, which Gemma's template rejects (breaking every request after it)
         agent, _, _, ui = make_agent([[text_chunk("   ")]])
         run_quietly(agent, "hi")
-        self.assertEqual([m["role"] for m in agent.messages], ["system", "user"])
-        self.assertNotIn("response", [e[0] for e in ui.events])
+        self.assertEqual([m["role"] for m in agent.messages], ["system", "user", "assistant"])
+        self.assertIn(("response", agent_mod.EMPTY_REPLY_FALLBACK, "skeptical"), ui.events)
 
     def test_usage_only_chunks_are_ignored(self):
         from types import SimpleNamespace

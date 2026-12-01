@@ -22,6 +22,10 @@ TOOL_LOOP_FALLBACK = "I got stuck going back and forth with my tools. Could you 
 # Said when a forced call with nothing to fall back on (tools.ForcedCall) was skipped anyway,
 # instead of the model's answer, which claims it was done (seen live: "I've saved the UI bug
 # to my memory." with no call)
+# Said when a round ends with nothing to say and no tool call (e.g. all of it was Gemma's
+# hidden channel): a turn must end on an assistant message, or the next one puts two user
+# messages in a row, which Gemma's chat template rejects
+EMPTY_REPLY_FALLBACK = "Sorry, I lost my train of thought there. Say that again?"
 SKIPPED_FORCED_REPLY = {
     "memory_remember": "That didn't get saved. Tell me again what to remember.",
 }
@@ -367,6 +371,9 @@ class Agent:
                 print("[tool limit reached, ignoring further calls] ", end="")
                 if not reply:
                     reply, expression = TOOL_LOOP_FALLBACK, "skeptical"
+            if not reply and not said:
+                reply, expression = EMPTY_REPLY_FALLBACK, "skeptical"
+                self._deliver(reply, expression, speak_aloud)
             print("\n")
             if reply:
                 self.ui.response(reply, expression)
