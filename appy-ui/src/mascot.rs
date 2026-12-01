@@ -238,10 +238,34 @@ fn draw_face(cr: &Context, w: f64, h: f64, pose: &Pose) {
             let _ = cr.fill();
         }
         Expression::Surprised => {
-            let r = w * 0.066;
+            // Neutral's pill eyes, a little taller and raised, under little raised brows
+            let open_h = h * 0.27;
+            let eye_h = (open_h * blink).max(h * 0.025);
+            let eye_w = w * 0.08;
+            let eye_cy = cy - h * 0.02;
+            let brow_y = eye_cy - open_h * 0.5 - h * 0.065;
+            cr.set_line_width((w * 0.032).max(1.4));
+            cr.set_line_cap(LineCap::Round);
             for ex in [w * 0.37, w * 0.63] {
-                cr.arc(ex, cy - h * 0.01, r, 0.0, TAU);
+                rounded_rect(
+                    cr,
+                    ex - eye_w * 0.5,
+                    eye_cy - eye_h * 0.5,
+                    eye_w,
+                    eye_h,
+                    eye_w * 0.5,
+                );
                 let _ = cr.fill();
+                cr.move_to(ex - w * 0.05, brow_y + h * 0.016);
+                cr.curve_to(
+                    ex - w * 0.02,
+                    brow_y - h * 0.018,
+                    ex + w * 0.02,
+                    brow_y - h * 0.018,
+                    ex + w * 0.05,
+                    brow_y + h * 0.016,
+                );
+                let _ = cr.stroke();
             }
         }
         Expression::Focused => {
@@ -450,6 +474,83 @@ mod tests {
     fn loading_bar_is_past_half_after_a_typical_boot() {
         let f = loading_fill(3.0);
         assert!(f > 0.5 && f < 0.75, "{f}");
+    }
+
+    /// Draws every face (and a mid-blink Surprised) to PNGs at 3x, one per face plus
+    /// `faces.png` with all of them in a row, for eyeballing a change to a face:
+    /// `APPY_FACES_DIR=/tmp/faces cargo test render_faces -- --ignored`
+    #[test]
+    #[ignore]
+    fn render_faces() {
+        use gtk4::cairo::{Format, ImageSurface};
+        use gtk4::gdk::{MemoryFormat, MemoryTexture, prelude::TextureExt};
+        use gtk4::glib::Bytes;
+
+        let dir = std::env::var("APPY_FACES_DIR").expect("set APPY_FACES_DIR");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cw, ch, scale) = (120.0, 136.0, 3.0);
+        let faces = [
+            ("neutral", Expression::Neutral, 1.0),
+            ("happy", Expression::Happy, 1.0),
+            ("excited", Expression::Excited, 1.0),
+            ("curious", Expression::Curious, 1.0),
+            ("surprised", Expression::Surprised, 1.0),
+            ("surprised-blink", Expression::Surprised, 0.3),
+            ("focused", Expression::Focused, 1.0),
+            ("skeptical", Expression::Skeptical, 1.0),
+        ];
+        let render = |cr: &Context, expression, blink_scale| {
+            let pose = Pose {
+                state: AppyState::Idle,
+                expression,
+                phase: 0.0,
+                talk_phase: 0.0,
+                busy_secs: 0.0,
+                wobble_x: 0.0,
+                wobble_y: 0.0,
+                blink_scale,
+            };
+            // A dark desktop behind him, like the overlay usually has
+            cr.set_source_rgb(0.17, 0.18, 0.19);
+            let _ = cr.paint();
+            draw(cr, cw, ch, &pose);
+        };
+        let save = |surface: ImageSurface, name: &str| {
+            let (w, h, stride) = (surface.width(), surface.height(), surface.stride());
+            let data = surface.take_data().unwrap().to_vec();
+            // Cairo's ARGB32 is premultiplied BGRA in memory on little-endian machines
+            let texture = MemoryTexture::new(
+                w,
+                h,
+                MemoryFormat::B8g8r8a8Premultiplied,
+                &Bytes::from_owned(data),
+                stride as usize,
+            );
+            texture.save_to_png(format!("{dir}/{name}.png")).unwrap();
+        };
+
+        let (w, h) = ((cw * scale) as i32, (ch * scale) as i32);
+        for (name, expression, blink) in faces {
+            let surface = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+            let cr = Context::new(&surface).unwrap();
+            cr.scale(scale, scale);
+            render(&cr, expression, blink);
+            drop(cr);
+            save(surface, name);
+        }
+        let sheet = ImageSurface::create(Format::ARgb32, w * faces.len() as i32, h).unwrap();
+        let cr = Context::new(&sheet).unwrap();
+        for (i, (_, expression, blink)) in faces.into_iter().enumerate() {
+            let _ = cr.save();
+            cr.translate((w * i as i32) as f64, 0.0);
+            cr.scale(scale, scale);
+            cr.rectangle(0.0, 0.0, cw, ch);
+            cr.clip();
+            render(&cr, expression, blink);
+            let _ = cr.restore();
+        }
+        drop(cr);
+        save(sheet, "faces");
     }
 
     #[test]
