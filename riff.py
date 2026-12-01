@@ -5,6 +5,7 @@ follows whichever of them is playing.
 Transport, volume and "what's playing" go through here: local, instant, and no Spotify
 login needed. Searching and starting something specific goes through spotify.py.
 """
+import re
 import threading
 import time
 from typing import Callable
@@ -188,6 +189,15 @@ class MprisPlayer:
     def set_loop(self, mode: str):
         self._require()
         self._bus.set("LoopStatus", "s", mode)
+
+    def track_uri(self) -> str | None:
+        """The Spotify URI of the song loaded ("spotify:track:…", from its MPRIS track id:
+        spotifyd's is "/spotify/track/<id>"), or None if it has no Spotify track id."""
+        track = str((self._get("Metadata") or {}).get("mpris:trackid") or "")
+        if track.startswith("spotify:track:"):
+            return track
+        m = re.search(r"/track/([A-Za-z0-9]+)$", track, re.IGNORECASE)
+        return f"spotify:track:{m.group(1)}" if m else None
 
     def now_playing(self) -> dict | None:
         meta = self._get("Metadata") or {}

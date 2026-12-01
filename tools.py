@@ -681,6 +681,10 @@ _VAGUE_CHANGE = re.compile(r"play\s+(?:something\s+(?:different|else)|"
 _PLAY_ME = re.compile(r"play\s+me\s+(?!(?:a\s+song|something)$)")
 _QUEUE = re.compile(r"(?:queue(?:\s+up)?\s+(?P<x>.+?)(?:\s+next)?|add\s+(?P<y>.+?)\s+to\s+(?:the|my)\s+queue)")
 _PLAY_TRACK = re.compile(r"play\s+(?P<x>.+)")
+# "play it", "play that one": a song only the model knows from what was just said (seen live:
+# "play it" after Appy named Chasing Cars searched for "it" and played It's Been Awhile)
+_POINTS_BACK = re.compile(r"play\s+(?:it|that|this|them|those|these)(?:\s+(?:one|song|track|tune)s?)?"
+                          r"(?:\s+for\s+me)?")
 # "play" that's about a game or a part, not a song
 _NOT_MUSIC = re.compile(
     r"\bgames?\b|\bwith\s+me\b|\bwith\s+you\b|\brole\b|\bpretend\b|devil'?s\s+advocate|\bchess\b|"
@@ -804,7 +808,7 @@ def music_call(user_text: str, strict: bool = False,
     if m := _PLAY_ME.match(low):
         command = "play " + command[m.end():]
         low = command.lower()
-    if _VAGUE_CHANGE.fullmatch(low):
+    if _VAGUE_CHANGE.fullmatch(low) or _POINTS_BACK.fullmatch(_POLITE_TRAILER.sub("", low)):
         return None
     if _PLAY_LIKED.fullmatch(low):
         return ForcedCall("play_music", {"kind": "liked"})

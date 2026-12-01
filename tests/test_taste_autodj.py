@@ -474,6 +474,28 @@ class StopRuleTests(AutoDJTestCase):
             self.assertEqual(self.radio.calls, [])
 
 
+class LoadedPlayer(FakeRiff):
+    """Appy's own player whose MPRIS says which song its audio player has loaded."""
+
+    def __init__(self, loaded, **kw):
+        super().__init__(**kw)
+        self.loaded = loaded
+
+    TITLES = {"spotify:track:imfree": ("I'm Free", "Kenny Loggins"), HELLO["uri"]: ("Hello", "Adele"),
+              "spotify:track:relinked": ("Hello", "Adele")}
+
+    def track_uri(self):
+        self._require()
+        return self.loaded() if callable(self.loaded) else self.loaded
+
+    def now_playing(self):  # MPRIS's title goes with its track id
+        uri = self.track_uri()
+        if uri is None:
+            return super().now_playing()
+        title, artist = self.TITLES[uri]
+        return {"title": title, "artist": artist, "album": ""}
+
+
 class DJRadioTests(AutoDJTestCase):
     def dj(self, own=None):
         self.own = own or FakeRiff(now={"title": "Hello", "artist": "Adele"})
@@ -687,6 +709,58 @@ class DJRadioTests(AutoDJTestCase):
                 self.assertEqual(self.plays(), [])
                 self.assertEqual(result["title"], "Hello")
                 self.assertNotIn("note", result)
+
+    # Seen live (2026-12-01): the Web API named the radio's new first song (spotifyd's
+    # Connect state had moved to it once the replaced playlist reached it) while
+    # spotifyd's audio player kept the song before, so "Chasing Cars" was announced over
+    # "Never Know", and the next play then started Chasing Cars. spotifyd's MPRIS follows
+    # the song actually loaded: a start counts only once both show it.
+    HELLO_NOW = {"uri": HELLO["uri"], "context_uri": RADIO, "title": "Hello", "artist": "Adele",
+                 "device": "Appy"}
+
+    def loaded_dj(self, loaded):
+        self.own = LoadedPlayer(loaded)  # Appy's own player (spotifyd), not Riff
+        return DJ(FakeRiff(status="Paused"), self.sp, sleep=lambda s: None, auto_dj=self.auto,
+                  own_player=self.own)
+
+    def test_a_start_the_web_api_shows_but_the_player_never_loaded_is_sent_again(self):
+        self.sp.now = self.HELLO_NOW
+        plays = self.plays
+        raw = self.loaded_dj(lambda: self.OLD["uri"] if not plays() else HELLO["uri"]).play_music("hello", "track")
+        result = json.loads(raw)
+        self.assertEqual(self.plays(), [("play", "appy-id", RADIO, None, HELLO["uri"])])  # once more
+        self.assertEqual((result["title"], result["artist"]), ("Hello", "Adele"))
+        self.assertNotIn("note", result)
+
+    def test_a_start_the_player_never_loads_is_not_named(self):
+        self.sp.now = self.HELLO_NOW
+        result = json.loads(self.loaded_dj(self.OLD["uri"]).play_music("hello", "track"))
+        self.assertEqual(len(self.plays()), 1)
+        self.assertNotIn("title", result)
+        self.assertIn("note", result)
+
+    def test_a_start_both_show_or_the_player_cant_say_is_left_alone(self):
+        for loaded in (HELLO["uri"], None):
+            with self.subTest(loaded=loaded):
+                self.sp.calls.clear()
+                self.sp.now = self.HELLO_NOW
+                result = json.loads(self.loaded_dj(loaded).play_music("hello", "track"))
+                self.assertEqual(self.plays(), [])
+                self.assertEqual(result["title"], "Hello")
+
+    def test_a_relinked_song_the_player_loaded_under_another_id_counts(self):
+        self.sp.now = self.HELLO_NOW
+        result = json.loads(self.loaded_dj("spotify:track:relinked").play_music("hello", "track"))
+        self.assertEqual(self.plays(), [])  # MPRIS has "Hello" by title
+        self.assertEqual(result["title"], "Hello")
+
+    def test_the_player_alone_confirms_when_the_web_api_cant_be_asked(self):
+        self.sp.now = None
+        self.sp.limits["player"] = SpotifyRateLimited(self.clock.t + 60, "player", now=self.clock.t)
+        result = json.loads(self.loaded_dj(self.OLD["uri"]).play_music("hello", "track"))
+        self.sp.limits.clear()
+        self.assertEqual(len(self.plays()), 1)  # MPRIS shows the old song: sent once more
+        self.assertNotIn("title", result)
 
     def reads_then(self, n_old, then):
         """What the Web API answers: the old song for `n_old` reads, then `then` (a song,

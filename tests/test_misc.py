@@ -566,6 +566,22 @@ class MusicForcedCallTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(self.forced(text))
 
+    def test_a_play_that_only_points_back_is_left_to_the_model(self):
+        # Seen live: Appy named Chasing Cars, Tudor said "play it", and the forced call
+        # searched for a song called "it" (It's Been Awhile by Staind). Only the model
+        # knows what "it" is
+        for state in ("playing", "paused", "closed"):
+            tools.set_dj(StateDJ(state))
+            for text in ["play it", "Play it.", "play that", "play this", "play that one",
+                         "play this song", "play that track", "can you play it?", "Appy, play it",
+                         "play it please", "play them", "play that song for me"]:
+                with self.subTest(state=state, text=text):
+                    self.assertIsNone(self.forced(text))
+        tools.set_dj(StateDJ("playing"))
+        self.assertEqual(self.forced("play it again"), ("music_control", {"action": "resume"}))
+        self.assertEqual(self.forced("play this is it"),
+                         ("play_music", {"query": "this is it", "kind": "track"}))
+
     def test_music_mentions_do_not_force(self):
         for text in ["I was listening to music earlier", "my sister plays guitar",
                      "what should I play tonight", "let's play a game", "can we play twenty questions",

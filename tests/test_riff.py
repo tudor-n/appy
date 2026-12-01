@@ -222,6 +222,18 @@ class SpotifydPlayerTests(unittest.TestCase):
         self.assertEqual(bus.bus_name, "org.mpris.MediaPlayer2.spotifyd.instance4242")
         self.assertFalse(SpotifydPlayer(bus=bus, pid=lambda: None).is_running())
 
+    def test_track_uri_is_the_song_its_audio_player_has_loaded(self):
+        # spotifyd's MPRIS follows the song its audio player loaded; seen live, the Web API
+        # named the song a play asked for while spotifyd still played the one before
+        name = "org.mpris.MediaPlayer2.spotifyd.instance4242"
+        for trackid, uri in (("/spotify/track/5hnyJvgoWiQUYZttV4wXy6", "spotify:track:5hnyJvgoWiQUYZttV4wXy6"),
+                             ("spotify:track:abc", "spotify:track:abc"),
+                             ("/org/mpris/MediaPlayer2/TrackList/NoTrack", None), ("", None), (None, None)):
+            with self.subTest(trackid=trackid):
+                meta = {"mpris:trackid": trackid} if trackid is not None else {}
+                player = SpotifydPlayer(bus=SpotifydBus([name], props={"Metadata": meta}))
+                self.assertEqual(player.track_uri(), uri)
+
     def test_not_running_without_the_name(self):
         player = SpotifydPlayer(bus=SpotifydBus(["rs.spotifyd.instance4242"]))
         self.assertFalse(player.is_running())
