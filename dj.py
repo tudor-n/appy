@@ -56,8 +56,9 @@ LIBRARY_MISHEARD = 80  # else his closest-sounding song or artist: it was mishea
 # A vibe that may be a misheard artist ("play some plenty" is Plini): its words without
 # these, and close in letters as well as sound ("plenty"/Plini 55; "acoustic" sounds like
 # AC/DC but is 46, "coffee shop"/CASIOPEA 42)
+# ("Kenny Loggins hits", "more Kenny Loggins", "the best of ...": an artist all the same)
 VIBE_FILLER = frozenset("something some music songs song for a an the me my play put on kind "
-                        "of stuff vibes ish".split())
+                        "of stuff vibes ish hit hits more best top greatest".split())
 VIBE_NAME_LETTERS = 50
 CARD_STATES = ("playing", "paused")  # the `state` values of the music card
 # How far the music goes down while someone talks. Riff and spotifyd map MPRIS volume
@@ -307,12 +308,18 @@ class DJ:
         as a vibe: "play some plenty" is Plini) play that instead."""
         if self._auto_dj is None:
             return _error("I can't pick music by vibe yet.")
-        if not self._auto_dj.keyword_vibes(query) and (named := self._library_named(query)):
-            kind, target = named
-            print(f'[music] vibe "{query}" is {target[0]} from the library: playing that', flush=True)
-            result = json.loads(self._play_found(kind, target, device))
-            result["note"] = f"{query} isn't a vibe: it's {target[0]}, from your music, so I played that."
-            return json.dumps(result)
+        if not self._auto_dj.keyword_vibes(query):
+            if named := self._library_named(query):
+                kind, target = named
+                print(f'[music] vibe "{query}" is {target[0]} from the library: playing that', flush=True)
+                result = json.loads(self._play_found(kind, target, device))
+                result["note"] = f"{query} isn't a vibe: it's {target[0]}, from your music, so I played that."
+                return json.dumps(result)
+            if target := self._spotify_artist_named(query):
+                print(f'[music] vibe "{query}" is the artist {target[0]}: playing that', flush=True)
+                result = json.loads(self._play_found("artist", target, device))
+                result["note"] = f"{query} isn't a vibe: it's the artist {target[0]}, so I played them."
+                return json.dumps(result)
         if not self._auto_dj.ready:  # at once: no model call for the words, no repeat change
             return _error(NOT_READY)
         self._repeat_off()
@@ -373,8 +380,7 @@ class DJ:
         rules, and close in letters too, VIBE_NAME_LETTERS) with no sure Spotify hit for
         them. A song only by its (nearly) exact title: mood words sound like titles
         ("something rainy" ~ Something Right, "morning" ~ Mononokay). Else None: a vibe."""
-        words = " ".join(w for w in query.split() if w.lower().strip(".,!?'\"") not in VIBE_FILLER)
-        if not words:
+        if not (words := self._name_words(query)):
             return None
         artist = self._library_match(words, "artist")
         if artist and artist[1] >= LIBRARY_SURE:
@@ -391,6 +397,23 @@ class DJ:
                 if target := self._from_library("artist", artist[0]):
                     return "artist", target
         return None
+
+    @staticmethod
+    def _name_words(query: str) -> str:
+        """A vibe's words without the vibe filler: what may be a name."""
+        return " ".join(w for w in query.split() if w.lower().strip(".,!?'\"") not in VIBE_FILLER)
+
+    def _spotify_artist_named(self, query: str) -> tuple[str, str, None, str] | None:
+        """An artist _find result when a vibe's words, without the filler, are exactly an
+        artist's name on Spotify (seen live: "play some more kenny hits" came as the vibe
+        "Kenny Loggins hits", who isn't in Tudor's library, and Frank Sinatra played).
+        Only for two words or more: a mood word alone can be some artist's name ("Funky")."""
+        words = self._name_words(query)
+        if len(words.split()) < 2:
+            return None
+        hits = self.spotify.search(words, "artist")
+        hit = next((h for h in hits if normalize(h["name"]) == normalize(words)), None)
+        return self._from_hit(hit, "artist") if hit else None
 
     def _library_match(self, query: str, kind: str):
         """The library's closest (track or artist, score), or None: no library, not

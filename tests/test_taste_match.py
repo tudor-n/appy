@@ -367,9 +367,10 @@ class VibeNamesHisMusicTests(MatchDJTestCase):
         self.assertEqual(result["playing"], "Karma Police by Radiohead")
         self.assertEqual(self.radio.named("start")[0][1], self.track_uri("Karma Police", "Radiohead"))
         self.assertEqual(self.llm.asked, [])
-        # a misheard title is no reason to leave the vibe (Spotify's search isn't asked)
+        # a misheard title is no reason to leave the vibe (Spotify's search isn't asked
+        # for a song; only whether the words are exactly some artist's name)
         self.assert_vibe(self.vibe("call my bullies"))
-        self.assertEqual(self.spotify_calls("search"), [])
+        self.assertEqual(self.spotify_calls("search"), [("search", "call bullies", "artist")])
 
     def test_mood_phrases_that_sound_like_his_music_stay_vibes(self):
         # seen in the re-review: each of these reached a song or artist of his at 80-93,
@@ -391,6 +392,30 @@ class VibeNamesHisMusicTests(MatchDJTestCase):
         for query in ("something", "some music", "something for me"):
             with self.subTest(query=query):
                 self.assert_vibe(self.vibe(query, spotify=SearchSpotify({})))
+
+    def test_an_artist_outside_his_music_sent_as_a_vibe_plays_that_artist(self):
+        # Seen live: "play some more kenny hits" came as the vibe "Kenny Loggins hits" and
+        # Frank Sinatra played; Kenny Loggins isn't in his music
+        kenny = [artist("Kenny Loggins"), artist("Loggins & Messina")]
+        searches = {("Kenny Loggins", "artist"): kenny, ("kenny loggins", "artist"): kenny}
+        for query in ("Kenny Loggins hits", "more Kenny Loggins", "Kenny Loggins greatest hits",
+                      "the best of kenny loggins", "top kenny loggins songs"):
+            with self.subTest(query=query):
+                result = self.vibe(query, spotify=SearchSpotify(searches))
+                self.assertEqual(self.played(), "spotify:artist:kenny-loggins")
+                self.assertEqual(result["playing"], "Kenny Loggins")
+                self.assertIn("Kenny Loggins", result["note"])
+                self.assertNotIn("your music", result["note"])
+                self.assertEqual((self.picker.calls, self.llm.asked), ([], []))  # no vibe at all
+
+    def test_only_an_exact_artist_name_of_two_words_or_more_leaves_the_vibe(self):
+        # a mood word alone can be someone's name ("Funky"); a phrase only near a name isn't one
+        sp = {("funky", "artist"): [artist("Funky")],
+              ("rainy day", "artist"): [artist("Rainy Day Band"), artist("Rainy Days")]}
+        for query in ("funky", "rainy day"):
+            with self.subTest(query=query):
+                self.assert_vibe(self.vibe(query, spotify=SearchSpotify(sp)))
+        self.assertNotIn(("search", "funky", "artist"), self.spotify.calls)
 
     def test_a_name_outside_his_music_is_still_a_vibe(self):
         # sounds as close to Plini as "plenty" does, but Spotify knows Blondie
