@@ -13,12 +13,15 @@ import json
 import re
 from pathlib import Path
 
-from .llm import LLM, BadRequest, EmptyOutput, LLMError
+from .llm import LLM, BadRequest, EmptyOutput, LLMError, ModelCrashed
 from .vault import (_SLUG, CORE, CORE_CAP, NOTE_CAP, NoteFormatError, VaultError, _gist,
                     check_lines, check_note, estimate_tokens)
 
 MAX_ROUTED = 3
 MAX_REFRESHES = 3  # redos in a row for a proposal whose note keeps changing
+# Tries for a window that crashes LM Studio (e.g. out of GPU memory) before it's skipped,
+# so one window the Mac can't handle doesn't hold up every later session forever
+MAX_CRASHES = 3
 
 ROUTE_SCHEMA = {
     "type": "object",
@@ -265,6 +268,7 @@ class Consolidator:
         self.dump_dir = dump_dir
         self.clock = clock or time.time
         self.sleep = sleep or time.sleep
+        self._crashes: dict = {}  # (session, window) -> times it crashed the model
 
     def run_pending(self) -> list[dict]:
         """Consolidate every session not done yet. LLMError propagates (try again later)."""
@@ -291,6 +295,12 @@ class Consolidator:
             for k in range(first, len(wins)):
                 try:
                     self._window(sid, k, wins[k], stats)
+                except ModelCrashed as exc:
+                    crashes = self._crashes[(sid, k)] = self._crashes.get((sid, k), 0) + 1
+                    if crashes < MAX_CRASHES:
+                        raise  # the model died mid-request: retry later, like unreachable
+                    stats["rejected"].append(f"window {k} crashed the model {crashes} times "
+                                             f"(last: {exc}); skipped")
                 except LLMError:
                     raise  # the model is unreachable: stop here, retry later
                 except Exception as exc:

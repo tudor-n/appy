@@ -91,6 +91,22 @@ class LLMTests(unittest.TestCase):
                 self.make(lambda r, s=status: httpx.Response(s)).chat([], temperature=0.1, max_tokens=5)
             self.assertNotIsInstance(ctx.exception, BadRequest)
 
+    def test_model_crash_is_not_a_bad_request(self):
+        # LM Studio reports its own backend dying (seen live: Metal out of memory) as a 400.
+        # It isn't the request's fault, so it's worth trying again later.
+        from appy_memory.llm import BadRequest, ModelCrashed
+        for body in (
+            {"error": "Error in iterating prediction stream: Exception: Encountered fatal "
+                      "exception in the backend generation thread: Traceback (most recent "
+                      "call last): ... RuntimeError: [METAL] Command buffer execution failed: "
+                      "Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)."},
+            {"error": "The model has crashed without additional information. (Exit code: null)"},
+        ):
+            with self.subTest(body=body["error"][:30]), self.assertRaises(ModelCrashed) as ctx:
+                self.make(lambda r, b=body: httpx.Response(400, json=b)).chat(
+                    [], temperature=0.1, max_tokens=5)
+            self.assertNotIsInstance(ctx.exception, BadRequest)
+
     def test_route_and_rewrite_skip_bad_requests(self):
         from appy_memory.llm import BadRequest
         with self.assertRaises(Rejected):
@@ -603,6 +619,38 @@ class RunTests(RunBase):
         self.run_quietly(self.consolidator(dump_dir=self.root / "dumps"))
         names = sorted(p.name for p in (self.root / "dumps").iterdir())
         self.assertEqual(names, [f"{S1}-w0-rewrite-mark-i-suit.txt", f"{S1}-w0-route.txt"])
+
+
+class ModelCrashTests(RunBase):
+    def crash(self):
+        from appy_memory.llm import ModelCrashed
+        return ModelCrashed("HTTP 400: The model has crashed without additional information.")
+
+    def test_crash_leaves_the_window_for_later(self):
+        self.vault.store_log(S1, log_bytes(("hey, how's it going?", "Fine, sir.")))
+        self.llm.responses = [self.crash()]
+        c = self.consolidator()
+        with self.assertRaises(LLMError), redirect_stdout(io.StringIO()):
+            c.run_pending()
+        self.assertEqual(self.vault.sessions_to_consolidate(), [S1])  # not marked done
+        self.llm.responses = [routed()]
+        self.run_quietly(c)
+        self.assertEqual(self.vault.sessions_to_consolidate(), [])
+
+    def test_window_that_keeps_crashing_the_model_is_skipped(self):
+        # A window that crashes the model every time mustn't block every later session
+        self.vault.store_log(S1, log_bytes(("hey, how's it going?", "Fine, sir.")))
+        self.vault.store_log(S2, log_bytes(("all good", "ok")))
+        c = self.consolidator()
+        for _ in range(2):
+            self.llm.responses = [self.crash()]
+            with self.assertRaises(LLMError), redirect_stdout(io.StringIO()):
+                c.run_pending()
+        self.llm.responses = [self.crash(), routed()]
+        stats, out = self.run_quietly(c)
+        self.assertEqual(self.vault.sessions_to_consolidate(), [])
+        self.assertIn("crashed the model 3 times", stats[0]["rejected"][0])
+        self.assertEqual(stats[1]["rejected"], [])
 
 
 class WorkerTests(unittest.TestCase):
