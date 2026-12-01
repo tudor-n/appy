@@ -111,7 +111,7 @@ class FakeSpotify:
         self.device_polls += 1
         return self._devices if self.device_polls >= self.device_polls_until_found else []
 
-    def play(self, device_id, context_uri=None, uris=None, offset_uri=None):
+    def play(self, device_id, context_uri=None, uris=None, offset_uri=None, **kw):
         self.calls.append(("play", device_id, context_uri, uris) +
                           ((offset_uri,) if offset_uri else ()))
         if self.play_error:

@@ -688,6 +688,56 @@ class DJRadioTests(AutoDJTestCase):
                 self.assertEqual(result["title"], "Hello")
                 self.assertNotIn("note", result)
 
+    def reads_then(self, n_old, then):
+        """What the Web API answers: the old song for `n_old` reads, then `then` (a song,
+        or an exception to raise). Returns the list of reads."""
+        reads = []
+        hello = {"uri": HELLO["uri"], "context_uri": RADIO, "title": "Hello", "artist": "Adele",
+                 "device": "Appy"}
+
+        def now():
+            reads.append(1)
+            if len(reads) <= n_old:
+                return self.OLD
+            if isinstance(then, Exception):
+                raise then
+            return then or hello
+        self.sp.now = now
+        return reads
+
+    def timed_dj(self):
+        self.own = FakeRiff(now={"title": "Hello", "artist": "Adele"})
+        self.dj_slept = []
+        return DJ(self.own, self.sp, sleep=self.dj_slept.append, auto_dj=self.auto)
+
+    def test_a_slow_start_is_waited_for_not_sent_again(self):
+        # (review) spotifyd can take over 2 s to start a playlist: no second play for that
+        self.reads_then(4, None)  # it shows on the 5th read, 4 s in
+        result = json.loads(self.timed_dj().play_music("hello", "track"))
+        self.assertEqual(self.plays(), [])
+        self.assertEqual(result["title"], "Hello")
+
+    def test_a_rate_limit_stops_the_check_and_sends_nothing_again(self):
+        reads = self.reads_then(1, SpotifyRateLimited(self.clock.t + 60, "player", now=self.clock.t))
+        result = json.loads(self.timed_dj().play_music("hello", "track"))
+        self.assertEqual((len(reads), self.plays()), (2, []))
+        self.assertEqual(result["title"], "Hello")
+        # while the auto-DJ waits out a rate limit on the player, nothing is asked at all
+        reads = self.reads_then(99, None)
+        self.auto._hold(SpotifyRateLimited(self.clock.t + 60, "player", now=self.clock.t))
+        result = json.loads(self.timed_dj().play_music("hello", "track"))
+        self.assertEqual((reads, self.plays()), ([], []))
+        self.assertEqual(result["title"], "Hello")
+
+    def test_the_check_is_bounded(self):
+        from dj import CONFIRM_S
+        reads = self.reads_then(99, None)  # never shows
+        result = json.loads(self.timed_dj().play_music("hello", "track"))
+        self.assertEqual(len(self.plays()), 1)  # sent once more, no more
+        self.assertNotIn("title", result)
+        self.assertEqual(sum(self.dj_slept), 2 * CONFIRM_S)  # two looks, CONFIRM_S each
+        self.assertLessEqual(len(reads), 2 * (CONFIRM_S + 1))
+
     def test_vibe_without_auto_dj_is_an_error(self):
         dj = DJ(FakeRiff(), self.sp, sleep=lambda s: None)
         self.assertIn("error", json.loads(dj.play_music("chill", "vibe")))

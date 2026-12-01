@@ -163,15 +163,21 @@ class AutoDJ:
         self._new_song(session, vibes, seed, [first.uri] + [t.uri for t in upcoming])  # finds some meanwhile
         return first
 
-    def replay(self, device) -> None:
-        """Send the last start's play once more (the DJ found it didn't take: spotifyd can
-        resolve the first song against Appy Radio as it was before `start` replaced its
-        songs, and play the old first song instead). Raises SpotifyError."""
+    def replay(self, device, timeout: float | None = None) -> None:
+        """Send the last start's play once more, within `timeout` seconds and not retried
+        (the DJ found it didn't take: spotifyd can resolve the first song against Appy
+        Radio as it was before `start` replaced its songs, and play the old first song
+        instead). Raises SpotifyError."""
         with self._lock:
             replay = self._replay
         if replay is None or not replay[0]:
             raise SpotifyError("Nothing to play again.")
-        self._spotify.play(device, context_uri=replay[0], offset_uri=replay[1])
+        self._spotify.play(device, context_uri=replay[0], offset_uri=replay[1], timeout=timeout,
+                           retry=False)
+
+    def player_held(self) -> bool:
+        """Whether Spotify's player calls are rate-limited now (waited out here)."""
+        return self._held("player") is not None
 
     def _play_on_their_own(self, picks, device):
         """Appy Radio is down: spotifyd can't play bare tracks, so the first pick with an

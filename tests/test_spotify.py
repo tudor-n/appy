@@ -334,6 +334,19 @@ class PlaylistWriteTests(unittest.TestCase):
             {"uri": "spotify:track:a", "title": "Enter Sandman", "artists": ["Metallica"]},
             {"uri": "spotify:track:b", "title": "Sad But True", "artists": ["Metallica"]}])
 
+    def test_play_can_be_quick(self):
+        # the DJ's second try of a start that didn't take: bounded, never retried
+        seen = []
+
+        def bad_gateway(request):
+            seen.append(request.extensions["timeout"])
+            return 502, {"error": {"status": 502}}
+        sp, api = client({("PUT", "/v1/me/player/play"): bad_gateway})
+        with self.assertRaises(SpotifyError):
+            sp.play("d1", context_uri="spotify:playlist:r", offset_uri="spotify:track:h",
+                    timeout=4.0, retry=False)
+        self.assertEqual((len(api.requests), seen[0]["read"]), (1, 4.0))
+
     def test_currently_playing_can_be_quick(self):
         # what's playing on Appy's own player: ~2 s at most, never retried (MPRIS is the
         # fallback), unlike the 8 s and one retry other calls get

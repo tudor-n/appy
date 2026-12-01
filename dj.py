@@ -20,7 +20,7 @@ from typing import Callable
 
 from player import DEVICE_NAME
 from riff import Riff, RiffError, RiffNotRunning
-from spotify import Spotify, SpotifyError
+from spotify import Spotify, SpotifyError, rate_limited
 from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
 from taste.library import Track
 from taste.note import dislike_line
@@ -44,9 +44,13 @@ DEVICE_POLLS = 5  # spotifyd may still be connecting: look this many times, 1 s 
 NOW_PLAYING_WAIT_S = 4.0  # a playlist can take >2 s to load on spotifyd (seen live)
 SKIP_WAIT_S = 3.0  # how long next/previous wait for the player to show the new song
 WEB_NOW_TIMEOUT_S = 2.0  # asking the Web API what Appy's player plays; MPRIS is the fallback
-# After an Appy Radio start: look this many times, this far apart, for its first song on the
-# Web API (which can lag the player by a moment) before sending the play once more
-CONFIRM_TRIES, CONFIRM_WAIT_S = 3, 1.0
+# After an Appy Radio start: look for its first song on the Web API for CONFIRM_S, every
+# CONFIRM_STEP_S (the Web API can lag the player, and spotifyd can take over 2 s to start:
+# NOW_PLAYING_WAIT_S), before sending the play once more (within REPLAY_TIMEOUT_S), then
+# look as long again. A start that shows takes one read or a few; one that never does holds
+# the turn at most 2 x (CONFIRM_S + WEB_NOW_TIMEOUT_S) + REPLAY_TIMEOUT_S = 18 s
+CONFIRM_S, CONFIRM_STEP_S = 5.0, 1.0
+REPLAY_TIMEOUT_S = 4.0
 LIKED_FALLBACK = 100
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
 # too (scores 0-100 from taste.match, which also say how a name sounds):
@@ -92,7 +96,8 @@ class DJ:
                  pause_others: Callable[[], None] = lambda: None,
                  own_player=None,
                  start_player: Callable[[], bool] = lambda: False,
-                 matcher: Matcher | None = None, playlists=None, auto_dj=None):
+                 matcher: Matcher | None = None, playlists=None, auto_dj=None,
+                 clock: Callable[[], float] = time.monotonic):
         """`riff`: the MPRIS side (an ActivePlayer in main); `player_running()`: whether
         the background player process is up (no point waiting for its device if not);
         `matcher`: Tudor's library, for names Whisper misheard (None: Spotify only);
@@ -111,6 +116,7 @@ class DJ:
         self._playlists = playlists
         self._auto_dj = auto_dj
         self._sleep = sleep
+        self._clock = clock  # how long a Web API read took, for the start check's bound
         self._memory = None  # for music_dislike (set_taste)
         self._pickers: list = []
         self._refresh_note: Callable[[], None] = lambda: None
@@ -278,33 +284,39 @@ class DJ:
             if attempt == 0:
                 print(f"[music] {first.label} didn't start: sending the play again", flush=True)
                 try:
-                    self._auto_dj.replay(device)
+                    self._auto_dj.replay(device, timeout=REPLAY_TIMEOUT_S)
                 except (SpotifyError, SpotifyAuthError) as e:
                     print(f"[music] couldn't send the play again: {e}", flush=True)
                     return False
         return False
 
     def _shows(self, first) -> bool | None:
-        """True once the Web API shows `first` playing on Appy's player (looked for
-        CONFIRM_TRIES times); False if it showed something else all along; None if it
-        couldn't be asked or reported nothing (no sign either way)."""
-        other = None
-        for attempt in range(CONFIRM_TRIES):
-            if attempt:
-                self._sleep(CONFIRM_WAIT_S)
+        """True once the Web API shows `first` playing on Appy's player (looked for over
+        CONFIRM_S); False if it showed something else all along; None if it couldn't be
+        asked, is rate-limited (no more calls then, also while the auto-DJ waits one out),
+        or reported nothing (no sign either way)."""
+        other, waited = None, 0.0
+        while True:
+            if rate_limited(self.spotify, "player") is not None or self._auto_dj.player_held():
+                return None
+            started = self._clock()
             try:
                 now = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
             except Exception as e:  # never lose the play over the check
                 print(f"[music] couldn't check the song started ({type(e).__name__}: {e})", flush=True)
                 return None
-            if not now:
-                continue
-            device = str(now.get("device") or "").strip().lower()
-            on_appy = device in ("", PLAYER_DEVICE_NAME.lower())
-            if on_appy and (now.get("uri") == first.uri or _same_title(now.get("title") or "", first.title)):
-                return True
-            other = now
-        return False if other is not None else None
+            waited += max(0.0, self._clock() - started)
+            if now:
+                device = str(now.get("device") or "").strip().lower()
+                on_appy = device in ("", PLAYER_DEVICE_NAME.lower())
+                if on_appy and (now.get("uri") == first.uri or
+                                _same_title(now.get("title") or "", first.title)):
+                    return True
+                other = now
+            if waited >= CONFIRM_S:
+                return False if other is not None else None
+            self._sleep(CONFIRM_STEP_S)
+            waited += CONFIRM_STEP_S
 
     def _play_vibe(self, query: str, device: str) -> str:
         """"Something chill": 3 picks from Tudor's music start Appy Radio. Words that
