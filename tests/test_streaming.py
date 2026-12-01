@@ -106,3 +106,33 @@ class DropRepeatsTests(unittest.TestCase):
         self.assertEqual(drop_repeats("here we go", said), "")  # case and punctuation aside
         self.assertEqual(drop_repeats("Something new.", said), "Something new.")
         self.assertEqual(drop_repeats("Anything.", ""), "Anything.")
+
+
+class HiddenChannelFilterTests(unittest.TestCase):
+    """Gemma sometimes opens its hidden thinking channel even with reasoning off, and LM
+    Studio passes it through as content (seen live: "<|channel>[happy] Playing Kenny
+    Loggins. way back in the 80s, right? way back. (Wait, I'll just play it.)" on screen)."""
+
+    def run_filter(self, pieces):
+        from streaming import HiddenChannelFilter
+        f = HiddenChannelFilter()
+        return "".join(f.feed(p) for p in pieces) + f.flush()
+
+    def test_unclosed_channel_is_dropped(self):
+        self.assertEqual(self.run_filter(
+            ["<|channel>", "[happy] Playing Kenny Loggins. way back in the 80s, right?",
+             " (Wait, I'll just play it.)"]), "")
+
+    def test_text_after_a_closed_channel_is_kept(self):
+        out = self.run_filter(["<|channel>thought\nhe wants music<channel|>", "[happy] On it."])
+        self.assertEqual(out, "[happy] On it.")
+        p = ExpressionTagParser()
+        self.assertEqual(feed_all(p, [out]), "On it.")
+        self.assertEqual(p.expression, "happy")
+
+    def test_markers_split_across_pieces(self):
+        self.assertEqual(self.run_filter(["[neutral] Sure.<|chan", "nel>secret<chan", "nel|> Done."]),
+                         "[neutral] Sure. Done.")
+
+    def test_ordinary_angle_brackets_pass(self):
+        self.assertEqual(self.run_filter(["5 <", " 6 and <b> is fine <", "|"]), "5 < 6 and <b> is fine <|")

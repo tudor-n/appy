@@ -11,7 +11,7 @@ from compaction import (
     compact, estimate_tokens, split,
 )
 from session_log import NullLogger
-from streaming import ExpressionTagParser, SpeechChunker, drop_repeats
+from streaming import ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_repeats
 from tools import TOOL_SCHEMAS, run_tool as default_run_tool
 
 KEEP_RECENT_TOOL_OUTPUTS = 6
@@ -458,6 +458,7 @@ class Agent:
         self._usage_messages = len(self.messages)
         stream = self.client.chat.completions.create(**request)
 
+        hidden = HiddenChannelFilter()  # before the tag parser: the tag can follow it
         tags = ExpressionTagParser()
         chunker = SpeechChunker()
         tool_calls: dict[int, dict] = {}
@@ -494,12 +495,12 @@ class Agent:
             if delta.tool_calls:
                 _accumulate_tool_calls(tool_calls, delta.tool_calls)
             if delta.content:
-                text = tags.feed(delta.content)
+                text = tags.feed(hidden.feed(delta.content))
                 if text:
                     on_text(text)
 
         # A very short reply may still be held back waiting for a closing "]"
-        leftover = tags.flush()
+        leftover = tags.feed(hidden.flush()) + tags.flush()
         if leftover:
             on_text(leftover)
 

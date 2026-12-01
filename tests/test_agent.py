@@ -45,6 +45,21 @@ class AgentTurnTests(unittest.TestCase):
         run_quietly(agent, "hi")
         self.assertIn(("response", "Done.", "focused"), ui.events)
 
+    def test_hidden_channel_is_never_shown_spoken_or_kept(self):
+        # Seen live: Gemma opened its hidden channel before a play_music call, and the
+        # half-thought was shown, spoken and resent with every later request
+        leak = "<|channel>[happy] Playing Kenny Loggins. way back in the 80s, right? way back. (Wait, I'll just play it.)"
+        agent, client, speaker, ui = make_agent([
+            [text_chunk(leak), tool_chunk(0, "c1", "play_music", '{"kind":"artist","query":"Kenny Loggins"}')],
+            [text_chunk("[happy] Footloose is playing.")],
+        ])
+        run_quietly(agent, "play some kenny loggins")
+        shown = [e[1] for e in ui.events if e[0] == "response"]
+        self.assertEqual(shown, ["Footloose is playing."])
+        self.assertNotIn("channel", " ".join(speaker.spoken))
+        call_msg = next(m for m in agent.messages if m.get("tool_calls"))
+        self.assertIsNone(call_msg["content"])
+
     def test_no_pin_keeps_the_tag(self):
         agent, _, _, ui = make_agent([[text_chunk("[happy] Done.")]], pinned_expression=lambda: None)
         run_quietly(agent, "hi")
