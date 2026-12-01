@@ -76,6 +76,45 @@ class SpeechChunker:
         return rest
 
 
+class HiddenChannelFilter:
+    """Drops Gemma's hidden channel (`<|channel>` … `<channel|>`) from streamed content.
+
+    With reasoning off, Gemma still opens it now and then, and LM Studio passes it through
+    as plain content. Seen live: "<|channel>[happy] Playing Kenny Loggins. way back in the
+    80s, right? way back. (Wait, I'll just play it.)" was shown and kept in the history,
+    and the [happy] tag after the marker wasn't recognised. A channel that never closes
+    runs to the end of the reply. Feed it before ExpressionTagParser."""
+
+    OPEN, CLOSE = "<|channel>", "<channel|>"
+
+    def __init__(self):
+        self._hidden = False
+        self._buf = ""
+
+    def feed(self, piece: str) -> str:
+        self._buf += piece
+        out = ""
+        while True:
+            marker = self.CLOSE if self._hidden else self.OPEN
+            at = self._buf.find(marker)
+            if at < 0:
+                break
+            if not self._hidden:
+                out += self._buf[:at]
+            self._buf = self._buf[at + len(marker):]
+            self._hidden = not self._hidden
+        # Hold back a tail that could be the start of the next marker
+        marker = self.CLOSE if self._hidden else self.OPEN
+        keep = next((n for n in range(min(len(marker) - 1, len(self._buf)), 0, -1)
+                     if self._buf.endswith(marker[:n])), 0)
+        ready, self._buf = self._buf[:len(self._buf) - keep], self._buf[len(self._buf) - keep:]
+        return out if self._hidden else out + ready
+
+    def flush(self) -> str:
+        rest, self._buf = self._buf, ""
+        return "" if self._hidden else rest
+
+
 class ExpressionTagParser:
     """Peels an optional leading `[expression]` tag off a streamed reply.
 
