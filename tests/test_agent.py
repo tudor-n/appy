@@ -45,6 +45,17 @@ class AgentTurnTests(unittest.TestCase):
         run_quietly(agent, "hi")
         self.assertIn(("response", "Done.", "focused"), ui.events)
 
+    def test_a_stray_tag_is_never_shown_spoken_or_kept(self):
+        # Seen live 2026-12-02: "[soft] Set to soft white." after setting soft white
+        agent, _, speaker, ui = make_agent([
+            [tool_chunk(0, "c1", "led_strip_set", '{"white":"soft"}')],
+            [text_chunk("[soft] Set to soft white.")],
+        ])
+        run_quietly(agent, "make it a tad warmer")
+        self.assertIn(("response", "Set to soft white.", "neutral"), ui.events)
+        self.assertNotIn("[soft]", " ".join(speaker.spoken))
+        self.assertEqual(agent.messages[-1], {"role": "assistant", "content": "Set to soft white."})
+
     def test_hidden_channel_is_never_shown_spoken_or_kept(self):
         # Seen live: Gemma opened its hidden channel before a play_music call, and the
         # half-thought was shown, spoken and resent with every later request

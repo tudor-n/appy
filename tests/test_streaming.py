@@ -70,10 +70,42 @@ class ExpressionTagParserTests(unittest.TestCase):
         self.assertEqual(feed_all(p, ["Hi", " there"]), "Hi there")
         self.assertEqual(p.expression, "neutral")
 
-    def test_unknown_tag_is_kept_as_text(self):
+    def test_unknown_word_tag_is_dropped(self):
         p = ExpressionTagParser()
-        self.assertEqual(feed_all(p, ["[angry] no"]), "[angry] no")
+        self.assertEqual(feed_all(p, ["[angry] no"]), "no")
         self.assertEqual(p.expression, "neutral")
+
+    def test_a_tool_value_used_as_a_tag_is_dropped(self):
+        # Seen live 2026-12-02 after led_strip_set {"white":"soft"}: the model filled the
+        # tag with the value it had just set, and "[soft] Set to soft white." was shown
+        p = ExpressionTagParser()
+        self.assertEqual(feed_all(p, ["[so", "ft] Set", " to soft white."]), "Set to soft white.")
+        self.assertEqual(p.expression, "neutral")
+
+    def test_an_echoed_turn_stamp_is_dropped_and_the_tag_after_it_read(self):
+        # Seen live 2026-11-28: the model copied the stamp on Tudor's messages
+        p = ExpressionTagParser()
+        text = "[12:29 AM \u00b7 BANTER] [happy] Late night for a chat, sir."
+        self.assertEqual(feed_all(p, [text]), "Late night for a chat, sir.")
+        self.assertEqual(p.expression, "happy")
+
+    def test_an_echoed_turn_stamp_split_across_pieces(self):
+        p = ExpressionTagParser()
+        self.assertEqual(p.feed("[12:30 AM \u00b7 FO"), "")
+        self.assertEqual(p.feed("CUS] [foc"), "")
+        self.assertEqual(p.feed("used] Yes."), "Yes.")
+        self.assertEqual(p.expression, "focused")
+
+    def test_an_echoed_turn_stamp_without_a_tag(self):
+        p = ExpressionTagParser()
+        self.assertEqual(feed_all(p, ["[12:30 AM \u00b7 BANTER] Understood."]), "Understood.")
+        self.assertEqual(p.expression, "neutral")
+
+    def test_brackets_that_are_not_a_word_or_a_stamp_are_kept(self):
+        for text in ["[this is not] a tag", "[1] first, then [2]", "[TODO: soft] later"]:
+            p = ExpressionTagParser()
+            self.assertEqual(feed_all(p, [text]), text)
+            self.assertEqual(p.expression, "neutral")
 
     def test_long_bracket_gives_up(self):
         p = ExpressionTagParser()
