@@ -352,6 +352,14 @@ PlasmoidItem {
                             var rH = Math.max(h * 0.24 * root.blinkScale, h * 0.03);
                             roundedRect(ctx, w * 0.63 - w * 0.038, cy - rH * 0.5 - h * 0.02, w * 0.076, rH, w * 0.038);
                             ctx.fill();
+                        } else if (root.appyExpression === "irritated") {
+                            // The idle pill eyes on their side: a flat, level stare
+                            var iH = Math.max(h * 0.07 * root.blinkScale, h * 0.03);
+                            var iW = w * 0.16;
+                            roundedRect(ctx, w * 0.36 - iW * 0.5, cy - iH * 0.5, iW, iH, iH * 0.5);
+                            ctx.fill();
+                            roundedRect(ctx, w * 0.64 - iW * 0.5, cy - iH * 0.5, iW, iH, iH * 0.5);
+                            ctx.fill();
                         } else if (root.appyExpression === "focused") {
                             var fH = Math.max(h * 0.14 * root.blinkScale, h * 0.03);
                             roundedRect(ctx, w * 0.375 - w * 0.048, cy - fH * 0.5, w * 0.096, fH, w * 0.035);

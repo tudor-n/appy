@@ -91,6 +91,7 @@ pub enum Expression {
     Surprised,
     Focused,
     Skeptical,
+    Irritated,
 }
 
 /// How Appy talks (tools.VALID_MODES on the Python side). Focus mode shows as the
@@ -351,6 +352,20 @@ mod tests {
         assert_eq!(Mode::default(), Mode::Banter);
         assert_eq!(Mode::Banter.resting_expression(), Expression::Neutral);
         assert_eq!(Mode::Focus.resting_expression(), Expression::Focused);
+    }
+
+    #[test]
+    fn parses_the_irritated_expression() {
+        let ev: BackendEvent =
+            serde_json::from_str(r#"{"type":"response","text":"Fine.","expression":"irritated"}"#)
+                .unwrap();
+        assert!(matches!(
+            ev,
+            BackendEvent::Response {
+                expression: Expression::Irritated,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -16,6 +16,13 @@ const INK: (f64, f64, f64) = (20.0 / 255.0, 20.0 / 255.0, 24.0 / 255.0);
 /// Appy's body: a warm off-white (r, g, b, a). The compact ring fills in it too.
 pub const BODY: (f64, f64, f64, f64) = (218.0 / 255.0, 216.0 / 255.0, 208.0 / 255.0, 0.94);
 
+/// Surprised: wide, nearly round eyes (neutral's are 0.072 x 0.24).
+const SURPRISED_EYE_W: f64 = 0.125;
+const SURPRISED_EYE_H: f64 = 0.165;
+/// Irritated: neutral's pill eyes on their side.
+const IRRITATED_EYE_W: f64 = 0.16;
+const IRRITATED_EYE_H: f64 = 0.065;
+
 /// The busy phase wraps here: two dot-wave cycles, one coaster loop (about 1.5 s).
 pub const BUSY_PHASE_WRAP: f64 = TAU * 2.0;
 /// How much the coaster slows over the top and speeds through the bottom (0 = even).
@@ -238,34 +245,35 @@ fn draw_face(cr: &Context, w: f64, h: f64, pose: &Pose) {
             let _ = cr.fill();
         }
         Expression::Surprised => {
-            // Neutral's pill eyes, a little taller and raised, under little raised brows
-            let open_h = h * 0.27;
-            let eye_h = (open_h * blink).max(h * 0.025);
-            let eye_w = w * 0.08;
-            let eye_cy = cy - h * 0.02;
-            let brow_y = eye_cy - open_h * 0.5 - h * 0.065;
-            cr.set_line_width((w * 0.032).max(1.4));
-            cr.set_line_cap(LineCap::Round);
+            // Neutral's pill eyes gone wide: thicker and shorter, nearly round
+            let eye_w = w * SURPRISED_EYE_W;
+            let eye_h = (h * SURPRISED_EYE_H * blink).max(h * 0.025);
             for ex in [w * 0.37, w * 0.63] {
                 rounded_rect(
                     cr,
                     ex - eye_w * 0.5,
-                    eye_cy - eye_h * 0.5,
+                    cy - eye_h * 0.5 - h * 0.01,
                     eye_w,
                     eye_h,
-                    eye_w * 0.5,
+                    eye_w.min(eye_h) * 0.5,
                 );
                 let _ = cr.fill();
-                cr.move_to(ex - w * 0.05, brow_y + h * 0.016);
-                cr.curve_to(
-                    ex - w * 0.02,
-                    brow_y - h * 0.018,
-                    ex + w * 0.02,
-                    brow_y - h * 0.018,
-                    ex + w * 0.05,
-                    brow_y + h * 0.016,
+            }
+        }
+        Expression::Irritated => {
+            // Neutral's pill eyes turned on their side: a flat, level stare
+            let eye_w = w * IRRITATED_EYE_W;
+            let eye_h = (h * IRRITATED_EYE_H * blink).max(h * 0.025);
+            for ex in [w * 0.36, w * 0.64] {
+                rounded_rect(
+                    cr,
+                    ex - eye_w * 0.5,
+                    cy - eye_h * 0.5,
+                    eye_w,
+                    eye_h,
+                    eye_h * 0.5,
                 );
-                let _ = cr.stroke();
+                let _ = cr.fill();
             }
         }
         Expression::Focused => {
@@ -498,6 +506,7 @@ mod tests {
             ("surprised-blink", Expression::Surprised, 0.3),
             ("focused", Expression::Focused, 1.0),
             ("skeptical", Expression::Skeptical, 1.0),
+            ("irritated", Expression::Irritated, 1.0),
         ];
         let render = |cr: &Context, expression, blink_scale| {
             let pose = Pose {
