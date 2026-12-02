@@ -4,6 +4,7 @@ import threading
 from pathlib import Path
 from collections import deque
 
+import httpx
 import openai
 
 from compaction import (
@@ -29,6 +30,19 @@ EMPTY_REPLY_FALLBACK = "Sorry, I lost my train of thought there. Say that again?
 SKIPPED_FORCED_REPLY = {
     "memory_remember": "That didn't get saved. Tell me again what to remember.",
 }
+# Reply caps (max_tokens). Without them nothing stopped a runaway generation: seen live
+# 2026-12-02, a forced play_music round generated for 10 minutes and, since LM Studio holds
+# tool-call text back until the call is done, not a byte reached Appy. A forced call is
+# ~25 tokens; 99% of replies were under 190 tokens over two days.
+FORCED_MAX_TOKENS = 256
+REPLY_MAX_TOKENS = 1500
+# With reasoning on, Gemma thinks first, out of the same budget (as appy_memory/llm.py)
+REASONING_HEADROOM = 3000
+# Give up on the model after this long without a byte from it (the read timeout counts
+# from the last data received, so a long reply that keeps coming never trips it). Covers
+# the slowest prompt processing seen (~5.5k uncached tokens, ~15 s; a full 16k context
+# would be ~45 s). The OpenAI client's default was 600 s.
+MODEL_IDLE_TIMEOUT_S = 90
 # How many turns back a tool call still makes a time-only message ("and at 5 pm?") a
 # follow-up to it.
 RECENT_TURNS = 3
@@ -85,6 +99,15 @@ def drop_stale_tool_exchanges(messages: list[dict], start: int, stale_tools: fro
     if carry:  # the turn ended without a final answer: keep what was said
         kept.append({"role": "assistant", "content": carry})
     messages[start:] = kept
+
+
+def model_client(base_url: str, api_key: str) -> openai.OpenAI:
+    """The OpenAI client for Appy's model: gives up after MODEL_IDLE_TIMEOUT_S of silence."""
+    return openai.OpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        timeout=httpx.Timeout(MODEL_IDLE_TIMEOUT_S, connect=10.0),
+    )
 
 
 def describe_error(exc: Exception) -> str:
@@ -325,10 +348,17 @@ class Agent:
             # A forced round is held back (not spoken or shown) until we know the model
             # actually called the tool: LM Studio's tool_choice="required" is only a
             # hint, and a skipped call means an answer made up from stale context.
-            reply, expression, tool_calls = self._stream_round(
+            reply, expression, tool_calls, finish = self._stream_round(
                 effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced),
                 said=said,
             )
+            if forced and finish in ("length", "timeout"):
+                # Stopped before it finished: whatever it wrote is no call to run. Treated
+                # as a skipped call, and what it wrote is logged to find out why it ran away
+                output = "".join(c["function"]["arguments"] for c in tool_calls) or reply
+                print(f"[{forced.name} round cut off: {finish}] ", end="", flush=True)
+                self.log.forced_cut_off(name=forced.name, reason=finish, output=output)
+                reply, tool_calls = "", []
             if forced and not tool_calls and forced.fallback_args is None:
                 print(f"[model skipped {forced.name}; nothing to fall back on] ", end="", flush=True)
                 reply = SKIPPED_FORCED_REPLY.get(forced.name, TOOL_LOOP_FALLBACK)
@@ -446,8 +476,10 @@ class Agent:
         force_tool: str | None = None,
         hold: bool = False,
         said: str = "",
-    ) -> tuple[str, str, list[dict]]:
-        """Stream one completion. Returns (stripped reply, expression, tool calls).
+    ) -> tuple[str, str, list[dict], str | None]:
+        """Stream one completion. Returns (stripped reply, expression, tool calls, finish
+        reason). The finish reason is "length" when max_tokens cut it off, and "timeout"
+        when a forced round's model went quiet (other rounds raise the timeout).
 
         Normally text is printed and spoken as it streams; with `hold` it's only
         collected, for the caller to `_deliver` (or drop). Sentences already in `said`
@@ -466,6 +498,8 @@ class Agent:
             reasoning_effort=effort,
             stream=True,
             stream_options={"include_usage": True},
+            max_tokens=(FORCED_MAX_TOKENS if force_tool else REPLY_MAX_TOKENS)
+            + (0 if effort == "none" else REASONING_HEADROOM),
         )
         if not allow_tools:
             request["tool_choice"] = "none"
@@ -473,7 +507,6 @@ class Agent:
             request["tool_choice"] = "required"
         self.last_usage = None
         self._usage_messages = len(self.messages)
-        stream = self.client.chat.completions.create(**request)
 
         hidden = HiddenChannelFilter()  # before the tag parser: the tag can follow it
         tags = ExpressionTagParser()
@@ -502,19 +535,26 @@ class Agent:
                     if chunk := drop_repeats(chunk, said):
                         self.speaker.speak(chunk)
 
-        for chunk in stream:
-            usage = getattr(chunk, "usage", None)
-            if usage:
-                self.last_usage = usage.prompt_tokens
-            if not chunk.choices:
-                continue  # the usage chunk has no choices
-            delta = chunk.choices[0].delta
-            if delta.tool_calls:
-                _accumulate_tool_calls(tool_calls, delta.tool_calls)
-            if delta.content:
-                text = tags.feed(hidden.feed(delta.content))
-                if text:
-                    on_text(text)
+        finish = None
+        try:
+            for chunk in self.client.chat.completions.create(**request):
+                usage = getattr(chunk, "usage", None)
+                if usage:
+                    self.last_usage = usage.prompt_tokens
+                if not chunk.choices:
+                    continue  # the usage chunk has no choices
+                finish = getattr(chunk.choices[0], "finish_reason", None) or finish
+                delta = chunk.choices[0].delta
+                if delta.tool_calls:
+                    _accumulate_tool_calls(tool_calls, delta.tool_calls)
+                if delta.content:
+                    text = tags.feed(hidden.feed(delta.content))
+                    if text:
+                        on_text(text)
+        except openai.APITimeoutError:
+            if not force_tool:
+                raise
+            finish = "timeout"  # the caller falls back as for a skipped call
 
         # A very short reply may still be held back waiting for a closing "]"
         leftover = tags.feed(hidden.flush()) + tags.flush()
@@ -526,4 +566,5 @@ class Agent:
             self.speaker.speak(tail)
 
         expression = self.pinned_expression() or tags.expression
-        return drop_repeats(reply.strip(), said), expression, [tool_calls[i] for i in sorted(tool_calls)]
+        calls = [tool_calls[i] for i in sorted(tool_calls)]
+        return drop_repeats(reply.strip(), said), expression, calls, finish

@@ -71,6 +71,15 @@ class SessionLoggerTests(unittest.TestCase):
         self.assertEqual(line["error"], "ConnectionError: down")
         self.assertEqual(line["reply"], "Sorry, I couldn't reach my model.")
 
+    def test_forced_cut_off_event_keeps_what_the_model_wrote(self):
+        log = make_logger(self.dir)
+        log.forced_cut_off(name="play_music", reason="length", output="x" * 10_000)
+        (line,) = read_lines(log)
+        self.assertEqual(line["type"], "forced_cut_off")
+        self.assertEqual((line["name"], line["reason"]), ("play_music", "length"))
+        self.assertTrue(line["truncated"])
+        self.assertLess(len(line["output"]), 10_000)
+
     def test_file_is_valid_without_end(self):
         log = make_logger(self.dir)
         log.start(model="m", effort="none")
