@@ -11,10 +11,9 @@ from dotenv import load_dotenv
 
 load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
-from openai import OpenAI
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import tools
-from agent import Agent
+from agent import Agent, model_client
 from dj import DJ, Ducker
 from player import BackgroundPlayer
 from hearing import Ear
@@ -109,7 +108,7 @@ def main():
     ui.start()
     status.announce("booting")
 
-    client = OpenAI(
+    client = model_client(
         base_url=os.getenv("BASE_URL") or "http://127.0.0.1:1234/v1",
         api_key=os.getenv("API_KEY", "ollama"),
     )

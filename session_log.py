@@ -58,6 +58,16 @@ class SessionLogger:
     def compaction(self, summary: str) -> None:
         self._write("compaction", summary=summary)
 
+    def forced_cut_off(self, name: str, reason: str, output: str) -> None:
+        """A forced round (tools.ForcedCall) was stopped before it finished a call: `reason`
+        "length" (it hit its max_tokens) or "timeout" (the model went quiet); `output` is
+        what it had written, kept to find out why it ran away."""
+        extra = {}
+        if len(output) > MAX_TOOL_RESULT_CHARS:
+            output = output[:MAX_TOOL_RESULT_CHARS]
+            extra["truncated"] = True
+        self._write("forced_cut_off", name=name, reason=reason, output=output, **extra)
+
     def turn_error(self, error: str, reply: str) -> None:
         """The turn failed and was rolled back from the history; `reply` is the
         apology the user saw instead of an answer."""
@@ -112,5 +122,6 @@ class NullLogger:
     def tool_call(self, call_id: str, name: str, args: str, pinned_from: dict | None = None) -> None: ...
     def tool_result(self, call_id: str, name: str, result: str) -> None: ...
     def compaction(self, summary: str) -> None: ...
+    def forced_cut_off(self, name: str, reason: str, output: str) -> None: ...
     def turn_error(self, error: str, reply: str) -> None: ...
     def end(self, reason: str) -> None: ...

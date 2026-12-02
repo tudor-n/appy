@@ -3,6 +3,9 @@ import io
 import json
 import unittest
 
+import httpx
+import openai
+
 import agent as agent_mod
 import compaction
 from agent import Agent, prune_old_tool_outputs
@@ -10,8 +13,8 @@ from status import SpeechActivity, StatusTracker
 from compaction import estimate_tokens
 from tools import ForcedCall
 from tests.fakes import (
-    FakeClient, FakeSpeaker, FakeUi, RecordingLogger, completion, text_chunk, tool_chunk,
-    usage_chunk,
+    FakeClient, FakeSpeaker, FakeUi, RecordingLogger, completion, finish_chunk, stalled,
+    text_chunk, tool_chunk, usage_chunk,
 )
 
 
@@ -767,6 +770,112 @@ class PruneTests(unittest.TestCase):
         prune_old_tool_outputs(msgs, keep_recent=6)
         self.assertEqual(msgs[0]["content"], "[pruned]")
         self.assertEqual(msgs[-1]["content"], "new")
+
+
+def model_timeout():
+    return openai.APITimeoutError(request=httpx.Request("POST", "http://model/v1/chat/completions"))
+
+
+class RunawayGuardTests(unittest.TestCase):
+    """Seen live 2026-12-02: a forced play_music round generated for 10 minutes without a
+    byte reaching Appy (LM Studio holds tool-call text back until the call is done), until
+    the OpenAI client's default 600 s timeout ended the turn with an apology."""
+
+    WEEZER = ForcedCall("play_music", {"query": "your drug is a heartbreaker", "kind": "track"})
+
+    def test_a_forced_round_is_capped_and_the_answer_round_has_its_own_cap(self):
+        agent, client, _, _ = make_agent([
+            [tool_chunk(0, "c1", "play_music", '{"query":"Say It Ain\'t So"}')],
+            [text_chunk("Playing it.")],
+        ])
+        run_quietly(agent, "play the weezer one", force=self.WEEZER)
+
+        forced, answer = client.calls
+        self.assertEqual(forced["max_tokens"], agent_mod.FORCED_MAX_TOKENS)
+        self.assertEqual(answer["max_tokens"], agent_mod.REPLY_MAX_TOKENS)
+
+    def test_reasoning_gets_headroom_on_top_of_the_reply_cap(self):
+        agent, client, _, _ = make_agent([[text_chunk("Hm, let me think. Yes.")]])
+        run_quietly(agent, "think hard", effort="high")
+        self.assertEqual(client.calls[0]["max_tokens"],
+                         agent_mod.REPLY_MAX_TOKENS + agent_mod.REASONING_HEADROOM)
+
+    def test_a_forced_round_with_reasoning_on_gets_the_headroom_too(self):
+        # Gemma thinks before it calls, out of the same budget: 256 alone would cut off
+        # every forced round with reasoning on
+        agent, client, _, _ = make_agent([
+            [tool_chunk(0, "c1", "play_music", "{}")],
+            [text_chunk("Playing.")],
+        ])
+        run_quietly(agent, "play the weezer one", force=self.WEEZER, effort="high")
+        self.assertEqual(client.calls[0]["max_tokens"],
+                         agent_mod.FORCED_MAX_TOKENS + agent_mod.REASONING_HEADROOM)
+
+    def test_a_cut_off_forced_call_is_made_by_the_agent(self):
+        ran = []
+        log = RecordingLogger()
+        runaway = '{"kind":"track","query":"heartbreaker heartbreaker heartbreaker'
+        agent, client, speaker, ui = make_agent([
+            [tool_chunk(0, "c1", "play_music", runaway), finish_chunk("length")],
+            [text_chunk("Say It Ain't So is playing.")],
+        ], run_tool=lambda n, a: ran.append((n, json.loads(a))) or '{"playing":"Say It Ain\'t So"}',
+            log=log)
+        run_quietly(agent, "play the weezer one", force=self.WEEZER)
+
+        self.assertEqual(ran, [("play_music", self.WEEZER.fallback_args)])
+        self.assertEqual(speaker.spoken, ["Say It Ain't So is playing."])
+        cut = [kw for name, kw in log.events if name == "forced_cut_off"]
+        self.assertEqual(cut, [{"name": "play_music", "reason": "length", "output": runaway}])
+
+    def test_a_cut_off_forced_call_without_fallback_says_it_wasnt_done(self):
+        agent, client, _, ui = make_agent([
+            [text_chunk("I've saved it. " * 40), finish_chunk("length")],
+        ])
+        run_quietly(agent, "remember it", force=ForcedCall("memory_remember", None))
+
+        self.assertEqual(len(client.calls), 1)
+        self.assertIn(("response", agent_mod.SKIPPED_FORCED_REPLY["memory_remember"], "skeptical"),
+                      ui.events)
+
+    def test_a_forced_round_that_goes_quiet_falls_back_to_the_agents_call(self):
+        ran = []
+        log = RecordingLogger()
+        agent, client, speaker, _ = make_agent([
+            stalled([], model_timeout()),
+            [text_chunk("Say It Ain't So is playing.")],
+        ], run_tool=lambda n, a: ran.append((n, json.loads(a))) or "{}", log=log)
+        run_quietly(agent, "play the weezer one", force=self.WEEZER)
+
+        self.assertEqual(ran, [("play_music", self.WEEZER.fallback_args)])
+        self.assertEqual(speaker.spoken, ["Say It Ain't So is playing."])
+        self.assertNotIn("turn_error", [name for name, _ in log.events])
+        cut = [kw for name, kw in log.events if name == "forced_cut_off"]
+        self.assertEqual(cut, [{"name": "play_music", "reason": "timeout", "output": ""}])
+
+    def test_a_forced_request_that_times_out_before_streaming_falls_back_too(self):
+        ran = []
+        agent, _, _, _ = make_agent([
+            model_timeout(),
+            [text_chunk("Playing.")],
+        ], run_tool=lambda n, a: ran.append(n) or "{}")
+        run_quietly(agent, "play the weezer one", force=self.WEEZER)
+        self.assertEqual(ran, ["play_music"])
+
+    def test_a_normal_round_that_goes_quiet_still_ends_the_turn_with_an_apology(self):
+        log = RecordingLogger()
+        agent, _, _, ui = make_agent([stalled([text_chunk("Well, ")], model_timeout())], log=log)
+        run_quietly(agent, "hi")
+        self.assertEqual([m["role"] for m in agent.messages], ["system"])
+        self.assertIn("turn_error", [name for name, _ in log.events])
+        self.assertIn("couldn't reach my model", [e for e in ui.events if e[0] == "response"][-1][1])
+
+
+class ModelClientTests(unittest.TestCase):
+    def test_the_client_gives_up_after_a_quiet_spell_not_ten_minutes(self):
+        client = agent_mod.model_client("http://model:1234/v1", "key")
+        self.assertEqual(client.timeout.read, agent_mod.MODEL_IDLE_TIMEOUT_S)
+        self.assertLessEqual(agent_mod.MODEL_IDLE_TIMEOUT_S, 120)
+        self.assertEqual(str(client.base_url), "http://model:1234/v1/")
 
 
 if __name__ == "__main__":

@@ -87,9 +87,23 @@ class RecordingLogger:
 
     def __getattr__(self, name: str):
         if name in ("start", "user", "assistant", "tool_call", "tool_result", "compaction", "turn_error",
-                    "end"):
+                    "forced_cut_off", "end"):
             return lambda **kwargs: self.events.append((name, kwargs))
         raise AttributeError(name)
+
+
+def finish_chunk(reason: str):
+    """The last chunk of a choice: no content, just why it stopped ("length" when the
+    request's max_tokens cut it off)."""
+    delta = SimpleNamespace(content=None, tool_calls=None)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=reason)])
+
+
+def stalled(chunks, exc: Exception):
+    """A stream that sends `chunks` and then raises `exc`, the way the OpenAI client does
+    when the server goes quiet for longer than the read timeout mid-stream."""
+    yield from chunks
+    raise exc
 
 
 def usage_chunk(prompt_tokens: int, completion_tokens: int):
