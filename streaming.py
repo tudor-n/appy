@@ -11,7 +11,12 @@ import re
 # sentence takes ~100ms, and a short opener ("Finally.") now starts on its own.
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
-TAG_RE = re.compile(r"^\s*\[([a-zA-Z]+)\]\s*(.*)$", re.DOTALL)
+# What may sit in the brackets at the start of a reply and be taken off: one word (an
+# expression, or a stray word the model put in its place: "[soft]" after setting soft
+# white), or a copy of the turn stamp on Tudor's messages ("[12:29 AM \u00b7 BANTER]",
+# tools.turn_stamp), which an expression tag may follow
+TAG_WORD_RE = re.compile(r"[a-zA-Z]+")
+TURN_STAMP_RE = re.compile(r"\d{1,2}:\d{2}[^\[\]]*")
 VALID_EXPRESSIONS = frozenset({
     "neutral",
     "happy",
@@ -118,14 +123,18 @@ class HiddenChannelFilter:
 class ExpressionTagParser:
     """Peels an optional leading `[expression]` tag off a streamed reply.
 
+    A leading one-word tag that isn't an expression is dropped too, and so is an echoed
+    turn stamp before the tag (see TAG_WORD_RE). Any other leading bracket is kept as text.
+
     Feed it the raw content deltas in order; it returns the text that should be shown
     and spoken (holding back anything that might still turn out to be the tag).
     Call `flush()` once the stream ends to release text held back from a very short
     reply. `expression` holds the parsed expression, defaulting to "neutral".
     """
 
-    # Longest valid tag is "[surprised]" / "[skeptical]" plus a little whitespace slack
-    MAX_TAG_LEN = 14
+    # Held back at most this long waiting for a "]": a turn stamp ("[12:29 AM \u00b7 BANTER]")
+    # plus a little whitespace slack
+    MAX_TAG_LEN = 24
 
     def __init__(self):
         self.expression = "neutral"
@@ -135,27 +144,39 @@ class ExpressionTagParser:
     def feed(self, piece: str) -> str:
         if self._resolved:
             return piece
-
         self._buf += piece
-        stripped = self._buf.lstrip()
-        if not stripped:
-            return ""
-        if not stripped.startswith("["):
-            return self._release(self._buf)
-        if "]" in self._buf:
-            m = TAG_RE.match(self._buf)
-            if m and m.group(1).lower() in VALID_EXPRESSIONS:
-                self.expression = m.group(1).lower()
-                return self._release(m.group(2))
-            return self._release(self._buf)
-        if len(self._buf) > self.MAX_TAG_LEN:
-            return self._release(self._buf)
-        return ""
+        return self._parse(final=False)
 
     def flush(self) -> str:
         if self._resolved:
             return ""
-        return self._release(self._buf)
+        return self._parse(final=True)
+
+    def _parse(self, final: bool) -> str:
+        """The text to show once the start is known, or "" while it may still be a tag."""
+        text = self._buf
+        while True:
+            stripped = text.lstrip()
+            if not stripped.startswith("["):
+                if not stripped and not final:
+                    self._buf = text  # whitespace only so far
+                    return ""
+                return self._release(text)
+            close = stripped.find("]")
+            if close == -1:
+                if final or len(stripped) > self.MAX_TAG_LEN:
+                    return self._release(text)
+                self._buf = text
+                return ""
+            inner, rest = stripped[1:close], stripped[close + 1:]
+            if TURN_STAMP_RE.fullmatch(inner):
+                text = rest.lstrip()  # an echoed turn stamp: the expression tag may follow
+                continue
+            if TAG_WORD_RE.fullmatch(inner):
+                if inner.lower() in VALID_EXPRESSIONS:
+                    self.expression = inner.lower()
+                return self._release(rest.lstrip())
+            return self._release(text)
 
     def _release(self, text: str) -> str:
         self._resolved = True
