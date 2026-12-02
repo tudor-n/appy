@@ -16,6 +16,8 @@ PLAYER = "org.mpris.MediaPlayer2.Player"
 RIFF_IDLE_TITLE = "Not playing"
 # spotifyd takes this name (+ its PID) once it is the playback device
 SPOTIFYD_PREFIX = "org.mpris.MediaPlayer2.spotifyd."
+# spotifyd's other name, held all along; it carries the same MPRIS object
+SPOTIFYD_OWN_PREFIX = "rs.spotifyd."
 
 
 class RiffError(Exception):
@@ -106,6 +108,15 @@ class JeepneyBus:
         self._send(Properties(self._address()).set(prop, signature, value))
 
 
+def _track_uri(meta) -> str | None:
+    """The Spotify URI in MPRIS metadata's track id, or None."""
+    track = str((meta or {}).get("mpris:trackid") or "")
+    if track.startswith("spotify:track:"):
+        return track
+    m = re.search(r"/track/([A-Za-z0-9]+)$", track, re.IGNORECASE)
+    return f"spotify:track:{m.group(1)}" if m else None
+
+
 class MprisPlayer:
     """One MPRIS player. Every call raises RiffNotRunning if it isn't on the bus."""
 
@@ -193,11 +204,7 @@ class MprisPlayer:
     def track_uri(self) -> str | None:
         """The Spotify URI of the song loaded ("spotify:track:…", from its MPRIS track id:
         spotifyd's is "/spotify/track/<id>"), or None if it has no Spotify track id."""
-        track = str((self._get("Metadata") or {}).get("mpris:trackid") or "")
-        if track.startswith("spotify:track:"):
-            return track
-        m = re.search(r"/track/([A-Za-z0-9]+)$", track, re.IGNORECASE)
-        return f"spotify:track:{m.group(1)}" if m else None
+        return _track_uri(self._get("Metadata"))
 
     def now_playing(self) -> dict | None:
         meta = self._get("Metadata") or {}
@@ -232,11 +239,26 @@ class SpotifydPlayer(MprisPlayer):
         super().__init__(bus)
         self._pid = pid
 
-    def _resolve(self) -> str | None:
+    def _resolve(self, prefix: str = SPOTIFYD_PREFIX) -> str | None:
         if self._pid is not None:
             pid = self._pid()
-            return f"{SPOTIFYD_PREFIX}instance{pid}" if pid else None
-        return next((n for n in self._bus.list_names() if n.startswith(SPOTIFYD_PREFIX)), None)
+            return f"{prefix}instance{pid}" if pid else None
+        return next((n for n in self._bus.list_names() if n.startswith(prefix)), None)
+
+    def track_uri(self) -> str | None:
+        """As MprisPlayer.track_uri, also when spotifyd lost its MPRIS name: seen live
+        after a network drop, it reconnected and played on without taking the name back,
+        so the start check (dj._own_shows) couldn't see a play that didn't take. Its
+        other name carries the same player. Only here: controls and "is it playing"
+        stay on the MPRIS name, which is spotifyd's way of saying it's the device."""
+        try:
+            return super().track_uri()
+        except RiffNotRunning:
+            name = self._resolve(SPOTIFYD_OWN_PREFIX)
+            if not name or not self._bus.has_owner(name):
+                raise
+            self._bus.bus_name = name
+            return _track_uri(self._bus.get("Metadata"))
 
 
 class ActivePlayer:

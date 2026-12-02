@@ -444,7 +444,35 @@ class DJ:
                 print(f'[music] heard "{query}": playing {found[0]} from the library '
                       f'({mine[1]:.0f})', flush=True)
                 return found
-        return self._from_hit(hits[0], kind) if hits else None
+        hit = hits[0] if hits else None
+        if kind == "track" and not asked_for:
+            hit = self._sure_hit(query, hits) or self._track_searched_again(query) or hit
+        return self._from_hit(hit, kind) if hit else None
+
+    def _sure_hit(self, query: str, hits: list[dict]) -> dict | None:
+        """The first hit that is what was asked for (SPOTIFY_SURE), not always the top one:
+        seen live, "Hero by Skillet" had Rise by Skillet on top and Hero by Skillet next."""
+        return next((h for h in hits if self._hit_score(query, h) >= SPOTIFY_SURE), None)
+
+    def _track_searched_again(self, query: str) -> dict | None:
+        """A song no hit was sure of, looked for once more: without the "by" of "<song> by
+        <artist>" (Spotify's search reads it as a word to find), then with the artist
+        playing now (seen live: "play some more prince. i vote kiss" came as "Kiss", and
+        Prince's Kiss isn't in Spotify's top 10 for it; Kissing a Fool by Michael Buble
+        played). Only a hit sure for the song and, for the second, by that artist."""
+        title, by, artist = query.rpartition(" by ")
+        if by and title.strip() and artist.strip():
+            again = f"{title.strip()} {artist.strip()}"
+            if hit := self._sure_hit(query, self.spotify.search(again, "track")):
+                return hit
+            return None
+        now = self._song_now()
+        artist = (now or {}).get("artist") or ""
+        if not artist or normalize(artist) in normalize(query):
+            return None
+        hits = self.spotify.search(f"{query} {artist}", "track")
+        return next((h for h in hits if normalize(h.get("artist") or "") == normalize(artist)
+                     and self._hit_score(query, h) >= SPOTIFY_SURE), None)
 
     def _library_named(self, query: str) -> tuple[str, tuple] | None:
         """(kind, _find result) when a vibe's words, without the vibe filler ("something",

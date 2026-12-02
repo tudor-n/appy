@@ -234,6 +234,26 @@ class SpotifydPlayerTests(unittest.TestCase):
                 player = SpotifydPlayer(bus=SpotifydBus([name], props={"Metadata": meta}))
                 self.assertEqual(player.track_uri(), uri)
 
+    def test_track_uri_falls_back_to_spotifyd_s_other_name(self):
+        # Seen live 2026-12-03: after a network drop spotifyd reconnected without taking
+        # its MPRIS name back; the same player stayed on the bus as rs.spotifyd.instance<pid>
+        meta = {"Metadata": {"mpris:trackid": "/spotify/track/779ooI3rBd0CLqCiiJmtVo"}}
+        for pid in (lambda: 4242, None):
+            with self.subTest(pid=pid):
+                bus = SpotifydBus(["rs.spotifyd.instance4242"], props=meta)
+                player = SpotifydPlayer(bus=bus, pid=pid)
+                self.assertEqual(player.track_uri(), "spotify:track:779ooI3rBd0CLqCiiJmtVo")
+                self.assertEqual(bus.bus_name, "rs.spotifyd.instance4242")
+
+    def test_the_fallback_is_only_for_its_own_instance(self):
+        bus = SpotifydBus(["rs.spotifyd.instance111"], props={"Metadata": {"mpris:trackid": "spotify:track:x"}})
+        with self.assertRaises(RiffNotRunning):
+            SpotifydPlayer(bus=bus, pid=lambda: 4242).track_uri()
+
+    def test_track_uri_without_either_name_is_not_running(self):
+        with self.assertRaises(RiffNotRunning):
+            SpotifydPlayer(bus=SpotifydBus([]), pid=lambda: 4242).track_uri()
+
     def test_not_running_without_the_name(self):
         player = SpotifydPlayer(bus=SpotifydBus(["rs.spotifyd.instance4242"]))
         self.assertFalse(player.is_running())

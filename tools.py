@@ -123,7 +123,7 @@ TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "What to search for, e.g. 'Karma Police' or 'gym'; for a vibe, Tudor's words for it."},
+                    "query": {"type": "string", "description": "What to search for, e.g. 'Karma Police' or 'gym'; for a vibe, Tudor's words for it. For a song, add its artist whenever Tudor named one anywhere in his message: 'some more prince, i vote kiss' is 'Kiss Prince'."},
                     "kind": {"type": "string", "enum": list(PLAY_KINDS)},
                     "queue": {"type": "boolean"},
                 },
