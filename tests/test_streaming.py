@@ -70,6 +70,11 @@ class ExpressionTagParserTests(unittest.TestCase):
         self.assertEqual(feed_all(p, ["Hi", " there"]), "Hi there")
         self.assertEqual(p.expression, "neutral")
 
+    def test_irritated_tag(self):
+        p = ExpressionTagParser()
+        self.assertEqual(feed_all(p, ["[irri", "tated] Fine. Again."]), "Fine. Again.")
+        self.assertEqual(p.expression, "irritated")
+
     def test_unknown_word_tag_is_dropped(self):
         p = ExpressionTagParser()
         self.assertEqual(feed_all(p, ["[angry] no"]), "no")

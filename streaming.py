@@ -25,6 +25,7 @@ VALID_EXPRESSIONS = frozenset({
     "surprised",
     "focused",
     "skeptical",
+    "irritated",
 })
 
 

@@ -43,7 +43,7 @@ The bridge replays the last `status` (after `effort`) to every UI that connects,
 that connects mid-boot still shows "loading…" and the mascot's loading bar.
 
 **Expressions:** `neutral`, `happy`, `excited`, `curious`, `surprised`, `focused`,
-`skeptical`. The LLM picks one by starting its reply with a tag like `[happy]`, which
+`skeptical`, `irritated`. The LLM picks one by starting its reply with a tag like `[happy]`, which
 `ExpressionTagParser` strips before the text is shown or spoken.
 
 ## UI → backend

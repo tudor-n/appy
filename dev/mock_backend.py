@@ -31,6 +31,7 @@ EXPRESSIONS = [
     "surprised",
     "focused",
     "skeptical",
+    "irritated",
 ]
 
 SYSTEM_PROMPT = f"""You are Appy, a minimalist, witty desktop companion living on the user's screen.
@@ -47,6 +48,7 @@ Choose the single best expression for your reply from:
 - "surprised": unexpected info, sudden realization, playful shock
 - "focused": technical, analytical, debugging, serious work
 - "skeptical": teasing doubt, questioning a claim, dry humor
+- "irritated": mildly annoyed, unimpressed, "really? again?"
 """
 
 LLM_URL = os.getenv("APPY_LLM_URL", "")  # e.g. http://localhost:11434/v1/chat/completions
