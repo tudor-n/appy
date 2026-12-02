@@ -360,6 +360,78 @@ BLACK = [{"uri": f"spotify:track:b{n}", "title": t, "artists": ["Metallica"]}
          for n, t in enumerate(["Enter Sandman", "Sad But True", "Holier Than Thou"], 1)]
 
 
+def song(title, artist, uri):
+    return {"name": title, "uri": f"spotify:track:{uri}", "artist": artist}
+
+
+class QuerySpotify(FakeSpotify):
+    """FakeSpotify whose track search answers by query, as Spotify did live."""
+
+    def __init__(self, tracks, **kw):
+        super().__init__(**kw)
+        self.tracks = tracks
+
+    def search(self, query, kind, limit=5):
+        self.calls.append(("search", query, kind))
+        return list(self.tracks.get(query, [])) if kind == "track" else []
+
+
+class WrongSongTests(DJTestCase):
+    """Seen live 2026-12-03: Appy took Spotify's top hit whatever it was."""
+
+    def played(self):
+        (call,) = self.spotify_calls("play")
+        uris = call[3]  # ("play", device, context, uris[, offset]): no album, so uris
+        return uris[0]
+
+    def test_a_hit_with_the_asked_title_beats_a_top_hit_with_another(self):
+        # "Hero by Skillet": Spotify's top hit was Rise by Skillet, Hero by Skillet second
+        sp = QuerySpotify({"Hero by Skillet": [song("Rise", "Skillet", "rise"),
+                                               song("Hero", "Skillet", "hero")]})
+        result = self.run_tool(self.dj(spotify=sp).play_music, "Hero by Skillet", "track")
+        self.assertEqual(self.played(), "spotify:track:hero")
+        self.assertEqual(result["playing"], "Hero by Skillet")
+
+    def test_by_is_searched_without_it_when_no_hit_has_the_title(self):
+        sp = QuerySpotify({"Hero by Skillet": [song("Rise", "Skillet", "rise")],
+                           "Hero Skillet": [song("Hero", "Skillet", "hero")]})
+        self.run_tool(self.dj(spotify=sp).play_music, "Hero by Skillet", "track")
+        self.assertEqual(self.played(), "spotify:track:hero")
+
+    def test_a_title_by_its_own_words_is_not_split(self):
+        sp = QuerySpotify({"Stand by Me": [song("Stand By Me", "Ben E. King", "stand")]})
+        self.run_tool(self.dj(spotify=sp).play_music, "Stand by Me", "track")
+        self.assertEqual(self.played(), "spotify:track:stand")
+        self.assertEqual([c[1] for c in self.spotify_calls("search")], ["Stand by Me"])
+
+    def test_a_bare_title_is_looked_for_by_the_artist_playing(self):
+        # "play some more prince. i vote kiss" came as "Kiss": Kissing a Fool by Michael
+        # Buble played; Prince's Kiss isn't in Spotify's top 10 for "Kiss"
+        sp = QuerySpotify({"Kiss": [song("Kissing a Fool", "Michael Bubl\u00e9", "fool"),
+                                    song("Kiss from a Rose", "Seal", "rose")],
+                           "Kiss Prince": [song("Kiss", "Prince", "kiss")]},
+                          )
+        dj = self.dj(riff=FakeRiff(now={"title": "Play in the Sunshine", "artist": "Prince"}),
+                     spotify=sp)
+        result = self.run_tool(dj.play_music, "Kiss", "track")
+        self.assertEqual(self.played(), "spotify:track:kiss")
+        self.assertEqual(result["playing"], "Kiss by Prince")
+
+    def test_the_top_hit_still_plays_when_nothing_matches_better(self):
+        sp = QuerySpotify({"Kiss": [song("Kissing a Fool", "Michael Bubl\u00e9", "fool")],
+                           "Kiss Prince": [song("Purple Rain", "Prince", "rain")]})
+        dj = self.dj(riff=FakeRiff(now={"title": "Play in the Sunshine", "artist": "Prince"}),
+                     spotify=sp)
+        self.run_tool(dj.play_music, "Kiss", "track")
+        self.assertEqual(self.played(), "spotify:track:fool")
+
+    def test_a_sure_top_hit_needs_no_second_search(self):
+        sp = QuerySpotify({"Kiss by Prince": [song("Kiss", "Prince", "kiss")]})
+        dj = self.dj(riff=FakeRiff(now={"title": "Hero", "artist": "Skillet"}), spotify=sp)
+        self.run_tool(dj.play_music, "Kiss by Prince", "track")
+        self.assertEqual(len(self.spotify_calls("search")), 1)
+
+
 class SameAlbumTests(DJTestCase):
     # seen live: "something else from the same album" became a skip, which played
     # whatever was queued instead
