@@ -19,6 +19,8 @@ AGENDA_LISTED = 8  # items named in a tool result
 UNREACHABLE_TEXT = json.loads(UNREACHABLE)["error"]
 ITEM_FIELDS = ("text", "due", "remind", "prio", "move_to")
 PILL_KINDS = {"done": "done", "undone": "undone", "change": "change", "delete": "delete"}
+CARD_ITEM_FIELDS = ("id", "text", "label", "prio", "overdue", "project")
+DESK_KINDS = {"add", "undo", *PILL_KINDS.values()}  # every `kind` of a desk_committed pill
 
 
 def _err(text: str) -> str:
@@ -251,6 +253,9 @@ class DeskView:
         found = data.get("slug", slug)
         self.refresh_projects()  # open_items / changed must be current
         info = next((p for p in self._projects if p["slug"] == found), {})
+        if "items" in data:  # the tasks tab: only what the card draws
+            data = {**data, "items": [{k: i[k] for k in CARD_ITEM_FIELDS if k in i}
+                                      for i in data["items"]]}
         payload = {**data, "view": "project", "slug": data.get("slug", slug),
                    "title": data.get("title") or slug, "part": data.get("part", part)}
         result = {"shown": payload["slug"], "part": payload["part"],

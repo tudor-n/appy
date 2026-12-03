@@ -174,6 +174,35 @@ pub enum BackendEvent {
     MemorySettings {
         auto_approve: bool,
     },
+    /// A desk change (task added, ticked, changed, undone...): a chat pill.
+    DeskCommitted {
+        kind: DeskKind,
+        summary: String,
+        /// The change's commit, so the pill's Undo can name it.
+        #[serde(default)]
+        commit: String,
+    },
+    /// The desk card was asked to close.
+    DeskCardClose,
+    /// A desk action failed: shown in the chat.
+    DeskError {
+        text: String,
+    },
+}
+
+/// What a desk pill reports (`DESK_KINDS` in desk_view.py).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeskKind {
+    Add,
+    Done,
+    Undone,
+    Change,
+    Delete,
+    Undo,
+    /// A kind newer than this UI: still shown, without an Undo button.
+    #[serde(other)]
+    Other,
 }
 
 /// One note's pending update: the whole note before and after.
@@ -222,6 +251,106 @@ pub enum Decision {
 pub enum Widget {
     Weather(WeatherReport),
     Music(MusicReport),
+    Desk(DeskCard),
+}
+
+/// Which screen the desk card shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeskView {
+    #[default]
+    Agenda,
+    Projects,
+    Project,
+    /// A view newer than this UI: drawn as the agenda.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A project's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeskPart {
+    #[default]
+    Spec,
+    Tasks,
+    Journal,
+    Notes,
+}
+
+/// The desk card (desk_view.py): one struct for all three views; each fills only its own
+/// fields.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeskCard {
+    pub view: DeskView,
+    #[serde(default)]
+    pub title: String,
+    /// Agenda and the project's tasks tab.
+    #[serde(default)]
+    pub items: Vec<DeskItem>,
+    /// Items the card has no room for.
+    #[serde(default)]
+    pub more: u32,
+    /// Projects view.
+    #[serde(default)]
+    pub projects: Vec<DeskProject>,
+    /// Project view.
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub part: DeskPart,
+    #[serde(default)]
+    pub sections: Vec<SpecSection>,
+    #[serde(default)]
+    pub days: Vec<JournalDay>,
+    #[serde(default)]
+    pub lines: Vec<NoteLine>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeskItem {
+    pub id: String,
+    pub text: String,
+    pub label: String,
+    /// `high`, `normal` or `low`.
+    pub prio: String,
+    pub overdue: bool,
+    /// The project's title, when the agenda mixes projects.
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeskProject {
+    pub slug: String,
+    pub title: String,
+    pub open: u32,
+    pub changed: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SpecSection {
+    pub name: String,
+    pub lines: Vec<SpecLine>,
+}
+
+/// `key` is empty for a plain bullet.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SpecLine {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct JournalDay {
+    pub date: String,
+    pub entries: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NoteLine {
+    pub date: String,
+    pub text: String,
 }
 
 /// What Riff is playing, for the now-playing card (music.rs).
@@ -308,6 +437,21 @@ pub enum ClientEvent {
     },
     /// Turn auto-approve on or off (the panel pill's menu).
     MemoryAutoApprove { on: bool },
+    /// Tick an item on the desk card.
+    DeskDone { id: String },
+    /// Un-tick it again.
+    DeskUndone { id: String },
+    /// Open a project on the desk card (a project row or tab click).
+    DeskOpen {
+        slug: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        part: Option<DeskPart>,
+    },
+    /// Undo the newest desk change, or exactly `commits` (newest first).
+    DeskUndo {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        commits: Vec<String>,
+    },
 }
 
 /// Snapshot served to the panel pill at `GET /state`.
@@ -646,6 +790,105 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn parses_desk_cards() {
+        let card = |json: &str| {
+            let BackendEvent::Widget(Widget::Desk(card)) = serde_json::from_str(json).unwrap()
+            else {
+                panic!("not a desk card");
+            };
+            card
+        };
+        let agenda = card(
+            r#"{"type":"widget","widget":"desk","view":"agenda","title":"TO DO","items":[{"id":"t-1","text":"buy tape","label":"today","prio":"high","overdue":true,"project":null},{"id":"t-2","text":"flash","label":"Fri","prio":"normal","overdue":false,"project":"DUMMY"}],"more":3}"#,
+        );
+        assert_eq!((agenda.view, agenda.more, agenda.items.len()), (DeskView::Agenda, 3, 2));
+        assert!(agenda.items[0].overdue && agenda.items[0].project.is_none());
+        assert_eq!(agenda.items[1].project.as_deref(), Some("DUMMY"));
+
+        let projects = card(
+            r#"{"type":"widget","widget":"desk","view":"projects","projects":[{"slug":"dummy","title":"DUMMY","open":2,"changed":"2026-12-03"}]}"#,
+        );
+        assert_eq!(projects.view, DeskView::Projects);
+        assert_eq!((projects.projects[0].open, projects.more), (2, 0));
+
+        let spec = card(
+            r#"{"type":"widget","widget":"desk","view":"project","slug":"dummy","title":"DUMMY","part":"spec","sections":[{"name":"Servos","lines":[{"key":"count","value":"6"},{"key":"","value":"MG996R"}]}]}"#,
+        );
+        assert_eq!((spec.view, spec.part), (DeskView::Project, DeskPart::Spec));
+        assert_eq!(spec.sections[0].lines[0].key, "count");
+
+        let journal = card(
+            r#"{"type":"widget","widget":"desk","view":"project","slug":"dummy","title":"DUMMY","part":"journal","days":[{"date":"2026-12-03","entries":["a","b"]}]}"#,
+        );
+        assert_eq!((journal.part, journal.days[0].entries.len()), (DeskPart::Journal, 2));
+
+        let notes = card(
+            r#"{"type":"widget","widget":"desk","view":"project","slug":"dummy","title":"DUMMY","part":"notes","lines":[{"date":"2026-12-03","text":"hi"}]}"#,
+        );
+        assert_eq!((notes.part, notes.lines[0].text.as_str()), (DeskPart::Notes, "hi"));
+
+        let tasks = card(
+            r#"{"type":"widget","widget":"desk","view":"project","slug":"dummy","title":"DUMMY","part":"tasks","items":[],"more":0}"#,
+        );
+        assert_eq!(tasks.part, DeskPart::Tasks);
+
+        // A view this UI doesn't know still parses
+        let odd = card(r#"{"type":"widget","widget":"desk","view":"calendar"}"#);
+        assert_eq!(odd.view, DeskView::Unknown);
+    }
+
+    #[test]
+    fn parses_desk_events() {
+        let ev: BackendEvent = serde_json::from_str(
+            r#"{"type":"desk_committed","kind":"done","summary":"Done: x","commit":"abc"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            ev,
+            BackendEvent::DeskCommitted { kind: DeskKind::Done, ref commit, .. } if commit == "abc"
+        ));
+        let ev: BackendEvent =
+            serde_json::from_str(r#"{"type":"desk_committed","kind":"teleported","summary":"x"}"#)
+                .unwrap();
+        assert!(matches!(
+            ev,
+            BackendEvent::DeskCommitted { kind: DeskKind::Other, ref commit, .. } if commit.is_empty()
+        ));
+        let ev: BackendEvent = serde_json::from_str(r#"{"type":"desk_card_close"}"#).unwrap();
+        assert!(matches!(ev, BackendEvent::DeskCardClose));
+        let ev: BackendEvent =
+            serde_json::from_str(r#"{"type":"desk_error","text":"Couldn't undo: x"}"#).unwrap();
+        assert!(matches!(ev, BackendEvent::DeskError { ref text } if text == "Couldn't undo: x"));
+    }
+
+    #[test]
+    fn serializes_desk_client_events() {
+        let json = serde_json::to_string(&ClientEvent::DeskDone { id: "t-1".into() }).unwrap();
+        assert_eq!(json, r#"{"type":"desk_done","id":"t-1"}"#);
+        let json = serde_json::to_string(&ClientEvent::DeskUndone { id: "t-1".into() }).unwrap();
+        assert_eq!(json, r#"{"type":"desk_undone","id":"t-1"}"#);
+        let json = serde_json::to_string(&ClientEvent::DeskOpen {
+            slug: "dummy".into(),
+            part: None,
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"type":"desk_open","slug":"dummy"}"#);
+        let json = serde_json::to_string(&ClientEvent::DeskOpen {
+            slug: "dummy".into(),
+            part: Some(DeskPart::Journal),
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"type":"desk_open","slug":"dummy","part":"journal"}"#);
+        let json = serde_json::to_string(&ClientEvent::DeskUndo { commits: vec![] }).unwrap();
+        assert_eq!(json, r#"{"type":"desk_undo"}"#);
+        let json = serde_json::to_string(&ClientEvent::DeskUndo {
+            commits: vec!["c2".into(), "c1".into()],
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"type":"desk_undo","commits":["c2","c1"]}"#);
     }
 
     #[test]

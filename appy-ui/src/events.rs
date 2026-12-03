@@ -100,6 +100,11 @@ impl App {
             }
             BackendEvent::MemoryError { text } => self.ui.chat.push_notice(&text),
             BackendEvent::MemorySettings { auto_approve } => s.auto_approve = Some(auto_approve),
+            // Task 10: the desk card and its pills
+            BackendEvent::Widget(Widget::Desk(_)) => {}
+            BackendEvent::DeskCommitted { .. } => {}
+            BackendEvent::DeskCardClose => {}
+            BackendEvent::DeskError { .. } => {}
         }
 
         self.sync_pill(&s);
