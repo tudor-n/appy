@@ -4,7 +4,7 @@ Sends each phrasing with the real system prompt (prompt.txt + docs/desk-prompt.m
 the full tool set main.py sends with memory on, and a fixed turn stamp to the LLM in .env
 (BASE_URL / MODEL). No forced call. Scores the first tool call; the tools are never executed.
 Two scores per run: (a) the model alone, (b) the production path (tools.forced_call forcing
-a tool, and agent.py's retry of a call written out as text).
+a tool, and agent.py making a call written out as text, or retrying it).
 No project spec is attached, so case 13 (a spec question) needs a desk read/search call.
 Cases 2, 3, 14, 15 and 17 (spec lines, done, move, push a reminder) are also run through a
 real desk (appy_memory.desk.Desk in a temp dir, served in-process by create_app, through
@@ -169,22 +169,38 @@ def first_call(client, model, prompt, schemas, prior, text, only=None):
 def production(client, model, prompt, schemas, prior, text, desk):
     """What main.py + agent.py do: tools.forced_call forces a tool (only it is offered, with
     tool_choice required; a skipped call is made with the forced fallback args), and a call
-    written out as text is retried once, forced. Returns (call or None, shown text)."""
+    written out as text is made with the arguments it wrote, or, if they can't be read,
+    retried once, forced. Returns (call or None, shown text)."""
     forced = tools.forced_call(text, frozenset())
     call, content = first_call(client, model, prompt, schemas, prior, text,
                                forced.name if forced else None)
     if call is None and not forced:
         name = next((t["function"]["name"] for t in schemas
-                     if content.lstrip().lstrip("[").split("]", 1)[-1].lstrip()
-                     .startswith(t["function"]["name"] + "(")), None)
+                     if _unstamped(content).startswith(t["function"]["name"] + "(")), None)
+        if name and (args := tools.parse_written_call(content, name, _params(schemas, name))) is not None:
+            return (name, args, json.dumps(args)), f"(written as text, made) {content}"
         if name:  # agent.py: never speak it, retry once forcing that tool
             forced = tools.ForcedCall(name, None)
             call, content = first_call(client, model, prompt, schemas, prior, text, name)
             content = f"(written as text, retried forced) {content}"
+    if call is None and forced and (args := tools.parse_written_call(
+            content, forced.name, _params(schemas, forced.name))) is not None:
+        return (forced.name, args, json.dumps(args)), f"(forced, written as text, made) {content}"
     if call is None and forced and forced.fallback_args is not None:
         call = (forced.name, forced.fallback_args, json.dumps(forced.fallback_args))
         content = "(skipped, agent made the call) " + content
     return call, content
+
+
+def _params(schemas, name):
+    return next((t["function"].get("parameters") for t in schemas
+                 if t["function"]["name"] == name), None)
+
+
+def _unstamped(content: str) -> str:
+    """The reply without its leading [expression] tag."""
+    content = content.lstrip()
+    return content.split("]", 1)[-1].lstrip() if content.startswith("[") else content
 
 
 def main():

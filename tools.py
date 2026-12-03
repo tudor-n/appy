@@ -1,3 +1,4 @@
+import ast
 import datetime
 import json
 import os
@@ -993,6 +994,73 @@ class ForcedCall:
             return True
         return plain_playlist_name(str(theirs)) == plain_playlist_name(str(said))
 
+def parse_written_call(text: str, name: str, params: dict | None = None) -> dict | None:
+    """The arguments of a call to `name` the model wrote out as text instead of making it
+    ("desk_add(kind='spec', project='dummy', text='wrist servo: MG996R')", or one dict of
+    arguments, JSON's true/false/null too), wherever it is in `text`. None if there's no such
+    call, it isn't a plain call with literal, named arguments (a quote broken by an
+    apostrophe, a cut-off call), or the arguments don't fit `params` (the tool's JSON
+    schema: only its properties, all its required ones). Nothing in `text` is ever run."""
+    found = re.search(rf"(?<![\w.]){re.escape(name)}\(", text)
+    end = found and _closing_bracket(text, found.end() - 1)
+    if not end:
+        return None
+    try:
+        call = _JsonNames().visit(ast.parse(text[found.start():end + 1], mode="eval").body)
+        if not isinstance(call, ast.Call):
+            return None
+        if call.args:
+            args = ast.literal_eval(call.args[0]) if len(call.args) == 1 and not call.keywords else None
+        elif any(k.arg is None for k in call.keywords):
+            return None
+        else:
+            args = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return None
+    if not isinstance(args, dict) or not args or not all(isinstance(k, str) for k in args):
+        return None
+    try:
+        json.dumps(args)  # no sets, bytes or ... (the call is sent on as JSON)
+    except (TypeError, ValueError):
+        return None
+    if params and (not set(args) <= set(params.get("properties", {}))
+                   or not set(params.get("required", ())) <= set(args)):
+        return None
+    return args
+
+
+class _JsonNames(ast.NodeTransformer):
+    """true / false / null, written JSON-style inside a Python-looking call."""
+    _VALUES = {"true": True, "false": False, "null": None}
+
+    def visit_Name(self, node):
+        if node.id in self._VALUES:
+            return ast.copy_location(ast.Constant(self._VALUES[node.id]), node)
+        return node
+
+
+def _closing_bracket(text: str, start: int) -> int | None:
+    """Where the bracket opened at `start` closes (brackets inside quotes don't count)."""
+    depth, quote, i = 0, None, start
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
 # Clear desk requests (tasks, reminders, projects). Gemma says "added!" / "skipped it!"
 # without calling the tool, so these force it. Never matched: questions ("remind me what my
 # PSU is?"), "I can't remember to eat" (not a request to Appy), "bring up the weather"
@@ -1081,6 +1149,16 @@ _EXACT_VALUE = re.compile(
     r"[A-Z]{2,}\d|\bv\d|\d+\.\d+|\b\d+(?:\.\d+)?\s?" + _UNITS + r"(?![A-Za-z])")
 _VOCATIVE = re.compile(r"^\s*(?:(?:hey|ok|okay|yo)\s+)?appy\b[,!.:]?\s*", re.IGNORECASE)
 _APPY_SUBJECT = re.compile(r"^appy(?:'s)?\s+(?:is|runs|uses|has)\b|^appy's\b", re.IGNORECASE)
+# A question with its "?" lost in speech-to-text ("what do I have to do to flash the ESP32 on
+# dummy") is not a spec to file
+_QUESTION_START = re.compile(
+    r"^(?:what|how|why|when|where|which|who|whose|do|does|did|can|could|should|would|will"
+    r"|is|are|was|were|has|have|isn't|aren't|wasn't|doesn't|didn't|can't|won't|hasn't"
+    r"|tell me|explain|any idea|i wonder)\b", re.IGNORECASE)
+# Filler in front of the question ("So what do I...", "Um, what's...")
+_LEAD_FILLER = re.compile(
+    r"^(?:(?:so|and|but|also|well|um+|uh+|hmm+|okay|ok|right|alright)\b[,.]?\s*)+",
+    re.IGNORECASE)
 
 
 def desk_spec_call(text: str) -> ForcedCall | None:
@@ -1090,6 +1168,10 @@ def desk_spec_call(text: str) -> ForcedCall | None:
         return None
     # A leading "Hey Appy," is Tudor talking to Appy, not naming the appy project
     said = _VOCATIVE.sub("", text, count=1)
+    # ("Appy is on 4.2" loses its "Appy" to the vocative strip, and is still a statement)
+    asked = _LEAD_FILLER.sub("", said.lstrip(), count=1)
+    if _QUESTION_START.match(asked) and not _APPY_SUBJECT.match(text.strip()):
+        return None
     if not _FACT_VERB.search(said) or not _EXACT_VALUE.search(said) or not _names_project(text):
         return None
     return ForcedCall("desk_add", None)

@@ -68,10 +68,12 @@ class SessionLogger:
             extra["truncated"] = True
         self._write("forced_cut_off", name=name, reason=reason, output=output, **extra)
 
-    def written_call(self, name: str, retried: bool, output: str) -> None:
-        """The model wrote a call to `name` out as text instead of making it; `retried`:
-        the round was repeated, forced. `output` is what it wrote."""
-        self._write("written_call", name=name, retried=retried, output=output[:MAX_TOOL_RESULT_CHARS])
+    def written_call(self, name: str, retried: bool, output: str, ran: bool = False) -> None:
+        """The model wrote a call to `name` out as text instead of making it; `ran`: its
+        arguments were read and the call made; `retried`: the round was repeated, forced.
+        `output` is what it wrote."""
+        self._write("written_call", name=name, retried=retried, ran=ran,
+                    output=output[:MAX_TOOL_RESULT_CHARS])
 
     def turn_error(self, error: str, reply: str) -> None:
         """The turn failed and was rolled back from the history; `reply` is the
@@ -128,6 +130,6 @@ class NullLogger:
     def tool_result(self, call_id: str, name: str, result: str) -> None: ...
     def compaction(self, summary: str) -> None: ...
     def forced_cut_off(self, name: str, reason: str, output: str) -> None: ...
-    def written_call(self, name: str, retried: bool, output: str) -> None: ...
+    def written_call(self, name: str, retried: bool, output: str, ran: bool = False) -> None: ...
     def turn_error(self, error: str, reply: str) -> None: ...
     def end(self, reason: str) -> None: ...

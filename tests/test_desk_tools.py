@@ -254,6 +254,23 @@ class DeskToolTests(unittest.TestCase):
             with self.subTest(text):  # (the weather word may still force get_weather)
                 self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
 
+    def test_a_question_without_a_question_mark_does_not_force_a_spec(self):
+        # Speech-to-text often drops the "?": a how-to question is not a spec to file
+        tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])
+        for text in ("What do I have to do to flash the ESP32 on dummy",
+                     "how do I wire the MG996R on Dummy",
+                     "Hey Appy, can Dummy's servo run at 6 V",
+                     "is Dummy's servo an MG996R", "should Appy be on 4.2 by now",
+                     "tell me why Dummy's ESP32 has 2 cores",
+                     "So what do I have to do to flash the ESP32 on dummy",
+                     "And what voltage does Dummy's servo need, 6 V or 5 V",
+                     "Um what's the servo on Dummy, an MG996R", "Okay, what's Dummy's servo, MG996R",
+                     "Isn't Dummy's servo an MG996R", "Doesn't Dummy run at 6 V",
+                     "Has Dummy got an MG996R", "I wonder if Dummy's servo is an MG996R",
+                     "any idea if Dummy's servo is an MG996R"):
+            with self.subTest(text):
+                self.assertIsNone(self.forced(text))
+
     def test_weather_with_appy_and_a_number_stays_weather(self):
         tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])
         self.assertEqual(self.forced("Appy, what's the weather in 3 hours").name, "get_weather")
@@ -281,6 +298,55 @@ class DeskToolTests(unittest.TestCase):
 
     def test_skipped_reply(self):
         self.assertEqual(SKIPPED_FORCED_REPLY["desk_add"], "That didn't get filed. Tell me again?")
+
+
+
+class ParseWrittenCallTests(unittest.TestCase):
+    """A call the model wrote out as text instead of making it (Gemma does, even forced)."""
+
+    def test_keyword_arguments(self):
+        self.assertEqual(
+            tools.parse_written_call(
+                "desk_add(kind='spec', project='dummy', text=\"wrist servo: MG996R\")", "desk_add"),
+            {"kind": "spec", "project": "dummy", "text": "wrist servo: MG996R"})
+
+    def test_text_around_the_call_and_brackets_inside_strings(self):
+        self.assertEqual(
+            tools.parse_written_call(
+                "Filing it. desk_add(kind='note', text='try (bigger) wheels', prio=2) Done!",
+                "desk_add"),
+            {"kind": "note", "text": "try (bigger) wheels", "prio": 2})
+
+    def test_one_dict_of_arguments(self):
+        self.assertEqual(
+            tools.parse_written_call('desk({"action": "agenda", "project": "fifi"})', "desk"),
+            {"action": "agenda", "project": "fifi"})
+
+    def test_json_style_literals(self):
+        self.assertEqual(
+            tools.parse_written_call('desk_add({"kind": "task", "done": true, "project": null})',
+                                     "desk_add"),
+            {"kind": "task", "done": True, "project": None})
+
+    def test_arguments_must_fit_the_schema(self):
+        params = {"type": "object", "required": ["kind", "text"],
+                  "properties": {"kind": {}, "text": {}, "project": {}}}
+        self.assertEqual(tools.parse_written_call("desk_add(kind='spec', text='x')", "desk_add", params),
+                         {"kind": "spec", "text": "x"})
+        for text in ("desk_add(kind='spec')", "desk_add(kind='spec', text='x', colour='red')"):
+            with self.subTest(text):
+                self.assertIsNone(tools.parse_written_call(text, "desk_add", params))
+
+    def test_nothing_usable_is_none(self):
+        for text in ("desk work is dull", "desk_add()", "desk_add(kind='spec', text='Dummy's servo')",
+                     "desk_add(kind='spec', text=", "desk_add(kind=open('x'))", "desk_add('spec')",
+                     "my_desk_add(kind='spec')", "desk_add(**extra)", "desk_add([1, 2])",
+                     "desk_add(kind={1, 2})", "desk_add(kind=b'x')", "desk_add(text=...)"):
+            with self.subTest(text):
+                self.assertIsNone(tools.parse_written_call(text, "desk_add"))
+
+    def test_another_tool_is_not_this_one(self):
+        self.assertIsNone(tools.parse_written_call("desk(action='agenda')", "desk_add"))
 
 
 if __name__ == "__main__":
