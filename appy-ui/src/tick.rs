@@ -176,19 +176,27 @@ impl App {
             CardKind::Music => music_slot,
             CardKind::Weather => weather_slot,
             CardKind::Desk => {
-                let cards = (music || weather).then_some(Rect {
-                    x: column.0,
-                    y: column.1,
-                    w: column_size.0,
-                    h: column_size.1,
-                });
+                // Clear of the weather/music column, and of the open chat (in glass mode
+                // `clear_of` already is the whole panel)
+                let mut keep_clear: Vec<Rect> = (music || weather)
+                    .then_some(Rect {
+                        x: column.0,
+                        y: column.1,
+                        w: column_size.0,
+                        h: column_size.1,
+                    })
+                    .into_iter()
+                    .collect();
+                if s.chat_open && !s.locked {
+                    keep_clear.extend(self.ui.chat_bounds());
+                }
                 layout::desk_slot(
                     body,
                     clear_of,
-                    cards,
+                    &keep_clear,
                     self.ui.card_size(kind),
                     self.ui.window_size(),
-                    (s.placement.side, s.chat_open),
+                    s.placement.side,
                     self.ui.memory_bounds(),
                 )
             }

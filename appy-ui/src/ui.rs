@@ -247,8 +247,13 @@ impl Ui {
         if locked {
             self.shell_bounds()
         } else {
-            self.in_shell(self.chat_panel.upcast_ref())
+            self.chat_bounds()
         }
+    }
+
+    /// The chat panel's rect (as it's being put, see `in_shell`).
+    pub fn chat_bounds(&self) -> Option<Rect> {
+        self.in_shell(self.chat_panel.upcast_ref())
     }
 
     /// Where `widget` (inside the shell) is on the stage, going by where the shell has

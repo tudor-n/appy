@@ -262,25 +262,26 @@ fn clamp_span(start: f64, len: f64, limit: f64) -> f64 {
 }
 
 /// Where the desk card goes. Like `card_slot`, it stays clear of `clear_of` (Appy's
-/// body, or the glass panel), but also of `cards` (the weather/music column, when one
-/// is up): those two count as one block, so the desk card ends up in its own column
-/// further out (or above or below them all). `chat` is (the chat's side, open).
+/// body, or the glass panel), but also of `keep_clear`: the weather/music column when
+/// one is up, and the chat panel while it's open (the desk card never times out, so it
+/// must never sit on the chat). They all count as one block, so the desk card ends up
+/// in its own column further out, or above or below them all.
 ///
 /// Preference: beside the block on the side away from the chat (bottom-aligned with
 /// Appy's body, slid up or down to stay on screen), then above it, then below it, then
-/// (if the chat is hidden) on the chat's side. The first spot that's fully on screen and
-/// clear of `avoid` (the memory panel) wins; otherwise the one sticking out least, pushed
-/// back onto the screen.
+/// beside it on the chat's side (past the open chat, or beside Appy when it's hidden).
+/// The first spot that's fully on screen and clear of `avoid` (the memory panel) wins;
+/// otherwise the one sticking out least, pushed back onto the screen.
 pub fn desk_slot(
     body: Rect,
     clear_of: Rect,
-    cards: Option<Rect>,
+    keep_clear: &[Rect],
     desk: Size,
     win: Size,
-    chat: (HSide, bool),
+    chat_side: HSide,
     avoid: Option<Rect>,
 ) -> Point {
-    let block = cards.map_or(clear_of, |c| clear_of.union(&c));
+    let block = keep_clear.iter().fold(clear_of, |b, r| b.union(r));
     let (w, h) = desk;
     let side_y = clamp_span(body.y + body.h - h, h, win.1);
     let mid_x = clamp_span(body.x + (body.w - w) * 0.5, w, win.0);
@@ -289,16 +290,11 @@ pub fn desk_slot(
     let above = (mid_x, block.y - CARD_GAP - h);
     let below = (mid_x, block.y + block.h + CARD_GAP);
 
-    let (chat_side, chat_open) = chat;
     let (away, toward) = match chat_side {
         HSide::Right => (left, right),
         HSide::Left => (right, left),
     };
-    let mut candidates = vec![away, above, below];
-    if !chat_open {
-        candidates.push(toward);
-    }
-    let (x, y) = best_spot(&candidates, desk, win, avoid);
+    let (x, y) = best_spot(&[away, above, below, toward], desk, win, avoid);
     (clamp_span(x, w, win.0), clamp_span(y, h, win.1))
 }
 
@@ -563,9 +559,9 @@ mod tests {
     #[test]
     fn desk_sits_opposite_the_chat_bottom_aligned() {
         let body = body_at(800.0, 600.0);
-        let p = desk_slot(body, body, None, DESK, WIN, (HSide::Right, true), None);
+        let p = desk_slot(body, body, &[], DESK, WIN, HSide::Right, None);
         assert_eq!(p, (800.0 - 14.0 - 240.0, 696.0 - 300.0));
-        let p = desk_slot(body, body, None, DESK, WIN, (HSide::Left, true), None);
+        let p = desk_slot(body, body, &[], DESK, WIN, HSide::Left, None);
         assert_eq!(p, (800.0 + 96.0 + 14.0, 696.0 - 300.0));
     }
 
@@ -574,13 +570,13 @@ mod tests {
         let body = body_at(800.0, 600.0);
         // the two stacked cards beside Appy, on the side away from the chat
         let cards = Rect { x: 800.0 - 14.0 - 104.0, y: 696.0 - 218.0, w: 104.0, h: 218.0 };
-        let p = desk_slot(body, body, Some(cards), DESK, WIN, (HSide::Right, true), None);
+        let p = desk_slot(body, body, &[cards], DESK, WIN, HSide::Right, None);
         assert_eq!(p, (cards.x - 14.0 - 240.0, 696.0 - 300.0));
         let desk = Rect { x: p.0, y: p.1, w: DESK.0, h: DESK.1 };
         assert!(!desk.intersects(&cards) && !desk.intersects(&body));
         // cards above Appy: the desk still goes beside him, clear of them too
         let above = Rect { x: 796.0, y: 600.0 - 14.0 - 104.0, w: 104.0, h: 104.0 };
-        let p = desk_slot(body, body, Some(above), DESK, WIN, (HSide::Right, true), None);
+        let p = desk_slot(body, body, &[above], DESK, WIN, HSide::Right, None);
         assert_eq!(p.0, 796.0 - 14.0 - 240.0);
     }
 
@@ -589,7 +585,7 @@ mod tests {
         let body = body_at(800.0, 600.0);
         // The memory panel covers the spot left of Appy: the desk card goes above him
         let panel = Rect { x: 500.0, y: 400.0, w: 220.0, h: 300.0 };
-        let p = desk_slot(body, body, None, DESK, WIN, (HSide::Right, true), Some(panel));
+        let p = desk_slot(body, body, &[], DESK, WIN, HSide::Right, Some(panel));
         assert_eq!(p, (848.0 - 120.0, 600.0 - 14.0 - 300.0));
         let desk = Rect { x: p.0, y: p.1, w: DESK.0, h: DESK.1 };
         assert!(!desk.intersects(&panel));
@@ -600,18 +596,46 @@ mod tests {
         // Appy near the top: bottom-aligned with him, the card would stick out the top
         let body = body_at(800.0, 40.0);
         let tall = (320.0, 420.0);
-        let p = desk_slot(body, body, None, tall, WIN, (HSide::Right, true), None);
+        let p = desk_slot(body, body, &[], tall, WIN, HSide::Right, None);
         assert_eq!(p, (800.0 - 14.0 - 320.0, 0.0));
+    }
+
+    /// The open chat panel beside the body (22 px from it, like the real shell).
+    fn open_chat(body: Rect, side: HSide) -> Rect {
+        let x = match side {
+            HSide::Right => body.x + body.w + 22.0,
+            HSide::Left => body.x - 22.0 - 290.0,
+        };
+        Rect { x, y: body.y + body.h - 300.0, w: 290.0, h: 310.0 }
+    }
+
+    #[test]
+    fn desk_never_covers_the_open_chat_near_the_side_edges() {
+        for size in [(240.0, 300.0), (320.0, 420.0)] {
+            for (x, side) in [(0.0, HSide::Right), (1824.0, HSide::Left)] {
+                for y in [400.0, 600.0, 900.0] {
+                    let body = body_at(x, y);
+                    let chat = open_chat(body, side);
+                    let p = desk_slot(body, body, &[chat], size, WIN, side, None);
+                    let desk = Rect { x: p.0, y: p.1, w: size.0, h: size.1 };
+                    let case = format!("{size:?} at {x},{y} {side:?}: {p:?}");
+                    assert!(on_screen(p, size), "{case}");
+                    assert!(!desk.intersects(&chat), "covers the chat: {case}");
+                    assert!(!desk.intersects(&body), "covers Appy: {case}");
+                }
+            }
+        }
     }
 
     #[test]
     fn desk_goes_below_in_the_top_left_corner_with_the_chat_open() {
         let body = body_at(0.0, 0.0);
-        let p = desk_slot(body, body, None, DESK, WIN, (HSide::Right, true), None);
+        let p = desk_slot(body, body, &[], DESK, WIN, HSide::Right, None);
         assert_eq!(p, (0.0, 96.0 + 14.0));
-        // chat hidden: the chat's side is free, but below comes first
-        let p = desk_slot(body, body, None, DESK, WIN, (HSide::Right, false), None);
-        assert_eq!(p, (0.0, 96.0 + 14.0));
+        // ...before the far side of the open chat
+        let chat = open_chat(body, HSide::Right);
+        let p = desk_slot(body, body, &[chat], DESK, WIN, HSide::Right, None);
+        assert_eq!(p, (0.0, chat.y + chat.h + 14.0));
     }
 
     #[test]
@@ -619,12 +643,12 @@ mod tests {
         // A small screen where nothing fits cleanly
         let win = (400.0, 300.0);
         let body = body_at(150.0, 100.0);
-        let p = desk_slot(body, body, None, (320.0, 420.0), win, (HSide::Right, true), None);
+        let p = desk_slot(body, body, &[], (320.0, 420.0), win, HSide::Right, None);
         assert!(p.0 >= 0.0 && p.1 >= 0.0 && p.0 + 320.0 <= 400.0);
         // and on the real screen, from every corner
         for (x, y) in [(0.0, 0.0), (1824.0, 0.0), (0.0, 984.0), (1824.0, 984.0)] {
             for side in [HSide::Right, HSide::Left] {
-                let p = desk_slot(body_at(x, y), body_at(x, y), None, (320.0, 420.0), WIN, (side, true), None);
+                let p = desk_slot(body_at(x, y), body_at(x, y), &[], (320.0, 420.0), WIN, side, None);
                 assert!(on_screen(p, (320.0, 420.0)), "{x},{y} {side:?}: {p:?}");
             }
         }

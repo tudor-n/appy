@@ -121,7 +121,11 @@ impl App {
                 });
                 self.ui.chat.push_desk(kind, &summary, &commit, undo);
             }
-            BackendEvent::DeskError { text } => self.ui.chat.push_notice(&text),
+            BackendEvent::DeskError { text } => {
+                // A failed tick comes back un-struck when the backend re-sends the card
+                self.ui.desk.forget_ticks();
+                self.ui.chat.push_notice(&text);
+            }
         }
 
         self.sync_pill(&s);

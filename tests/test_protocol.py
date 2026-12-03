@@ -164,6 +164,7 @@ class ProtocolDriftTests(unittest.TestCase):
             desk = Desk(Path(tmp)).open()
             desk.add("task", "order servos", project="dummy", due="2026-12-01", prio="high", now=now)
             desk.add("task", "buy tape", now=now)
+            desk.add("reminder", "call the dentist", project="dummy", remind="2026-12-03 10:00", now=now)
             desk.add("spec", "servos: 6", project="dummy", section="Servos", now=now)
             desk.add("journal", "flashed it", project="dummy", now=now)
             desk.add("note", "ask about gears", project="dummy", now=now)

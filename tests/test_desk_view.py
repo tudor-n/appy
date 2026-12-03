@@ -100,6 +100,13 @@ class DeskViewTests(unittest.TestCase):
         self.assertEqual(self.ui.events[-1], ("close",))
         self.assertFalse(self.view.is_open())
 
+    def test_card_items_say_whether_they_are_reminders(self):
+        reminder = dict(entry("r-1111", "call the dentist", label="10:00"), kind="reminder")
+        self.client.items = [reminder, entry("t-2222", "buy tape")]
+        self.view.run("agenda")
+        card = self.ui.cards()[0]
+        self.assertEqual([i["kind"] for i in card["items"]], ["reminder", "task"])
+
     def test_agenda_caps_at_six_and_counts_more(self):
         self.client.items = [entry("t-%04d" % n, "item %d" % n) for n in range(9)]
         out = json.loads(self.view.run("agenda"))

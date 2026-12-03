@@ -174,14 +174,14 @@ async def memory_demo(ws: WebSocket, data: dict, items: list) -> None:
 # --desk: a made-up desk, answered like desk_view.py would
 DESK_DEMO = "--desk" in sys.argv
 DESK_ITEMS = [
-    {"id": "r-1a2b", "text": "Call the dentist", "label": "10:00", "prio": "normal", "overdue": False, "project": None},
-    {"id": "t-3c4d", "text": "Order 2 servos", "label": "Fri", "prio": "high", "overdue": False, "project": "dummy"},
-    {"id": "t-5e6f", "text": "Reprint wrist sleeve", "label": "", "prio": "normal", "overdue": False, "project": "dummy"},
-    {"id": "t-7a8b", "text": "Networks homework", "label": "Mon", "prio": "normal", "overdue": True, "project": None},
-    {"id": "t-9c0d", "text": "Try bigger wheels on the rover chassis", "label": "", "prio": "low", "overdue": False, "project": "fifi"},
-    {"id": "t-1e2f", "text": "Flash the new ESP32 firmware", "label": "Dec 9", "prio": "normal", "overdue": False, "project": "dummy"},
-    {"id": "t-3a4b", "text": "Buy kapton tape", "label": "", "prio": "normal", "overdue": False, "project": None},
-    {"id": "t-5c6d", "text": "Back up the NAS", "label": "", "prio": "low", "overdue": False, "project": "workbench"},
+    {"id": "r-1a2b", "text": "Call the dentist", "kind": "reminder", "label": "10:00", "prio": "normal", "overdue": False, "project": None},
+    {"id": "t-3c4d", "text": "Order 2 servos", "kind": "task", "label": "Fri", "prio": "high", "overdue": False, "project": "dummy"},
+    {"id": "t-5e6f", "text": "Reprint wrist sleeve", "kind": "task", "label": "", "prio": "normal", "overdue": False, "project": "dummy"},
+    {"id": "t-7a8b", "text": "Networks homework", "kind": "task", "label": "Mon", "prio": "normal", "overdue": True, "project": None},
+    {"id": "t-9c0d", "text": "Try bigger wheels on the rover chassis", "kind": "task", "label": "", "prio": "low", "overdue": False, "project": "fifi"},
+    {"id": "t-1e2f", "text": "Flash the new ESP32 firmware", "kind": "task", "label": "Dec 9", "prio": "normal", "overdue": False, "project": "dummy"},
+    {"id": "t-3a4b", "text": "Buy kapton tape", "kind": "task", "label": "", "prio": "normal", "overdue": False, "project": None},
+    {"id": "t-5c6d", "text": "Back up the NAS", "kind": "task", "label": "", "prio": "low", "overdue": False, "project": "workbench"},
 ]
 DESK_TITLES = {"dummy": "Dummy", "fifi": "Fifi", "workbench": "Workbench", "appy": "Appy"}
 DESK_SPEC = [

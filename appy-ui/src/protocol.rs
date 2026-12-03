@@ -311,6 +311,9 @@ pub struct DeskCard {
 pub struct DeskItem {
     pub id: String,
     pub text: String,
+    /// `task` or `reminder` (older backends send neither: drawn like a task).
+    #[serde(default)]
+    pub kind: String,
     pub label: String,
     /// `high`, `normal` or `low`.
     pub prio: String,

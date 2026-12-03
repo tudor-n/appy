@@ -5,6 +5,7 @@
 //! Also the desk pills' bursts (`DeskBurst`), which chat.rs draws like memory pills.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,8 @@ pub enum RowModel {
         high: bool,
         /// The label is drawn in the warning colour.
         overdue: bool,
+        /// A reminder due today: the label is drawn in the accent colour.
+        accent: bool,
         /// The project's title, only when the list mixes projects.
         project: Option<String>,
     },
@@ -77,6 +80,7 @@ pub fn rows(card: &DeskCard) -> Vec<RowModel> {
             label: i.label.clone(),
             high: i.prio == "high",
             overdue: i.overdue,
+            accent: i.kind == "reminder" && !i.overdue && (i.label == "today" || is_clock(&i.label)),
             project: i.project.clone().filter(|_| mixed),
         })
         .collect();
@@ -125,6 +129,21 @@ pub fn project_meta(open: u32, changed: &str, today: &str) -> String {
     }
 }
 
+/// "10:00": the label of something due today at a time.
+fn is_clock(label: &str) -> bool {
+    let b = label.as_bytes();
+    b.len() == 5 && b[2] == b':' && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
+}
+
+impl RowModel {
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            RowModel::Item { id, .. } => Some(id),
+            RowModel::More(_) => None,
+        }
+    }
+}
+
 /// What a click on a to-do row does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {
@@ -132,32 +151,97 @@ pub enum Click {
     Undone,
 }
 
-/// A to-do row's tick: struck at the first click, un-struck by a second one within
-/// `UNDO_WINDOW`; after that it fades out and takes no more clicks.
-#[derive(Debug, Default)]
-pub struct Tick {
-    struck_at: Option<Instant>,
+/// A ticked row: when, and where it was drawn (so it can stay there until it fades).
+#[derive(Debug, Clone)]
+struct Struck {
+    at: Instant,
+    index: usize,
+    row: RowModel,
 }
 
-impl Tick {
-    pub fn click(&mut self, now: Instant) -> Option<Click> {
-        match self.struck_at {
+/// The card's ticked rows, kept across re-sent cards. A first click strikes a row (send
+/// `desk_done`), a second one within `UNDO_WINDOW` un-strikes it (`desk_undone`); after
+/// that it fades out and takes no more clicks.
+///
+/// The backend re-sends the card as soon as the Mac has ticked the item, which is well
+/// inside the window, so `draw` keeps rows in their window struck: still struck if the
+/// new card has them, put back where they were if it doesn't. Everything else comes
+/// from the new card.
+#[derive(Debug, Default)]
+pub struct Ticked {
+    /// Which list the ticks are on (`list_key`): a card showing another one starts afresh.
+    list: Option<String>,
+    rows: HashMap<String, Struck>,
+}
+
+/// The to-do list a card shows (an agenda, or a project's tasks), if any.
+fn list_key(card: &DeskCard) -> Option<String> {
+    match (card.view, card.part) {
+        (DeskView::Agenda | DeskView::Unknown, _) => Some(format!("agenda:{}", card.title)),
+        (DeskView::Project, DeskPart::Tasks) => Some(format!("tasks:{}", card.slug)),
+        _ => None,
+    }
+}
+
+impl Ticked {
+    /// A click on `row`, drawn at `index`: what to send, if anything.
+    pub fn click(&mut self, row: &RowModel, index: usize, now: Instant) -> Option<Click> {
+        let id = row.id()?;
+        match self.rows.get(id) {
             None => {
-                self.struck_at = Some(now);
+                let struck = Struck { at: now, index, row: row.clone() };
+                self.rows.insert(id.to_string(), struck);
                 Some(Click::Done)
             }
-            Some(_) if self.should_fade(now) => None,
+            Some(_) if self.should_fade(id, now) => None,
             Some(_) => {
-                self.struck_at = None;
+                self.rows.remove(id);
                 Some(Click::Undone)
             }
         }
     }
 
     /// Struck long enough ago that it's on its way out.
-    pub fn should_fade(&self, now: Instant) -> bool {
-        self.struck_at
-            .is_some_and(|t| now.saturating_duration_since(t) >= UNDO_WINDOW)
+    pub fn should_fade(&self, id: &str, now: Instant) -> bool {
+        self.rows
+            .get(id)
+            .is_some_and(|s| now.saturating_duration_since(s.at) >= UNDO_WINDOW)
+    }
+
+    /// Drop every tick (a desk action failed: the backend re-sends the card as it is).
+    pub fn forget(&mut self) {
+        self.rows.clear();
+    }
+
+    /// The rows to draw for `card`, each with when it was struck (None: it isn't).
+    pub fn draw(&mut self, card: &DeskCard, now: Instant) -> Vec<(RowModel, Option<Instant>)> {
+        let list = list_key(card);
+        if list != self.list {
+            self.rows.clear();
+            self.list = list;
+        }
+        self.rows
+            .retain(|_, s| now.saturating_duration_since(s.at) < UNDO_WINDOW);
+        let mut drawn: Vec<(RowModel, Option<Instant>)> = rows(card)
+            .into_iter()
+            .map(|r| {
+                let at = r.id().and_then(|id| self.rows.get(id)).map(|s| s.at);
+                (r, at)
+            })
+            .collect();
+        let mut gone: Vec<&Struck> = self
+            .rows
+            .iter()
+            .filter(|(id, _)| !drawn.iter().any(|(r, _)| r.id() == Some(id.as_str())))
+            .map(|(_, s)| s)
+            .collect();
+        gone.sort_by_key(|s| s.index);
+        for s in gone {
+            // back where it was, among the items (the "+ N more" row stays last)
+            let items = drawn.iter().take_while(|(r, _)| r.id().is_some()).count();
+            drawn.insert(s.index.min(items), (s.row.clone(), Some(s.at)));
+        }
+        drawn
     }
 }
 
@@ -262,6 +346,7 @@ struct Inner {
     tabs: GtkBox,
     scrolled: ScrolledWindow,
     on_send: RefCell<Option<Rc<SendFn>>>,
+    ticked: Rc<RefCell<Ticked>>,
 }
 
 impl DeskCardUi {
@@ -304,6 +389,7 @@ impl DeskCardUi {
                 tabs,
                 scrolled,
                 on_send: RefCell::new(None),
+                ticked: Rc::new(RefCell::new(Ticked::default())),
             }),
         }
     }
@@ -321,8 +407,14 @@ impl DeskCardUi {
             .unwrap_or_else(|| Rc::new(|_| {}))
     }
 
-    /// Show `card`, replacing whatever the card showed (a row that's gone from the new
-    /// list is simply gone).
+    /// A desk action failed: forget the ticks, so the rows come back un-struck when the
+    /// backend re-sends the card.
+    pub fn forget_ticks(&self) {
+        self.inner.ticked.borrow_mut().forget();
+    }
+
+    /// Show `card`, replacing whatever the card showed, except for rows ticked in the
+    /// last `UNDO_WINDOW` (see `Ticked`).
     pub fn set(&self, card: &DeskCard) {
         let inner = &self.inner;
         let project = card.view == DeskView::Project;
@@ -386,80 +478,77 @@ impl DeskCardUi {
 
     /// The to-do list (or a project's tasks): click a row to tick it.
     fn fill_rows(&self, body: &GtkBox, card: &DeskCard) {
-        for row in rows(card) {
-            match row {
-                RowModel::More(n) => {
+        let drawn = self.inner.ticked.borrow_mut().draw(card, Instant::now());
+        for (index, (model, struck_at)) in drawn.into_iter().enumerate() {
+            let RowModel::Item { id, text, label, high, overdue, accent, project } = &model else {
+                if let RowModel::More(n) = model {
                     let more = dim_label(&format!("+ {n} more"));
                     more.set_xalign(1.0);
                     more.add_css_class("desk-more");
                     body.append(&more);
                 }
-                RowModel::Item { id, text, label, high, overdue, project } => {
-                    let row = GtkBox::new(Orientation::Horizontal, 6);
-                    let mark = Label::new(Some("○"));
-                    mark.add_css_class("desk-mark");
-                    let text = Label::builder()
-                        .label(&text)
-                        .xalign(0.0)
-                        .hexpand(true)
-                        .ellipsize(gtk4::pango::EllipsizeMode::End)
-                        .build();
-                    text.add_css_class("desk-text");
-                    row.append(&mark);
-                    row.append(&text);
-                    if let Some(project) = project {
-                        let project = dim_label(&project);
-                        project.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                        project.set_max_width_chars(10);
-                        row.append(&project);
-                    }
-                    if !label.is_empty() {
-                        let label = Label::new(Some(&label));
-                        label.add_css_class("desk-label");
-                        if overdue {
-                            label.add_css_class("overdue");
-                        }
-                        row.append(&label);
-                    }
-                    if high {
-                        let bang = Label::new(Some("!"));
-                        bang.add_css_class("desk-bang");
-                        row.append(&bang);
-                    }
-                    let button = row_button(&row);
-                    self.tick_on_click(&button, &mark, id);
-                    body.append(&button);
-                }
+                continue;
+            };
+            let row = GtkBox::new(Orientation::Horizontal, 6);
+            let mark = Label::new(Some("○"));
+            mark.add_css_class("desk-mark");
+            let text = Label::builder()
+                .label(text)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .build();
+            text.add_css_class("desk-text");
+            row.append(&mark);
+            row.append(&text);
+            if let Some(project) = project {
+                let project = dim_label(project);
+                project.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                project.set_max_width_chars(10);
+                row.append(&project);
             }
+            if !label.is_empty() {
+                let label = Label::new(Some(label));
+                label.add_css_class("desk-label");
+                if *overdue {
+                    label.add_css_class("overdue");
+                } else if *accent {
+                    label.add_css_class("accent");
+                }
+                row.append(&label);
+            }
+            if *high {
+                let bang = Label::new(Some("!"));
+                bang.add_css_class("desk-bang");
+                row.append(&bang);
+            }
+            let button = row_button(&row);
+            if let Some(at) = struck_at {
+                strike(&button, &mark, true);
+                fade_later(&button, &self.inner.ticked, id, at);
+            }
+            self.tick_on_click(&button, &mark, model.clone(), index);
+            body.append(&button);
         }
     }
 
     /// Strike the row and send `desk_done`; a second click before it fades sends
     /// `desk_undone`. After `UNDO_WINDOW` it fades out.
-    fn tick_on_click(&self, row: &Button, mark: &Label, id: String) {
-        let tick = Rc::new(RefCell::new(Tick::default()));
-        let send = self.sender();
-        let mark = mark.clone();
-        row.connect_clicked(move |row| {
-            match tick.borrow_mut().click(Instant::now()) {
+    fn tick_on_click(&self, button: &Button, mark: &Label, row: RowModel, index: usize) {
+        let (ticked, send, mark) = (self.inner.ticked.clone(), self.sender(), mark.clone());
+        button.connect_clicked(move |button| {
+            let now = Instant::now();
+            let click = ticked.borrow_mut().click(&row, index, now);
+            let id = row.id().unwrap_or_default().to_string();
+            match click {
                 Some(Click::Done) => {
-                    row.add_css_class("struck");
-                    mark.set_text("✓");
-                    send(ClientEvent::DeskDone { id: id.clone() });
-                    let (tick, row) = (tick.clone(), row.clone());
-                    // a little past the window, so the check below can't land early
-                    let wait = UNDO_WINDOW + Duration::from_millis(20);
-                    glib::timeout_add_local_once(wait, move || {
-                        if tick.borrow().should_fade(Instant::now()) {
-                            row.add_css_class("fading");
-                            glib::timeout_add_local_once(FADE, move || row.set_visible(false));
-                        }
-                    });
+                    strike(button, &mark, true);
+                    fade_later(button, &ticked, &id, now);
+                    send(ClientEvent::DeskDone { id });
                 }
                 Some(Click::Undone) => {
-                    row.remove_css_class("struck");
-                    mark.set_text("○");
-                    send(ClientEvent::DeskUndone { id: id.clone() });
+                    strike(button, &mark, false);
+                    send(ClientEvent::DeskUndone { id });
                 }
                 None => {}
             }
@@ -534,6 +623,29 @@ fn fill_notes(body: &GtkBox, card: &DeskCard) {
     body.append(&grid);
 }
 
+fn strike(row: &Button, mark: &Label, struck: bool) {
+    if struck {
+        row.add_css_class("struck");
+    } else {
+        row.remove_css_class("struck");
+    }
+    mark.set_text(if struck { "✓" } else { "○" });
+}
+
+/// Fade the row out once the tick struck at `at` is past its undo window (unless it was
+/// un-ticked, or the card has been redrawn since: then this row is gone anyway).
+fn fade_later(row: &Button, ticked: &Rc<RefCell<Ticked>>, id: &str, at: Instant) {
+    let (row, ticked, id) = (row.clone(), ticked.clone(), id.to_string());
+    // a little past the window, so the check below can't land early
+    let wait = (at + UNDO_WINDOW).saturating_duration_since(Instant::now()) + Duration::from_millis(20);
+    glib::timeout_add_local_once(wait, move || {
+        if ticked.borrow().should_fade(&id, Instant::now()) {
+            row.add_css_class("fading");
+            glib::timeout_add_local_once(FADE, move || row.set_visible(false));
+        }
+    });
+}
+
 /// A clickable row: a flat button around the row's labels.
 fn row_button(row: &GtkBox) -> Button {
     let button = Button::builder().child(row).focus_on_click(false).build();
@@ -604,6 +716,7 @@ mod tests {
         DeskItem {
             id: id.into(),
             text: format!("task {id}"),
+            kind: if id.starts_with("r-") { "reminder" } else { "task" }.into(),
             label: label.into(),
             prio: prio.into(),
             overdue: false,
@@ -712,18 +825,134 @@ mod tests {
     }
 
     #[test]
+    fn desk_reminders_due_today_get_the_accent() {
+        let mut late = item("r-3", "1 Dec", "normal", None);
+        late.overdue = true;
+        let card = agenda(
+            vec![
+                item("r-1", "10:00", "normal", None),
+                item("r-2", "today", "normal", None),
+                late,
+                item("r-4", "Fri", "normal", None),
+                item("t-5", "10:00", "normal", None),
+            ],
+            0,
+        );
+        let accents: Vec<bool> = rows(&card)
+            .iter()
+            .map(|r| matches!(r, RowModel::Item { accent: true, .. }))
+            .collect();
+        // overdue keeps the warning colour; tasks and later reminders stay plain
+        assert_eq!(accents, [true, true, false, false, false]);
+    }
+
+    fn ids(drawn: &[(RowModel, Option<Instant>)]) -> Vec<String> {
+        drawn
+            .iter()
+            .map(|(r, at)| {
+                let id = match r {
+                    RowModel::Item { id, .. } => id.clone(),
+                    RowModel::More(n) => format!("+{n}"),
+                };
+                if at.is_some() { format!("{id}*") } else { id }
+            })
+            .collect()
+    }
+
+    fn agenda_of(ids: &[&str], more: u32) -> DeskCard {
+        agenda(ids.iter().map(|id| item(id, "", "normal", None)).collect(), more)
+    }
+
+    /// Click the drawn row with this id.
+    fn click(t: &mut Ticked, drawn: &[(RowModel, Option<Instant>)], id: &str, now: Instant) -> Option<Click> {
+        let index = drawn.iter().position(|(r, _)| r.id() == Some(id)).unwrap();
+        t.click(&drawn[index].0, index, now)
+    }
+
+    #[test]
     fn desk_tick_undo_window_then_fade() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        let mut tick = Tick::default();
-        assert!(!tick.should_fade(ms(5_000)));
-        assert_eq!(tick.click(t0), Some(Click::Done));
-        assert!(!tick.should_fade(ms(1_000)));
-        assert_eq!(tick.click(ms(1_000)), Some(Click::Undone));
-        assert!(!tick.should_fade(ms(3_000))); // un-struck rows stay
-        assert_eq!(tick.click(ms(3_000)), Some(Click::Done));
-        assert!(tick.should_fade(ms(4_500)));
-        assert_eq!(tick.click(ms(4_600)), None); // fading: too late to undo
+        let mut t = Ticked::default();
+        let drawn = t.draw(&agenda_of(&["t-1"], 0), t0);
+        assert!(!t.should_fade("t-1", ms(5_000)));
+        assert_eq!(click(&mut t, &drawn, "t-1", t0), Some(Click::Done));
+        assert!(!t.should_fade("t-1", ms(1_000)));
+        assert_eq!(click(&mut t, &drawn, "t-1", ms(1_000)), Some(Click::Undone));
+        assert!(!t.should_fade("t-1", ms(3_000))); // un-struck rows stay
+        assert_eq!(click(&mut t, &drawn, "t-1", ms(3_000)), Some(Click::Done));
+        assert!(t.should_fade("t-1", ms(4_500)));
+        assert_eq!(click(&mut t, &drawn, "t-1", ms(4_600)), None); // fading: too late to undo
+    }
+
+    #[test]
+    fn desk_a_resent_card_keeps_rows_struck_in_their_window() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut t = Ticked::default();
+        let drawn = t.draw(&agenda_of(&["t-1", "t-2", "t-3"], 0), t0);
+        click(&mut t, &drawn, "t-2", t0);
+        // the backend re-sends the card before the Mac has ticked it
+        let drawn = t.draw(&agenda_of(&["t-1", "t-2", "t-3"], 0), ms(300));
+        assert_eq!(ids(&drawn), ["t-1", "t-2*", "t-3"]);
+        assert_eq!(drawn[1].1, Some(t0)); // the same tick: it fades on the same clock
+        // and a click on it still un-ticks it
+        assert_eq!(click(&mut t, &drawn, "t-2", ms(500)), Some(Click::Undone));
+        let drawn = t.draw(&agenda_of(&["t-1", "t-2", "t-3"], 0), ms(600));
+        assert_eq!(ids(&drawn), ["t-1", "t-2", "t-3"]);
+    }
+
+    #[test]
+    fn desk_a_ticked_row_gone_from_the_resent_card_stays_until_it_fades() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut t = Ticked::default();
+        let drawn = t.draw(&agenda_of(&["t-1", "t-2", "t-3"], 1), t0);
+        click(&mut t, &drawn, "t-2", t0);
+        let drawn = t.draw(&agenda_of(&["t-1", "t-3"], 1), ms(400));
+        assert_eq!(ids(&drawn), ["t-1", "t-2*", "t-3", "+1"]);
+        // once its window is over it's simply gone
+        let drawn = t.draw(&agenda_of(&["t-1", "t-3"], 1), ms(1_600));
+        assert_eq!(ids(&drawn), ["t-1", "t-3", "+1"]);
+    }
+
+    #[test]
+    fn desk_ticking_a_second_row_during_the_round_trip() {
+        // The review's case: tick A, then B; A's re-send must not draw B un-struck, so
+        // a second click on B un-ticks it instead of sending another desk_done
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut t = Ticked::default();
+        let drawn = t.draw(&agenda_of(&["t-a", "t-b", "t-c", "t-d"], 0), t0);
+        assert_eq!(click(&mut t, &drawn, "t-a", t0), Some(Click::Done));
+        assert_eq!(click(&mut t, &drawn, "t-c", ms(200)), Some(Click::Done));
+        let drawn = t.draw(&agenda_of(&["t-b", "t-c", "t-d"], 0), ms(500)); // A done
+        assert_eq!(ids(&drawn), ["t-a*", "t-b", "t-c*", "t-d"]);
+        let drawn = t.draw(&agenda_of(&["t-b", "t-d"], 0), ms(700)); // C done
+        assert_eq!(ids(&drawn), ["t-a*", "t-b", "t-c*", "t-d"]);
+        assert_eq!(click(&mut t, &drawn, "t-c", ms(900)), Some(Click::Undone));
+    }
+
+    #[test]
+    fn desk_ticks_belong_to_one_list() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut t = Ticked::default();
+        let drawn = t.draw(&agenda_of(&["t-1", "t-2"], 0), t0);
+        click(&mut t, &drawn, "t-1", t0);
+        // another view: nothing carried over, and nothing comes back afterwards
+        let tasks: DeskCard = serde_json::from_str(
+            r#"{"view":"project","slug":"dummy","part":"tasks","items":[
+            {"id":"t-1","text":"a","label":"","prio":"normal","overdue":false}]}"#,
+        )
+        .unwrap();
+        assert_eq!(ids(&t.draw(&tasks, ms(200))), ["t-1"]);
+        assert_eq!(ids(&t.draw(&agenda_of(&["t-2"], 0), ms(400))), ["t-2"]);
+        // a desk_error forgets the ticks, so the failed row comes back un-struck
+        let drawn = t.draw(&agenda_of(&["t-1", "t-2"], 0), ms(500));
+        click(&mut t, &drawn, "t-2", ms(500));
+        t.forget();
+        assert_eq!(ids(&t.draw(&agenda_of(&["t-1", "t-2"], 0), ms(600))), ["t-1", "t-2"]);
     }
 
     fn burst(kind: DeskKind, summary: &str, commit: &str, at: Instant) -> DeskBurst {

@@ -387,6 +387,11 @@ button.desk-row.struck .desk-text {
     color: #c4431d;
     font-weight: 600;
 }
+/* A reminder due today: the accent colour */
+.desk-label.accent {
+    color: #2563c9;
+    font-weight: 600;
+}
 .desk-bang {
     color: #000000;
     font-size: 12px;

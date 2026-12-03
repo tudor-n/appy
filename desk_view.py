@@ -19,7 +19,7 @@ AGENDA_LISTED = 8  # items named in a tool result
 UNREACHABLE_TEXT = json.loads(UNREACHABLE)["error"]
 ITEM_FIELDS = ("text", "due", "remind", "prio", "move_to")
 PILL_KINDS = {"done": "done", "undone": "undone", "change": "change", "delete": "delete"}
-CARD_ITEM_FIELDS = ("id", "text", "label", "prio", "overdue", "project")
+CARD_ITEM_FIELDS = ("id", "text", "kind", "label", "prio", "overdue", "project")
 DESK_KINDS = {"add", "undo", *PILL_KINDS.values()}  # every `kind` of a desk_committed pill
 
 
@@ -235,7 +235,8 @@ class DeskView:
             title = "TO DO" if not project else self._title(project)
             shown = items[:AGENDA_SHOWN]
             mixed = len({i.get("project") for i in items}) > 1
-            card_items = [{"id": i["id"], "text": i["text"], "label": i.get("label", ""),
+            card_items = [{"id": i["id"], "text": i["text"], "kind": i.get("kind", "task"),
+                           "label": i.get("label", ""),
                            "prio": i.get("prio", "normal"), "overdue": bool(i.get("overdue")),
                            "project": self._title(i["project"]) if mixed and i.get("project")
                            else None} for i in shown]
