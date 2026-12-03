@@ -1046,7 +1046,7 @@ def _open_call(what: str) -> ForcedCall | None:
             break
     words = [w for w in re.findall(r"[a-z0-9]+", what.lower()) if w not in ("s", "the", "my", "project")]
     slug = known_project(" ".join(words))
-    if not words or slug is None or not set(words) <= _desk_matcher[slug]:
+    if not words or slug is None or not set(words) <= _desk_matcher.get(slug, set()):
         return None
     return ForcedCall("desk", {"action": "open", "project": slug, **({"part": part} if part else {})})
 
