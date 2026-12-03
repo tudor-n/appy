@@ -6,14 +6,21 @@ the full tool set main.py sends with memory on, and a fixed turn stamp to the LL
 Two scores per run: (a) the model alone, (b) the production path (tools.forced_call forcing
 a tool, and agent.py's retry of a call written out as text).
 No project spec is attached, so case 13 (a spec question) needs a desk read/search call.
+Cases 2, 3, 14, 15 and 17 (spec lines, done, move, push a reminder) are also run through a
+real desk (appy_memory.desk.Desk in a temp dir, served in-process by create_app, through
+DeskClient and DeskView), seeded with matching items: they pass only if that call succeeds.
+Nothing is written to the Mac.
 
     .venv/bin/python dev/check_desk.py [runs, default 1]
 
 PROMPT_FILE may be an absolute path (.env of a worktree is usually missing).
 """
+import contextlib
+import io
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,7 +30,11 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 import tools
-from desk_client import projects_block
+from appy_memory.desk import Desk
+from appy_memory.server import create_app
+from appy_memory.vault import Vault
+from desk_client import DeskClient, projects_block
+from desk_view import DeskView
 from memory_client import system_prompt
 
 STAMP = "[10:32 AM · Thu 3 Dec 2026 · BANTER]"
@@ -89,6 +100,42 @@ CASES = [
     ("show my fifi tasks",
      either(desk("agenda", project="fifi"), desk("open", project="fifi", part="tasks")), []),
 ]
+
+
+EXECUTED = {2, 3, 14, 15, 17}  # case numbers run through a real desk too
+
+
+class NullUi:
+    def __getattr__(self, name):
+        return lambda *args, **kw: None
+
+
+def execute(name: str, args: dict) -> dict:
+    """Run the call through a fresh seeded desk (temp dir, in-process service). The result."""
+    from fastapi.testclient import TestClient
+    with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+        desk = Desk(Path(tmp) / "desk").open()
+        desk.add("spec", "Controller: ESP32-S3", project="dummy")
+        desk.add("spec", "Wrist servo: MG90S", project="dummy")
+        desk.add("note", "the voice assistant", project="appy")
+        desk.add("note", "try the bigger wheels", project="fifi")
+        desk.add("note", "the lab bench", project="workbench")
+        desk.add("task", "Order two more servos", project="dummy", prio="high")
+        desk.add("task", "Order filament")
+        desk.add("reminder", "Call the dentist", remind="2026-12-04 10:00")
+        app = create_app(Vault(Path(tmp) / "vault").open(), "t", desk=desk)
+        with TestClient(app, headers={"Authorization": "Bearer t"}) as http:
+            view = DeskView(DeskClient(http, "check"), NullUi())
+            stub, tools._desk = tools._desk, view
+            try:
+                out = tools.run_tool(name, json.dumps(args))
+            finally:
+                tools._desk = stub
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return {"error": out[:120]}
+    return data if isinstance(data, dict) else {"error": out[:120]}
 
 
 class StubDesk:
@@ -170,8 +217,12 @@ def main():
                 else:
                     call, content = production(client, model, prompt, schemas, prior, text, desk)
                 ok = bool(call and call[1] is not None and check(call[0], call[1]))
-                score[mode] += ok
                 shown = f"{call[0]} {call[2]}" if call else "(no call) " + content[:60]
+                if ok and i in EXECUTED:
+                    ran = execute(call[0], call[1])
+                    ok = "error" not in ran
+                    shown += f"\n        ran: {json.dumps(ran, ensure_ascii=False)[:160]}"
+                score[mode] += ok
                 row.append(f"{'PASS' if ok else 'FAIL'} ({mode}) {shown}")
             print(f"{i:2d} {text!r}\n      " + "\n      ".join(row))
         print(f"\nrun {run}: (a) model alone {score['a']}/{len(CASES)}, "
