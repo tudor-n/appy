@@ -404,6 +404,20 @@ class DeskRouteTests(unittest.TestCase):
         self.assertIn(f"session={SID}", self.desk.git._git("log", "-1", "--format=%b"))
         self.assertEqual(self.http.post("/desk/undo").status_code, 200)
 
+    def test_successive_undos_walk_back(self):
+        self.add(text="first")
+        self.add(text="second")
+        undone = []
+        for _ in range(2):
+            r = self.http.post("/desk/undo", json={"session": SID})
+            self.assertEqual(r.status_code, 200)
+            undone.append(r.json()["undone"])
+        self.assertEqual(undone, ["desk: task dummy: second", "desk: task dummy: first"])
+        self.assertEqual(self.http.get("/desk/agenda").json()["items"], [])
+        # the session-bearing reverts aren't themselves undoable desk commits
+        r = self.http.post("/desk/undo", json={})
+        self.assertNotIn("desk: task dummy", r.json()["undone"] or "")
+
     def test_no_desk_is_404(self):
         http = TestClient(create_app(Vault(Path(self._tmp.name) / "v2").open(), TOKEN),
                           headers=AUTH)

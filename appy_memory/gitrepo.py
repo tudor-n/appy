@@ -121,14 +121,19 @@ class GitRepo:
     def revert(self, sha: str, body: str = "") -> str:
         """Revert `sha`; `body` (e.g. a session line) is added to the revert's message."""
         try:
-            self._git("revert", "--no-edit", sha)
             if body:
-                message = self._git("log", "-1", "--format=%B").rstrip()
-                self._git("commit", "-q", "--amend", "-m", f"{message}\n\n{body}")
+                full = self._git("rev-parse", sha).strip()
+                subject = self._git("log", "-1", "--format=%s", full).strip()
+                self._git("revert", "--no-commit", full)
+                self._git("commit", "-q", "-m",
+                          f'Revert "{subject}"\n\nThis reverts commit {full}.\n\n{body}')
+            else:
+                self._git("revert", "--no-edit", sha)
         except GitError:
-            try:
-                self._git("revert", "--abort")
-            except GitError:
-                pass
+            for undo in (("revert", "--abort"), ("reset", "-q", "--hard", "HEAD")):
+                try:
+                    self._git(*undo)
+                except GitError:
+                    pass
             raise
         return self._git("rev-parse", "--short", "HEAD").strip()
