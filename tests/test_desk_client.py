@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from appy_memory.desk import Desk
 from appy_memory.server import create_app
 from appy_memory.vault import Vault
+from tests.fakes import capture_stdout
 from desk_client import DESK_RULES, UNREACHABLE, DeskClient, projects_block
 from memory_client import MemoryClient
 
@@ -17,6 +18,7 @@ SID = "2026-12-03_101500"
 
 class DeskClientTests(unittest.TestCase):
     def setUp(self):
+        capture_stdout(self)  # the service logs each call
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         tmp = Path(self._tmp.name)
@@ -80,6 +82,7 @@ class DeskClientTests(unittest.TestCase):
         self.assertIsInstance(json.loads(self.desk.read("arm", "notes")), (dict, list))
 
     def test_unreachable(self):
+        out = capture_stdout(self)
         d = self.down()
         self.assertEqual(d.add(kind="task", text="x"), UNREACHABLE)
         self.assertEqual(d.search("x"), UNREACHABLE)
@@ -89,6 +92,22 @@ class DeskClientTests(unittest.TestCase):
         self.assertIsNone(d.view("arm", "spec"))
         self.assertIsNone(d.item("t-1", "done"))
         self.assertIsNone(d.undo())
+        self.assertIn("[desk] POST '/desk/add' failed", out.getvalue())
+
+    def test_non_json_body_is_unreachable(self):
+        capture_stdout(self)
+        c = DeskClient(httpx.Client(base_url="http://x", transport=httpx.MockTransport(
+            lambda r: httpx.Response(200, text="<html>proxy</html>"))), SID)
+        self.assertEqual(c.add(kind="task", text="x"), UNREACHABLE)
+        self.assertIsNone(c.agenda())
+
+    def test_local_bug_is_not_unreachable(self):
+        out = capture_stdout(self)
+        res = json.loads(self.desk.add(kind="task", text="x", due=object()))
+        self.assertTrue(res["error"].startswith("desk call failed: TypeError"))
+        item = self.desk.item("t-1", "done", due=object())
+        self.assertTrue(item["error"].startswith("desk call failed: TypeError"))
+        self.assertIn("[desk]", out.getvalue())
 
     def test_projects_error_is_empty_list(self):
         c = DeskClient(httpx.Client(base_url="http://x", transport=httpx.MockTransport(

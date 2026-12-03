@@ -83,9 +83,12 @@ class DeskClient:
         try:
             r = self.http.request(method, path, json=body, params=params)
             data = r.json()
-        except Exception as exc:  # e.g. httpx.InvalidURL for an id with control characters
+        except (httpx.TransportError, httpx.InvalidURL, ValueError) as exc:
             print(f"[desk] {method} {path!r} failed: {type(exc).__name__}: {exc}")
             return UNREACHABLE
+        except Exception as exc:  # a local bug (e.g. unserializable fields): not "unreachable"
+            print(f"[desk] {method} {path!r} failed: {type(exc).__name__}: {exc}")
+            return json.dumps({"error": f"desk call failed: {type(exc).__name__}: {exc}"})
         if not isinstance(data, dict):
             return UNREACHABLE
         if r.status_code >= 500 and "error" not in data:
