@@ -286,9 +286,16 @@ class DeskToolTests(unittest.TestCase):
         finally:
             tools.set_memory(None)
 
+    def test_bud_is_a_lead_in(self):
+        # Tudor says "yo bud ..." / "bud, ..." all the time
+        for text in ("yo bud remind me to buy solder", "bud, add a task: buy solder"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+
     def test_rename_a_project(self):
         tools.set_desk_projects(PROJECTS + [{"slug": "dummy-tech", "title": "Dummy tech"}])
         for text in ("rename dummy tech to dummy", "rename the dummy tech project to Dummy",
+                     "yo bud rename the dummy tech project into dummy",
                      "Appy, can you rename dummy tech to dummy?", "change dummy tech's name to dummy"):
             with self.subTest(text):
                 self.assertEqual(self.forced(text), ForcedCall(

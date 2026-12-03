@@ -657,7 +657,7 @@ _FORGET_TRAILER = re.compile(r"(\s+(anymore|any more|please))?[\s.!?]*$", re.IGN
 
 # The lead-in of a request addressed to Appy: fillers, "Appy," (Whisper often writes
 # "Happy"), "please" / "can you" / "let's".
-_LEAD = (r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo|nope|nah|no|btw)[,.!]?\s+)*"
+_LEAD = (r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo|nope|nah|no|btw|bud(?:dy)?)[,.!]?\s+)*"
          r"(?:h?appy[,.:!]?\s+)?"
          r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?|let'?s\s+)?")
 # Clear requests to remember something. In focus mode Gemma answered "I've saved the UI
@@ -1127,7 +1127,7 @@ _DESK_NOTE = re.compile(
     r"(?!(?:me|myself|self)\b)(?:the\s+)?\w[\w' -]{0,40}?\s*:\s*\S", re.IGNORECASE)
 # "rename dummy tech to dummy", "change dummy tech's name to dummy"
 _DESK_RENAME = re.compile(
-    _LEAD + r"(?:rename\s+(?:the\s+)?(?P<old>.+?)(?:\s+project)?\s+(?:to|as)\s+(?P<new>.+?)"
+    _LEAD + r"(?:rename\s+(?:the\s+)?(?P<old>.+?)(?:\s+project)?\s+(?:to|as|into)\s+(?P<new>.+?)"
     r"|change\s+(?:the\s+)?(?P<old2>.+?)(?:\s+project)?'s\s+name\s+to\s+(?P<new2>.+?))"
     r"\s*[?.!]*\s*$", re.IGNORECASE)
 
