@@ -191,14 +191,15 @@ Both are only sent when `MEMORY_URL` is set, like the memory tools.
   `task`, `reminder`, `note`, `spec`, `journal`. The description tells the model that dates are
   ISO (`2026-12-05` or `2026-12-05 10:00`), worked out from the turn stamp. `project` is a slug
   from the projects list, or a new one; leave it out for general. `said` is filled in by code.
-- **`desk(action, project?, query?, part?, id?, …)`**, where action is one of `agenda`, `search`,
-  `read`, `done`, `change` (due, remind, prio, text, project), `delete`.
+- **`desk(action, project?, query?, part?, id?, …)`**, where action is one of `agenda`, `close`,
+  `search`, `read`, `done`, `change` (due, remind, prio, text, project), `delete`.
 
 Tool results are short JSON for the model. Results that come with a UI event:
 - **add, done, change, delete** → a `desk_committed` pill in the chat, like `memory_committed`
   ("Filed under Dummy · due Fri 10:00", "Marked done: Order servos") with **Undo**. Reuse the
   memory pill's code and its grouping; the Undo sends `desk_undo`.
-- **agenda** → the **desk card** (below), filtered to the project when one was asked for.
+- **agenda** → opens the **desk card** (below), filtered to the project when one was asked for
+  (or switches an open card to that list). **close** → closes it.
 
 **The projects list** goes into the system prompt once, at startup, as a short
 `[Projects]` line: slugs and titles only. A project made mid-run reaches the model in the tool
@@ -215,6 +216,7 @@ the start of a message:
 - "add (a) task …", "add … to my to-do(s)/list", "put … on my list" → `desk_add` task.
 - "show my tasks/to-dos/list", "what do I need to (look into|do)", "what's on my plate/list"
   → `desk` agenda.
+- "close/hide the list/tasks/to-dos/card", "put it away" while the card is open → `desk` close.
 The builder writes the regexes. As with the others, they need tests with both matching and
 non-matching sentences. Only the tool is forced, never the kind: the model picks `task` or
 `reminder` (see below).
@@ -256,15 +258,18 @@ A new card kind, taller than the weather and music cards, beside Appy:
 - **Clicking a row** ticks it (struck through, then it fades out). The overlay sends
   `desk_done {id}`, and the backend calls the service, sends the pill and re-sends the card.
   Clicking a struck row before it fades undoes the click (`desk_undone`).
-- It **stays up** while the pointer is over it, and leaves ~30 s after the last interaction or on
-  a click outside the rows (Claude's call: 14 s is too short for a list).
+- **Opened and closed by asking (Tudor's decision).** It stays open until Tudor asks Appy to
+  close it: no timeout, and a click outside doesn't close it. While it's open, it updates in place
+  after every add, done, change or undo. The open/closed state lives in the backend (it's
+  replayed to an overlay that reconnects), so the model can be told "the list is open" in tool
+  results.
 - Its look follows the existing card and memory panel style (same colours, fonts, pop-in/out).
   Tudor reviews the look when the build runs.
 
 ### Protocol additions (`PROTOCOL.md`, `protocol.rs`, the drift test)
 
 - Backend → UI: `widget` kind `desk` with `title`, `items: [{id, text, label, prio, overdue,
-  project}]` and `more`; `desk_committed` (the same shape as `memory_committed`); `desk_error`.
+  project}]` and `more`; `desk_committed` (the same shape as `memory_committed`); `desk_card_close`; `desk_error`.
 - UI → backend: `desk_done {id}`, `desk_undone {id}`, `desk_undo {commits?}`.
 
 ### Keeping memory and the desk apart
