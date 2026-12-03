@@ -419,8 +419,8 @@ DESK_TOOL_SCHEMAS = [
                 "Show or change things on the desk. agenda: what is due, open or to do (project optional). "
                 "projects: list them. open: put a project's spec/tasks/journal/notes on the "
                 "card (project + part; show my fifi tasks is open fifi tasks); close: close the card. read/search: get text for "
-                "yourself to answer a question. done: tick an item off (mark X as done). change/delete: an existing item, by id or "
-                "by query words (never search first to move, tick or change something); change sets due, remind (a new "
+                "yourself to answer a question. done: tick an item off (mark X as done). change/delete: an existing item. "
+                "done/change/delete take its id or query words (never search first to move, tick or change something); change sets due, remind (a new "
                 "date; push/reschedule a reminder = remind), prio, or move_to (to move an item to another project). project is a slug from [Projects]."
             ),
             "parameters": {
@@ -459,13 +459,15 @@ def set_desk(view) -> None:
 def set_desk_projects(projects: list[dict]) -> None:
     """Rebuild what known_project matches against (DeskView calls this when projects change)."""
     from note_attach import _keywords
-    _desk_matcher.clear()
-    _desk_slugs.clear()
-    _desk_slugs.update(str(p.get("slug") or "") for p in projects if p.get("slug"))
+    global _desk_matcher, _desk_slugs
+    slugs = {str(p.get("slug") or "") for p in projects if p.get("slug")}
+    matcher = {}
     for p in projects:
         slug = str(p.get("slug") or "")
         if slug and (words := _keywords(slug, str(p.get("title") or ""))):
-            _desk_matcher[slug] = words
+            matcher[slug] = words
+    # New objects, swapped in: forced_call may be reading the old ones on another thread
+    _desk_matcher, _desk_slugs = matcher, slugs
 
 
 def known_project(words: str) -> str | None:
@@ -687,7 +689,7 @@ _REMEMBER_FACT = re.compile(
 # not a name ("Remember Footloose", "remember the Kenny Loggins song")
 _FACT_VERB = re.compile(
     r"\b(?:is|are|was|were|has|have|had|uses?|likes?|loves?|hates?|lives?|works?|needs?"
-    r"|wants?|prefers?|owns?|drives?)\b|'(?:s|re|ve)\b",
+    r"|wants?|prefers?|owns?|drives?|runs?|weighs?)\b|'(?:s|re|ve)\b",
     re.IGNORECASE,
 )
 # Clear requests to switch modes. In focus mode "chillax" got "Mode switched to banter." and
@@ -996,8 +998,10 @@ class ForcedCall:
 # PSU is?"), "I can't remember to eat" (not a request to Appy), "bring up the weather"
 # (names no project), "close it" while the card is closed.
 _NOT_ASKING = r"(?!(?:what|when|how|who|which|where|why|if|whether)\b)"
+# "add this song to my list" / "remind me of that song" are music, not desk items
+_MUSIC_WORD = r"(?!.*\b(?:songs?|tracks?|playlists?|albums?|artists?)\b)"
 _DESK_ADD = re.compile(
-    _LEAD + r"(?:remind\s+me\s+(?:to|about|of|that)\s+" + _NOT_ASKING + r"\w"
+    _LEAD + _MUSIC_WORD + r"(?:remind\s+me\s+(?:to|about|of|that)\s+" + _NOT_ASKING + r"\w"
     r"|remember\s+to\s+" + _NOT_ASKING + r"\w"
     r"|(?:don'?t|do\s+not)\s+let\s+me\s+forget\s+\w"
     r"|(?:add|put)\s+(?:a\s+|an\s+|another\s+)?(?:task|to-?do|reminder)\b"
@@ -1005,10 +1009,14 @@ _DESK_ADD = re.compile(
     re.IGNORECASE,
 )
 _SHOW = r"(?:show|bring\s+up|open|pull\s+up|display)\s+(?:me\s+)?"
+# "what do I need to do" ends there (bar a filler): "...to do to flash the ESP32" isn't the
+# agenda, and neither is "the list of songs"
+_AGENDA_END = (r"(?:[\s,]+(?:then|now|next|today|tomorrow|this\s+week|please|pls|right\s+now"
+               r"|bud|appy))*\s*\??[\s.!]*$")
 _DESK_AGENDA = re.compile(
-    _LEAD + r"(?:" + _SHOW + r"(?:my|the)\s+(?:to-?do\s+list|to-?dos?|tasks|list|agenda)\b"
+    _LEAD + r"(?:" + _SHOW + r"(?:my|the)\s+(?:to-?do\s+list|to-?dos?|tasks|list|agenda)\b(?!\s+of\b)"
     r"|what(?:'s|\s+is)\s+on\s+my\s+(?:plate|list|agenda|to-?do\s+list)"
-    r"|what\s+(?:do\s+i|should\s+i)\s+(?:need|have)\s+to\s+(?:look\s+into|do)\b)",
+    r"|what\s+(?:do\s+i|should\s+i)\s+(?:need|have)\s+to\s+(?:look\s+into|do)" + _AGENDA_END + ")",
     re.IGNORECASE,
 )
 _DESK_PROJECTS = re.compile(_LEAD + _SHOW + r"(?:my|the)\s+projects\b", re.IGNORECASE)
@@ -1060,7 +1068,7 @@ def desk_call(text: str) -> ForcedCall | None:
         return ForcedCall("desk", {"action": "close"})
     if (not asking and (fact := _REMEMBER_FACT.match(text))
             and (fact.group("that") or _FACT_VERB.search(fact.group("what")))
-            and known_project(fact.group("that") or fact.group("what"))):
+            and _names_project(fact.group("that") or fact.group("what"))):
         return ForcedCall("desk_add", None)
     return None
 
@@ -1082,14 +1090,20 @@ def desk_spec_call(text: str) -> ForcedCall | None:
         return None
     # A leading "Hey Appy," is Tudor talking to Appy, not naming the appy project
     said = _VOCATIVE.sub("", text, count=1)
-    if not _FACT_VERB.search(said) or not _EXACT_VALUE.search(said):
-        return None
-    # "appy" has no keywords (it's Appy's own name): it counts only as the sentence's subject
-    # ("Appy is on 4.2", "Appy's overlay is 40 MB"), and "appy" is never read anywhere else
-    if known_project(said) is None and not (
-            "appy" in _desk_slugs and _APPY_SUBJECT.match(text.strip())):
+    if not _FACT_VERB.search(said) or not _EXACT_VALUE.search(said) or not _names_project(text):
         return None
     return ForcedCall("desk_add", None)
+
+
+def _names_project(text: str) -> bool:
+    """Whether a statement is about a known project. A leading "Hey Appy," is Tudor talking
+    to Appy, not naming the appy project; and "appy" has no keywords (it's Appy's own name),
+    so it counts only as the sentence's subject ("Appy is on 4.2", "Appy's overlay is
+    40 MB") and "appy" is never read anywhere else."""
+    said = _VOCATIVE.sub("", text, count=1)
+    if known_project(said) is not None:
+        return True
+    return "appy" in _desk_slugs and any(_APPY_SUBJECT.match(t.strip()) for t in (text, said))
 
 
 def forced_call(user_text: str, recent_tools: frozenset[str],

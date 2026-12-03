@@ -53,7 +53,9 @@ class DeskToolTests(unittest.TestCase):
 
     def test_forced_agenda_and_projects(self):
         for text in ("show my tasks", "what do I need to look into?", "what's on my plate",
-                     "bring up my to-do list"):
+                     "bring up my to-do list", "what do I need to do today?",
+                     "What do I have to do this week, please?", "what do I need to do next?",
+                     "what do I need to look into right now", "show my list"):
             with self.subTest(text):
                 self.assertEqual(self.forced(text), ForcedCall("desk", {"action": "agenda"}))
         for text in ("bring up the projects", "show me my projects"):
@@ -80,6 +82,61 @@ class DeskToolTests(unittest.TestCase):
     def test_remember_project_fact(self):
         self.assertEqual(self.forced("remember that Dummy's wrist servo is an MG996R now"),
                          ForcedCall("desk_add", None))
+
+    def test_remember_a_fact_about_appy_goes_to_the_desk(self):
+        # appy has no keywords: it counts as the subject, as for a spec statement
+        tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])
+        tools.set_memory(object())
+        try:
+            for text in ("remember that Appy is on 4.2", "Appy, remember that Appy is on 4.2",
+                         "remember Appy runs on the Mac mini"):
+                with self.subTest(text):
+                    self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+            for text in ("Appy, remember that I like jazz", "Hey Appy, remember that I like jazz",
+                         "remember that I told Appy about jazz"):
+                with self.subTest(text):
+                    self.assertEqual(self.forced(text).name, "memory_remember")
+        finally:
+            tools.set_memory(None)
+
+    def test_agenda_needs_the_question_to_end_there(self):
+        tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])
+        for text in ("what do I need to do to get Dummy's wrist working?",
+                     "What do I have to do to flash the ESP32 on dummy",
+                     "show me the list of songs you played", "show my list of songs",
+                     "what do I need to look into for the gripper?"):
+            with self.subTest(text):
+                call = self.forced(text)
+                self.assertNotEqual(call and (call.name, call.fallback_args),
+                                    ("desk", {"action": "agenda"}))
+
+    def test_music_is_not_a_desk_add(self):
+        for text in ("add this song to my list", "remind me of that song",
+                     "put this track on my list", "add the album to my to-do list",
+                     "remind me about that artist", "add a task for the playlist"):
+            with self.subTest(text):
+                self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
+
+    def test_runs_and_weighs_are_fact_verbs(self):
+        tools.set_desk_projects(PROJECTS + [{"slug": "workbench", "title": "Workbench"}])
+        for text in ("Fifi runs v2 firmware", "the workbench weighs 12 kg"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+        tools.set_memory(object())
+        try:
+            self.assertEqual(self.forced("remember my cat weighs a ton"),
+                             ForcedCall("memory_remember", {"text": "my cat weighs a ton"}))
+        finally:
+            tools.set_memory(None)
+
+    def test_projects_are_swapped_in_not_changed_in_place(self):
+        # forced_call may be iterating the old ones on another thread
+        matcher, slugs = tools._desk_matcher, tools._desk_slugs
+        tools.set_desk_projects([{"slug": "workbench", "title": "Workbench"}])
+        self.assertIn("dummy", matcher)
+        self.assertIn("dummy", slugs)
+        self.assertEqual(set(tools._desk_slugs), {"workbench"})
+        self.assertEqual(tools.known_project("the workbench"), "workbench")
 
     def test_never_forced(self):
         self.view.open_ = False
