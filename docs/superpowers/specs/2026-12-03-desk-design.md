@@ -370,8 +370,8 @@ updated through the memory service when it ships (Tudor approves it, like the cl
   phrasings against Gemma on the Mac with the real tool schemas and the stamp, and scores kind,
   project, date and prio. The goal is ≥ 17/20 before merging. Phrasings include "remind me
   Friday at 10 to call the dentist", "Dummy's wrist servo is an MG996R now", "Appy is on 4.2",
-  "note for Fifi: …", "I need to finish the networks homework by Monday, it's urgent", and "what
-  do I need to look into?".
+  "note for Fifi: …", "I need to finish the networks homework by Monday, it's urgent", "what
+  do I need to look into?", "bring up the projects", "show me Dummy's journal" and "close it".
 
 ## Decisions from the builder check (2026-12-03)
 
