@@ -297,6 +297,125 @@ button.effort-opt.active:hover {
     margin: 1px 8px 0 8px;
 }
 
+/* The desk card (desk.rs): to-do, projects or one project. The cards' colours and
+   pop-in, sized to its list rather than square */
+.desk-card {
+    padding: 12px 12px 10px 12px;
+}
+.desk-header {
+    margin: 0 4px 6px 4px;
+}
+.desk-title {
+    color: #000000;
+    font-family: "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+}
+.desk-count {
+    color: #636366;
+    font-size: 12px;
+    font-weight: 600;
+}
+.desk-tabs {
+    margin-bottom: 6px;
+}
+button.desk-tab {
+    background-image: none;
+    background-color: transparent;
+    color: #636366;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    border-radius: 999px;
+    min-height: 0;
+    min-width: 0;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+button.desk-tab:hover {
+    background-color: rgba(0, 0, 0, 0.06);
+}
+button.desk-tab.current {
+    color: #000000;
+    background-color: rgba(0, 0, 0, 0.08);
+}
+button.desk-row {
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    min-height: 0;
+    min-width: 0;
+    padding: 3px 4px;
+    border-radius: 8px;
+    transition: opacity 300ms ease, background-color 120ms ease;
+}
+button.desk-row:hover {
+    background-color: rgba(0, 0, 0, 0.05);
+}
+button.desk-row:focus-visible {
+    outline: 1px solid rgba(0, 0, 0, 0.35);
+}
+/* A ticked row fades out (desk.rs waits as long before hiding it) */
+button.desk-row.fading {
+    opacity: 0;
+}
+.desk-mark {
+    color: #636366;
+    font-size: 12px;
+}
+.desk-text,
+.desk-value {
+    color: #000000;
+    font-size: 12px;
+    letter-spacing: -0.01em;
+}
+button.desk-row.struck .desk-text {
+    color: #8e8e93;
+    text-decoration-line: line-through;
+}
+.desk-label {
+    color: #636366;
+    font-size: 11px;
+    font-weight: 500;
+}
+/* Overdue: the warning colour */
+.desk-label.overdue {
+    color: #c4431d;
+    font-weight: 600;
+}
+.desk-bang {
+    color: #000000;
+    font-size: 12px;
+    font-weight: 800;
+}
+.desk-dim {
+    color: #8e8e93;
+    font-size: 11px;
+}
+.desk-more {
+    margin: 2px 4px 0 0;
+}
+.desk-body {
+    padding: 0 4px;
+}
+.desk-section {
+    color: #000000;
+    font-size: 11px;
+    font-weight: 700;
+    margin-top: 6px;
+}
+.desk-key {
+    color: #636366;
+    font-size: 11.5px;
+}
+.desk-lines {
+    margin-left: 6px;
+}
+
 /* Memory review panel: what the consolidator learned, floating above (or below) the
    chat. One proposal per page; fades in with the chat. */
 .memory-panel {

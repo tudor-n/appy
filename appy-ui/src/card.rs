@@ -1,6 +1,8 @@
-//! The pop-out cards Appy throws next to himself (weather, now playing). Each is a small
-//! square with the same look and pop-in/out; tick.rs moves them, and stacks them in one
-//! column beside Appy when both are up (music on top).
+//! The pop-out cards Appy throws next to himself (weather, now playing, the desk). Each
+//! has the same look and pop-in/out; tick.rs moves them. Weather and music are small
+//! squares that stack in one column beside Appy when both are up (music on top) and fly
+//! back after a while; the desk card (desk.rs) is bigger, sits further out, and stays
+//! until it's closed.
 
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Orientation};
@@ -13,16 +15,24 @@ pub const CARD_SIZE: f64 = 104.0;
 pub enum CardKind {
     Weather,
     Music,
+    Desk,
 }
 
 impl CardKind {
-    pub const ALL: [CardKind; 2] = [CardKind::Weather, CardKind::Music];
+    pub const ALL: [CardKind; 3] = [CardKind::Weather, CardKind::Music, CardKind::Desk];
 
     pub fn index(self) -> usize {
         match self {
             CardKind::Weather => 0,
             CardKind::Music => 1,
+            CardKind::Desk => 2,
         }
+    }
+
+    /// Flies back on its own after a while (and on a click). The desk card only goes
+    /// when the backend closes it.
+    pub fn times_out(self) -> bool {
+        self != CardKind::Desk
     }
 }
 
@@ -33,9 +43,14 @@ pub struct CardShell {
 
 impl CardShell {
     pub fn new() -> Self {
+        Self::with_size(CARD_SIZE as i32, CARD_SIZE as i32)
+    }
+
+    /// A card of another size (-1: as big as its content).
+    pub fn with_size(width: i32, height: i32) -> Self {
         let root = GtkBox::new(Orientation::Vertical, 0);
         root.add_css_class("card");
-        root.set_size_request(CARD_SIZE as i32, CARD_SIZE as i32);
+        root.set_size_request(width, height);
         root.set_visible(false);
         Self { root }
     }

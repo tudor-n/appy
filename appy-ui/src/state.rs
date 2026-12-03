@@ -47,8 +47,9 @@ pub struct SharedState {
     pub placement: Placement,
     pub wobble: Wobble,
     pub blink: Blink,
-    /// The pop-out cards while they're on screen, by `CardKind::index` (weather, music).
-    pub cards: [Option<Card>; 2],
+    /// The pop-out cards while they're on screen, by `CardKind::index` (weather, music,
+    /// desk).
+    pub cards: [Option<Card>; 3],
     /// The memory service's auto-approve setting; None until the brain says.
     pub auto_approve: Option<bool>,
     /// Whether the memory panel sits above or below the chat.
@@ -117,7 +118,7 @@ impl SharedState {
             placement: Placement::default(),
             wobble: Wobble::default(),
             blink: Blink::new(now),
-            cards: [None, None],
+            cards: [None, None, None],
             auto_approve: None,
             memory_side: VSide::default(),
             memory_pos: None,
@@ -311,7 +312,8 @@ impl Drag {
     }
 }
 
-/// A pop-out card (weather, now playing) beside Appy.
+/// A pop-out card (weather, now playing, the desk) beside Appy. The desk card never
+/// expires: tick.rs only calls `expire` on kinds that time out.
 #[derive(Debug)]
 pub struct Card {
     /// Current top-left, eased toward its slot each frame.

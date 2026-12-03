@@ -149,8 +149,9 @@ impl App {
     }
 
     /// Where a card belongs right now: beside Appy, or beside the whole glass panel in
-    /// glass mode (so it never sits on top of it). Cards that are up share one column,
-    /// music on top of weather.
+    /// glass mode (so it never sits on top of it). Weather and music share one column,
+    /// music on top of weather; the desk card goes further out, clear of that column
+    /// (see `layout::desk_slot`).
     pub fn card_slot(&self, s: &SharedState, kind: CardKind) -> layout::Point {
         let (music, weather) = s.stacked();
         let count = (music as usize + weather as usize).max(1);
@@ -160,10 +161,11 @@ impl App {
         } else {
             body
         };
+        let column_size = (CARD_SIZE, layout::stack_height(CARD_SIZE, count));
         let column = layout::card_slot(
             body,
             clear_of,
-            (CARD_SIZE, layout::stack_height(CARD_SIZE, count)),
+            column_size,
             self.ui.window_size(),
             s.placement.side,
             s.chat_open,
@@ -173,6 +175,23 @@ impl App {
         match kind {
             CardKind::Music => music_slot,
             CardKind::Weather => weather_slot,
+            CardKind::Desk => {
+                let cards = (music || weather).then_some(Rect {
+                    x: column.0,
+                    y: column.1,
+                    w: column_size.0,
+                    h: column_size.1,
+                });
+                layout::desk_slot(
+                    body,
+                    clear_of,
+                    cards,
+                    self.ui.card_size(kind),
+                    self.ui.window_size(),
+                    (s.placement.side, s.chat_open),
+                    self.ui.memory_bounds(),
+                )
+            }
         }
     }
 
@@ -225,7 +244,9 @@ impl App {
             return false;
         };
 
-        card.expire(now);
+        if kind.times_out() {
+            card.expire(now);
+        }
         if card.is_gone(now) {
             s.cards[kind.index()] = None;
             s.last_input_region = None;
@@ -233,7 +254,7 @@ impl App {
         }
 
         let shell = self.ui.card_shell(kind);
-        let size = (CARD_SIZE, CARD_SIZE);
+        let size = self.ui.card_size(kind);
         let (target, rate) = if card.leaving_since.is_some() {
             if shell.is_present() {
                 shell.pop_out();

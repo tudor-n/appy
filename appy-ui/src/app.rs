@@ -63,6 +63,10 @@ impl App {
                 before: out.before,
             });
         });
+        let tx = app.ws_tx.clone();
+        app.ui.desk.set_on_send(move |ev| {
+            let _ = tx.send(ev);
+        });
         app.connect_draw();
         controls::connect(app);
         tick::start(app);

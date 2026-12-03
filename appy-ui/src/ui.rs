@@ -18,7 +18,8 @@ use crate::memory::MemoryPanel;
 use crate::input::{ChatInput, set_class};
 use crate::layout::{self, HSide, Rect, Shell};
 use crate::mascot;
-use crate::card::{CardKind, CardShell};
+use crate::card::{CardKind, CardShell, CARD_SIZE};
+use crate::desk::DeskCardUi;
 use crate::music::MusicCard;
 use crate::weather::WeatherCard;
 
@@ -45,11 +46,13 @@ pub struct Ui {
     pub input: ChatInput,
     pub card: WeatherCard,
     pub music_card: MusicCard,
+    /// The desk card (to-do, projects, a project): placed by tick.rs like the others.
+    pub desk: DeskCardUi,
     shell_pos: Rc<Cell<(i32, i32)>>,
     /// The shell's rect (x, y, w, h) in the last layout. Widget bounds on the stage are
     /// from that layout, which lags `shell_pos` by a frame while the shell moves.
     shell_laid_out: Rc<Cell<(i32, i32, i32, i32)>>,
-    card_pos: [Rc<Cell<(i32, i32)>>; 2],
+    card_pos: [Rc<Cell<(i32, i32)>>; 3],
     memory_pos: Rc<Cell<(i32, i32)>>,
     /// Rewritten every frame while wobbling; layered above the static stylesheet.
     pub wobble_css: CssProvider,
@@ -104,6 +107,7 @@ impl Ui {
 
         let card = WeatherCard::new();
         let music_card = MusicCard::new();
+        let desk = DeskCardUi::new();
 
         let filler = GtkBox::new(Orientation::Vertical, 0);
         filler.set_hexpand(true);
@@ -116,17 +120,19 @@ impl Ui {
         stage.add_overlay(&root);
         stage.add_overlay(&card.shell.root);
         stage.add_overlay(&music_card.shell.root);
+        stage.add_overlay(&desk.shell.root);
         stage.add_overlay(&memory.root);
 
         let shell_pos = Rc::new(Cell::new((0, 0)));
         let shell_laid_out = Rc::new(Cell::new((0, 0, 0, 0)));
-        let card_pos = [Rc::new(Cell::new((0, 0))), Rc::new(Cell::new((0, 0)))];
+        let card_pos: [Rc<Cell<(i32, i32)>>; 3] = Default::default();
         let memory_pos = Rc::new(Cell::new((0, 0)));
         stage.connect_get_child_position({
-            let (root, card_root, music_root, memory_root) = (
+            let (root, card_root, music_root, desk_root, memory_root) = (
                 root.clone(),
                 card.shell.root.clone(),
                 music_card.shell.root.clone(),
+                desk.shell.root.clone(),
                 memory.root.clone(),
             );
             let (shell_pos, card_pos, memory_pos) =
@@ -139,12 +145,16 @@ impl Ui {
                     card_pos[CardKind::Weather.index()].get()
                 } else if child == music_root.upcast_ref::<gtk4::Widget>() {
                     card_pos[CardKind::Music.index()].get()
+                } else if child == desk_root.upcast_ref::<gtk4::Widget>() {
+                    card_pos[CardKind::Desk.index()].get()
                 } else if child == memory_root.upcast_ref::<gtk4::Widget>() {
                     memory_pos.get()
                 } else {
                     return None;
                 };
-                if child == memory_root.upcast_ref::<gtk4::Widget>() {
+                if child == memory_root.upcast_ref::<gtk4::Widget>()
+                    || child == desk_root.upcast_ref::<gtk4::Widget>()
+                {
                     let (w, h) = natural_height_size(child);
                     return Some(Rectangle::new(x, y, w, h));
                 }
@@ -171,6 +181,7 @@ impl Ui {
             input,
             card,
             music_card,
+            desk,
             shell_pos,
             shell_laid_out,
             card_pos,
@@ -195,6 +206,18 @@ impl Ui {
         match kind {
             CardKind::Weather => &self.card.shell,
             CardKind::Music => &self.music_card.shell,
+            CardKind::Desk => &self.desk.shell,
+        }
+    }
+
+    /// The card's size as laid out: the desk card's follows its content.
+    pub fn card_size(&self, kind: CardKind) -> (f64, f64) {
+        match kind {
+            CardKind::Desk => {
+                let (w, h) = natural_height_size(self.desk.shell.root.upcast_ref());
+                (w as f64, h as f64)
+            }
+            _ => (CARD_SIZE, CARD_SIZE),
         }
     }
 
@@ -436,8 +459,9 @@ impl Ui {
     }
 }
 
-/// The memory panel at its minimum width but natural height: at its minimum height the
-/// note's diff (a scroller) would shrink to nothing.
+/// The memory panel (or desk card) at its minimum width but natural height: at its
+/// minimum height the note's diff (the desk card's body), a scroller, would shrink to
+/// nothing.
 fn natural_height_size(widget: &gtk4::Widget) -> (i32, i32) {
     let (min_w, _, _, _) = widget.measure(Orientation::Horizontal, -1);
     let (_, nat_h, _, _) = widget.measure(Orientation::Vertical, min_w);

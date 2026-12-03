@@ -267,8 +267,10 @@ fn connect_input(app: &'static App) {
     }
 }
 
+/// Weather and music: a click sends them back, hovering keeps them up. (The desk card
+/// takes its own clicks, and only the backend closes it.)
 fn connect_card(app: &'static App) {
-    for kind in CardKind::ALL {
+    for kind in CardKind::ALL.into_iter().filter(|k| k.times_out()) {
         let update_card = move |f: fn(&mut Card)| {
             app.with_state(move |s| {
                 if let Some(card) = s.cards[kind.index()].as_mut() {
