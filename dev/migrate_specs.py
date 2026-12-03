@@ -29,7 +29,7 @@ NOTES = {"dummy-tech": "dummy", "appy-tech": "appy", "fifi": "fifi", "workbench-
 OUT = Path.home() / ".cache" / "appy" / "migrate"
 EXACT = re.compile(r"\d|[A-Z]{2,}\d|\bv\d|^[^:]{1,40}:\s*\S")
 KEY_VALUE = re.compile(r"^[^:]{1,40}:\s*\S")
-VERBS = ("uses", "runs", "is", "are", "has", "have", "needs", "at", "with", "on", "from")
+VERBS = ("uses", "runs", "has", "have", "needs", "wants")
 
 
 def split_note(text: str) -> tuple[list[str], list[str]]:
@@ -42,15 +42,32 @@ def split_note(text: str) -> tuple[list[str], list[str]]:
 
 
 def spec_line(bullet: str) -> str:
-    """The bullet as the desk's `key: value` spec line (a sentence is cut after its verb)."""
+    """The bullet as the desk's `key: value` spec line: the subject is the key and the value
+    keeps the verb. A line that already has `key: value` is left alone."""
     text = bullet[2:].strip()
     if KEY_VALUE.match(text):
         return text
     words = text.split()
     for i, w in enumerate(words[1:], 1):
         if w.lower() in VERBS and i + 1 < len(words):
-            return f"{' '.join(words[:i + 1])}: {' '.join(words[i + 1:])}"
+            return f"{' '.join(words[:i])}: {' '.join(words[i:])}"
     return f"{words[0]}: {' '.join(words[1:])}" if len(words) > 1 else text
+
+
+def check_specs(lines: list[str]) -> list[str]:
+    """Problems that would lose or reject spec lines: no `key: value`, or a repeated key
+    (same-key lines replace each other in the desk)."""
+    problems, seen = [], {}
+    for line in lines:
+        key, sep, value = line.partition(":")
+        key = key.strip().casefold()
+        if not (sep and key and value.strip()):
+            problems.append(f"not 'key: value': {line}")
+        elif key in seen:
+            problems.append(f"key '{key}' repeats: {seen[key]} / {line}")
+        else:
+            seen[key] = line
+    return problems
 
 
 def read_note(memory: MemoryClient, slug: str):
@@ -64,7 +81,12 @@ def read_note(memory: MemoryClient, slug: str):
     return (head[2:].strip() if head.startswith("# ") else slug), text
 
 
-def draft(memory: MemoryClient) -> None:
+def draft(memory: MemoryClient, force: bool = False) -> None:
+    existing = [p for n, pr in NOTES.items()
+                for p in (OUT / f"{pr}.spec.md", OUT / f"{n}.memory.md") if p.exists()]
+    if existing and not force:
+        sys.exit("drafts already exist (they may hold your edits); use --force to overwrite:\n  "
+                 + "\n  ".join(map(str, existing)))
     OUT.mkdir(parents=True, exist_ok=True)
     for note, project in NOTES.items():
         got = read_note(memory, note)
@@ -75,16 +97,27 @@ def draft(memory: MemoryClient) -> None:
         # Keep the title and gist lines, drop the bullets, then the loose ones and the pointer
         head = [l for l in text.splitlines() if not l.startswith("- ")]
         pointer = f"- {title}'s specs live in its project notes."
-        (OUT / f"{project}.spec.md").write_text(
-            "".join(spec_line(b) + "\n" for b in exact), encoding="utf-8")
-        (OUT / f"{note}.memory.md").write_text(
-            "\n".join(head + loose + [pointer]) + "\n", encoding="utf-8")
-        print(f"{note} -> {project}: {len(exact)} spec lines, {len(loose)} stay, 1 pointer")
+        specs = [spec_line(b) for b in exact]
+        keep = loose if pointer in loose + exact else loose + [pointer]
+        (OUT / f"{project}.spec.md").write_text("".join(s + "\n" for s in specs), encoding="utf-8")
+        (OUT / f"{note}.memory.md").write_text("\n".join(head + keep) + "\n", encoding="utf-8")
+        print(f"{note} -> {project}: {len(exact)} spec lines, {len(loose)} stay, "
+              f"{len(keep) - len(loose)} pointer")
+        for problem in check_specs(specs):
+            print(f"  WARNING {project}: {problem}")
     print(f"drafts in {OUT}")
 
 
 def apply(memory: MemoryClient, desk: DeskClient) -> None:
     done = []
+    problems = []  # check every draft before writing anything
+    for project in NOTES.values():
+        path = OUT / f"{project}.spec.md"
+        if path.exists():
+            lines = [l.strip() for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            problems += [f"{project}: {p}" for p in check_specs(lines)]
+    if problems:
+        sys.exit("nothing written. Fix these in the spec drafts first:\n  " + "\n  ".join(problems))
     for note, project in NOTES.items():
         spec_path, mem_path = OUT / f"{project}.spec.md", OUT / f"{note}.memory.md"
         if not (spec_path.exists() and mem_path.exists()):
@@ -121,12 +154,13 @@ def main() -> None:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--draft", action="store_true", help="write drafts (read-only)")
     mode.add_argument("--apply", action="store_true", help="write the drafts to desk and memory")
+    ap.add_argument("--force", action="store_true", help="with --draft: overwrite existing drafts")
     args = ap.parse_args()
     memory = MemoryClient.from_env(SESSION)
     if memory is None:
         sys.exit("MEMORY_URL is not set (see .env)")
     if args.draft:
-        draft(memory)
+        draft(memory, args.force)
     else:
         apply(memory, DeskClient.from_memory(memory))
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dev"))
 
-from migrate_specs import spec_line, split_note  # noqa: E402
+from migrate_specs import check_specs, spec_line, split_note  # noqa: E402
 
 NOTE = """# Dummy tech
 > Dummy uses MG996R servos at 6 V
@@ -34,7 +34,25 @@ class SpecLineTest(unittest.TestCase):
 
     def test_reshapes_sentence(self):
         self.assertEqual(spec_line("- Dummy uses MG996R servos at 6 V"),
-                         "Dummy uses: MG996R servos at 6 V")
+                         "Dummy: uses MG996R servos at 6 V")
+
+    def test_subject_is_key(self):
+        self.assertEqual(spec_line("- The firmware runs on v2 of the ESP32"),
+                         "The firmware: runs on v2 of the ESP32")
+
+    def test_no_verb_falls_back_to_first_word(self):
+        self.assertEqual(spec_line("- Tudor is designing 3 parts"), "Tudor: is designing 3 parts")
+
+
+class CheckSpecsTest(unittest.TestCase):
+    def test_ok(self):
+        self.assertEqual(check_specs(["Servos: MG996R", "Supply: 5 V"]), [])
+
+    def test_repeated_key(self):
+        self.assertEqual(len(check_specs(["Dummy: uses 5 V", "dummy: runs 6 V"])), 1)
+
+    def test_no_key_value(self):
+        self.assertEqual(len(check_specs(["no colon here", "key:"])), 2)
 
 
 if __name__ == "__main__":
