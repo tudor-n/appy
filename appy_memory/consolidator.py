@@ -39,9 +39,11 @@ each with the note it belongs in.
 Only durable facts count:
 - who Tudor is, his life, and the people and things around him
 - his standing preferences and routines
-- his projects: their design, parts, numbers, names, ideas, plans, decisions and status. \
-This includes projects that are hypothetical, planned or not built yet.
-- facts about Appy itself that Tudor tells it (its versions, its name, how it is built)
+- his projects: ideas, plans, decisions and the reasons for them, what a project is and is for, \
+and how Tudor feels about it. This includes projects that are hypothetical, planned or not \
+built yet. Specs, part numbers, measurements, versions, tasks, reminders and dates are NOT \
+memory facts: they live in the project notes.
+- facts about Appy itself that Tudor tells it (its name, what it is for)
 A fact counts if Tudor said it, even in passing ("one more idea: ..."), or answered \
 Appy's question with it. When the conversation shows a memory_remember call, only the \
 text inside that call was saved: other facts Tudor mentioned, even in the same message, \
@@ -189,6 +191,23 @@ def _dump(path: Path | None, prompt: str, outputs: list[str]) -> None:
         print(f"[consolidator] couldn't write dump {path}: {exc}", flush=True)
 
 
+# desk_add calls in a window: `A called desk_add({"kind": ..., "text": "..."` (the args may be cut
+# short, so the text is pulled out with a regex, not json.loads)
+_DESK_ADD = re.compile(r'A called desk_add\((.*)')
+_DESK_TEXT = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def desk_texts(window: str) -> list[str]:
+    """The text of every desk_add call the live model made in this window."""
+    out = []
+    for line in window.splitlines():
+        m = _DESK_ADD.search(line)
+        t = _DESK_TEXT.search(m.group(1)) if m else None
+        if t:
+            out.append(t.group(1).replace('\\"', '"').replace("\\\\", "\\"))
+    return out
+
+
 # "- `slug` (Title): fact", the dash, backticks and title optional
 _ROUTE_LINE = re.compile(r"^\s*(?:[-*]\s+)?`?([^`:()]+?)`?\s*(?:\(([^()]*)\))?\s*:\s*(.+?)\s*$")
 
@@ -208,6 +227,7 @@ def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
     _dump(dump, prompt, [out])
     notes: dict[str, dict] = {}
     parsed = False
+    filed = [_words(t) for t in desk_texts(window)]
     for line in out.splitlines():
         if line.strip().strip(".").upper() == "NONE":
             parsed = True
@@ -221,6 +241,10 @@ def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
         parsed = True
         fact = _one_line(fact.strip("\"'` "))
         if not fact:
+            continue
+        fw = _words(fact)
+        if any(len(fw & dw) >= max(1, len(fw) / 2) for dw in filed):
+            print(f"[consolidator] route: already in the desk, dropped {slug}: {fact}", flush=True)
             continue
         if slug not in notes:
             if len(notes) == MAX_ROUTED:  # bounds the rewrites one window can cost

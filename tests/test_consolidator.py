@@ -16,7 +16,7 @@ from pathlib import Path
 
 import httpx
 
-from appy_memory.consolidator import Consolidator, Rejected, Worker, rewrite, route
+from appy_memory.consolidator import Consolidator, Rejected, Worker, desk_texts, rewrite, route
 from appy_memory.llm import LLM, LLMError
 from appy_memory.vault import Vault
 
@@ -288,6 +288,30 @@ class RouteRewriteTests(unittest.TestCase):
         route(llm, "", "", [], "w", existing=set())
         self.assertIn("hypothetical", llm.prompt())
         self.assertIn("list it anyway", llm.prompt())  # the code drops what memory has
+
+    def test_desk_texts_pull_the_text_of_desk_add_calls(self):
+        window = ('U: the wrist servo is an MG996R\n'
+                  '[21:01] A called desk_add({"kind": "spec", "text": "Wrist servo: MG996R", "project": "dummy"})\n'
+                  '  -> {"id": "s-1"}\n'
+                  '[21:02] A called desk({"query": "wrist servo: nothing"})\n'
+                  '[21:03] A called desk_add({"kind": "task", "text": "Say \\"hi\\" to Dummy", "due": "20')
+        self.assertEqual(desk_texts(window), ["Wrist servo: MG996R", "Say \"hi\" to Dummy"])
+        cut = '[21:03] A called desk_add({"kind": "task", "text": "Print the clamp'
+        self.assertEqual(desk_texts(cut), [])  # cut before the closing quote
+        self.assertEqual(desk_texts("U: hi"), [])
+
+    def test_route_drops_facts_the_live_model_filed_in_the_desk(self):
+        window = ('U: the wrist servo is an MG996R\n'
+                  '[21:01] A called desk_add({"kind": "spec", "text": "Wrist servo: MG996R", "project": "dummy-tech"})')
+        llm = FakeLLM(["dummy-tech: Dummy's wrist servo is an MG996R.\n"
+                       "dummy-tech: Tudor wants Dummy to feel alive."])
+        with redirect_stdout(io.StringIO()) as out:
+            notes, _ = route(llm, "", "", [], window, existing={"dummy-tech"})
+        self.assertEqual([n["facts"] for n in notes], [["Tudor wants Dummy to feel alive."]])
+        self.assertIn("in the desk", out.getvalue())
+        llm = FakeLLM(["dummy-tech: Dummy's wrist servo is an MG996R."])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(route(llm, "", "", [], window, existing={"dummy-tech"})[0], [])
 
     def test_route_none_and_garbage(self):
         self.assertEqual(route(FakeLLM(["NONE"]), "", "", [], "w", existing=set())[0], [])

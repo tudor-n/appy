@@ -180,7 +180,29 @@ CASES = {
                           or "MRR" in p.get("lumen-project", "")),
                          "expected the HUD (mark-i-suit) and the MRR KPI (lumen-project)")),
     "mixed_night": dict(turns=MIXED_TURNS, seed=MIXED_SEED, check=_mixed_check),
+    "idea_yes_spec_no": dict(
+        turns=DESK_TURNS, seed=MIXED_SEED,
+        check=lambda p: ("alive" in p.get("dummy-tech", "") and "MG996R" not in
+                         p.get("dummy-tech", "").replace("Dummy's servos are MG996Rs", "")
+                         and "20 kg" not in p.get("dummy-tech", ""),
+                         "expected the feel-alive idea filed, and the wrist servo / 20 kg specs not")),
+    "filed_task_not_memory": dict(
+        turns=DESK_FILED_TURNS, seed=MIXED_SEED,
+        check=lambda p: (not p, "expected no proposals (the task is in the desk)")),
 }
+
+# Memory keeps a project's ideas; its specs and tasks live in the desk (Task 11)
+DESK_TURNS = [
+    ("I want Dummy to feel alive, like a pet that notices me when I walk in",
+     "A pet-like arm, I like that."),
+    ("the wrist servo is an MG996R and the base uses a 20 kg servo", "Noted, those specs are heavy-duty."),
+]
+DESK_FILED_TURNS = [
+    ("remind me to order a new wrist servo for Dummy, it's an MG996R",
+     ("desk_add", {"kind": "task", "text": "Order a new wrist servo for Dummy: MG996R",
+                   "project": "dummy-tech"}, {"id": "t-0001"}),
+     "Added to Dummy's tasks."),
+]
 
 
 def seed_vault(root: Path, seed: dict) -> Vault:
