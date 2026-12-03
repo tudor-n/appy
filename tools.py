@@ -400,13 +400,15 @@ DESK_TOOL_SCHEMAS = [
                 "properties": {
                     "kind": {"type": "string",
                              "enum": ["task", "reminder", "note", "spec", "journal"]},
-                    "text": {"type": "string", "description": "One short sentence."},
+                    "text": {"type": "string", "description": (
+                        "One short sentence. For spec: Key: value, one fact per line, several "
+                        "facts on several lines (e.g. \"Wrist servo: MG996R, 180°\\nFrame: "
+                        "aluminium\"); the same key later replaces the old value.")},
                     "project": {"type": "string"},
                     "due": {"type": "string"},
                     "remind": {"type": "string"},
                     "prio": {"type": "string", "enum": ["high", "normal", "low"],
                              "description": "high for urgent, low for no rush."},
-                    "section": {"type": "string", "description": "Spec section heading."},
                 },
                 "required": ["kind", "text"],
             },
@@ -485,10 +487,11 @@ def known_project(words: str) -> str | None:
 def desk_add(kind: str, text: str, project: str | None = None, due: str | None = None,
              remind: str | None = None, prio: str | None = None,
              section: str | None = None) -> str:
+    """`section` is no longer offered (a spec is one list); one sent anyway is dropped."""
     if not _desk:
         return _NO_DESK
     fields = {"kind": kind, "text": text, "project": project, "due": due, "remind": remind,
-              "prio": prio, "section": section}
+              "prio": prio}
     return _desk.add(said=turn_text(), **{k: v for k, v in fields.items() if v is not None})
 
 
@@ -1005,9 +1008,15 @@ def parse_written_call(text: str, name: str, params: dict | None = None) -> dict
     found = re.search(rf"(?<![\w.]){re.escape(name)}\(", text)
     end = found and _closing_bracket(text, found.end() - 1)
     if not end:
-        return None
+        return _parse_loose_call(text, name, params)
+    args = _call_args(text[found.start():end + 1])
+    return args if args is not None and _fits(args, params) else None
+
+
+def _call_args(call_text: str) -> dict | None:
+    """The literal, named arguments of `call_text` (one call, nothing else), else None."""
     try:
-        call = _JsonNames().visit(ast.parse(text[found.start():end + 1], mode="eval").body)
+        call = _JsonNames().visit(ast.parse(call_text, mode="eval").body)
         if not isinstance(call, ast.Call):
             return None
         if call.args:
@@ -1024,10 +1033,97 @@ def parse_written_call(text: str, name: str, params: dict | None = None) -> dict
         json.dumps(args)  # no sets, bytes or ... (the call is sent on as JSON)
     except (TypeError, ValueError):
         return None
-    if params and (not set(args) <= set(params.get("properties", {}))
-                   or not set(params.get("required", ())) <= set(args)):
-        return None
     return args
+
+
+def _fits(args: dict, params: dict | None) -> bool:
+    """Only the schema's properties, all its required ones, and enum values from the enum."""
+    if not params:
+        return True
+    props = params.get("properties", {})
+    if not set(args) <= set(props) or not set(params.get("required", ())) <= set(args):
+        return False
+    return all("enum" not in props[k] or v in props[k]["enum"] for k, v in args.items())
+
+
+def _actions(params: dict | None) -> list:
+    return ((params or {}).get("properties", {}).get("action") or {}).get("enum") or []
+
+
+def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
+    """A call to `name` written loosely (seen live from Gemma): `desk_done(query='x')` (the
+    action in the name), or a line like `desk agenda`, `desk search project:dummy query:x`,
+    `desk call: action:done, query: servo order`. Only for a tool with an action enum, and
+    the arguments must fit `params`; None otherwise."""
+    actions = _actions(params)
+    if not actions:
+        return None
+    named = re.search(rf"(?<![\w.]){re.escape(name)}_(\w+)\(", text)
+    if named:
+        end = _closing_bracket(text, named.end() - 1)
+        if named[1] not in actions or not end:
+            return None
+        args = _call_args(name + text[named.end() - 1:end + 1])
+        if args is None or args.get("action", named[1]) != named[1]:
+            return None
+        args = {"action": named[1], **args}
+        return args if _fits(args, params) else None
+    line = text.strip().split("\n", 1)[0]
+    loose = re.match(rf"{re.escape(name)}(?:\s+call\b)?\s*:?\s+(.*)$", line)
+    if not loose:
+        return None
+    body, props = loose[1], list(params.get("properties", {}))
+    keys = list(re.finditer(r"\b(" + "|".join(map(re.escape, props)) + r")\s*[:=]\s*", body))
+    lead = (body[:keys[0].start()] if keys else body).strip(" ,;")
+    args: dict = {}
+    if lead:
+        if lead not in actions:
+            return None
+        args["action"] = lead
+    for i, key in enumerate(keys):
+        value = body[key.end():keys[i + 1].start() if i + 1 < len(keys) else len(body)]
+        value = value.strip(" ,;").strip("'\"")
+        if not value or (params["properties"][key[1]].get("type", "string") != "string"):
+            return None
+        args[key[1]] = value
+    return args if args and _fits(args, params) else None
+
+
+def written_call_start(head: str, schemas: list[dict]):
+    """Whether a reply starting with `head` is a tool call written out as text: the tool's
+    name, False for a plain reply, None while it can't tell yet. `name(` always is; for a tool
+    with an action enum also `name_<action>(`, `name:`, and `name <action>` / `name call` /
+    `name <param>:` (the loose forms `_parse_loose_call` reads)."""
+    names = {t["function"]["name"]: t["function"].get("parameters") for t in schemas}
+    if hit := next((n for n in names if head.startswith(n + "(")), None):
+        return hit
+    if any((n + "(").startswith(head) for n in names):
+        return None
+    word = re.match(r"[a-z][a-z0-9_]*", head)
+    if not word:
+        return False
+    word = word[0]
+    if len(word) == len(head):  # the first word is still coming
+        return None if any(n.startswith(word) or word.startswith(n + "_") for n in names) else False
+    rest = head[len(word):]
+    if word in names and _actions(names[word]):
+        if rest.startswith(":"):
+            return word
+        token = re.match(r"\s+(\S+)(\s)?", rest)
+        if not rest[0].isspace():
+            return False
+        if not token or not token[2]:
+            return None  # the next word is still coming
+        params = names[word]
+        if (token[1].rstrip(":,") in ("call", *_actions(params))
+                or re.match(r"(" + "|".join(map(re.escape, params.get("properties", {})))
+                            + r")[:=]", token[1])):
+            return word
+        return False
+    for n, params in names.items():
+        if word.startswith(n + "_") and rest.startswith("("):
+            return n if word[len(n) + 1:] in _actions(params) else False
+    return False
 
 
 class _JsonNames(ast.NodeTransformer):
@@ -1132,6 +1228,20 @@ _DESK_RENAME = re.compile(
     r"\s*[?.!]*\s*$", re.IGNORECASE)
 
 
+# "mark the servo order as done", "tick off the dentist", "cross the filament task off":
+# seen live, Gemma filed "Servo order: done" as a new task instead
+_DESK_DONE = re.compile(
+    _LEAD + r"(?:mark|set)\s+(?P<a>.+?)\s+(?:as\s+)?(?:done|complete[d]?|finished)"
+    r"|" + _LEAD[1:] + r"(?:tick|cross|check)\s+(?:off\s+(?P<b>.+?)|(?P<c>.+?)\s+off)"
+    r"(?:\s+(?:the|my)\s+(?:list|desk|to-?do(?: list)?))?\s*[.!]*\s*$", re.IGNORECASE)
+
+
+def _done_query(what: str) -> str:
+    """The item named in a done request, for desk search: no "the"/"my", no "task"."""
+    what = re.sub(r"^(?:the|my)\s+", "", what.strip(), flags=re.IGNORECASE)
+    return re.sub(r"\s+(?:task|reminder|item|one)$", "", what, flags=re.IGNORECASE).strip()
+
+
 def _rename_call(old: str, new: str) -> ForcedCall | None:
     """The rename for a desk project named by all of `old`'s words, else None."""
     words = [w for w in re.findall(r"[a-z0-9]+", old.lower()) if w not in ("the", "project", "s")]
@@ -1152,6 +1262,11 @@ def desk_call(text: str) -> ForcedCall | None:
         return ForcedCall("desk", {"action": "projects"})
     if (_DESK_ADD.match(text) or _DESK_NOTE.match(text)) and not asking:
         return ForcedCall("desk_add", None)
+    if not asking and (done := _DESK_DONE.match(text)):
+        what = _done_query(done.group("a") or done.group("b") or done.group("c") or "")
+        if what and what.lower() not in ("it", "that", "this", "them", "those"):
+            return ForcedCall("desk", {"action": "done", "query": what})
+        return ForcedCall("desk", None)  # "mark it done": the model knows which
     if (renamed := _DESK_RENAME.match(text)) and (call := _rename_call(
             renamed.group("old") or renamed.group("old2"), renamed.group("new") or renamed.group("new2"))):
         return call
@@ -1172,6 +1287,18 @@ def desk_call(text: str) -> ForcedCall | None:
 _UNITS = (r"(?:V|A|mA|mAh|W|mm|cm|m|kg|g|GB|MB|TB|Hz|rpm|%|\u00b0|volts?|amps?)")
 _EXACT_VALUE = re.compile(
     r"[A-Z]{2,}\d|\bv\d|\d+\.\d+|\b\d+(?:\.\d+)?\s?" + _UNITS + r"(?![A-Za-z])")
+# A material or a part-style acronym is a spec value too ("the workbench clamp is printed in
+# PETG": seen live, Gemma said "noted" and called nothing)
+_MATERIAL = re.compile(
+    r"\b(?:petg|pla\+?|abs|tpu|asa|nylon|polycarbonate|alumin(?:i)?um|steel|brass|copper"
+    r"|carbon fib(?:er|re)|acrylic|plywood|mdf)\b", re.IGNORECASE)
+_ACRONYM = re.compile(r"\b(?!(?:OK|LOL|OMG|WTF|ASAP|FYI|BTW|TBH|IDK|AI|PR|ETA)\b)[A-Z]{3,6}\b")
+
+
+def _spec_value(text: str) -> bool:
+    return bool(_EXACT_VALUE.search(text) or _MATERIAL.search(text) or _ACRONYM.search(text))
+
+
 _VOCATIVE = re.compile(r"^\s*(?:(?:hey|ok|okay|yo)\s+)?appy\b[,!.:]?\s*", re.IGNORECASE)
 _APPY_SUBJECT = re.compile(r"^appy(?:'s)?\s+(?:is|runs|uses|has)\b|^appy's\b", re.IGNORECASE)
 # A question with its "?" lost in speech-to-text ("what do I have to do to flash the ESP32 on
@@ -1197,7 +1324,7 @@ def desk_spec_call(text: str) -> ForcedCall | None:
     asked = _LEAD_FILLER.sub("", said.lstrip(), count=1)
     if _QUESTION_START.match(asked) and not _APPY_SUBJECT.match(text.strip()):
         return None
-    if not _FACT_VERB.search(said) or not _EXACT_VALUE.search(said) or not _names_project(text):
+    if not _FACT_VERB.search(said) or not _spec_value(said) or not _names_project(text):
         return None
     return ForcedCall("desk_add", None)
 

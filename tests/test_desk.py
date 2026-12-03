@@ -62,7 +62,7 @@ class DeskTests(unittest.TestCase):
         r = self.desk.add("spec", "Runs on two 18650 cells", project="dummy", now=NOW)
         self.assertEqual(r["line"], "- Runs on two 18650 cells")
         self.assertEqual(r["summary"], "Spec: Dummy · Runs on two 18650 cells")
-        self.assertIn("## General\n- Runs on two 18650 cells\n",
+        self.assertEqual("# Dummy\n- Runs on two 18650 cells\n",
                       (self.root / "projects/dummy/spec.md").read_text())
 
     def test_project_matches_existing_title(self):
@@ -190,17 +190,30 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(cm.exception.status, 400)
 
     def test_view_shapes(self):
-        self.desk.add("spec", "Wrist servo: MG90S", project="dummy", section="Hardware", now=NOW)
+        self.desk.add("spec", "Wrist servo: MG90S", project="dummy", section="Hardware", now=NOW)  # ignored
         self.desk.add("journal", "did a thing", project="dummy", now=NOW)
         self.desk.add("note", "idea", project="dummy", now=NOW)
         self.desk.add("task", "t", project="dummy", now=NOW)
         v = self.desk.view("dummy", "spec")
-        self.assertEqual(v["sections"], [{"name": "Hardware", "lines": [{"key": "Wrist servo", "value": "MG90S"}]}])
+        self.assertEqual(v["sections"], [{"name": "", "lines": [{"key": "Wrist servo", "value": "MG90S"}]}])
         self.assertEqual((v["slug"], v["title"], v["part"]), ("dummy", "Dummy", "spec"))
         self.assertEqual(self.desk.view("dummy", "journal")["days"], [{"date": "2026-12-03", "entries": ["did a thing"]}])
         self.assertEqual(self.desk.view("dummy", "notes")["lines"], [{"date": "2026-12-03", "text": "idea"}])
         t = self.desk.view("dummy", "tasks", today=NOW.date())
         self.assertEqual([i["text"] for i in t["items"]], ["t"]); self.assertEqual(t["more"], 0)
+
+    def test_several_spec_facts_in_one_call_become_lines(self):
+        self.desk.add("spec", "Wrist servo: MG90S", project="dummy", now=NOW)
+        r = self.desk.add("spec", "Servos: 5x MG996R, 180°\nWrist servo: MG996R\nFrame: aluminium",
+                          project="dummy", now=NOW)
+        self.assertEqual(r["summary"], "Spec: Dummy · Servos, Wrist servo, Frame")
+        self.assertEqual(r["replaced"], "MG90S")
+        self.assertEqual((self.root / "projects" / "dummy" / "spec.md").read_text(encoding="utf-8"),
+                         "# Dummy\n- Wrist servo: MG996R\n- Servos: 5x MG996R, 180°\n- Frame: aluminium\n")
+        journal = (self.root / "projects" / "dummy" / "journal.md").read_text(encoding="utf-8")
+        self.assertIn("spec: Wrist servo MG90S → MG996R", journal)
+        commits = self.desk.git._git("log", "--format=%s").splitlines()
+        self.assertEqual(len(commits), 3)  # init, the first spec, one commit for the three
 
     def test_a_new_project_drops_a_trailing_tech_or_project(self):
         # seen live: with an empty desk Gemma used the memory note's slug, "dummy-tech"

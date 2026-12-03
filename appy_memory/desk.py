@@ -358,6 +358,9 @@ class Desk:
         today = now.date()
         if kind not in KINDS:
             raise VaultError(400, "kind must be one of %s" % ", ".join(KINDS))
+        # a spec's facts are its lines, so they're split before the text is made one line
+        facts = ([_check_text(f) for f in df.spec_lines(str(text or ""))]
+                 if kind == "spec" else [])
         text = _check_text(text)
         due, remind, prio = _when(due), _when(remind), _prio(prio)
         note = ""
@@ -385,22 +388,28 @@ class Desk:
             rel = self._rel(slug, "journal")
             tx.staged[rel] = df.append_dated(tx.read(rel), title, today, text, journal=True)
             line, summary = "- " + text, "Journal: %s" % title
-        else:  # spec
-            key, sep, value = text.partition(":")
-            key, value = key.strip(), value.strip()
-            if sep and (not key or not value):
-                raise VaultError(400, "a spec line looks like 'key: value'")
-            sect = _clean(section).lstrip("# ").strip() if section else None
-            rel = self._rel(slug, "spec")
-            tx.staged[rel], old = df.set_spec_line(tx.read(rel), title, text, sect or None)
-            line = "- " + text
-            summary = ("Spec: %s · %s → %s" % (title, key, value) if sep
-                       else "Spec: %s · %s" % (title, text))
-            if old is not None and old != value:
-                replaced = old
-                jrel = self._rel(slug, "journal")
-                tx.staged[jrel] = df.append_dated(
-                    tx.read(jrel), title, today, "spec: %s %s → %s" % (key, old, value), journal=True)
+        else:  # spec: one list, a `key: value` fact per line (`section` is ignored)
+            rel, jrel = self._rel(slug, "spec"), self._rel(slug, "journal")
+            keys = []
+            for fact in facts:
+                key, sep, value = fact.partition(":")
+                key, value = key.strip(), value.strip()
+                if sep and (not key or not value):
+                    raise VaultError(400, "a spec line looks like 'key: value'")
+                tx.staged[rel], old = df.set_spec_line(tx.read(rel), title, fact)
+                keys.append(key if sep else fact)
+                if old is not None and old != value:
+                    replaced = replaced or old
+                    tx.staged[jrel] = df.append_dated(
+                        tx.read(jrel), title, today, "spec: %s %s → %s" % (key, old, value),
+                        journal=True)
+            line = "\n".join("- " + f for f in facts)
+            if len(facts) > 1:
+                summary = "Spec: %s · %s" % (title, ", ".join(keys))
+            else:
+                key, sep, value = facts[0].partition(":")
+                summary = ("Spec: %s · %s → %s" % (title, key.strip(), value.strip()) if sep
+                           else "Spec: %s · %s" % (title, facts[0]))
         sid = _session(session)
         sha = tx.commit("desk: %s %s: %s" % (kind, slug, text[:60]), "session=" + sid)
         self._log(now, sid, said, rel, line)

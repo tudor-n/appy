@@ -132,17 +132,19 @@ commit whose subject is `desk: <what>` and whose body names the session id (same
   Tudor said it ("urgent", "whenever"), and Tudor can change it.
 - Done items stay, ticked, with their date. The card and the agenda show open items only.
 
-**spec.md**: the current state, as `Key: value` bullets under `## Section` headings (default
-section `## General`):
+**spec.md**: the current state, as one list of `Key: value` bullets, one fact per line
+(changed 2026-12-04 after Tudor's first test: Gemma made up section names, so there are no
+sections; an older file's `## ` sections are still read, and new lines go above them):
 
 ```
 # Dummy
-## Hardware
 - Wrist servo: MG996R
 - Controller: ESP32-S3
-## Software
 - Version: v0.9
 ```
+
+Several facts in one `desk_add` (one per line of `text`, or `a: 1; b: 2`) become several lines
+in one commit.
 
 Filing a spec line whose key already exists (case-insensitive) in that project **replaces** it,
 and the service writes the change to the journal by itself (`2026-12-03 · spec: Wrist servo MG90S
@@ -187,7 +189,7 @@ notes) or the first sections (spec) plus "N more lines, search to find them".
 
 Both are only sent when `MEMORY_URL` is set, like the memory tools.
 
-- **`desk_add(kind, text, project?, due?, remind?, prio?, section?)`**, where kind is one of
+- **`desk_add(kind, text, project?, due?, remind?, prio?)`** (no `section` since 2026-12-04), where kind is one of
   `task`, `reminder`, `note`, `spec`, `journal`. The description tells the model that dates are
   ISO (`2026-12-05` or `2026-12-05 10:00`), worked out from the turn stamp. `project` is a slug
   from the projects list, or a new one; leave it out for general. `said` is filled in by code.

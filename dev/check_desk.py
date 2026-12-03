@@ -6,7 +6,7 @@ the full tool set main.py sends with memory on, and a fixed turn stamp to the LL
 Two scores per run: (a) the model alone, (b) the production path (tools.forced_call forcing
 a tool, and agent.py making a call written out as text, or retrying it).
 No project spec is attached, so case 13 (a spec question) needs a desk read/search call.
-Cases 2, 3, 14, 15 and 17 (spec lines, done, move, push a reminder) are also run through a
+Cases 2, 3, 14, 15, 17 and 21 (spec lines, done, move, push a reminder) are also run through a
 real desk (appy_memory.desk.Desk in a temp dir, served in-process by create_app, through
 DeskClient and DeskView), seeded with matching items: they pass only if that call succeeds.
 Nothing is written to the Mac.
@@ -54,9 +54,13 @@ OPEN_CARD = [{"role": "user", "content": f"{STAMP} show me Dummy's journal"},
              {"role": "assistant", "content": "[neutral] Here's Dummy's journal."}]
 
 
-def add(kind, project=None, **want):
+def add(kind, project=None, lines=0, **want):
+    """A desk_add of `kind`; a spec's text must be `Key: value` lines (at least `lines`)."""
     def check(name, a):
-        return (name == "desk_add" and a.get("kind") == kind
+        facts = [l for l in str(a.get("text", "")).splitlines() if l.strip()]
+        keyed = kind != "spec" or (len(facts) >= max(lines, 1)
+                                   and all(":" in f.strip("- ")[1:] for f in facts))
+        return (name == "desk_add" and a.get("kind") == kind and keyed
                 and (a.get("project") or "general") == (project or "general")
                 and all(str(a.get(k, "")).startswith(v) for k, v in want.items()))
     return check
@@ -99,10 +103,14 @@ CASES = [
     ("new project: lumen, a smart desk lamp", add("note", "lumen"), []),
     ("show my fifi tasks",
      either(desk("agenda", project="fifi"), desk("open", project="fifi", part="tasks")), []),
+    # Tudor's own, 4 Dec: it went in as one sentence under a made-up "Hardware Specs"
+    ("add to dummy's spec that it has 5 mg996r 180 degree servos in the base, shoulder, elbow, "
+     "wrist and wrist rotation. Its frame is made of aluminium also. and its PSU and circuit "
+     "box are made of PETG", add("spec", "dummy", lines=3), []),
 ]
 
 
-EXECUTED = {2, 3, 14, 15, 17}  # case numbers run through a real desk too
+EXECUTED = {2, 3, 14, 15, 17, 21}  # case numbers run through a real desk too
 
 
 class NullUi:
@@ -175,8 +183,7 @@ def production(client, model, prompt, schemas, prior, text, desk):
     call, content = first_call(client, model, prompt, schemas, prior, text,
                                forced.name if forced else None)
     if call is None and not forced:
-        name = next((t["function"]["name"] for t in schemas
-                     if _unstamped(content).startswith(t["function"]["name"] + "(")), None)
+        name = tools.written_call_start(_unstamped(content) + "\n", schemas) or None
         if name and (args := tools.parse_written_call(content, name, _params(schemas, name))) is not None:
             return (name, args, json.dumps(args)), f"(written as text, made) {content}"
         if name:  # agent.py: never speak it, retry once forcing that tool

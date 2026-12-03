@@ -5,7 +5,7 @@ from datetime import date
 
 from appy_memory.desk_files import (
     Item, agenda_key, append_dated, check_when, format_item, label, parse_item,
-    parse_journal, parse_notes, parse_spec, set_spec_line, when_date,
+    parse_journal, parse_notes, parse_spec, set_spec_line, spec_lines, when_date,
 )
 
 
@@ -44,26 +44,41 @@ class DeskFilesTest(unittest.TestCase):
 
     def test_spec_replaces_by_key_anywhere(self):
         text = "# Dummy\n## Hardware\n- Wrist servo: MG90S\n## General\n- Version: v0.8\n"
-        new, old = set_spec_line(text, "Dummy", "wrist servo: MG996R", None)
+        new, old = set_spec_line(text, "Dummy", "wrist servo: MG996R")
         self.assertIn("- wrist servo: MG996R", new.split("## General")[0])
         self.assertEqual(old, "MG90S")
 
-    def test_spec_appends_under_section_or_general(self):
-        new, old = set_spec_line("", "Dummy", "Controller: ESP32-S3", "Hardware")
-        self.assertEqual(new, "# Dummy\n## Hardware\n- Controller: ESP32-S3\n")
+    def test_a_spec_is_one_list(self):
+        # Tudor (2026-12-04): one list, no sections (Gemma made up "Hardware Specs")
+        new, old = set_spec_line("", "Dummy", "Controller: ESP32-S3")
+        self.assertEqual(new, "# Dummy\n- Controller: ESP32-S3\n")
         self.assertIsNone(old)
-        new, _ = set_spec_line(new, "Dummy", "Runs on the laptop", None)
-        self.assertTrue(new.endswith("## General\n- Runs on the laptop\n"))
+        new, _ = set_spec_line(new, "Dummy", "Frame: aluminium")
+        self.assertEqual(new, "# Dummy\n- Controller: ESP32-S3\n- Frame: aluminium\n")
 
-    def test_spec_appends_inside_existing_section(self):
+    def test_an_old_file_with_sections_gets_new_lines_above_them(self):
         text = "# Dummy\n## Hardware\n- A: 1\n## General\n- B: 2\n"
-        new, _ = set_spec_line(text, "Dummy", "C: 3", "Hardware")
-        self.assertEqual(new, "# Dummy\n## Hardware\n- A: 1\n- C: 3\n## General\n- B: 2\n")
+        new, _ = set_spec_line(text, "Dummy", "C: 3")
+        self.assertEqual(new, "# Dummy\n- C: 3\n## Hardware\n- A: 1\n## General\n- B: 2\n")
+        new, _ = set_spec_line(new, "Dummy", "D: 4")
+        self.assertTrue(new.startswith("# Dummy\n- C: 3\n- D: 4\n## Hardware"))
 
     def test_parse_spec(self):
-        text = "# Dummy\n## Hardware\n- Wrist servo: MG90S\n- Runs on the laptop\n"
-        self.assertEqual(parse_spec(text), [{"name": "Hardware", "lines": [
-            {"key": "Wrist servo", "value": "MG90S"}, {"key": "", "value": "Runs on the laptop"}]}])
+        text = "# Dummy\n- Frame: aluminium\n## Hardware\n- Wrist servo: MG90S\n- Runs on the laptop\n"
+        self.assertEqual(parse_spec(text), [
+            {"name": "", "lines": [{"key": "Frame", "value": "aluminium"}]},
+            {"name": "Hardware", "lines": [
+                {"key": "Wrist servo", "value": "MG90S"}, {"key": "", "value": "Runs on the laptop"}]}])
+        self.assertEqual(parse_spec("# Dummy\n"), [])
+
+    def test_spec_lines_splits_several_facts(self):
+        self.assertEqual(spec_lines("Servos: 5x MG996R\nFrame: aluminium\n\n- PSU box: PETG"),
+                         ["Servos: 5x MG996R", "Frame: aluminium", "PSU box: PETG"])
+        self.assertEqual(spec_lines("Frame: aluminium; PSU box: PETG"),
+                         ["Frame: aluminium", "PSU box: PETG"])
+        # a semicolon inside one value stays
+        self.assertEqual(spec_lines("Power: 5 V; 3 A max"), ["Power: 5 V; 3 A max"])
+        self.assertEqual(spec_lines("Runs on the laptop"), ["Runs on the laptop"])
 
     def test_journal_and_notes(self):
         j = append_dated("", "Dummy", date(2026, 12, 3), "v4.2 shipped", journal=True)

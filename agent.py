@@ -13,7 +13,8 @@ from compaction import (
 )
 from session_log import NullLogger
 from streaming import ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_repeats
-from tools import TOOL_SCHEMAS, ForcedCall, parse_written_call, run_tool as default_run_tool
+from tools import (TOOL_SCHEMAS, ForcedCall, parse_written_call, run_tool as default_run_tool,
+                   written_call_start)
 
 KEEP_RECENT_TOOL_OUTPUTS = 6
 # A model that keeps calling tools would otherwise loop forever. After this many tool
@@ -573,12 +574,12 @@ class Agent:
         tool_calls: dict[int, dict] = {}
         reply = ""
         self.last_written_call = None
-        names = [t["function"]["name"] for t in tools]
         probe, started = "", hold  # the start of an unheld reply, until it's clear it isn't a call
 
         def gate(text: str):
-            """A reply that starts `desk_add(` is a call written out as text (the model
-            sometimes does that): it's collected, never printed or spoken."""
+            """A reply that starts like a call (`desk_add(`, or loosely: `desk agenda`, see
+            tools.written_call_start) is a call written out as text (the model sometimes does
+            that): it's collected, never printed or spoken."""
             nonlocal reply, probe, started
             if self.last_written_call:
                 reply += text
@@ -589,9 +590,10 @@ class Agent:
             head = probe.lstrip()
             if not head:
                 return
-            if hit := next((n for n in names if head.startswith(n + "(")), None):
+            hit = written_call_start(head, tools)
+            if hit:
                 self.last_written_call, reply = hit, head
-            elif not any((n + "(").startswith(head) for n in names):
+            elif hit is False:
                 started = True
                 on_text(probe)
 
@@ -642,8 +644,13 @@ class Agent:
         if leftover:
             gate(leftover)
         if not started and not self.last_written_call and probe.strip():
-            started = True
-            on_text(probe)  # a short reply that was only waiting to see if it was a call
+            # a short reply that was only waiting to see if it was a call: the end of the
+            # reply ends its last word ("desk agenda" is a whole call)
+            if hit := written_call_start(probe.lstrip() + "\n", tools):
+                self.last_written_call, reply = hit, probe.lstrip()
+            else:
+                started = True
+                on_text(probe)
 
         tail = drop_repeats(chunker.flush(), said)
         if speak_aloud and tail:

@@ -229,7 +229,9 @@ message when you name the project. It needs `MEMORY_URL`.
 
 The card is a panel on the overlay. Ask "show me Dummy's journal" or click a project row or tab
 to open it, and say "close it" to close it. It stays open until asked (no timeout, and a click
-outside doesn't close it). "Bring up the projects" shows the projects view. "Rename dummy tech to dummy" renames a
+outside doesn't close it). "Bring up the projects" shows the projects view. A project's spec is one list of
+`Key: value` lines ("Dummy's wrist servo is an MG996R now" replaces the old wrist servo line
+and notes the change in the journal). "Rename dummy tech to dummy" renames a
 project (folder and titles, one commit, undoable; a name another project has is refused). Paste the lines in
 `docs/desk-prompt.md` into your `prompt.txt` (they draw the memory-versus-desk line in Appy's
 voice).

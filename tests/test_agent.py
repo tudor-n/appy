@@ -7,6 +7,7 @@ import httpx
 import openai
 
 import agent as agent_mod
+import tools
 import compaction
 from agent import Agent, prune_old_tool_outputs
 from status import SpeechActivity, StatusTracker
@@ -356,6 +357,26 @@ class AgentTurnTests(unittest.TestCase):
         self.assertEqual(speaker.spoken, ["Filed."])
         self.assertNotIn("desk_add(", " ".join(speaker.spoken))
         self.assertEqual(len(client.calls), 2)
+
+    def test_a_loose_written_call_is_never_spoken_and_is_made(self):
+        # seen live: "desk agenda" as the whole reply; before, that was spoken aloud
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("[neutral] desk "), text_chunk("agenda")],
+            [text_chunk("[happy] Two things today.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "anything due this week?")
+        self.assertEqual([(n, json.loads(a)) for n, a in ran], [("desk", {"action": "agenda"})])
+        self.assertEqual(speaker.spoken, ["Two things today."])
+
+    def test_a_reply_starting_with_desk_is_still_spoken(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([[text_chunk("desk is clear, go play")]], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "anything due?")
+        self.assertEqual(ran, [])
+        self.assertEqual(speaker.spoken, ["desk is clear, go play"])
 
     def test_a_written_call_it_cant_read_is_retried_forced(self):
         ran = []

@@ -14,7 +14,6 @@ from typing import List, Optional, Tuple
 
 SEP = " · "
 WHEN_ERROR = "due/remind must be YYYY-MM-DD or YYYY-MM-DD HH:MM"
-GENERAL = "General"
 _WHEN = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: (\d{1,2}):(\d{2}))?$")
 _ITEM = re.compile(r"^- \[([ xX])\] (.*)$")
 _ID = re.compile(r"^[tr]-[a-z0-9]+$")
@@ -110,10 +109,10 @@ def _spec_key(line: str) -> Optional[str]:
     return line[2:].split(":", 1)[0].strip().lower()
 
 
-def set_spec_line(text: str, title: str, line: str,
-                  section: Optional[str]) -> Tuple[str, Optional[str]]:
-    """Replace the spec line with the same key (any section), else append it under
-    `section` (default General), creating the section at the end if needed."""
+def set_spec_line(text: str, title: str, line: str) -> Tuple[str, Optional[str]]:
+    """Replace the spec line with the same key (anywhere, old sections too), else add it to
+    the end of the one list under the title (above any `## ` section an older file has).
+    Returns the new text and the replaced value (None if nothing was replaced)."""
     lines = _with_header(text, title)
     new_line = "- " + line.strip()
     key = _spec_key(new_line)
@@ -123,27 +122,44 @@ def set_spec_line(text: str, title: str, line: str,
                 old = existing[2:].split(":", 1)[1].strip()
                 lines[i] = new_line
                 return "\n".join(lines) + "\n", old
-    heading = "## " + (section or GENERAL)
-    start = next((i for i, l in enumerate(lines) if l.strip().lower() == heading.lower()), None)
-    if start is None:
-        lines += [heading, new_line]
-    else:
-        end = start + 1
-        while end < len(lines) and not lines[end].startswith("## "):
-            end += 1
-        while end > start + 1 and not lines[end - 1].strip():
-            end -= 1
-        lines.insert(end, new_line)
+    end = next((i for i, l in enumerate(lines) if l.startswith("## ")), len(lines))
+    while end > 1 and not lines[end - 1].strip():
+        end -= 1
+    lines.insert(end, new_line)
     return "\n".join(lines) + "\n", None
 
 
+_KEYED = re.compile(r"^[^:;]{1,40}:\s*\S")
+
+
+def spec_lines(text: str) -> List[str]:
+    """The spec facts in `text`: one per line (a leading "- " dropped), and `a: 1; b: 2`
+    split when every part is `key: value` (a semicolon inside one value stays)."""
+    out: List[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("- "):
+            line = line[2:].strip()
+        if not line:
+            continue
+        parts = [p.strip() for p in line.split(";")]
+        if len(parts) > 1 and all(_KEYED.match(p) for p in parts):
+            out += parts
+        else:
+            out.append(line)
+    return out
+
+
 def parse_spec(text: str) -> List[dict]:
+    """The spec as sections; the one list (lines above any heading) has the name ""."""
     sections: List[dict] = []
     for raw in text.splitlines():
         line = raw.rstrip("\r")
         if line.startswith("## "):
             sections.append({"name": line[3:].strip(), "lines": []})
-        elif sections and line.startswith("- "):
+        elif line.startswith("- "):
+            if not sections:
+                sections.append({"name": "", "lines": []})
             key, sep, value = line[2:].partition(":")
             if sep:
                 sections[-1]["lines"].append({"key": key.strip(), "value": value.strip()})

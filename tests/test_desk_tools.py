@@ -237,7 +237,8 @@ class DeskToolTests(unittest.TestCase):
         tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"},
                                             {"slug": "workbench", "title": "Workbench"}])
         for text in ("Dummy's wrist servo is an MG996R now", "Appy is on 4.2",
-                     "the workbench uses v2 clamps"):
+                     "the workbench uses v2 clamps", "the workbench clamp is printed in PETG",
+                     "Dummy's frame is aluminium", "Fifi uses a PCA servo driver"):
             with self.subTest(text):
                 self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
 
@@ -250,7 +251,8 @@ class DeskToolTests(unittest.TestCase):
                      "Appy, I was up until 3 last night.", "Dummy fell 3 times today",
                      "what's the controller on Dummy?", "is Dummy's servo an MG996R?",
                      "the clamp is printed in PETG", "my laptop has 32 GB of RAM",
-                     "Dummy is cute", "hello Appy"):
+                     "Dummy is cute", "hello Appy", "Dummy is OK now", "Fifi is ASAP for me",
+                     "my keyboard is aluminium"):
             with self.subTest(text):  # (the weather word may still force get_weather)
                 self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
 
@@ -285,6 +287,21 @@ class DeskToolTests(unittest.TestCase):
             self.assertEqual(self.forced("note that I like jazz").name, "memory_remember")
         finally:
             tools.set_memory(None)
+
+    def test_marking_something_done(self):
+        for text, query in (("mark the servo order as done", "servo order"),
+                            ("mark the servo order done", "servo order"),
+                            ("Appy, tick off the dentist", "dentist"),
+                            ("cross the filament task off", "filament"),
+                            ("cross the filament task off my list", "filament"),
+                            ("check off networks homework", "networks homework"),
+                            ("mark the dentist reminder as complete", "dentist")):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text),
+                                 ForcedCall("desk", {"action": "done", "query": query}))
+        self.assertEqual(self.forced("mark it as done"), ForcedCall("desk", None))
+        self.assertIsNone(self.forced("did I mark the servo order as done?"))
+        self.assertIsNone(tools.desk_call("check the weather"))
 
     def test_bud_is_a_lead_in(self):
         # Tudor says "yo bud ..." / "bud, ..." all the time
@@ -335,6 +352,58 @@ class DeskToolTests(unittest.TestCase):
     def test_skipped_reply(self):
         self.assertEqual(SKIPPED_FORCED_REPLY["desk_add"], "That didn't get filed. Tell me again?")
 
+
+
+def _params(name):
+    return next(t["function"]["parameters"] for t in tools.DESK_TOOL_SCHEMAS
+                if t["function"]["name"] == name)
+
+
+class LooseWrittenCallTests(unittest.TestCase):
+    """Calls Gemma wrote as loose text, not name(...): all seen live in dev/check_desk.py."""
+
+    def test_loose_forms_of_a_desk_call(self):
+        for text, want in (
+                ("desk agenda", {"action": "agenda"}),
+                ("desk search project:dummy part:spec query:controller",
+                 {"action": "search", "project": "dummy", "part": "spec", "query": "controller"}),
+                ("desk call: action:done, query: servo order", {"action": "done", "query": "servo order"}),
+                ("desk action:projects", {"action": "projects"}),
+                ('desk_done(query="servo order")', {"action": "done", "query": "servo order"}),
+                ("desk_read(project='dummy', part='journal')",
+                 {"action": "read", "project": "dummy", "part": "journal"}),
+                ("desk open project=fifi part=tasks", {"action": "open", "project": "fifi", "part": "tasks"})):
+            with self.subTest(text):
+                self.assertEqual(tools.parse_written_call(text, "desk", _params("desk")), want)
+
+    def test_not_a_call(self):
+        for text in ("desk is clear today", "desk agenda for the week is light, nothing due",
+                     "desk_frobnicate(x='1')", "desk search part:shelf query:x",
+                     "desk open project:", "desk action:explode"):
+            with self.subTest(text):
+                self.assertIsNone(tools.parse_written_call(text, "desk", _params("desk")))
+
+    def test_values_outside_an_enum_are_refused(self):
+        # seen live: desk_add(kind='done', ...) for "mark the servo order as done"
+        self.assertIsNone(tools.parse_written_call(
+            "desk_add(kind='done', text='servo order')", "desk_add", _params("desk_add")))
+        self.assertIsNone(tools.parse_written_call(
+            "desk(action='open', part='shelf')", "desk", _params("desk")))
+
+    def test_where_a_reply_starts_a_written_call(self):
+        start = lambda head: tools.written_call_start(head, tools.DESK_TOOL_SCHEMAS)
+        for head, want in (("desk_add(kind", "desk_add"), ("desk(", "desk"),
+                           ("desk_done(", "desk"), ("desk agenda\n", "desk"),
+                           ("desk search ", "desk"), ("desk call: ", "desk"), ("desk: ", "desk"),
+                           ("desk project:dummy ", "desk"),
+                           # still could be either
+                           ("de", None), ("desk", None), ("desk_", None), ("desk_do", None),
+                           ("desk ag", None),
+                           # plain replies
+                           ("Desk's clear", False), ("desk is clear", False), ("deskwork", False),
+                           ("desk_frob(", False), ("hello", False), ("desk, then", False)):
+            with self.subTest(head):
+                self.assertEqual(start(head), want)
 
 
 class ParseWrittenCallTests(unittest.TestCase):
