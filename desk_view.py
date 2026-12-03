@@ -1,0 +1,282 @@
+"""The laptop's side of the desk card: which view the overlay's card shows, the pills for
+every desk change, and what happens when Tudor clicks in the card.
+
+Tool-side calls (`add`, `run`) are synchronous on the caller's thread. Clicks from the
+overlay are queued onto this module's own thread (like MemoryReview), so the WebSocket
+loop never waits on the Mac.
+"""
+from __future__ import annotations
+
+import json
+import queue
+import threading
+from typing import Callable, Optional
+
+from desk_client import UNREACHABLE
+
+AGENDA_SHOWN = 6  # items on the card
+AGENDA_LISTED = 8  # items named in a tool result
+UNREACHABLE_TEXT = json.loads(UNREACHABLE)["error"]
+ITEM_FIELDS = ("text", "due", "remind", "prio", "move_to")
+PILL_KINDS = {"done": "done", "undone": "undone", "change": "change", "delete": "delete"}
+
+
+def _err(text: str) -> str:
+    return json.dumps({"error": text})
+
+
+class DeskView:
+    def __init__(self, client, ui, on_projects: Optional[Callable[[list], None]] = None):
+        self.client = client
+        self.ui = ui
+        self.on_projects = on_projects or (lambda projects: None)
+        self._lock = threading.RLock()
+        self._open = False
+        self._view = "agenda"  # "agenda" | "projects" | "project"
+        self._filter: Optional[str] = None  # agenda's project filter
+        self._slug: Optional[str] = None  # the project view's project
+        self._part = "spec"
+        self._payload: Optional[dict] = None  # what the card shows now
+        self._projects: list = []
+        self._jobs: queue.Queue = queue.Queue()
+        self._thread = threading.Thread(target=self._loop, name="desk-view", daemon=True)
+
+    # -- lifecycle -------------------------------------------------------------------
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._jobs.put(None)
+        if self._thread.is_alive():
+            self._thread.join(2)
+
+    def is_open(self) -> bool:
+        return self._open
+
+    def projects(self) -> list:
+        return list(self._projects)
+
+    def refresh_projects(self) -> None:
+        projects = self.client.projects()
+        if projects is not None:
+            self._projects = projects
+            self.on_projects(list(projects))
+
+    # -- tool side: synchronous, returns a JSON string -------------------------------
+
+    def add(self, **fields) -> str:
+        raw = self.client.add(**fields)
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return raw
+        if isinstance(data, dict) and data.get("commit"):
+            self.ui.desk_committed("add", str(data.get("summary") or ""), str(data["commit"]))
+            if data.get("created_project"):
+                self.refresh_projects()
+            self._refresh_open()
+        return raw
+
+    def run(self, action: str, **args) -> str:
+        args = {k: v for k, v in args.items() if v is not None}
+        if action == "search":
+            return self.client.search(args.get("query", ""), args.get("project"))
+        if action == "read":
+            return self.client.read(args.get("project", ""), args.get("part", "spec"))
+        if action == "close":
+            with self._lock:
+                self._open, self._payload = False, None
+                self.ui.desk_card_close()
+            return json.dumps({"card": "closed"})
+        if action == "agenda":
+            return self._show("agenda", args.get("project"), None, None)
+        if action == "projects":
+            return self._show("projects", None, None, None)
+        if action == "open":
+            if not args.get("project"):
+                return _err("open needs a project")
+            return self._show("project", None, args["project"], args.get("part") or "spec")
+        if action in PILL_KINDS:
+            return self._item_action(action, args)
+        return _err(f"unknown desk action {action}")
+
+    def _item_action(self, action: str, args: dict) -> str:
+        if not args.get("id"):
+            return _err(f"{action} needs an id")
+        fields = {k: args[k] for k in ITEM_FIELDS if k in args} if action == "change" else {}
+        result = self._item(args["id"], action, fields)
+        if "error" in result:
+            return json.dumps(result)
+        return json.dumps({"ok": True, "summary": result["summary"]})
+
+    def _item(self, id: str, action: str, fields: dict) -> dict:
+        """One item action: its pill on success. {"error": ...} on failure."""
+        result = self.client.item(id, action, **fields)
+        if result is None:
+            return {"error": UNREACHABLE_TEXT}
+        if "error" in result:
+            return {"error": str(result["error"])}
+        summary = str(result.get("summary") or "")
+        self.ui.desk_committed(action, summary, str(result.get("commit") or ""))
+        if fields.get("move_to"):  # may have made a project
+            self.refresh_projects()
+        self._refresh_open()
+        return {"summary": summary}
+
+    # -- UI side: queued -------------------------------------------------------------
+
+    def clicked_done(self, id: str) -> None:
+        self._jobs.put(("item", id, "done"))
+
+    def clicked_undone(self, id: str) -> None:
+        self._jobs.put(("item", id, "undone"))
+
+    def clicked_open(self, slug: str, part: str = "spec") -> None:
+        self._jobs.put(("open", slug, part or "spec"))
+
+    def undo(self, commits: Optional[list] = None) -> None:
+        """Undo the newest desk change, or exactly `commits` (newest first), stopping at
+        the first one that can't be undone."""
+        self._jobs.put(("undo", list(commits) if commits else None))
+
+    def _loop(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            self._guarded(job)
+
+    def _drain(self) -> None:
+        """Run queued jobs on this thread (tests, without the worker)."""
+        while True:
+            try:
+                job = self._jobs.get_nowait()
+            except queue.Empty:
+                return
+            if job is not None:
+                self._guarded(job)
+
+    def _guarded(self, job: tuple) -> None:
+        try:
+            self._run_job(job)
+        except Exception as exc:  # never let the desk thread die
+            print(f"[desk] {job[0]} failed: {type(exc).__name__}: {exc}")
+
+    def _run_job(self, job: tuple) -> None:
+        kind = job[0]
+        if kind == "item":
+            result = self._item(job[1], job[2], {})
+            if "error" in result:
+                self.ui.desk_error(result["error"])
+                self._resend()  # so buttons the click disabled come back
+        elif kind == "open":
+            result = json.loads(self._show("project", None, job[1], job[2]))
+            if "error" in result:
+                self.ui.desk_error(result["error"])
+                self._resend()
+        elif kind == "undo":
+            for expect in job[1] or [None]:
+                if not self._undo_one(expect):
+                    break
+            self._refresh_open()
+
+    def _undo_one(self, expect: Optional[str]) -> bool:
+        result = self.client.undo(expect)
+        if result is None:
+            self.ui.desk_error(f"Couldn't undo: {UNREACHABLE_TEXT}")
+            return False
+        if result.get("undone"):
+            what = str(result["undone"]).removeprefix("desk: ")
+            self.ui.desk_committed("undo", f"Undid: {what}", str(result.get("commit") or ""))
+            return True
+        if result.get("error"):
+            self.ui.desk_error(f"Couldn't undo: {result['error']}")
+            return False
+        return expect is None  # nothing left to undo
+
+    # -- the card ----------------------------------------------------------------------
+
+    def _show(self, view: str, project: Optional[str], slug: Optional[str],
+              part: Optional[str]) -> str:
+        """Fetch a view, send it as the card, and describe it for the model."""
+        with self._lock:
+            built = self._build(view, project, slug, part or self._part)
+            if "error" in built:
+                return json.dumps(built)
+            payload, result = built["payload"], built["result"]
+            self._view, self._filter, self._slug = view, project, slug
+            if view == "project":
+                self._part = part or "spec"
+            self._open, self._payload = True, payload
+            self.ui.desk_card(payload)
+            return json.dumps({**result, "card": "open"})
+
+    def _build(self, view: str, project: Optional[str], slug: Optional[str],
+               part: str) -> dict:
+        if view == "projects":
+            projects = self.client.projects()
+            if projects is None:
+                return {"error": UNREACHABLE_TEXT}
+            self._projects = projects
+            return {"payload": {"view": "projects", "projects": projects},
+                    "result": {"shown": "projects", "projects": [p["slug"] for p in projects]}}
+        if view == "agenda":
+            data = self.client.agenda(project)
+            if data is None:
+                return {"error": UNREACHABLE_TEXT}
+            if "error" in data:
+                return {"error": str(data["error"])}
+            items = list(data.get("items") or [])
+            total = int(data.get("total", len(items)))
+            title = "TO DO" if not project else self._title(project)
+            shown = items[:AGENDA_SHOWN]
+            mixed = len({i.get("project") for i in items}) > 1
+            card_items = [{"id": i["id"], "text": i["text"], "label": i.get("label", ""),
+                           "prio": i.get("prio", "normal"), "overdue": bool(i.get("overdue")),
+                           "project": self._title(i["project"]) if mixed and i.get("project")
+                           else None} for i in shown]
+            payload = {"view": "agenda", "title": title, "items": card_items,
+                       "more": max(0, total - len(shown))}
+            result = {"shown": "agenda", "items": [f"{i['text']} ({i.get('label', '')})"
+                                                   for i in items[:AGENDA_LISTED]],
+                      "total": total}
+            return {"payload": payload, "result": result}
+        data = self.client.view(slug, part)
+        if data is None:
+            return {"error": UNREACHABLE_TEXT}
+        if "error" in data:
+            return {"error": str(data["error"])}
+        found = data.get("slug", slug)
+        if not any(p["slug"] == found for p in self._projects):
+            self.refresh_projects()
+        info = next((p for p in self._projects if p["slug"] == found), {})
+        payload = {**data, "view": "project", "slug": data.get("slug", slug),
+                   "title": data.get("title") or slug, "part": data.get("part", part)}
+        result = {"shown": payload["slug"], "part": payload["part"],
+                  "open_items": info.get("open", 0), "changed": info.get("changed", "")}
+        return {"payload": payload, "result": result}
+
+    def _title(self, slug: str) -> str:
+        for _ in range(2):
+            for p in self._projects:
+                if p["slug"] == slug:
+                    return p.get("title") or slug
+            if _ == 0:
+                self.refresh_projects()
+        return slug
+
+    def _refresh_open(self) -> None:
+        """Re-fetch and re-send the open card; keep what's shown if the Mac can't answer."""
+        with self._lock:
+            if not self._open:
+                return
+            built = self._build(self._view, self._filter, self._slug, self._part)
+            if "error" not in built:
+                self._payload = built["payload"]
+            self._resend()
+
+    def _resend(self) -> None:
+        with self._lock:
+            if self._open and self._payload:
+                self.ui.desk_card(self._payload)
