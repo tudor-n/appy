@@ -90,7 +90,7 @@ class DeskViewTests(unittest.TestCase):
         self.assertEqual(out["card"], "open")
         self.assertEqual(out["shown"], "agenda")
         self.assertEqual(out["total"], 2)
-        self.assertEqual(out["items"], ["buy tape (today)", "flash firmware (Fri)"])
+        self.assertEqual(out["items"], ["buy tape (today) #t-1111", "flash firmware (Fri) #t-2222"])
         card = self.ui.cards()[0]
         self.assertEqual((card["view"], card["title"], card["more"]), ("agenda", "TO DO", 0))
         # mixed list: the project title, or null for general
@@ -99,6 +99,10 @@ class DeskViewTests(unittest.TestCase):
         self.assertEqual(json.loads(self.view.run("close")), {"card": "closed"})
         self.assertEqual(self.ui.events[-1], ("close",))
         self.assertFalse(self.view.is_open())
+
+    def test_agenda_lines_without_a_label_carry_the_id(self):
+        self.client.items = [entry("t-1111", "buy tape")]
+        self.assertEqual(json.loads(self.view.run("agenda"))["items"], ["buy tape #t-1111"])
 
     def test_card_items_say_whether_they_are_reminders(self):
         reminder = dict(entry("r-1111", "call the dentist", label="10:00"), kind="reminder")
@@ -194,6 +198,99 @@ class DeskViewTests(unittest.TestCase):
         self.assertEqual(json.loads(self.view.run("done", id="t-1")),
                          json.loads(UNREACHABLE))
 
+    # -- acting on an item named by query words (no id) ---------------------------------
+
+    def use_items(self):
+        self.client.items = [entry("t-a001", "Order two more servos", project="dummy"),
+                             entry("t-a002", "Buy filament", label="Fri"),
+                             dict(entry("r-a003", "Call the dentist", label="10:00"), kind="reminder"),
+                             entry("t-a004", "Reprint the servo horn", project="dummy")]
+
+    def test_one_match_acts_on_it(self):
+        self.use_items()
+        cases = [("done", {"query": "servo order"}, {}),
+                 ("change", {"query": "the dentist", "remind": "2026-12-08 10:00"},
+                  {"remind": "2026-12-08 10:00"}),
+                 ("change", {"query": "filament", "move_to": "fifi"}, {"move_to": "fifi"}),
+                 ("delete", {"query": "Servo horn"}, {})]
+        ids = ["t-a001", "r-a003", "t-a002", "t-a004"]
+        for (action, args, fields), id in zip(cases, ids):
+            out = json.loads(self.view.run(action, **args))
+            self.assertTrue(out.get("ok"), (action, out))
+            self.assertEqual(self.client.calls[-1], ("item", id, action, fields))
+
+    def test_several_matches_list_the_candidates_and_act_on_none(self):
+        self.use_items()
+        for action, extra in (("done", {}), ("change", {"prio": "high"}), ("delete", {})):
+            out = json.loads(self.view.run(action, query="servo", **extra))
+            self.assertIn("several", out["error"])
+            self.assertEqual(out["matches"], ["t-a001: Order two more servos",
+                                              "t-a004: Reprint the servo horn"])
+        self.assertFalse([c for c in self.client.calls if c[0] == "item"])
+        self.assertEqual(self.ui.events, [])  # the model picks one: no pill, no card
+
+    def test_several_matches_narrowed_by_the_project(self):
+        self.use_items()
+        self.client.items.append(entry("t-a005", "Servo tester", project="fifi"))
+        self.view.run("done", query="servo", project="fifi")
+        self.assertEqual(self.client.calls[-1], ("item", "t-a005", "done", {}))
+
+    def test_no_match_says_so(self):
+        self.use_items()
+        for action, extra in (("done", {}), ("change", {"due": "2026-12-05"}), ("delete", {})):
+            out = json.loads(self.view.run(action, query="networks homework", **extra))
+            self.assertEqual(out, {"error": "no open item matches 'networks homework'"})
+        self.assertFalse([c for c in self.client.calls if c[0] == "item"])
+
+    def test_neither_id_nor_query(self):
+        self.assertEqual(json.loads(self.view.run("done")),
+                         {"error": "done needs an id or query words"})
+
+    def test_an_id_copied_with_its_hash_from_the_agenda(self):
+        self.view.run("done", id="#t-1111")
+        self.assertEqual(self.client.calls[-1], ("item", "t-1111", "done", {}))
+
+    def test_an_id_wins_over_the_query(self):
+        self.use_items()
+        self.view.run("done", id="t-a002", query="servo")
+        self.assertEqual(self.client.calls[-1], ("item", "t-a002", "done", {}))
+
+    def test_query_with_the_desk_unreachable(self):
+        self.client.agenda_result = None
+        self.assertEqual(json.loads(self.view.run("done", query="servo")), json.loads(UNREACHABLE))
+        self.assertEqual(self.ui.events, [("error", "the desk is unreachable right now")])
+
+    # -- outages show a desk_error pill; bad input goes to the model only --------------
+
+    def test_add_outage_sends_a_desk_error(self):
+        self.client.add_result = json.loads(UNREACHABLE)
+        self.view.add(kind="task", text="x")
+        self.assertEqual(self.ui.events, [("error", "the desk is unreachable right now")])
+        self.ui.events.clear()
+        self.client.add_result = {"error": "saving to the desk failed: disk full", "status": 500}
+        self.view.add(kind="task", text="x")
+        self.assertEqual(self.ui.events, [("error", "saving to the desk failed: disk full")])
+
+    def test_run_outages_send_a_desk_error(self):
+        self.client.item_result = None
+        self.view.run("done", id="t-1")
+        self.client.agenda_result = None
+        self.view.run("agenda")
+        self.client.item_result = {"error": "saving to the desk failed", "status": 500}
+        out = json.loads(self.view.run("delete", id="t-1"))
+        self.assertEqual(out["error"], "saving to the desk failed")
+        self.assertEqual(self.ui.events, [("error", "the desk is unreachable right now")] * 2
+                         + [("error", "saving to the desk failed")])
+
+    def test_bad_input_goes_to_the_model_only(self):
+        self.client.add_result = {"error": "due/remind must be YYYY-MM-DD or YYYY-MM-DD HH:MM"}
+        self.view.add(kind="task", text="x", due="soon")
+        self.client.item_result = {"error": "no item t-9"}
+        self.view.run("done", id="t-9")
+        self.client.agenda_result = {"error": "no project 'zzz'"}
+        self.view.run("agenda", project="zzz")
+        self.assertEqual(self.ui.events, [])
+
     def test_run_search_read_pass_through_and_unknown_action(self):
         self.assertEqual(self.view.run("search", query="q"), '{"hits": []}')
         self.assertEqual(self.view.run("read", project="dummy", part="spec"), '{"text": "x"}')
@@ -236,6 +333,15 @@ class DeskViewTests(unittest.TestCase):
         self.assertEqual(self.ui.events[0], ("pill", "undo", "Undid: done t-1: x", "u1"))
         self.assertEqual(self.ui.events[1][0], "error")
         self.assertEqual(self.ui.events[-1][0], "card")
+
+    def test_undo_refreshes_the_projects(self):
+        # an undone project creation must leave the cache (and the forced-call matcher)
+        self.client.undo_results = [{"undone": "desk: task newone: x", "commit": "u9"}]
+        self.client.projects_list = [{"slug": "dummy", "title": "DUMMY", "open": 1, "changed": ""}]
+        self.view.undo(None)
+        self.view._drain()
+        self.assertEqual(self.seen, [self.client.projects_list])
+        self.assertEqual([p["slug"] for p in self.view.projects()], ["dummy"])
 
     def test_plain_undo(self):
         self.client.undo_results = [{"undone": "desk: add task: x", "commit": "u9"}]

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 from typing import Callable, Optional
 
-from desk_client import UNREACHABLE
+from desk_client import UNREACHABLE, is_outage
 
 AGENDA_SHOWN = 6  # items on the card
 AGENDA_LISTED = 8  # items named in a tool result
@@ -21,10 +22,25 @@ ITEM_FIELDS = ("text", "due", "remind", "prio", "move_to")
 PILL_KINDS = {"done": "done", "undone": "undone", "change": "change", "delete": "delete"}
 CARD_ITEM_FIELDS = ("id", "text", "kind", "label", "prio", "overdue", "project")
 DESK_KINDS = {"add", "undo", *PILL_KINDS.values()}  # every `kind` of a desk_committed pill
+MATCHES_LISTED = 8  # candidates named when query words match several items
+# Words in a query that don't pick out an item ("tick off the servo task")
+_QUERY_FILLER = frozenset({"the", "a", "an", "my", "to", "of", "for", "on", "in", "task",
+                           "reminder", "item", "todo"})
 
 
 def _err(text: str) -> str:
     return json.dumps({"error": text})
+
+
+def _error(data: dict) -> dict:
+    """A client error answer as the model gets it (its status kept: see is_outage)."""
+    return {"error": str(data["error"]), **({"status": data["status"]} if "status" in data else {})}
+
+
+def _agenda_line(item: dict) -> str:
+    """"Buy filament (Fri) #t-1a2b": the id lets the model tick it off or change it."""
+    label = f" ({item['label']})" if item.get("label") else ""
+    return f"{item['text']}{label} #{item['id']}"
 
 
 class DeskView:
@@ -68,6 +84,9 @@ class DeskView:
     # -- tool side: synchronous, returns a JSON string -------------------------------
 
     def add(self, **fields) -> str:
+        return self._noticed(self._add(**fields))
+
+    def _add(self, **fields) -> str:
         raw = self.client.add(**fields)
         try:
             data = json.loads(raw)
@@ -81,7 +100,20 @@ class DeskView:
         return raw
 
     def run(self, action: str, **args) -> str:
-        args = {k: v for k, v in args.items() if v is not None}
+        return self._noticed(self._run(action, {k: v for k, v in args.items() if v is not None}))
+
+    def _noticed(self, raw: str) -> str:
+        """A tool result; an outage (not bad input, which the model fixes) also shows a
+        desk_error pill, since the model may not mention it."""
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return raw
+        if is_outage(data):
+            self.ui.desk_error(str(data["error"]))
+        return raw
+
+    def _run(self, action: str, args: dict) -> str:
         if action == "search":
             return self.client.search(args.get("query", ""), args.get("project"))
         if action == "read":
@@ -104,13 +136,41 @@ class DeskView:
         return _err(f"unknown desk action {action}")
 
     def _item_action(self, action: str, args: dict) -> str:
-        if not args.get("id"):
-            return _err(f"{action} needs an id")
+        id = str(args.get("id") or "").lstrip("#")  # as the agenda lines show it
+        if not id:
+            if not args.get("query"):
+                return _err(f"{action} needs an id or query words")
+            found = self._find(str(args["query"]), args.get("project"))
+            if "error" in found:
+                return json.dumps(found)
+            id = found["id"]
         fields = {k: args[k] for k in ITEM_FIELDS if k in args} if action == "change" else {}
-        result = self._item(args["id"], action, fields)
+        result = self._item(id, action, fields)
         if "error" in result:
             return json.dumps(result)
         return json.dumps({"ok": True, "summary": result["summary"]})
+
+    def _find(self, query: str, project: Optional[str]) -> dict:
+        """{"id": ...} for the one open item whose text has every word of `query` (each
+        word as a case-blind substring, as desk search matches), or {"error": ...}: none
+        matched, or several did (listed with their ids, so the model can pick one)."""
+        data = self.client.agenda()
+        if data is None:
+            return {"error": UNREACHABLE_TEXT}
+        if "error" in data:
+            return _error(data)
+        words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if w not in _QUERY_FILLER]
+        hits = [i for i in data.get("items") or []
+                if words and all(w in f"{i.get('text', '')} {i.get('project') or ''}".lower()
+                                 for w in words)]
+        if len(hits) > 1 and project:
+            hits = [i for i in hits if i.get("project") == project] or hits
+        if not hits:
+            return {"error": f"no open item matches '{query}'"}
+        if len(hits) > 1:
+            return {"error": f"several open items match '{query}': call again with one id",
+                    "matches": [f"{i['id']}: {i['text']}" for i in hits[:MATCHES_LISTED]]}
+        return {"id": hits[0]["id"]}
 
     def _item(self, id: str, action: str, fields: dict) -> dict:
         """One item action: its pill on success. {"error": ...} on failure."""
@@ -118,7 +178,7 @@ class DeskView:
         if result is None:
             return {"error": UNREACHABLE_TEXT}
         if "error" in result:
-            return {"error": str(result["error"])}
+            return _error(result)
         summary = str(result.get("summary") or "")
         self.ui.desk_committed(action, summary, str(result.get("commit") or ""))
         if fields.get("move_to"):  # may have made a project
@@ -181,6 +241,7 @@ class DeskView:
             for expect in job[1] or [None]:
                 if not self._undo_one(expect):
                     break
+            self.refresh_projects()  # an undone add may have made a project
             self._refresh_open()
 
     def _undo_one(self, expect: Optional[str]) -> bool:
@@ -229,7 +290,7 @@ class DeskView:
             if data is None:
                 return {"error": UNREACHABLE_TEXT}
             if "error" in data:
-                return {"error": str(data["error"])}
+                return _error(data)
             items = list(data.get("items") or [])
             total = int(data.get("total", len(items)))
             title = "TO DO" if not project else self._title(project)
@@ -242,15 +303,14 @@ class DeskView:
                            else None} for i in shown]
             payload = {"view": "agenda", "title": title, "items": card_items,
                        "more": max(0, total - len(shown))}
-            result = {"shown": "agenda", "items": [f"{i['text']} ({i.get('label', '')})"
-                                                   for i in items[:AGENDA_LISTED]],
+            result = {"shown": "agenda", "items": [_agenda_line(i) for i in items[:AGENDA_LISTED]],
                       "total": total}
             return {"payload": payload, "result": result}
         data = self.client.view(slug, part)
         if data is None:
             return {"error": UNREACHABLE_TEXT}
         if "error" in data:
-            return {"error": str(data["error"])}
+            return _error(data)
         found = data.get("slug", slug)
         self.refresh_projects()  # open_items / changed must be current
         info = next((p for p in self._projects if p["slug"] == found), {})
