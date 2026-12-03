@@ -171,12 +171,16 @@ class MemoryClient:
     # -- session logs ---------------------------------------------------------------
 
     def upload_log(self, path: Path) -> bool:
-        """Send a finished log to the Mac and delete it here once it's stored there."""
+        """Send a finished log to the Mac and delete it here once it's stored there. The
+        Mac hears "activity" first: an upload sets the consolidator off on the model, and
+        Appy is often starting right then (a leftover log at startup, or a quick restart
+        after an exit upload). Seen 2026-12-04: the first "hi" waited 28 s behind it."""
         path = Path(path)
         try:
             data = path.read_bytes()
         except OSError:
             return False
+        self.activity()
         try:
             r = self.http.post(f"/logs/{path.stem}", content=data, timeout=UPLOAD_TIMEOUT)
         except Exception as exc:
@@ -192,16 +196,12 @@ class MemoryClient:
         return True
 
     def upload_leftovers(self, logs_dir: Path, skip: Path) -> int:
-        """Upload logs left behind by earlier runs (a crash, or the Mac was down).
-        A session is starting: the Mac hears that first, so the consolidator doesn't take
-        the model for an uploaded log just as Tudor says his first words."""
+        """Upload logs left behind by earlier runs (a crash, or the Mac was down)."""
         uploaded = 0
         try:
             paths = sorted(Path(logs_dir).glob("*.jsonl"))
         except OSError:
             return 0
-        if any(p != Path(skip) for p in paths):
-            self.activity()
         for path in paths:
             if path == Path(skip) or _in_use(path):
                 continue
