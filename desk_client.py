@@ -13,6 +13,7 @@ import httpx
 from memory_client import MemoryClient
 
 UNREACHABLE = json.dumps({"error": "the desk is unreachable right now"})
+_LOCAL_BUG = "desk call failed: "
 DESK_RULES = (
     "The desk holds Tudor's tasks, reminders and project notes (spec, journal, notes); it is "
     "separate from long-term memory. Facts about Tudor go to memory; project specs, numbers, "
@@ -26,6 +27,16 @@ DESK_RULES = (
     "(an attached spec, or desk search/read), never from memory or by guessing. Dates in desk "
     "calls are YYYY-MM-DD or YYYY-MM-DD HH:MM, worked out from the date in the turn stamp."
 )
+
+
+def is_outage(data) -> bool:
+    """An error the model can't fix by changing its call: the Mac unreachable, a server
+    failure (5xx) or a local bug. Bad input (a 4xx) is not one."""
+    if not isinstance(data, dict) or "error" not in data:
+        return False
+    error = str(data["error"])
+    return (error == json.loads(UNREACHABLE)["error"] or error.startswith(_LOCAL_BUG)
+            or int(data.get("status") or 0) >= 500)
 
 
 def projects_block(projects: list[dict]) -> str:
@@ -92,11 +103,20 @@ class DeskClient:
             return UNREACHABLE
         except Exception as exc:  # a local bug (e.g. unserializable fields): not "unreachable"
             print(f"[desk] {method} {path!r} failed: {type(exc).__name__}: {exc}")
-            return json.dumps({"error": f"desk call failed: {type(exc).__name__}: {exc}"})
+            return json.dumps({"error": f"{_LOCAL_BUG}{type(exc).__name__}: {exc}"})
         if not isinstance(data, dict):
             return UNREACHABLE
-        if r.status_code >= 500 and "error" not in data:
-            return UNREACHABLE
+        if r.status_code >= 500:
+            if "error" not in data:
+                return UNREACHABLE
+            data = {**data, "status": r.status_code}  # an outage, not bad input (is_outage)
+        elif r.status_code >= 400 and "error" not in data:
+            # e.g. {"detail": "Not Found"} from a route the Mac doesn't have yet
+            detail = data.get("detail")
+            if detail and not isinstance(detail, str):
+                detail = json.dumps(detail, ensure_ascii=False)
+            print(f"[desk] {method} {path!r}: {r.status_code} {detail or r.reason_phrase}")
+            data = {"error": detail or r.reason_phrase or f"HTTP {r.status_code}"}
         return json.dumps(data, ensure_ascii=False)
 
 

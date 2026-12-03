@@ -10,7 +10,7 @@ from appy_memory.desk import Desk
 from appy_memory.server import create_app
 from appy_memory.vault import Vault
 from tests.fakes import capture_stdout
-from desk_client import DESK_RULES, UNREACHABLE, DeskClient, projects_block
+from desk_client import DESK_RULES, UNREACHABLE, DeskClient, is_outage, projects_block
 from memory_client import MemoryClient
 
 SID = "2026-12-03_101500"
@@ -114,6 +114,32 @@ class DeskClientTests(unittest.TestCase):
             lambda r: httpx.Response(404, json={"error": "the desk isn't set up"}))), SID)
         self.assertEqual(c.projects(), [])
         self.assertEqual(c.agenda(), {"error": "the desk isn't set up"})
+
+    def mock(self, status: int, body) -> DeskClient:
+        return DeskClient(httpx.Client(base_url="http://x", transport=httpx.MockTransport(
+            lambda r: httpx.Response(status, json=body))), SID)
+
+    def test_an_error_status_without_an_error_is_an_error(self):
+        # e.g. a route the Mac doesn't have yet: it must never read as success
+        c = self.mock(404, {"detail": "Not Found"})
+        self.assertEqual(json.loads(c.add(kind="task", text="x")), {"error": "Not Found"})
+        self.assertEqual(c.item("t-1", "done"), {"error": "Not Found"})
+        self.assertEqual(c.undo(), {"error": "Not Found"})
+        self.assertEqual(self.mock(405, {})._data("GET", "/desk/x"), {"error": "Method Not Allowed"})
+        detail = self.mock(422, {"detail": [{"msg": "field required"}]}).item("t-1", "done")
+        self.assertIn("field required", detail["error"])
+
+    def test_outages_are_told_apart_from_bad_input(self):
+        capture_stdout(self)
+        self.assertTrue(is_outage(json.loads(UNREACHABLE)))
+        self.assertTrue(is_outage(json.loads(self.mock(500, {"detail": "boom"}).add(kind="task", text="x"))))
+        server = json.loads(self.mock(500, {"error": "saving to the desk failed"}).add(kind="task", text="x"))
+        self.assertEqual(server["error"], "saving to the desk failed")
+        self.assertTrue(is_outage(server))
+        self.assertTrue(is_outage(json.loads(self.desk.add(kind="task", text="x", due=object()))))
+        self.assertFalse(is_outage(json.loads(self.desk.add(kind="task", text="x", due="soon"))))
+        self.assertFalse(is_outage(self.mock(404, {"detail": "Not Found"}).item("t-1", "done")))
+        self.assertFalse(is_outage({"ok": True}))
 
     def test_from_memory(self):
         self.assertIsNone(DeskClient.from_memory(None))
