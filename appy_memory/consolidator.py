@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .llm import LLM, BadRequest, EmptyOutput, LLMError, ModelCrashed
 from .vault import (_SLUG, CORE, CORE_CAP, NOTE_CAP, NoteFormatError, VaultError, _gist,
-                    check_lines, check_note, estimate_tokens)
+                    _match_key, check_lines, check_note, estimate_tokens)
 
 MAX_ROUTED = 3
 MAX_REFRESHES = 3  # redos in a row for a proposal whose note keeps changing
@@ -126,6 +126,47 @@ CONVERSATION:
 {window}
 """
 
+# What a rewrite is told about its note and the others this window updates (seen live: with
+# the whole window and no topic, three notes each took every fact in it)
+FOCUS = """
+This note is about: {about}. Only add facts about that, even when the conversation has \
+others. {elsewhere}"""
+FOCUS_NOTE = "Facts about Tudor himself go to the core note, not here."
+FOCUS_CORE = "Facts about one of Tudor's projects or topics go to its own note, not here."
+FOCUS_OTHERS = """
+This conversation also updates these notes; their facts go there, not here:
+{others}"""
+CORE_ABOUT = "Tudor himself: who he is, his life, the people around him, his standing preferences"
+
+# Words that don't make two facts different: "one of Tudor's favorite songs" reworded as
+# "one of his favorite songs" says the same thing
+_FILLER = frozenset("""
+a an the and or of to in on at for with by from as is are was were be been it its this that
+these those he him his she her they them their tudor tudors appy appys
+""".split())
+
+
+def _words(line: str) -> frozenset:
+    """A fact's meaningful words: lowercase, no punctuation or filler, plural "s" off."""
+    out = set()
+    for w in re.findall(r"[a-z0-9]+(?:'[a-z]+)?", line.casefold().replace("\u2019", "'")):
+        w = w.replace("'s", "").replace("'", "")
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        if w and w not in _FILLER:
+            out.add(w)
+    return frozenset(out)
+
+
+def _adds_nothing(new: str, old: str) -> bool:
+    """Whether bullet `new` says nothing bullet `old` doesn't: all its meaningful words are
+    in `old`. "Tudor doesn't like Slayer" adds nothing to the music note's 'Dislike: Tudor
+    doesn't like "Slayer"'; "Dummy uses MG996R servos" does to "Fifi uses MG996R servos",
+    "uses 24 V" to "uses 12 V", and "Dummy uses MG996R servos at 6 V" to "Dummy uses servos"."""
+    wn = _words(new)
+    return bool(wn) and wn <= _words(old)
+
+
 SHORTER = ("That note is too long. Write a shorter version, under {words} words: merge related facts and "
            "drop the least important ones. Same format, ending with the SUMMARY line.")
 
@@ -209,13 +250,48 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _focus(slug: str, about: str, others: list[str], why: str) -> str:
+    if slug == CORE:
+        about = about or CORE_ABOUT
+    text = FOCUS.format(about=about.rstrip(". "), elsewhere=FOCUS_CORE if slug == CORE else FOCUS_NOTE) if about else ""
+    if others:
+        text += FOCUS_OTHERS.format(others="\n".join(f"- {o}" for o in others))
+    if why:
+        text += f"\nThe facts to add are about: {why}."
+    return text
+
+
+def _filtered(lines: list[str], current: str | None, elsewhere: list[str]) -> list[str]:
+    """`lines` without the new bullets another note already has."""
+    old = {_match_key(l) for l in (current or "").splitlines()}
+    others = [l for l in elsewhere if l.strip().startswith("- ")]
+    return [l for l in lines
+            if not (l.startswith("- ") and _match_key(l) not in old
+                    and any(_adds_nothing(l, o) for o in others))]
+
+
+def _only_rewording(lines: list[str], current: str | None) -> bool:
+    """Whether every bullet the rewrite added is an old bullet in other words."""
+    if not current:
+        return False
+    old = [l for l in current.splitlines() if l.startswith("- ")]
+    old_keys = {_match_key(l) for l in old}
+    added = [l for l in lines if l.startswith("- ") and _match_key(l) not in old_keys]
+    return bool(added) and all(any(_words(l) == _words(o) for o in old) for l in added)
+
+
 def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
-            forgotten: list[str], why: str = "", dump: Path | None = None) -> tuple[str, str, int]:
-    """The note rewritten with this window's facts: (new_text, summary, tokens)."""
+            forgotten: list[str], why: str = "", dump: Path | None = None, about: str = "",
+            others: list[str] | tuple = (), elsewhere: list[str] | tuple = ()) -> tuple[str, str, int]:
+    """The note rewritten with this window's facts: (new_text, summary, tokens).
+
+    `about`: what the note is about (its gist); `others`: the other notes this window
+    updates ("slug \u2014 Title: gist"); `elsewhere`: the bullets every other note (and
+    proposal) holds, never added here again."""
     cap = CORE_CAP if slug == CORE else NOTE_CAP
     words = cap // 2
     prompt = REWRITE_PROMPT.format(
-        focus=f" The facts to add are about: {why}." if why else "",
+        focus=_focus(slug, about, list(others), why),
         format_rule=CORE_FORMAT if slug == CORE else NOTE_FORMAT.format(title=title),
         words=words, forgotten=_listed(forgotten),
         current=(current or "(empty)") if slug == CORE else (current or "(this is a new note)"),
@@ -234,9 +310,15 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
             tokens += used
             lines, summary = _split_output(out)
             try:
-                text = "\n".join(check_lines(slug, lines, current)) + "\n"
+                checked = check_lines(slug, lines, current)
             except NoteFormatError as exc:
                 raise Rejected(exc.reason)
+            if _only_rewording(checked, current):
+                raise Rejected("only rewording: no new fact")
+            checked = _filtered(checked, current, list(elsewhere))
+            if not any(l.startswith("- ") for l in checked):
+                raise Rejected("no change: every fact is in another note")
+            text = "\n".join(checked) + "\n"
             if estimate_tokens(text) <= cap:
                 break
             if attempt == 1:
@@ -454,11 +536,42 @@ class Consolidator:
             stats["rejected"].append(exc.reason)
             return
         stats["tokens"] += used
+        with self.lock:
+            abouts = {n["slug"]: self._about(n) for n in notes}
         for note in notes:
             stats["routed"].append(note["slug"])
-            self._note(sid, k, window, note, stats)
+            others = [f"{n['slug']} \u2014 {abouts[n['slug']]}" for n in notes
+                      if n["slug"] != note["slug"]]
+            self._note(sid, k, window, note, stats, about=abouts[note["slug"]], others=others)
 
-    def _note(self, sid: str, k: int, window: str, note: dict, stats: dict) -> None:
+    def _about(self, note: dict) -> str:
+        """What a routed note is about: "Title: gist" (pending proposal first), else its title.
+        Also its current title into `note` for the other notes' lists. Under the lock."""
+        slug = note["slug"]
+        if slug == CORE:
+            return CORE_ABOUT
+        pending = self.vault.proposal(slug)
+        text = pending["new_text"] if pending else self.vault.note_text(slug)
+        lines = (text or "").splitlines()
+        if lines and lines[0].startswith("# "):
+            note["title"] = lines[0][2:].strip()
+        if len(lines) > 1 and lines[1].startswith("> "):
+            return f"{note['title']}: {lines[1][2:].strip()}"
+        return note["title"]
+
+    def _elsewhere(self, slug: str) -> list[str]:
+        """Every bullet in the other notes, core and their pending proposals. Under the lock."""
+        out: list[str] = []
+        for other in [CORE] + self.vault.note_slugs():
+            if other == slug:
+                continue
+            for text in (self.vault.note_text(other),
+                         (self.vault.proposal(other) or {}).get("new_text")):
+                out += [l for l in (text or "").splitlines() if l.startswith("- ")]
+        return out
+
+    def _note(self, sid: str, k: int, window: str, note: dict, stats: dict, about: str = "",
+              others: list[str] | tuple = ()) -> None:
         slug = note["slug"]
         for attempt in range(2):
             with self.lock:
@@ -466,6 +579,7 @@ class Consolidator:
                 current = pending["new_text"] if pending else self.vault.note_text(slug)
                 seen = (self.vault.note_hash(slug), (pending or {}).get("updated"))
                 forgotten = self.vault.forgotten_lines()  # a forget may have just happened
+                elsewhere = self._elsewhere(slug)
             if not note["new"] and slug != CORE and current is None:
                 stats["rejected"].append(f"{slug}: note was deleted during the run")
                 return
@@ -480,7 +594,8 @@ class Consolidator:
             try:
                 text, summary, used = rewrite(
                     self.llm, slug, current, title, window, forgotten, why=note["why"],
-                    dump=self._dump(f"{sid}-w{k}-rewrite-{slug}.txt"))
+                    dump=self._dump(f"{sid}-w{k}-rewrite-{slug}.txt"), about=about,
+                    others=others, elsewhere=elsewhere)
             except Rejected as exc:
                 stats["rejected"].append(f"{slug}: {exc.reason}")
                 return

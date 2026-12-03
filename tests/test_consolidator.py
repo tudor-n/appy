@@ -371,6 +371,79 @@ class RouteRewriteTests(unittest.TestCase):
                 self.assertIn("--- output", text)
 
 
+MUSIC = ('# Music\n> What Tudor plays and never wants\n'
+         '- "Decadence" by Disturbed is one of Tudor\'s favorite songs.\n'
+         '- Dislike: Tudor doesn\'t like "Slayer".\n')
+
+
+class FocusTests(unittest.TestCase):
+    """Seen live 2026-12-03: one window became three junk proposals. Every rewrite got the
+    whole window and no topic (route's schema has no free-text field, so `why` is always
+    empty): Dummy's notes took Appy's "jv" and the workbench prints, a new note took the
+    Slayer dislike music already had, and music came back reworded ("Tudor's" -> "his")
+    with "SUMMARY: No changes to the note."."""
+
+    def test_the_prompt_names_the_note_s_topic_and_the_other_notes(self):
+        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero 2 W.\nSUMMARY: added HUD"])
+        rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
+                about="Iron Man style arm exoskeleton",
+                others=["music (Music): What Tudor plays and never wants"])
+        prompt = llm.prompt()
+        self.assertIn("This note is about: Iron Man style arm exoskeleton", prompt)
+        self.assertIn("music (Music): What Tudor plays and never wants", prompt)
+        self.assertIn("core note", prompt)  # facts about Tudor himself go there
+
+    def test_a_reworded_copy_is_rejected(self):
+        llm = FakeLLM([MUSIC.replace("Tudor's favorite", "his favorite")
+                       + "SUMMARY: No changes to the note."])
+        with self.assertRaises(Rejected) as ctx:
+            rewrite(llm, "music", MUSIC, "Music", "w", [])
+        self.assertIn("rewording", ctx.exception.reason)
+
+    def test_a_changed_number_is_a_real_change(self):
+        note = "# Mark I suit\n> g\n- The suit uses 12 V motors.\n"
+        llm = FakeLLM(["# Mark I suit\n> g\n- The suit uses 24 V motors.\nSUMMARY: 24 V now"])
+        text, _, _ = rewrite(llm, "mark-i-suit", note, "Mark I suit", "w", [])
+        self.assertIn("24 V", text)
+
+    def test_a_new_line_another_note_already_has_is_dropped(self):
+        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero 2 W.\n"
+                       "- Tudor doesn't like \"Slayer\".\nSUMMARY: added HUD"])
+        text, _, _ = rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
+                             elsewhere=['- Dislike: Tudor doesn\'t like "Slayer".'])
+        self.assertIn("Pi Zero 2 W", text)
+        self.assertNotIn("Slayer", text)
+
+    def test_a_rewrite_with_only_lines_from_elsewhere_is_rejected(self):
+        llm = FakeLLM([NOTE + "- Tudor doesn't like Slayer.\nSUMMARY: added a dislike"])
+        with self.assertRaises(Rejected) as ctx:
+            rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
+                    elsewhere=['- Dislike: Tudor doesn\'t like "Slayer".'])
+        self.assertIn("no change", ctx.exception.reason)
+
+    def test_a_more_detailed_fact_than_another_note_s_is_kept(self):
+        # Only a line that adds nothing to the other note's is a copy of it
+        note = "# Dummy tech\n> Tudor's robot arm\n- Dummy uses a PCA9685 driver.\n"
+        llm = FakeLLM([note + "- Dummy uses MG996R servos at 6 V.\nSUMMARY: servos"])
+        text, _, _ = rewrite(llm, "dummy-tech", note, "Dummy tech", "w", [],
+                             elsewhere=["- Dummy uses servos."])
+        self.assertIn("MG996R servos at 6 V", text)
+
+    def test_curly_apostrophes_match_straight_ones(self):
+        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero 2 W.\n"
+                       "- Tudor doesn\u2019t like Slayer.\nSUMMARY: added HUD"])
+        text, _, _ = rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
+                             elsewhere=['- Dislike: Tudor doesn\'t like "Slayer".'])
+        self.assertNotIn("Slayer", text)
+
+    def test_a_similar_fact_about_something_else_is_kept(self):
+        note = "# Dummy tech\n> Tudor's robot arm\n- Dummy uses a PCA9685 driver.\n"
+        llm = FakeLLM([note + "- Dummy uses MG996R servos.\nSUMMARY: servos"])
+        text, _, _ = rewrite(llm, "dummy-tech", note, "Dummy tech", "w", [],
+                             elsewhere=["- Fifi uses MG996R servos."])
+        self.assertIn("Dummy uses MG996R servos.", text)
+
+
 def log_bytes(*turns, crashed=False) -> bytes:
     """A session log: each turn is (user text, assistant reply)."""
     events = [{"v": 1, "seq": 1, "ts": "2026-11-27T00:13:10+02:00", "type": "session_start"}]
@@ -884,6 +957,26 @@ class AutoApproveRunTests(RunBase):
             self.consolidator().refresh("mark-i-suit")
         self.assertIsNone(self.vault.proposal("mark-i-suit"))
         self.assertEqual(self.vault.note_text("mark-i-suit"), redone)
+
+class FocusRunTests(RunBase):
+    def test_each_rewrite_knows_its_topic_the_other_notes_and_what_they_hold(self):
+        self.vault.remember('Dislike: Tudor doesn\'t like "Slayer".', "music", "s0")
+        self.vault.store_log(S1, log_bytes(("the HUD runs on a Pi Zero 2 W. and i hate slayer", "Noted.")))
+        self.llm.responses = [
+            routed(("mark-i-suit", False, "Mark I suit"), ("workbench-prints", True, "Workbench prints")),
+            HUD + "- Tudor doesn't like \"Slayer\".\nSUMMARY: added the HUD",
+            "# Workbench prints\n> Tudor's 3D-printed workbench parts\n- A clamp is planned.\nSUMMARY: new",
+        ]
+        self.run_quietly()
+        suit, prints = self.llm.prompt(1), self.llm.prompt(2)
+        self.assertIn("- workbench-prints \u2014 Workbench prints\n", suit)
+        self.assertIn("- mark-i-suit \u2014 Mark i suit: The suit uses BLDC motors.\n", prints)
+        # its title and gist, without a doubled full stop
+        self.assertIn("This note is about: Mark i suit: The suit uses BLDC motors. Only", suit)
+        item = next(p for p in self.vault.proposals() if p["slug"] == "mark-i-suit")
+        self.assertNotIn("Slayer", item["new_text"])  # music already has it
+        self.assertIn("Pi Zero 2 W", item["new_text"])
+
 
 if __name__ == "__main__":
     unittest.main()
