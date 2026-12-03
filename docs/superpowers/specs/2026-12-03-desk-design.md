@@ -191,15 +191,19 @@ Both are only sent when `MEMORY_URL` is set, like the memory tools.
   `task`, `reminder`, `note`, `spec`, `journal`. The description tells the model that dates are
   ISO (`2026-12-05` or `2026-12-05 10:00`), worked out from the turn stamp. `project` is a slug
   from the projects list, or a new one; leave it out for general. `said` is filled in by code.
-- **`desk(action, project?, query?, part?, id?, …)`**, where action is one of `agenda`, `close`,
-  `search`, `read`, `done`, `change` (due, remind, prio, text, project), `delete`.
+- **`desk(action, project?, query?, part?, id?, …)`**, where action is one of `agenda`, `projects`,
+  `open` (project, part?), `close`, `search`, `read`, `done`, `change` (due, remind, prio, text, project), `delete`.
 
 Tool results are short JSON for the model. Results that come with a UI event:
 - **add, done, change, delete** → a `desk_committed` pill in the chat, like `memory_committed`
   ("Filed under Dummy · due Fri 10:00", "Marked done: Order servos") with **Undo**. Reuse the
   memory pill's code and its grouping; the Undo sends `desk_undo`.
 - **agenda** → opens the **desk card** (below), filtered to the project when one was asked for
-  (or switches an open card to that list). **close** → closes it.
+  (or switches an open card to that list). **projects** → the card's projects view. **open** →
+  the card's project view for that project, on the asked part (spec by default). The model gets
+  a short result (counts, last change), not the whole text, to keep the context small; it already
+  has the spec through attachment and reads more with `read`. **close** → closes the card,
+  whatever view it shows.
 
 **The projects list** goes into the system prompt once, at startup, as a short
 `[Projects]` line: slugs and titles only. A project made mid-run reaches the model in the tool
@@ -216,7 +220,11 @@ the start of a message:
 - "add (a) task …", "add … to my to-do(s)/list", "put … on my list" → `desk_add` task.
 - "show my tasks/to-dos/list", "what do I need to (look into|do)", "what's on my plate/list"
   → `desk` agenda.
-- "close/hide the list/tasks/to-dos/card", "put it away" while the card is open → `desk` close.
+- "close/hide the list/tasks/to-dos/card/projects", "put it away" while the card is open → `desk` close.
+- "bring up / show / open (the|my) projects" → `desk` projects.
+- "bring up / show / open <project>" (and "<project>'s spec/journal/notes/tasks"), only when
+  <project> matches a known project's slug or title → `desk` open, with the part pinned when
+  named. "Bring up Dummy" opens Dummy's card; "bring up the weather" is untouched.
 The builder writes the regexes. As with the others, they need tests with both matching and
 non-matching sentences. Only the tool is forced, never the kind: the model picks `task` or
 `reminder` (see below).
@@ -238,7 +246,7 @@ facts and specs go to the desk, facts about Tudor go to memory; that he checks a
 before answering a spec question; and that he never says something is filed without calling the
 tool.
 
-### Overlay: the desk card (`appy-ui`)
+### Overlay: the desk card (`appy-ui`): to-do, projects, project
 
 A new card kind, taller than the weather and music cards, beside Appy:
 
@@ -263,14 +271,46 @@ A new card kind, taller than the weather and music cards, beside Appy:
   after every add, done, change or undo. The open/closed state lives in the backend (it's
   replayed to an overlay that reconnects), so the model can be told "the list is open" in tool
   results.
+**Projects and project views (Tudor's addition).** The same card has three views, and only one is
+shown at a time (Claude's call: one card that switches is simpler than stacked cards, and
+"close it" is never ambiguous):
+
+```
+"bring up the projects"            "bring up dummy"
+┌─ PROJECTS ──────────────── 4 ┐   ┌─ DUMMY ─────────────────────────┐
+│ Dummy       3 open  · today  │   │ SPEC  tasks  journal  notes     │
+│ Appy        5 open  · 2d     │   │ Hardware                        │
+│ Fifi        1 open  · 1w     │   │  Wrist servo   MG996R           │
+│ Workbench   —       · 3w     │   │  Controller    ESP32-S3         │
+└──────────────────────────────┘   │ Software                        │
+   click a row → that project       │  Version       v0.9             │
+                                    │                       ▾ scroll  │
+                                    └─────────────────────────────────┘
+```
+
+- **Projects view:** every project with its open item count and when it last changed, most
+  recently changed first. Clicking a row opens that project.
+- **Project view:** a row of tabs (spec, tasks, journal, notes). Clicking a tab or asking
+  ("show Dummy's journal") switches it. The body scrolls. Spec is shown by section as `key  value`.
+  Journal is newest first. Notes are dated. Tasks are the same rows as the to-do view, and clicking
+  one ticks it. Read-only apart from ticking tasks: changes go through Appy.
+- **Agenda view:** the to-do list above. It's wider than the to-do sketch where needed; the
+  builder sizes the project view to fit spec lines (about 320 px wide and up to ~420 px tall,
+  scrolling past that).
+- The card carries the view in its messages, and the open/closed state plus the current view are
+  replayed on reconnect.
 - Its look follows the existing card and memory panel style (same colours, fonts, pop-in/out).
   Tudor reviews the look when the build runs.
 
 ### Protocol additions (`PROTOCOL.md`, `protocol.rs`, the drift test)
 
-- Backend → UI: `widget` kind `desk` with `title`, `items: [{id, text, label, prio, overdue,
-  project}]` and `more`; `desk_committed` (the same shape as `memory_committed`); `desk_card_close`; `desk_error`.
-- UI → backend: `desk_done {id}`, `desk_undone {id}`, `desk_undo {commits?}`.
+- Backend → UI: `widget` kind `desk` with `view` (`agenda`, `projects`, `project`) and that
+  view's fields: agenda `title`, `items: [{id, text, label, prio, overdue, project}]`, `more`;
+  projects `projects: [{slug, title, open, changed}]`; project `slug`, `title`, `part`, and that
+  part's content (spec `sections: [{name, lines: [{key, value}]}]`, journal `days: [{date,
+  entries}]`, notes `lines: [{date, text}]`, tasks as agenda `items`); `desk_committed` (the same shape as `memory_committed`); `desk_card_close`; `desk_error`.
+- UI → backend: `desk_done {id}`, `desk_undone {id}`, `desk_undo {commits?}`,
+  `desk_open {slug, part?}` (a click on a project row or a tab).
 
 ### Keeping memory and the desk apart
 
