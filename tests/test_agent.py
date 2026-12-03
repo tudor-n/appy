@@ -370,6 +370,44 @@ class AgentTurnTests(unittest.TestCase):
         self.assertEqual(len(client.calls), 2)
         self.assertEqual(" ".join(speaker.spoken), agent_mod.SKIPPED_FORCED_REPLY["desk_add"])
 
+    def test_a_call_written_in_pieces_is_held_back_too(self):
+        ran = []
+        agent, client, speaker, _ = self._desk_agent([
+            [text_chunk("[neutral] des"), text_chunk("k"), text_chunk("_add(kind='spec', text='x')")],
+            [tool_chunk(0, "c1", "desk_add", '{"kind":"spec","text":"x"}')],
+            [text_chunk("Filed.")],
+        ], ran)
+        run_quietly(agent, "Appy is on 4.2")
+        self.assertEqual(speaker.spoken, ["Filed."])
+        self.assertEqual(len(ran), 1)
+
+    def test_a_written_call_next_to_a_real_one_is_never_shown(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add(kind='spec', text='x') "),
+             tool_chunk(0, "c1", "desk_add", '{"kind":"spec","text":"x"}')],
+            [text_chunk("Filed.")],
+        ], ran)
+        run_quietly(agent, "Appy is on 4.2")
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(speaker.spoken, ["Filed."])
+        self.assertFalse([e for e in ui.events if e[0] == "response" and "desk_add(" in e[1]])
+
+    def test_a_written_call_is_logged_with_what_happened(self):
+        log = RecordingLogger()
+        agent, _, _, _ = make_agent([
+            [text_chunk("desk_add(kind='spec')")], [text_chunk("desk_add(kind='spec')")],
+        ], log=log)
+        agent.tools = [{"type": "function", "function": {"name": "desk_add"}}]
+        run_quietly(agent, "Appy is on 4.2")
+        self.assertEqual([kw["retried"] for n, kw in log.events if n == "written_call"], [True])
+
+    def test_a_lowercase_reply_that_starts_like_a_tool_name_is_spoken(self):
+        ran = []
+        agent, client, speaker, _ = self._desk_agent([[text_chunk("desk work is dull")]], ran)
+        run_quietly(agent, "hi")
+        self.assertEqual(" ".join(speaker.spoken), "desk work is dull")
+
     def test_a_reply_that_merely_starts_like_a_tool_name_is_spoken(self):
         ran = []
         agent, client, speaker, _ = self._desk_agent([[text_chunk("Desk work is dull, sir.")]], ran)

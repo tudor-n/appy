@@ -1065,20 +1065,29 @@ def desk_call(text: str) -> ForcedCall | None:
     return None
 
 
-# Exact-looking values (a digit, a model number, a version) in a statement about a project
-# are specs: they live in the desk. Gemma often writes the call out as text or just says "noted"
-_EXACT_VALUE = re.compile(r"\d|[A-Z]{2,}\d|\bv\d")
+# Exact-looking values in a statement about a project are specs: they live in the desk. Bare
+# small numbers ("3 times", "2 exams", "the 12th") don't count: a model number, a version, a
+# dotted number, or a number with a unit does
+_UNITS = (r"(?:V|A|mA|mAh|W|mm|cm|m|kg|g|GB|MB|TB|Hz|rpm|%|\u00b0|volts?|amps?)")
+_EXACT_VALUE = re.compile(
+    r"[A-Z]{2,}\d|\bv\d|\d+\.\d+|\b\d+(?:\.\d+)?\s?" + _UNITS + r"(?![A-Za-z])")
+_VOCATIVE = re.compile(r"^\s*(?:(?:hey|ok|okay|yo)\s+)?appy\b[,!.:]?\s*", re.IGNORECASE)
+_APPY_SUBJECT = re.compile(r"^appy(?:'s)?\s+(?:is|runs|uses|has)\b|^appy's\b", re.IGNORECASE)
 
 
 def desk_spec_call(text: str) -> ForcedCall | None:
     """"Dummy's wrist servo is an MG996R now": a statement (not a question) that names a known
     project and holds an exact-looking value. The model picks the kind and the project."""
-    if (_desk is None or text.rstrip().endswith("?") or not _FACT_VERB.search(text)
-            or not _EXACT_VALUE.search(text)):
+    if _desk is None or text.rstrip().endswith("?"):
         return None
-    words = set(re.findall(r"[a-z0-9]+", text.lower()))
-    # "appy" is no keyword (it's Appy's own name), so a slug said as a word counts too
-    if known_project(text) is None and not words & _desk_slugs:
+    # A leading "Hey Appy," is Tudor talking to Appy, not naming the appy project
+    said = _VOCATIVE.sub("", text, count=1)
+    if not _FACT_VERB.search(said) or not _EXACT_VALUE.search(said):
+        return None
+    # "appy" has no keywords (it's Appy's own name): it counts only as the sentence's subject
+    # ("Appy is on 4.2", "Appy's overlay is 40 MB"), and "appy" is never read anywhere else
+    if known_project(said) is None and not (
+            "appy" in _desk_slugs and _APPY_SUBJECT.match(text.strip())):
         return None
     return ForcedCall("desk_add", None)
 
@@ -1127,14 +1136,12 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
                                                 names_playlist=getattr(_dj, "names_playlist",
                                                                        lambda words: False))):
         return music
-    if spec := desk_spec_call(text):
-        return spec
     weather = bool(_WEATHER_WORDS.search(user_text)) or (
         "get_weather" in recent_tools and bool(_TIME_FOLLOW_UP.search(user_text))
     )
-    if not weather:
-        return None
-    return ForcedCall("get_weather", {"day": weather_day(user_text)})
+    if weather:
+        return ForcedCall("get_weather", {"day": weather_day(user_text)})
+    return desk_spec_call(text)
 
 
 # Tools whose results go stale: the agent drops them from the history after each turn,

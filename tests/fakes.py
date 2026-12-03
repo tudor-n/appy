@@ -87,7 +87,7 @@ class RecordingLogger:
 
     def __getattr__(self, name: str):
         if name in ("start", "user", "assistant", "tool_call", "tool_result", "compaction", "turn_error",
-                    "forced_cut_off", "end"):
+                    "forced_cut_off", "written_call", "end"):
             return lambda **kwargs: self.events.append((name, kwargs))
         raise AttributeError(name)
 

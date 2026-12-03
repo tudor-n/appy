@@ -356,8 +356,11 @@ class Agent:
             )
             if self.last_written_call and not tool_calls and not forced:
                 name = self.last_written_call
-                print(f"[model wrote {name}(...) as text; retrying it as a call] ", end="", flush=True)
-                if retried or not allow_tools:
+                gave_up = retried or not allow_tools
+                print(f"[model wrote {name}(...) as text; "
+                      f"{'giving up' if gave_up else 'retrying it as a call'}] ", end="", flush=True)
+                self.log.written_call(name=name, retried=not gave_up, output=reply)
+                if gave_up:
                     reply, expression = SKIPPED_FORCED_REPLY.get(name, TOOL_LOOP_FALLBACK), "skeptical"
                     self._deliver(reply, expression, speak_aloud)
                 else:
@@ -605,4 +608,6 @@ class Agent:
 
         expression = self.pinned_expression() or tags.expression
         calls = [tool_calls[i] for i in sorted(tool_calls)]
+        if self.last_written_call and calls:
+            reply = ""  # a real call came too: the written one is never shown
         return drop_repeats(reply.strip(), said), expression, calls, finish

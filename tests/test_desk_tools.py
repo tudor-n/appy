@@ -185,11 +185,27 @@ class DeskToolTests(unittest.TestCase):
                 self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
 
     def test_other_sentences_do_not_force_a_spec(self):
-        for text in ("what's the controller on Dummy?", "is Dummy's servo an MG996R?",
+        tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])
+        for text in ("Hey Appy, I have 2 exams tomorrow.",
+                     "Hey Appy, it's 5 degrees outside, should I take a coat.",
+                     "Hey Appy, my laptop has 32 GB of RAM.",
+                     "Hey Appy, it's my birthday on the 12th.",
+                     "Appy, I was up until 3 last night.", "Dummy fell 3 times today",
+                     "what's the controller on Dummy?", "is Dummy's servo an MG996R?",
                      "the clamp is printed in PETG", "my laptop has 32 GB of RAM",
                      "Dummy is cute", "hello Appy"):
+            with self.subTest(text):  # (the weather word may still force get_weather)
+                self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
+
+    def test_weather_with_appy_and_a_number_stays_weather(self):
+        tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])
+        self.assertEqual(self.forced("Appy, what's the weather in 3 hours").name, "get_weather")
+
+    def test_units_count_as_exact_values(self):
+        for text in ("Dummy's gripper runs at 6 V", "the workbench clamp is 40 mm wide"):
             with self.subTest(text):
-                self.assertIsNone(self.forced(text))
+                tools.set_desk_projects(PROJECTS + [{"slug": "workbench", "title": "Workbench"}])
+                self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
 
     def test_a_music_request_with_a_number_still_goes_to_music(self):
         class DJ:
