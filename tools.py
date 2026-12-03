@@ -1288,7 +1288,8 @@ _DESK_RENAME = re.compile(
 # The item: no comma, no verb or "when" ("check if the lamp is off", "Mark is done with his
 # exam", "set a timer for when the pasta is done" all matched once: review, 4 Dec)
 _DONE_ITEM = (r"(?!(?:if|whether|out|my\s+words)\b)"
-              r"(?:(?!\b(?:is|are|was|were|i'm|it's|when|while)\b)[^,;?])+?")
+              r"(?:(?!\b(?:is|are|was|were|has|have|had|just|i'm|it's|when|while"
+              r"|and\s+(?:turn|switch|shut|call|put|set|then|see|tell|let|make))\b)[^,;?])+?")
 _DESK_DONE = re.compile(
     _LEAD + r"(?:mark\s+(?P<a>" + _DONE_ITEM + r")\s+(?:as\s+)?(?:done|complete[d]?|finished)"
     r"|(?:tick|cross|check)\s+(?:off\s+(?P<b>" + _DONE_ITEM + r")|(?P<c>" + _DONE_ITEM
@@ -1343,8 +1344,12 @@ def desk_call(text: str) -> ForcedCall | None:
     note = _DESK_NOTE.match(text)
     if note and not asking and _note_for_desk(note["prep"], note["name"], note["body"]):
         # the args are plain: the fallback if the model only says "added" (seen live)
-        return ForcedCall("desk_add", {"kind": "note", "text": note["body"],
-                                       "project": _project_named(note["name"]) or note["name"]})
+        # (only for a known project: "note for Monday: ..." mustn't make a project "Monday")
+        slug = _project_named(note["name"])
+        body = re.sub(r"(?:[\s,]+(?:please|pls|thanks|thank\s+you|bud|buddy))*[\s,]*$", "",
+                      note["body"], flags=re.IGNORECASE)
+        return ForcedCall("desk_add", {"kind": "note", "project": slug, "text": body}
+                          if slug and body else None)
     if _DESK_ADD.match(text) and not asking:
         return ForcedCall("desk_add", None)
     if not asking and (done := _DESK_DONE.match(text)):

@@ -296,15 +296,11 @@ class Desk:
             tx.staged[self._rel(new, part)] = "\n".join(lines) if text else "# %s\n" % title
             if new != old:
                 tx.removed.add(self._rel(old, part))
-        sha = tx.commit("desk: rename %s: %s" % (old, title), "session=" + _session(session))
-        if new != old and folder.is_dir():  # only hidden files left (a Finder .DS_Store)
+        if new != old:  # a Finder .DS_Store: gone in this commit (undo brings it back)
             for p in folder.iterdir():
                 if p.is_file() and p.name.startswith("."):
                     p.unlink()
-            try:
-                folder.rmdir()
-            except OSError:
-                pass
+        sha = tx.commit("desk: rename %s: %s" % (old, title), "session=" + _session(session))
         return {"project": new, "title": title, "was": old, "commit": sha,
                 "summary": "Renamed %s → %s" % (was, title)}
 

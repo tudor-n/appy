@@ -253,6 +253,21 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.desk.rename("dummy", "Dummy arm")["project"], "dummy-arm")
         self.assertFalse((self.root / "projects" / "dummy").exists())
 
+    def test_a_tracked_finder_file_goes_in_the_rename_commit(self):
+        # re-review N3: deleted after the commit, the next add committed it, and undoing
+        # that add brought the old folder back as an empty project
+        import subprocess
+        self.desk.add("note", "x", project="dummy", now=NOW)
+        (self.root / "projects" / "dummy" / ".DS_Store").write_bytes(b"\x00\xff")
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm",
+                        "finder"], cwd=self.root, check=True)
+        self.desk.rename("dummy", "Dummy arm")
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=self.root,
+                                capture_output=True, text=True).stdout
+        self.assertEqual(status, "")
+        self.assertFalse((self.root / "projects" / "dummy").exists())
+
     def test_rename_refuses_a_folder_with_other_files(self):
         self.desk.add("note", "x", project="dummy", now=NOW)
         (self.root / "projects" / "dummy" / "wiring.png").write_bytes(b"x")

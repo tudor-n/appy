@@ -285,9 +285,7 @@ class DeskToolTests(unittest.TestCase):
                              "Appy, note for lumen: try a warmer LED", "note on Dummy: oil the base",
                              "make a note for fifi: bigger wheels"):
                     with self.subTest(text=text, projects=len(projects)):
-                        forced = self.forced(text)
-                        self.assertEqual((forced.name, forced.fallback_args["kind"]),
-                                         ("desk_add", "note"))
+                        self.assertEqual(self.forced(text).name, "desk_add")
             self.assertEqual(self.forced("note that I like jazz").name, "memory_remember")
             # review: facts about him or people stay memory's
             tools.set_desk_projects(PROJECTS)
@@ -304,8 +302,13 @@ class DeskToolTests(unittest.TestCase):
                 "desk_add", {"kind": "note", "project": "fifi", "text": "bigger wheels"}))
             # live: forced, Gemma still said "I've added that" without calling: the args
             # are plain here, so they're the fallback
-            self.assertEqual(self.forced("note for Lumen: brighter LEDs"), ForcedCall(
-                "desk_add", {"kind": "note", "project": "Lumen", "text": "brighter LEDs"}))
+            # re-review N1: an unknown name may not be a project ("note for Monday: ..."):
+            # forced, but the model names the project
+            self.assertEqual(self.forced("note for Lumen: brighter LEDs"), ForcedCall("desk_add", None))
+            self.assertEqual(self.forced("note for fifi: bigger wheels please").fallback_args["text"],
+                             "bigger wheels")
+            self.assertEqual(self.forced("note for fifi: oil it now").fallback_args["text"],
+                             "oil it now")
             # re-review R2
             for text in ("note for you: I hate mushrooms", "note for yourself: I like jazz",
                          "note for real: I'm tired", "note on this: it's broken",
@@ -353,7 +356,11 @@ class DeskToolTests(unittest.TestCase):
                      "set the volume to 30 when this song is finished",
                      "set focus mode, I'm done chatting", "Mark is done with his exam",
                      "check out this song, it kicks off", "tick tock, my time is off",
-                     "mark my words, this is done", "mark the time I'm completely done"):
+                     "mark my words, this is done", "mark the time I'm completely done",
+                     # re-review N2
+                     "check the LED strip and turn it off", "check the printer and switch it off",
+                     "check for updates and turn it off", "check with mom and call her off",
+                     "Mark has finished", "Mark just finished", "Mark had finished his exam"):
             with self.subTest(text):
                 self.assertIsNone(tools.desk_call(text))
 
