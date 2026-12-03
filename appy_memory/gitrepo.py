@@ -21,8 +21,10 @@ class GitError(Exception):
 
 
 class GitRepo:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, prefix: str = MEMORY_PREFIX, init_subject: str = INIT_SUBJECT):
         self.root = Path(root)
+        self.prefix = prefix
+        self.init_subject = init_subject
 
     def _git(self, *args: str) -> str:
         proc = subprocess.run([*GIT, *args], cwd=self.root, capture_output=True, text=True)
@@ -59,10 +61,23 @@ class GitRepo:
             if match:
                 reverted.add(match.group(1))
                 continue
-            if full in reverted or not subject.startswith(MEMORY_PREFIX) or subject == INIT_SUBJECT:
+            if full in reverted or not subject.startswith(self.prefix) or subject == self.init_subject:
                 continue
             return short, subject
         return None
+
+    def recent_touches(self, limit: int = 2000) -> list[tuple[str, list[str]]]:
+        """The last `limit` commits as (date, changed files), newest first."""
+        try:
+            out = self._git("log", f"-{limit}", "--name-only", "--format=%x1e%cs")
+        except GitError:
+            return []
+        found = []
+        for record in out.split("\x1e"):
+            lines = [l for l in record.splitlines() if l.strip()]
+            if lines:
+                found.append((lines[0], lines[1:]))
+        return found
 
     def head(self) -> str:
         """The current commit's short sha ("" before the first commit)."""
