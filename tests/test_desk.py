@@ -44,6 +44,27 @@ class DeskTests(unittest.TestCase):
             r = self.desk.add("task", "b", project=slug, now=NOW)
             self.assertEqual(r["project"], "dummy"); self.assertFalse(r["created_project"])
 
+    def test_a_versioned_sibling_is_a_new_project(self):
+        self.desk.add("task", "a", project="fifi", now=NOW)
+        for name in ("fifi-v2", "Fifi V2"):
+            r = self.desk.add("task", "b", project=name, now=NOW)
+            self.assertEqual(r["project"], "fifi-v2", name)
+        self.assertEqual(sorted(p["slug"] for p in self.desk.projects()), ["fifi", "fifi-v2"])
+
+    def test_a_generic_word_after_a_project_is_still_that_project(self):
+        self.desk.add("task", "a", project="dummy", now=NOW)
+        for name in ("dummy arm", "dummy-robot", "Dummy Bot", "dummy-project", "dummy app"):
+            r = self.desk.add("task", "b", project=name, now=NOW)
+            self.assertEqual(r["project"], "dummy", name)
+            self.assertFalse(r["created_project"], name)
+
+    def test_a_spec_line_without_a_colon_is_appended_as_is(self):
+        r = self.desk.add("spec", "Runs on two 18650 cells", project="dummy", now=NOW)
+        self.assertEqual(r["line"], "- Runs on two 18650 cells")
+        self.assertEqual(r["summary"], "Spec: Dummy · Runs on two 18650 cells")
+        self.assertIn("## General\n- Runs on two 18650 cells\n",
+                      (self.root / "projects/dummy/spec.md").read_text())
+
     def test_project_matches_existing_title(self):
         self.desk.add("task", "a", project="fifi-v2", now=NOW)
         self.assertEqual(self.desk.projects()[0]["title"], "Fifi v2")
@@ -53,7 +74,7 @@ class DeskTests(unittest.TestCase):
     def test_bad_inputs_are_400(self):
         bad = [dict(kind="task", text="x", project="../etc"), dict(kind="task", text="x", due="soon"),
                dict(kind="task", text="x", prio="urgent"), dict(kind="chore", text="x"),
-               dict(kind="task", text="  "), dict(kind="spec", text="no colon", project="dummy"),
+               dict(kind="task", text="  "), dict(kind="spec", text="Wrist servo:", project="dummy"),
                dict(kind="journal", text="x")]
         for args in bad:
             with self.assertRaises(VaultError, msg=str(args)) as cm:

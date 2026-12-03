@@ -35,6 +35,9 @@ NO_TIME_NOTE = "no time given: put it on the list as a task"
 _SLUG = re.compile(r"^[a-z0-9-]{1,64}$")
 _SESSION = re.compile(r"^[\w.-]{1,64}$")
 _CHANGE_FIELDS = ("due", "remind", "prio", "text", "move_to")
+# Words that can follow a project's name and still mean that project ("dummy arm"); any
+# other suffix ("fifi-v2") is a sibling project of its own
+_GENERIC_SUFFIX = ("arm", "robot", "bot", "project", "app")
 
 
 def _clean(text) -> str:
@@ -196,7 +199,8 @@ class Desk:
 
     def _match(self, slug: str):
         """The existing project `slug` means, or None: the same slug (any case), an existing
-        title written with dashes, or an existing slug it extends ("dummy-arm" -> "dummy")."""
+        title written with dashes, or an existing slug followed only by generic words
+        ("dummy-arm" -> "dummy", but "fifi-v2" is not "fifi")."""
         if slug == GENERAL:
             return GENERAL
         existing = self._project_slugs()
@@ -205,7 +209,8 @@ class Desk:
         by_title = {"-".join(self._title(s).lower().split()): s for s in existing}
         if slug in by_title:
             return by_title[slug]
-        prefixed = [s for s in existing if slug.startswith(s + "-")]
+        prefixed = [s for s in existing if slug.startswith(s + "-") and all(
+            w in _GENERIC_SUFFIX for w in slug[len(s) + 1:].split("-"))]
         return max(prefixed, key=len) if prefixed else None
 
     def _resolve(self, project, tx: _Tx):
@@ -330,12 +335,14 @@ class Desk:
         else:  # spec
             key, sep, value = text.partition(":")
             key, value = key.strip(), value.strip()
-            if not sep or not key or not value:
+            if sep and (not key or not value):
                 raise VaultError(400, "a spec line looks like 'key: value'")
             sect = _clean(section).lstrip("# ").strip() if section else None
             rel = self._rel(slug, "spec")
             tx.staged[rel], old = df.set_spec_line(tx.read(rel), title, text, sect or None)
-            line, summary = "- " + text, "Spec: %s · %s → %s" % (title, key, value)
+            line = "- " + text
+            summary = ("Spec: %s · %s → %s" % (title, key, value) if sep
+                       else "Spec: %s · %s" % (title, text))
             if old is not None and old != value:
                 replaced = old
                 jrel = self._rel(slug, "journal")
