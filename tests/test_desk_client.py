@@ -1,0 +1,116 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+from appy_memory.desk import Desk
+from appy_memory.server import create_app
+from appy_memory.vault import Vault
+from desk_client import DESK_RULES, UNREACHABLE, DeskClient, projects_block
+from memory_client import MemoryClient
+
+SID = "2026-12-03_101500"
+
+
+class DeskClientTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+        app = create_app(Vault(tmp / "vault").open(), "t", desk=Desk(tmp / "desk").open())
+        self.http = TestClient(app, headers={"Authorization": "Bearer t"})
+        self.desk = DeskClient(self.http, SID)
+
+    def down(self) -> DeskClient:
+        return DeskClient(httpx.Client(base_url="http://127.0.0.1:9", timeout=0.5), SID)
+
+    def test_add_round_trip(self):
+        out = json.loads(self.desk.add(kind="task", text="buy servo", project="arm",
+                                       said="add a task to buy a servo"))
+        self.assertNotIn("error", out)
+        agenda = self.desk.agenda("arm")
+        self.assertIn("buy servo", json.dumps(agenda))
+        self.assertIn("arm", [p["slug"] for p in self.desk.projects()])
+
+    def test_add_sends_said_and_session(self):
+        seen = {}
+
+        def handler(request):
+            seen.update(json.loads(request.content))
+            return httpx.Response(200, json={"ok": True})
+
+        c = DeskClient(httpx.Client(base_url="http://x", transport=httpx.MockTransport(handler)), SID)
+        c.add(kind="task", text="t", said="hello")
+        self.assertEqual(seen["said"], "hello")
+        self.assertEqual(seen["session"], SID)
+
+    def test_item_and_undo_send_session(self):
+        seen = []
+
+        def handler(request):
+            seen.append(json.loads(request.content))
+            return httpx.Response(200, json={"ok": True})
+
+        c = DeskClient(httpx.Client(base_url="http://x", transport=httpx.MockTransport(handler)), SID)
+        c.item("t-0001", "done")
+        c.undo("abc")
+        self.assertEqual([b["session"] for b in seen], [SID, SID])
+        self.assertEqual(seen[0]["action"], "done")
+        self.assertEqual(seen[1]["expect"], "abc")
+
+    def test_item_and_undo_against_service(self):
+        added = json.loads(self.desk.add(kind="task", text="x", project="arm"))
+        item_id = added.get("id") or added["item"]["id"]
+        res = self.desk.item(item_id, "done")
+        self.assertNotIn("error", res)
+        self.assertIsInstance(self.desk.undo(), dict)
+
+    def test_error_answers(self):
+        res = self.desk.item("t-nope", "done")
+        self.assertIn("error", res)
+        self.assertIn("error", json.loads(self.desk.add(kind="task", text="x", due="soon")))
+        self.assertIn("error", self.desk.view("bad slug!", "spec"))
+
+    def test_search_and_read_are_json_strings(self):
+        self.desk.add(kind="note", text="gripper torque 3 Nm", project="arm")
+        self.assertIsInstance(json.loads(self.desk.search("torque")), (dict, list))
+        self.assertIsInstance(json.loads(self.desk.read("arm", "notes")), (dict, list))
+
+    def test_unreachable(self):
+        d = self.down()
+        self.assertEqual(d.add(kind="task", text="x"), UNREACHABLE)
+        self.assertEqual(d.search("x"), UNREACHABLE)
+        self.assertEqual(d.read("arm", "spec"), UNREACHABLE)
+        self.assertIsNone(d.agenda())
+        self.assertIsNone(d.projects())
+        self.assertIsNone(d.view("arm", "spec"))
+        self.assertIsNone(d.item("t-1", "done"))
+        self.assertIsNone(d.undo())
+
+    def test_projects_error_is_empty_list(self):
+        c = DeskClient(httpx.Client(base_url="http://x", transport=httpx.MockTransport(
+            lambda r: httpx.Response(404, json={"error": "the desk isn't set up"}))), SID)
+        self.assertEqual(c.projects(), [])
+        self.assertEqual(c.agenda(), {"error": "the desk isn't set up"})
+
+    def test_from_memory(self):
+        self.assertIsNone(DeskClient.from_memory(None))
+        m = MemoryClient(self.http, SID)
+        d = DeskClient.from_memory(m)
+        self.assertIs(d.http, m.http)
+        self.assertEqual(d.session_id, SID)
+
+    def test_projects_block(self):
+        empty = projects_block([])
+        self.assertTrue(empty.startswith("[Projects]\n(none yet)"))
+        self.assertTrue(empty.endswith(DESK_RULES))
+        full = projects_block([{"slug": "arm", "title": "Robot arm"}])
+        self.assertIn("arm | Robot arm", full)
+        self.assertTrue(full.endswith(DESK_RULES))
+
+
+if __name__ == "__main__":
+    unittest.main()
