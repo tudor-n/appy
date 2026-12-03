@@ -133,9 +133,9 @@ class ExpressionTagParser:
     reply. `expression` holds the parsed expression, defaulting to "neutral".
     """
 
-    # Held back at most this long waiting for a "]": a turn stamp ("[12:29 AM \u00b7 BANTER]")
-    # plus a little whitespace slack
-    MAX_TAG_LEN = 24
+    # Held back at most this long waiting for a "]": a dated turn stamp ("[10:32 PM \u00b7 Thu
+    # 3 Dec 2026 \u00b7 BANTER]", 37 chars) plus a little whitespace slack
+    MAX_TAG_LEN = 48
 
     def __init__(self):
         self.expression = "neutral"

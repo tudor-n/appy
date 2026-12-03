@@ -107,6 +107,17 @@ class ExpressionTagParserTests(unittest.TestCase):
         self.assertEqual(p.feed("used] Yes."), "Yes.")
         self.assertEqual(p.expression, "focused")
 
+    def test_a_dated_turn_stamp_in_small_pieces_is_dropped_and_the_tag_read(self):
+        # The dated stamp is 37 chars: longer than the old hold-back limit, so in pieces it
+        # was given up on and spoken, and the [happy] after it shown as text
+        text = "[10:32 PM \u00b7 Thu 3 Dec 2026 \u00b7 BANTER] [happy] hi"
+        for size in (1, 4):
+            p = ExpressionTagParser()
+            pieces = [text[i:i + size] for i in range(0, len(text), size)]
+            # (the space after the tag may come in its own piece; the agent strips it)
+            self.assertEqual(feed_all(p, pieces).lstrip(), "hi", size)
+            self.assertEqual(p.expression, "happy", size)
+
     def test_an_echoed_turn_stamp_without_a_tag(self):
         p = ExpressionTagParser()
         self.assertEqual(feed_all(p, ["[12:30 AM \u00b7 BANTER] Understood."]), "Understood.")
