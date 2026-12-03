@@ -136,6 +136,16 @@ class DeskViewTests(unittest.TestCase):
                          ("project", "dummy", "DUMMY", "spec"))
         self.assertIn("sections", card)
 
+    def test_open_reports_current_counts_after_an_ordinary_add(self):
+        first = json.loads(self.view.run("open", project="dummy"))
+        self.assertEqual(first["open_items"], 1)
+        self.view.add(kind="task", text="x", project="dummy")
+        self.client.projects_list = [{"slug": "dummy", "title": "DUMMY", "open": 2,
+                                     "changed": "2026-12-04"}]
+        second = json.loads(self.view.run("open", project="dummy"))
+        self.assertEqual((second["open_items"], second["changed"]), (2, "2026-12-04"))
+        self.assertEqual(self.seen[-1], self.client.projects_list)
+
     def test_add_sends_pill_then_refreshes_only_an_open_card(self):
         out = json.loads(self.view.add(kind="task", text="x"))
         self.assertEqual(out["commit"], "c2")

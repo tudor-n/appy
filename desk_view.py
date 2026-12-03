@@ -219,6 +219,7 @@ class DeskView:
             if projects is None:
                 return {"error": UNREACHABLE_TEXT}
             self._projects = projects
+            self.on_projects(list(projects))
             return {"payload": {"view": "projects", "projects": projects},
                     "result": {"shown": "projects", "projects": [p["slug"] for p in projects]}}
         if view == "agenda":
@@ -248,8 +249,7 @@ class DeskView:
         if "error" in data:
             return {"error": str(data["error"])}
         found = data.get("slug", slug)
-        if not any(p["slug"] == found for p in self._projects):
-            self.refresh_projects()
+        self.refresh_projects()  # open_items / changed must be current
         info = next((p for p in self._projects if p["slug"] == found), {})
         payload = {**data, "view": "project", "slug": data.get("slug", slug),
                    "title": data.get("title") or slug, "part": data.get("part", part)}
