@@ -73,8 +73,9 @@ class UiBridge:
                     await ws.send_json(self.last_proposals)
                 if self.last_settings:
                     await ws.send_json(self.last_settings)
-                if self.last_desk:
-                    await ws.send_json(self.last_desk)
+                # The desk card, or that it's closed: the overlay outlives the brain, so a
+                # card left up by an earlier run would otherwise linger
+                await ws.send_json(self.last_desk or {"type": "desk_card_close"})
                 if self.last_context:
                     await ws.send_json(self.last_context)
                 while True:

@@ -154,8 +154,15 @@ class UiBridgeTests(unittest.TestCase):
         bridge.desk_card_close()
         self.assertEqual(sent, [{"type": "desk_card_close"}])
         self.assertIsNone(bridge.last_desk)
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:  # the closed state is
+            self.assertEqual(receive(ws), {"type": "desk_card_close"})
+
+    def test_a_new_brain_closes_a_desk_card_left_by_the_last_run(self):
+        # the overlay outlives the brain: a card it still shows must not linger
+        bridge = UiBridge(get_mode=lambda: "banter")
         with TestClient(bridge.app).websocket_connect("/ws") as ws:
-            ws.send_json({"type": "user_text", "text": "  "})  # nothing was replayed
+            self.assertEqual(receive(ws), {"type": "mode", "value": "banter"})
+            self.assertEqual(receive(ws), {"type": "desk_card_close"})
 
     def test_desk_pill_and_error_events(self):
         bridge = UiBridge()
