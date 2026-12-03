@@ -249,11 +249,11 @@ NOTE = "# Mark I suit\n> Iron Man style arm exoskeleton\n- The suit uses BLDC mo
 class RouteRewriteTests(unittest.TestCase):
     def test_route_files_each_fact_under_a_note(self):
         llm = FakeLLM(["- core: Tudor's full name is Tudor-Ioan.\n"
-                       "mark-i-suit: The HUD runs on a Pi Zero 2 W.\n"
+                       "mark-i-suit: The suit gets a helmet HUD.\n"
                        "Bad Slug: dropped\n"
-                       "`mark-i-suit`: The HUD drives a 1.3 inch OLED over SPI.\n"
+                       "`mark-i-suit`: The HUD shows text and a few gauges.\n"
                        "lumen (Lumen BI): Lumen uses DuckDB.\n"
-                       "mark-i-suit: The HUD runs on a Pi Zero 2 W.\n"  # said twice
+                       "mark-i-suit: The suit gets a helmet HUD.\n"  # said twice
                        "extra-one: e\nextra-two: f\n"])
         with redirect_stdout(io.StringIO()) as out:
             notes, tokens = route(llm, "idx", "", [], "U: hi", existing={"mark-i-suit"})
@@ -263,7 +263,7 @@ class RouteRewriteTests(unittest.TestCase):
             {"slug": "core", "new": False, "title": "Core",
              "facts": ["Tudor's full name is Tudor-Ioan."]},
             {"slug": "mark-i-suit", "new": False, "title": "Mark i suit",
-             "facts": ["The HUD runs on a Pi Zero 2 W.", "The HUD drives a 1.3 inch OLED over SPI."]},
+             "facts": ["The suit gets a helmet HUD.", "The HUD shows text and a few gauges."]},
             {"slug": "lumen", "new": True, "title": "Lumen BI", "facts": ["Lumen uses DuckDB."]},
         ])  # three notes at most: the rest is dropped, and logged
 
@@ -313,6 +313,27 @@ class RouteRewriteTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(route(llm, "", "", [], window, existing={"dummy-tech"})[0], [])
 
+    def test_route_passes_specs_on_for_the_rewrite_to_leave_out(self):
+        # dropping a whole fact for its value lost the idea with it ("the HUD will run on a
+        # Pi Zero 2 W" lost the HUD): the rewrite keeps the idea and leaves the value out
+        llm = FakeLLM(["mark-i-suit: The HUD runs on a Raspberry Pi Zero 2 W.\n"])
+        notes, _ = route(llm, "", "", [], "w", existing={"mark-i-suit"})
+        self.assertEqual(notes[0]["facts"], ["The HUD runs on a Raspberry Pi Zero 2 W."])
+
+    def test_route_keeps_a_reason_or_an_idea_that_holds_a_value(self):
+        # memory keeps ideas and the reasons for them, numbers and all
+        facts = ["Tudor wants the suit under 5 kg so he can wear it all day.",
+                 "Appy's memory stays Python 3.9 compatible because the Mac runs it.",
+                 "Tudor got the idea for Dummy from a PS5 controller."]
+        llm = FakeLLM(["".join(f"mark-i-suit: {f}\n" for f in facts)])
+        notes, _ = route(llm, "", "", [], "w", existing={"mark-i-suit"})
+        self.assertEqual(notes[0]["facts"], facts)
+
+    def test_route_prompt_example_is_not_a_spec(self):
+        llm = FakeLLM([routed()])
+        route(llm, "", "", [], "w", existing=set())
+        self.assertNotIn("KA3005P", llm.prompt())
+
     def test_route_none_and_garbage(self):
         self.assertEqual(route(FakeLLM(["NONE"]), "", "", [], "w", existing=set())[0], [])
         self.assertEqual(route(FakeLLM(["None."]), "", "", [], "w", existing=set())[0], [])
@@ -341,12 +362,12 @@ class RouteRewriteTests(unittest.TestCase):
 
     def test_rewrite_strips_fences_and_long_gist(self):
         llm = FakeLLM(["```markdown\n# Mark I suit\n> " + "g " * 80 + "\n- The suit uses BLDC motors.\n"
-                       "- The HUD runs on a Pi Zero 2 W.\n```\nSUMMARY: added HUD"])
+                       "- The HUD runs on a Pi Zero.\n```\nSUMMARY: added HUD"])
         text, summary, _ = rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [])
         lines = text.splitlines()
         self.assertEqual(lines[0], "# Mark I suit")
         self.assertLessEqual(len(lines[1]), 122)
-        self.assertEqual(lines[-1], "- The HUD runs on a Pi Zero 2 W.")
+        self.assertEqual(lines[-1], "- The HUD runs on a Pi Zero.")
         self.assertEqual(summary, "added HUD")
 
     def test_rewrite_rejects_lost_title(self):
@@ -389,6 +410,50 @@ class RouteRewriteTests(unittest.TestCase):
             rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [])
         self.assertIn("over cap", ctx.exception.reason)
 
+    def test_rewrite_is_asked_once_to_leave_new_specs_out(self):
+        # seen live: route filed only the HUD idea, the rewrite took the Pi Zero spec from the window
+        llm = FakeLLM([NOTE + "- The suit gets a helmet HUD on a Raspberry Pi Zero 2 W with a 1.3 inch OLED.\n"
+                       "SUMMARY: x",
+                       NOTE + "- The suit gets a helmet HUD for gauges.\nSUMMARY: y"])
+        text, summary, _ = rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
+                                   facts=["Tudor wants a helmet HUD."])
+        self.assertEqual(text, NOTE + "- The suit gets a helmet HUD for gauges.\n")
+        self.assertEqual(summary, "y")
+        asked = llm.calls[1]["messages"][-1]["content"]
+        self.assertIn("(Raspberry Pi Zero 2 W, 1.3)", asked)
+        self.assertIn("- The suit gets a helmet HUD on a Raspberry Pi Zero 2 W with a 1.3 inch OLED.",
+                      asked)
+
+    def test_rewrite_drops_specs_it_keeps_putting_back(self):
+        note = ("# Dummy tech\n> Tudor's robot arm: ESP32, MG996R servos\n"
+                "- Dummy's servos are MG996Rs.\n")
+        out = ("# Dummy tech\n> Tudor's robot arm: ESP32, MG996R servos, 20kg base servo\n"
+               "- The wrist servo is an MG996R and the base uses a 20 kg servo.\n"
+               "- Tudor wants Dummy to feel alive, like a pet.\n"
+               "- Tudor wants it under 2 kg so he can carry it.\nSUMMARY: x")
+        llm = FakeLLM([out, out])
+        with redirect_stdout(io.StringIO()) as log:
+            text, _, _ = rewrite(llm, "dummy-tech", note, "Dummy tech", "w", [],
+                                 facts=["Tudor wants Dummy to feel alive, like a pet."])
+        # (the old spec line the new one replaced stays out: specs live in the desk)
+        self.assertEqual(text, "# Dummy tech\n> Tudor's robot arm: ESP32, MG996R servos\n"
+                               "- Tudor wants Dummy to feel alive, like a pet.\n"
+                               "- Tudor wants it under 2 kg so he can carry it.\n")
+        self.assertIn("specs left to the desk", log.getvalue())
+
+    def test_rewrite_keeps_values_the_note_already_had(self):
+        note = "# Mark I suit\n> g\n- An STM32 runs the loops at 1 kHz.\n"
+        llm = FakeLLM([note + "- The suit gets a HUD.\nSUMMARY: x"])
+        text, _, _ = rewrite(llm, "mark-i-suit", note, "Mark I suit", "w", [])
+        self.assertIn("1 kHz", text)
+        self.assertEqual(len(llm.calls), 1)
+
+    def test_core_rewrite_keeps_its_numbers(self):
+        llm = FakeLLM(["- Tudor's laptop has 32 GB of RAM.\nSUMMARY: x"])
+        text, _, _ = rewrite(llm, "core", None, "Core", "w", [])
+        self.assertIn("32 GB", text)
+        self.assertEqual(len(llm.calls), 1)
+
     def test_rewrite_core_has_no_header(self):
         llm = FakeLLM(["# Core\n- Tudor lives in Sibiu.\nSUMMARY: x"])
         with self.assertRaises(Rejected):
@@ -421,7 +486,7 @@ class FocusTests(unittest.TestCase):
     with "SUMMARY: No changes to the note."."""
 
     def test_the_prompt_names_the_note_s_topic_and_the_other_notes(self):
-        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero 2 W.\nSUMMARY: added HUD"])
+        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero.\nSUMMARY: added HUD"])
         rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
                 about="Iron Man style arm exoskeleton",
                 others=["music (Music): What Tudor plays and never wants"])
@@ -431,11 +496,11 @@ class FocusTests(unittest.TestCase):
         self.assertIn("core note", prompt)  # facts about Tudor himself go there
 
     def test_the_prompt_lists_the_note_s_facts_to_add(self):
-        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero 2 W.\nSUMMARY: added HUD"])
+        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero.\nSUMMARY: added HUD"])
         rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
-                facts=["The HUD runs on a Pi Zero 2 W.", "The HUD uses a 1.3 inch OLED."])
+                facts=["The HUD runs on a Pi Zero.", "The HUD uses a small OLED."])
         prompt = llm.prompt()
-        self.assertIn("- The HUD runs on a Pi Zero 2 W.\n- The HUD uses a 1.3 inch OLED.", prompt)
+        self.assertIn("- The HUD runs on a Pi Zero.\n- The HUD uses a small OLED.", prompt)
         self.assertIn("add only these", prompt)
         # 2026-12-03 replay: "jv stands for Jarvis Version" took "Appy is on jv4.1.3" with it
         self.assertIn("unless one of the new facts above changes", prompt)
@@ -454,17 +519,27 @@ class FocusTests(unittest.TestCase):
             "- The jv in Appy's version stands for Jarvis Version."])
 
     def test_a_replaced_fact_stays_replaced(self):
-        note = "# Bench\n> Tudor's lab bench\n- Tudor's bench PSU is a Riden RD6024.\n- The scope is a Rigol.\n"
-        llm = FakeLLM(["# Bench\n> Tudor's lab bench\n- Tudor's bench PSU is a Korad KA3005P.\n"
+        note = "# Bench\n> Tudor's lab bench\n- Tudor's bench PSU is a Riden.\n- The scope is a Rigol.\n"
+        llm = FakeLLM(["# Bench\n> Tudor's lab bench\n- Tudor's bench PSU is a Korad.\n"
                        "- The scope is a Rigol.\nSUMMARY: Korad"])
         text, _, _ = rewrite(llm, "bench", note, "Bench", "w", [],
-                             facts=["Tudor replaced his Riden bench PSU with a Korad KA3005P."])
+                             facts=["Tudor replaced his Riden bench PSU with a Korad."])
         self.assertNotIn("Riden", text)
-        note = "# Mark I suit\n> g\n- The suit uses 12 V motors.\n"
-        llm = FakeLLM(["# Mark I suit\n> g\n- The suit uses 24 V motors.\nSUMMARY: 24 V"])
+        note = "# Mark I suit\n> g\n- The suit has 2 arms.\n"
+        llm = FakeLLM(["# Mark I suit\n> g\n- The suit has 4 arms.\nSUMMARY: 4 arms"])
         text, _, _ = rewrite(llm, "mark-i-suit", note, "Mark I suit", "w", [],
-                             facts=["The suit's motors are 24 V now."])
-        self.assertNotIn("12 V", text)
+                             facts=["The suit has 4 arms now."])
+        self.assertNotIn("2 arms", text)
+
+    def test_a_changed_spec_leaves_memory(self):
+        # specs live in the desk: an old one memory still had doesn't stay once it changed
+        note = "# Mark I suit\n> g\n- The suit uses 12 V motors.\n- The suit is for both arms.\n"
+        out = "# Mark I suit\n> g\n- The suit uses 24 V motors.\n- The suit is for both arms.\nSUMMARY: 24 V"
+        llm = FakeLLM([out, out])
+        with redirect_stdout(io.StringIO()):
+            text, _, _ = rewrite(llm, "mark-i-suit", note, "Mark I suit", "w", [],
+                                 facts=["The suit's motors are 24 V now."])
+        self.assertEqual(text, "# Mark I suit\n> g\n- The suit is for both arms.\n")
 
     def test_a_reworded_copy_is_rejected(self):
         llm = FakeLLM([MUSIC.replace("Tudor's favorite", "his favorite")
@@ -474,17 +549,17 @@ class FocusTests(unittest.TestCase):
         self.assertIn("rewording", ctx.exception.reason)
 
     def test_a_changed_number_is_a_real_change(self):
-        note = "# Mark I suit\n> g\n- The suit uses 12 V motors.\n"
-        llm = FakeLLM(["# Mark I suit\n> g\n- The suit uses 24 V motors.\nSUMMARY: 24 V now"])
+        note = "# Mark I suit\n> g\n- The suit has 2 arms.\n"
+        llm = FakeLLM(["# Mark I suit\n> g\n- The suit has 4 arms.\nSUMMARY: 4 now"])
         text, _, _ = rewrite(llm, "mark-i-suit", note, "Mark I suit", "w", [])
-        self.assertIn("24 V", text)
+        self.assertIn("4 arms", text)
 
     def test_a_new_line_another_note_already_has_is_dropped(self):
-        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero 2 W.\n"
+        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero.\n"
                        "- Tudor doesn't like \"Slayer\".\nSUMMARY: added HUD"])
         text, _, _ = rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
                              elsewhere=['- Dislike: Tudor doesn\'t like "Slayer".'])
-        self.assertIn("Pi Zero 2 W", text)
+        self.assertIn("Pi Zero", text)
         self.assertNotIn("Slayer", text)
 
     def test_a_rewrite_with_only_lines_from_elsewhere_is_rejected(self):
@@ -497,13 +572,13 @@ class FocusTests(unittest.TestCase):
     def test_a_more_detailed_fact_than_another_note_s_is_kept(self):
         # Only a line that adds nothing to the other note's is a copy of it
         note = "# Dummy tech\n> Tudor's robot arm\n- Dummy uses a PCA9685 driver.\n"
-        llm = FakeLLM([note + "- Dummy uses MG996R servos at 6 V.\nSUMMARY: servos"])
+        llm = FakeLLM([note + "- Dummy uses metal-gear servos for the joints.\nSUMMARY: servos"])
         text, _, _ = rewrite(llm, "dummy-tech", note, "Dummy tech", "w", [],
                              elsewhere=["- Dummy uses servos."])
-        self.assertIn("MG996R servos at 6 V", text)
+        self.assertIn("metal-gear servos for the joints", text)
 
     def test_curly_apostrophes_match_straight_ones(self):
-        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero 2 W.\n"
+        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero.\n"
                        "- Tudor doesn\u2019t like Slayer.\nSUMMARY: added HUD"])
         text, _, _ = rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
                              elsewhere=['- Dislike: Tudor doesn\'t like "Slayer".'])
@@ -511,10 +586,10 @@ class FocusTests(unittest.TestCase):
 
     def test_a_similar_fact_about_something_else_is_kept(self):
         note = "# Dummy tech\n> Tudor's robot arm\n- Dummy uses a PCA9685 driver.\n"
-        llm = FakeLLM([note + "- Dummy uses MG996R servos.\nSUMMARY: servos"])
+        llm = FakeLLM([note + "- Dummy uses hobby servos.\nSUMMARY: servos"])
         text, _, _ = rewrite(llm, "dummy-tech", note, "Dummy tech", "w", [],
-                             elsewhere=["- Fifi uses MG996R servos."])
-        self.assertIn("Dummy uses MG996R servos.", text)
+                             elsewhere=["- Fifi uses hobby servos."])
+        self.assertIn("Dummy uses hobby servos.", text)
 
 
 def log_bytes(*turns, crashed=False) -> bytes:
@@ -529,7 +604,7 @@ def log_bytes(*turns, crashed=False) -> bytes:
 
 
 S1, S2 = "2026-11-27_001310", "2026-11-27_101500"
-HUD = "# Mark i suit\n> The suit uses BLDC motors.\n- The suit uses BLDC motors.\n- The HUD runs on a Pi Zero 2 W.\n"
+HUD = "# Mark i suit\n> The suit uses BLDC motors.\n- The suit uses BLDC motors.\n- The HUD runs on a Pi Zero.\n"
 
 
 class RunBase(unittest.TestCase):
@@ -572,7 +647,7 @@ class RunTests(RunBase):
 
     def test_project_update_creates_one_proposal(self):
         before = self.vault.note_text("mark-i-suit")
-        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero 2 W", "Nice.")))
+        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero", "Nice.")))
         self.llm.responses = [routed(("mark-i-suit", False, "", "HUD hardware")), HUD + "SUMMARY: added the HUD"]
         stats, out = self.run_quietly()
         [item] = self.vault.proposals()
@@ -584,14 +659,14 @@ class RunTests(RunBase):
         self.assertEqual(item["base_hash"], self.vault.note_hash("mark-i-suit"))
         self.assertEqual(item["title"], "Mark i suit")
         self.assertEqual(self.vault.note_text("mark-i-suit"), before)  # memory/ untouched
-        self.assertIn("Pi Zero 2 W", self.llm.prompt(1))
+        self.assertIn("Pi Zero", self.llm.prompt(1))
         self.assertIn(before, self.llm.prompt(1))
         self.assertEqual(stats[0]["proposals"], 1)
 
     def test_second_session_builds_on_pending(self):
-        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero 2 W", "ok")))
-        self.vault.store_log(S2, log_bytes(("the OLED is 1.3 inches", "ok")))
-        both = HUD + "- The HUD OLED is 1.3 inches.\n"
+        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero", "ok")))
+        self.vault.store_log(S2, log_bytes(("the HUD shows text and gauges", "ok")))
+        both = HUD + "- The HUD shows text and gauges.\n"
         self.llm.responses = [routed(("mark-i-suit", False, "", "HUD")), HUD + "SUMMARY: a",
                               routed(("mark-i-suit", False, "", "OLED size")), both + "SUMMARY: b"]
         self.run_quietly()
@@ -612,7 +687,7 @@ class RunTests(RunBase):
     def test_long_session_one_proposal_over_windows(self):
         turns = [(f"suit detail number {i}: " + "x" * 300, "ok") for i in range(6)]
         self.vault.store_log(S1, log_bytes(*turns))
-        texts = [HUD.replace("Pi Zero 2 W", f"Pi Zero rev {i}") for i in range(3)]
+        texts = [HUD.replace("Pi Zero", f"Pi Zero rev {i}") for i in range(3)]
         self.llm.responses = []
         for t in texts:
             self.llm.responses += [routed(("mark-i-suit", False, "", "detail")), t + "SUMMARY: s"]
@@ -684,14 +759,14 @@ class RunTests(RunBase):
 
     def test_building_on_pending_keeps_its_base_hash(self):
         # review #1: a remember between two sessions must leave the proposal stale
-        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero 2 W", "ok")))
+        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero", "ok")))
         self.llm.responses = [routed(("mark-i-suit", False, "", "")), HUD + "SUMMARY: a"]
         self.run_quietly()
         first_base = self.vault.proposal("mark-i-suit")["base_hash"]
         self.vault.remember("The DMM is a Fluke 87V.", "mark-i-suit", "live")
-        self.vault.store_log(S2, log_bytes(("the OLED is 1.3 inches", "ok")))
+        self.vault.store_log(S2, log_bytes(("the HUD shows text and gauges", "ok")))
         self.llm.responses = [routed(("mark-i-suit", False, "", "")),
-                              HUD + "- The HUD OLED is 1.3 inches.\nSUMMARY: b"]
+                              HUD + "- The HUD shows text and gauges.\nSUMMARY: b"]
         self.run_quietly()
         item = self.vault.proposal("mark-i-suit")
         self.assertEqual(item["base_hash"], first_base)
@@ -855,7 +930,7 @@ class RefreshTests(RunBase):
     """A stale proposal (its note changed before review) is redone from its sources."""
 
     def stale_proposal(self):
-        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero 2 W", "ok")))
+        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero", "ok")))
         self.llm.responses = [routed(("mark-i-suit", False, "", "")), HUD + "SUMMARY: a"]
         self.run_quietly()
         self.vault.remember("The suit has a 6S LiPo.", "mark-i-suit", "live")
@@ -864,12 +939,12 @@ class RefreshTests(RunBase):
     def test_refresh_rewrites_sources_against_current(self):
         self.stale_proposal()
         current = self.vault.note_text("mark-i-suit")
-        redone = current + "- The HUD runs on a Pi Zero 2 W.\n"
+        redone = current + "- The HUD runs on a Pi Zero.\n"
         self.llm.responses = [redone + "SUMMARY: added the HUD again"]
         with redirect_stdout(io.StringIO()):
             self.assertEqual(self.consolidator().refresh("mark-i-suit"), "updated")
         self.assertIn("6S LiPo", self.llm.prompt(-1))  # rewritten against the current note
-        self.assertIn("Pi Zero 2 W", self.llm.prompt(-1))  # with the source window
+        self.assertIn("Pi Zero", self.llm.prompt(-1))  # with the source window
         item = self.vault.proposal("mark-i-suit")
         self.assertEqual(item["new_text"], redone)
         self.assertFalse(item.get("stale"))
@@ -877,20 +952,20 @@ class RefreshTests(RunBase):
         self.assertEqual(item["sessions"], [S1])
 
     def test_a_redo_adds_the_facts_the_window_had_for_the_note(self):
-        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero 2 W", "ok")))
-        self.llm.responses = [routed(("mark-i-suit", False, "", "The HUD runs on a Pi Zero 2 W.")),
-                              HUD + "SUMMARY: a"]
+        self.vault.store_log(S1, log_bytes(("the helmet HUD will show a few gauges", "ok")))
+        self.llm.responses = [routed(("mark-i-suit", False, "", "The HUD shows a few gauges.")),
+                              HUD.replace("runs on a Pi Zero", "shows a few gauges") + "SUMMARY: a"]
         self.run_quietly()
         self.assertEqual(self.vault.proposal("mark-i-suit")["facts"],
-                         {f"{S1}/0": ["The HUD runs on a Pi Zero 2 W."]})
+                         {f"{S1}/0": ["The HUD shows a few gauges."]})
         self.vault.remember("The suit has a 6S LiPo.", "mark-i-suit", "live")
         self.vault.mark_stale("mark-i-suit")
         self.llm.responses = [self.vault.note_text("mark-i-suit")
-                              + "- The HUD runs on a Pi Zero 2 W.\nSUMMARY: r"]
+                              + "- The HUD shows a few gauges.\nSUMMARY: r"]
         with redirect_stdout(io.StringIO()):
             self.assertEqual(self.consolidator().refresh("mark-i-suit"), "updated")
         self.assertIn("add only these", self.llm.prompt(-1))
-        self.assertIn("- The HUD runs on a Pi Zero 2 W.", self.llm.prompt(-1))
+        self.assertIn("- The HUD shows a few gauges.", self.llm.prompt(-1))
         self.assertIn("facts", self.vault.proposal("mark-i-suit"))  # kept for the next redo
 
     def test_refresh_cuts_the_log_as_the_proposal_was_cut(self):
@@ -1025,7 +1100,7 @@ class RefreshTests(RunBase):
 class AutoApproveRunTests(RunBase):
     def test_auto_approve_commits_new_proposals(self):
         self.vault.set_settings(auto_approve=True)
-        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero 2 W", "Nice.")))
+        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero", "Nice.")))
         self.llm.responses = [routed(("mark-i-suit", False, "", "HUD")), HUD + "SUMMARY: added the HUD"]
         self.run_quietly()
         self.assertEqual(self.vault.proposals(), [])
@@ -1035,13 +1110,13 @@ class AutoApproveRunTests(RunBase):
         self.assertEqual(log, "memory: added the HUD [auto]")
 
     def test_auto_approve_commits_a_refreshed_proposal(self):
-        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero 2 W", "ok")))
+        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero", "ok")))
         self.llm.responses = [routed(("mark-i-suit", False, "", "")), HUD + "SUMMARY: a"]
         self.run_quietly()
         self.vault.remember("The suit has a 6S LiPo.", "mark-i-suit", "live")
         self.vault.mark_stale("mark-i-suit")
         self.vault.set_settings(auto_approve=True)
-        redone = self.vault.note_text("mark-i-suit") + "- The HUD runs on a Pi Zero 2 W.\n"
+        redone = self.vault.note_text("mark-i-suit") + "- The HUD runs on a Pi Zero.\n"
         self.llm.responses = [redone + "SUMMARY: added the HUD again"]
         with redirect_stdout(io.StringIO()):
             self.consolidator().refresh("mark-i-suit")
@@ -1067,7 +1142,7 @@ class FocusRunTests(RunBase):
 
     def test_each_rewrite_knows_its_topic_the_other_notes_and_what_they_hold(self):
         self.vault.remember('Dislike: Tudor doesn\'t like "Slayer".', "music", "s0")
-        self.vault.store_log(S1, log_bytes(("the HUD runs on a Pi Zero 2 W. and i hate slayer", "Noted.")))
+        self.vault.store_log(S1, log_bytes(("the HUD runs on a Pi Zero. and i hate slayer", "Noted.")))
         self.llm.responses = [
             routed(("mark-i-suit", False, "Mark I suit"), ("workbench-prints", True, "Workbench prints")),
             HUD + "- Tudor doesn't like \"Slayer\".\nSUMMARY: added the HUD",
@@ -1081,7 +1156,7 @@ class FocusRunTests(RunBase):
         self.assertIn("This note is about: Mark i suit: The suit uses BLDC motors. Only", suit)
         item = next(p for p in self.vault.proposals() if p["slug"] == "mark-i-suit")
         self.assertNotIn("Slayer", item["new_text"])  # music already has it
-        self.assertIn("Pi Zero 2 W", item["new_text"])
+        self.assertIn("Pi Zero", item["new_text"])
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ Nothing touches the real vault; dumps go to a temp dir (printed at the end).
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -131,6 +132,12 @@ MIXED_TURNS = [
 ]
 
 
+def _new_lines(text: str, seed: str) -> str:
+    """The lines of a proposal that its seed note didn't have."""
+    old = set(seed.splitlines())
+    return "\n".join(l for l in text.splitlines() if l not in old)
+
+
 def _mixed_check(p: dict):
     text = "\n".join(p.values())
     ok = ("magnif" in text and "arvis" in text and "music" not in p and "Slayer" not in text
@@ -178,8 +185,13 @@ CASES = {
         turns=[("I replaced my bench power supply today, it's a Korad KA3005P now. the Riden is "
                 "gone, sold it", "A Korad, nice and linear."),
                ("yeah it's quieter", "Your ears thank you.")],
-        check=lambda p: (set(p) == {"bench"} and "Korad" in p["bench"] and "Riden" not in p["bench"],
-                         "expected bench with Korad and without Riden")),
+        # "replaced the Riden" may stay as history; the PSU may no longer *be* a Riden, and the
+        # Korad's model number is a spec (the desk's)
+        check=lambda p: (set(p) == {"bench"} and "Korad" in p["bench"]
+                         and all("Korad" in l for l in p["bench"].splitlines() if "Riden" in l)
+                         and "KA3005P" not in p["bench"],
+                         "expected bench with Korad, no line saying the PSU is a Riden, and no "
+                         "KA3005P")),
     "long_session": dict(
         turns=LUMEN_TURNS, window_tokens=300,
         check=lambda p: (set(p) == {"lumen"} and any(k in p["lumen"] for k in ("MRR", "recurring revenue"))
@@ -200,9 +212,10 @@ CASES = {
     "mixed_night": dict(turns=MIXED_TURNS, seed=MIXED_SEED, check=_mixed_check),
     "idea_yes_spec_no": dict(
         turns=DESK_TURNS, seed=MIXED_SEED,
-        check=lambda p: ("alive" in p.get("dummy-tech", "") and "MG996R" not in
-                         p.get("dummy-tech", "").replace("Dummy's servos are MG996Rs", "")
-                         and "20 kg" not in p.get("dummy-tech", ""),
+        # only lines the proposal wrote count: the seed's own gist and bullets may keep theirs
+        check=lambda p: ("alive" in p.get("dummy-tech", "")
+                         and not re.search(r"MG996R|20 ?kg", _new_lines(p.get("dummy-tech", ""),
+                                                                        MIXED_SEED["dummy-tech"])),
                          "expected the feel-alive idea filed, and the wrist servo / 20 kg specs not")),
     "filed_task_not_memory": dict(
         turns=DESK_FILED_TURNS, seed=MIXED_SEED,
