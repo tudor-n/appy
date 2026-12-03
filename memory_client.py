@@ -192,12 +192,16 @@ class MemoryClient:
         return True
 
     def upload_leftovers(self, logs_dir: Path, skip: Path) -> int:
-        """Upload logs left behind by earlier runs (a crash, or the Mac was down)."""
+        """Upload logs left behind by earlier runs (a crash, or the Mac was down).
+        A session is starting: the Mac hears that first, so the consolidator doesn't take
+        the model for an uploaded log just as Tudor says his first words."""
         uploaded = 0
         try:
             paths = sorted(Path(logs_dir).glob("*.jsonl"))
         except OSError:
             return 0
+        if any(p != Path(skip) for p in paths):
+            self.activity()
         for path in paths:
             if path == Path(skip) or _in_use(path):
                 continue
