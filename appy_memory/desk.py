@@ -362,7 +362,7 @@ class Desk:
 
     # -- changing items ------------------------------------------------------------------
 
-    def item(self, item_id: str, action: str, now=None, **fields) -> dict:
+    def item(self, item_id: str, action: str, now=None, session: str = "", **fields) -> dict:
         now = now or datetime.datetime.now()
         today = now.date()
         if action not in ("done", "undone", "change", "delete"):
@@ -417,7 +417,7 @@ class Desk:
             lines[i] = df.format_item(it)
             tx.staged[rel] = "\n".join(lines)
         subject = "desk: %s %s: %s" % (word.lower(), item_id, it.text[:50])
-        sha = tx.commit(subject, "session=unknown")
+        sha = tx.commit(subject, "session=" + _session(session))
         out = self._entry(it, new_slug, today)
         out["done"] = it.done
         return {"item": out, "commit": sha, "summary": "%s: %s" % (word, it.text)}
@@ -498,7 +498,7 @@ class Desk:
 
     # -- undo ----------------------------------------------------------------------------
 
-    def undo(self, expect=None) -> dict:
+    def undo(self, expect=None, session: str = "") -> dict:
         """Revert the newest desk change. With `expect` (a commit), only if that is still
         the newest one: the overlay's Undo names exactly what it shows."""
         target = self.git.undo_target()
@@ -508,7 +508,7 @@ class Desk:
             return {"undone": None, "commit": None}
         sha, subject = target
         try:
-            new = self.git.revert(sha)
+            new = self.git.revert(sha, "session=" + _session(session))
         except GitError as exc:
             raise VaultError(500, "undo failed: %s" % exc)
         return {"undone": subject, "commit": new}

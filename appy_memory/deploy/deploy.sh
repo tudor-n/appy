@@ -14,7 +14,8 @@ echo "deploy: copying code to $HOST:~/appy-memory"
 ssh "$HOST" 'mkdir -p ~/appy-memory/tests'
 rsync -a --delete --exclude __pycache__ appy_memory/ "$HOST":appy-memory/appy_memory/
 rsync -a tests/__init__.py tests/test_memory_vault.py tests/test_memory_server.py \
-    tests/test_transcript.py tests/test_consolidator.py "$HOST":appy-memory/tests/
+    tests/test_transcript.py tests/test_consolidator.py \
+    tests/test_desk_files.py tests/test_desk.py "$HOST":appy-memory/tests/
 
 echo "deploy: venv, deps and tests on $HOST"
 ssh "$HOST" 'bash -s' <<'REMOTE'
@@ -22,14 +23,14 @@ set -euo pipefail
 cd ~/appy-memory
 if [[ ! -f .env ]]; then
     echo "deploy: missing ~/appy-memory/.env on the Mac. Create it with:" >&2
-    echo "  MEMORY_TOKEN=<token>  MEMORY_DIR=~/appy-data  MEMORY_HOST=0.0.0.0  MEMORY_PORT=8765" >&2
+    echo "  MEMORY_TOKEN=<token>  MEMORY_DIR=~/appy-data  DESK_DIR=~/appy-desk  MEMORY_HOST=0.0.0.0  MEMORY_PORT=8765" >&2
     exit 1
 fi
 [[ -d .venv ]] || /usr/bin/python3 -m venv .venv
 .venv/bin/pip install -q --upgrade pip
 .venv/bin/pip install -q -r appy_memory/requirements.txt
 PATH=/opt/homebrew/bin:$PATH .venv/bin/python -m unittest tests.test_memory_vault tests.test_memory_server \
-    tests.test_transcript tests.test_consolidator 2>&1 | tail -3
+    tests.test_transcript tests.test_consolidator tests.test_desk_files tests.test_desk 2>&1 | tail -3
 plist=~/Library/LaunchAgents/local.appy.memory.plist
 cp appy_memory/deploy/local.appy.memory.plist "$plist"
 job="gui/$(id -u)/local.appy.memory"

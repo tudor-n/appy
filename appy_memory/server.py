@@ -1,7 +1,7 @@
 """The memory service on the Mac mini: HTTP in front of the vault.
 
 Run with `python -m appy_memory.server`, with these settings in the environment or
-in ./.env: MEMORY_TOKEN (required), MEMORY_DIR (default ~/appy-data),
+in ./.env: MEMORY_TOKEN (required), MEMORY_DIR (default ~/appy-data), DESK_DIR (default ~/appy-desk),
 MEMORY_HOST (default 0.0.0.0) and MEMORY_PORT (default 8765). For the consolidator:
 BASE_URL and MODEL (LM Studio), optional API_KEY, CONSOLIDATOR_EFFORT (low),
 CONSOLIDATOR_WINDOW_TOKENS (2500), CONSOLIDATOR_IDLE_SECONDS (120) and
@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictBool
 from starlette.concurrency import run_in_threadpool
 
+from .desk import Desk
 from .consolidator import Consolidator, Worker
 from .llm import LLM
 from .vault import NoteFormatError, Vault, VaultError, check_note
@@ -60,6 +61,33 @@ class ForgetBody(BaseModel):
     session: str = ""
 
 
+class DeskAddBody(BaseModel):
+    kind: str
+    text: str
+    project: Optional[str] = None
+    due: Optional[str] = None
+    remind: Optional[str] = None
+    prio: Optional[str] = None
+    section: Optional[str] = None
+    said: str = ""
+    session: str = ""
+
+
+class DeskItemBody(BaseModel):
+    action: str
+    due: Optional[str] = None
+    remind: Optional[str] = None
+    prio: Optional[str] = None
+    text: Optional[str] = None
+    move_to: Optional[str] = None
+    session: str = ""
+
+
+class DeskUndoBody(BaseModel):
+    expect: Optional[str] = None
+    session: str = ""
+
+
 def _say(line: str) -> None:
     print(f"[memory] {line}", flush=True)  # launchd captures stdout into service.log
 
@@ -68,7 +96,7 @@ def _short(text: str, n: int = 60) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def create_app(vault: Vault, token: str, worker=None) -> FastAPI:
+def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = None) -> FastAPI:
     """`worker` (a consolidator Worker, also settable later as app.state.worker) is kicked
     whenever a new session log arrives."""
     # no /docs, /redoc or /openapi.json: they would be served without the token
@@ -77,12 +105,20 @@ def create_app(vault: Vault, token: str, worker=None) -> FastAPI:
     app.state.vault = vault
     app.state.lock = lock  # the consolidator takes it for its vault reads and writes
     app.state.worker = worker
+    app.state.desk = desk
+    desk_lock = threading.Lock()  # the desk is its own git repo: its own single writer
     app.state.last_activity = 0.0  # time.time() of the laptop's last turn start
     expected = f"Bearer {token}".encode()
 
     def locked(fn, *args):
         with lock:
             return fn(*args)
+
+    def on_desk(fn, *args, **kwargs):
+        if desk is None:
+            raise VaultError(404, "the desk isn't set up")
+        with desk_lock:
+            return fn(*args, **kwargs)
 
     def auth(request: Request) -> None:
         given = request.headers.get("authorization", "").encode()
@@ -237,6 +273,52 @@ def create_app(vault: Vault, token: str, worker=None) -> FastAPI:
     def changes(after: str = ""):
         return locked(vault.changes, after)
 
+    @app.post("/desk/add", dependencies=guarded)
+    def desk_add(body: DeskAddBody):
+        result = on_desk(desk.add if desk else None, body.kind, body.text, body.project,
+                         body.due, body.remind, body.prio, body.section, body.said, body.session)
+        _say(f'desk add {result["project"] or "general"} {result["kind"]} '
+             f'"{_short(body.text)}" -> {result["commit"]}')
+        return result
+
+    @app.get("/desk/agenda", dependencies=guarded)
+    def desk_agenda(project: Optional[str] = None):
+        return on_desk(desk.agenda if desk else None, project)
+
+    @app.get("/desk/projects", dependencies=guarded)
+    def desk_projects():
+        return {"projects": on_desk(desk.projects if desk else None)}
+
+    @app.get("/desk/search", dependencies=guarded)
+    def desk_search(q: str, project: Optional[str] = None):
+        return on_desk(desk.search if desk else None, q, project)
+
+    @app.get("/desk/read", dependencies=guarded)
+    def desk_read(project: str, part: str):
+        return on_desk(desk.read if desk else None, project, part)
+
+    @app.get("/desk/view", dependencies=guarded)
+    def desk_view(project: str, part: str = "spec"):
+        return on_desk(desk.view if desk else None, project, part)
+
+    @app.post("/desk/item/{item_id}", dependencies=guarded)
+    def desk_item(item_id: str, body: DeskItemBody):
+        fields = {k: v for k, v in (("due", body.due), ("remind", body.remind),
+                                    ("prio", body.prio), ("text", body.text),
+                                    ("move_to", body.move_to)) if v is not None}
+        result = on_desk(desk.item if desk else None, item_id, body.action,
+                         session=body.session, **fields)
+        _say(f"desk {body.action} {item_id} -> {result['commit']}")
+        return result
+
+    @app.post("/desk/undo", dependencies=guarded)
+    def desk_undo(body: Optional[DeskUndoBody] = None):
+        result = on_desk(desk.undo if desk else None, body.expect if body else None,
+                         body.session if body else "")
+        _say(f'desk undo -> {result["commit"]}: {result["undone"]}' if result["undone"]
+             else "desk undo -> nothing to undo")
+        return result
+
     return app
 
 
@@ -249,8 +331,11 @@ def main() -> None:
     vault = Vault(root).open()
     host = os.getenv("MEMORY_HOST") or "0.0.0.0"
     port = int(os.getenv("MEMORY_PORT") or "8765")
-    app = create_app(vault, token)
+    desk_root = Path(os.getenv("DESK_DIR") or "~/appy-desk").expanduser()
+    desk = Desk(desk_root).open()
+    app = create_app(vault, token, desk=desk)
     _say(f"vault {root}, listening on {host}:{port}")
+    _say(f"desk {desk_root}")
     base_url = os.getenv("BASE_URL", "").strip()
     if base_url:
         model = os.getenv("MODEL") or "google/gemma-4-26b-a4b"

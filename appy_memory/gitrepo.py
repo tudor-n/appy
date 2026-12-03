@@ -118,9 +118,13 @@ class GitRepo:
         body, _, files = out.partition("\x1e")
         return body.strip(), [f for f in files.split() if f]
 
-    def revert(self, sha: str) -> str:
+    def revert(self, sha: str, body: str = "") -> str:
+        """Revert `sha`; `body` (e.g. a session line) is added to the revert's message."""
         try:
             self._git("revert", "--no-edit", sha)
+            if body:
+                message = self._git("log", "-1", "--format=%B").rstrip()
+                self._git("commit", "-q", "--amend", "-m", f"{message}\n\n{body}")
         except GitError:
             try:
                 self._git("revert", "--abort")
