@@ -314,7 +314,7 @@ MEMORY_TOOL_SCHEMAS = [
                 "Save a fact to long-term memory. Only call this when the user explicitly "
                 "asks you to remember something. Leave out slug for facts about the user "
                 "themselves (core memory); give a slug to file it under a note (a new slug "
-                "creates the note)."
+                "creates the note). Not for tasks, reminders or project specs: use desk_add."
             ),
             "parameters": {
                 "type": "object",
@@ -378,6 +378,114 @@ def memory_remember(text: str, slug: str | None = None) -> str:
 
 def memory_forget(slug: str, text: str) -> str:
     return _memory.forget(slug, text) if _memory else _NO_MEMORY
+
+
+# The desk (desk_view.DeskView): tasks, reminders, notes, specs and journals per project.
+# Sent to the model only when MEMORY_URL is set (see MEMORY_TOOL_SCHEMAS).
+DESK_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "desk_add",
+            "description": (
+                "File a task, reminder, note, spec line or journal entry on the desk. Call it "
+                "whenever Tudor asks to be reminded of or to add something. project is a slug "
+                "from [Projects] (or a new one); leave it out for general. due/remind: "
+                "YYYY-MM-DD or YYYY-MM-DD HH:MM."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string",
+                             "enum": ["task", "reminder", "note", "spec", "journal"]},
+                    "text": {"type": "string", "description": "One short sentence."},
+                    "project": {"type": "string"},
+                    "due": {"type": "string"},
+                    "remind": {"type": "string"},
+                    "prio": {"type": "string", "enum": ["high", "normal", "low"]},
+                    "section": {"type": "string", "description": "Spec section heading."},
+                },
+                "required": ["kind", "text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "desk",
+            "description": (
+                "Show or change things on the desk: the agenda, the projects, a project's "
+                "spec/tasks/journal/notes, search, or tick/change/delete an item by id. "
+                "project is a slug from [Projects]; leave it out for general."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["agenda", "projects", "open", "close", "search", "read",
+                                        "done", "change", "delete"]},
+                    "project": {"type": "string"},
+                    "query": {"type": "string"},
+                    "part": {"type": "string", "enum": ["spec", "tasks", "journal", "notes"]},
+                    "id": {"type": "string", "description": "Item id, e.g. t-1a2b."},
+                    "due": {"type": "string"},
+                    "remind": {"type": "string"},
+                    "prio": {"type": "string", "enum": ["high", "normal", "low"]},
+                    "text": {"type": "string"},
+                    "move_to": {"type": "string", "description": "Project slug to move to."},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+]
+
+_desk = None  # a desk_view.DeskView, set by main() when memory is on
+_NO_DESK = json.dumps({"error": "the desk isn't set up"})
+_desk_matcher: dict[str, set[str]] = {}  # project slug -> keywords that name it
+
+
+def set_desk(view) -> None:
+    global _desk
+    _desk = view
+
+
+def set_desk_projects(projects: list[dict]) -> None:
+    """Rebuild what known_project matches against (DeskView calls this when projects change)."""
+    from note_attach import _keywords
+    _desk_matcher.clear()
+    for p in projects:
+        slug = str(p.get("slug") or "")
+        if slug and (words := _keywords(slug, str(p.get("title") or ""))):
+            _desk_matcher[slug] = words
+
+
+def known_project(words: str) -> str | None:
+    """The slug of the project `words` names (whole words), the one matching most keywords."""
+    said = set(re.findall(r"[a-z0-9]+", words.lower()))
+    best, best_n = None, 0
+    for slug, keywords in _desk_matcher.items():
+        if (n := len(keywords & said)) > best_n:
+            best, best_n = slug, n
+    return best
+
+
+def desk_add(kind: str, text: str, project: str | None = None, due: str | None = None,
+             remind: str | None = None, prio: str | None = None,
+             section: str | None = None) -> str:
+    if not _desk:
+        return _NO_DESK
+    fields = {"kind": kind, "text": text, "project": project, "due": due, "remind": remind,
+              "prio": prio, "section": section}
+    return _desk.add(said=turn_text(), **{k: v for k, v in fields.items() if v is not None})
+
+
+def desk(action: str, project=None, query=None, part=None, id=None, due=None, remind=None,
+         prio=None, text=None, move_to=None) -> str:
+    if not _desk:
+        return _NO_DESK
+    return _desk.run(action, project=project, query=query, part=part, id=id, due=due,
+                     remind=remind, prio=prio, text=text, move_to=move_to)
 
 
 _dj = None  # a dj.DJ, set by main()
@@ -488,6 +596,8 @@ TOOL_MAP = {
     "memory_read": memory_read,
     "memory_remember": memory_remember,
     "memory_forget": memory_forget,
+    "desk_add": desk_add,
+    "desk": desk,
     "set_mode": set_mode,
     "play_music": play_music,
     "music_control": music_control,
@@ -873,6 +983,65 @@ class ForcedCall:
             return True
         return plain_playlist_name(str(theirs)) == plain_playlist_name(str(said))
 
+# Clear desk requests (tasks, reminders, projects). Gemma says "added!" / "skipped it!"
+# without calling the tool, so these force it. Never matched: questions ("remind me what my
+# PSU is?"), "I can't remember to eat" (not a request to Appy), "bring up the weather"
+# (names no project), "close it" while the card is closed.
+_NOT_ASKING = r"(?!(?:what|when|how|who|which|where|why|if|whether)\b)"
+_DESK_ADD = re.compile(
+    _LEAD + r"(?:remind\s+me\s+(?:to|about|of|that)\s+" + _NOT_ASKING + r"\w"
+    r"|remember\s+to\s+" + _NOT_ASKING + r"\w"
+    r"|(?:don'?t|do\s+not)\s+let\s+me\s+forget\s+\w"
+    r"|(?:add|put)\s+(?:a\s+|an\s+|another\s+)?(?:task|to-?do|reminder)\b"
+    r"|(?:add|put)\s+\S.*\s(?:to|on)\s+(?:my|the)\s+(?:to-?do\s+)?(?:list|to-?dos?|tasks)\b)",
+    re.IGNORECASE,
+)
+_SHOW = r"(?:show|bring\s+up|open|pull\s+up|display)\s+(?:me\s+)?"
+_DESK_AGENDA = re.compile(
+    _LEAD + r"(?:" + _SHOW + r"(?:my|the)\s+(?:to-?do\s+list|to-?dos?|tasks|list|agenda)\b"
+    r"|what(?:'s|\s+is)\s+on\s+my\s+(?:plate|list|agenda|to-?do\s+list)"
+    r"|what\s+(?:do\s+i|should\s+i)\s+(?:need|have)\s+to\s+(?:look\s+into|do)\b)",
+    re.IGNORECASE,
+)
+_DESK_PROJECTS = re.compile(_LEAD + _SHOW + r"(?:my|the)\s+projects\b", re.IGNORECASE)
+_DESK_OPEN = re.compile(_LEAD + _SHOW + r"(?P<what>\w.*)", re.IGNORECASE)
+_DESK_CLOSE = re.compile(
+    _LEAD + r"(?:(?:close|hide|dismiss)\s+(?:it|this|that|the\s+(?:list|card|desk|tasks|project))"
+    r"|put\s+(?:it|that)\s+away)(?:\s+(?:please|pls|bud|appy))?[.!]*\s*$",
+    re.IGNORECASE,
+)
+_DESK_PARTS = (("spec", re.compile(r"\bspecs?\b", re.IGNORECASE)),
+               ("tasks", re.compile(r"\b(?:tasks|to-?dos)\b", re.IGNORECASE)),
+               ("journal", re.compile(r"\bjournal\b", re.IGNORECASE)),
+               ("notes", re.compile(r"\bnotes\b", re.IGNORECASE)))
+
+
+def desk_call(text: str) -> ForcedCall | None:
+    """The forced desk call for a clear desk request (only while the desk is set up)."""
+    if _desk is None:
+        return None
+    asking = text.rstrip().endswith("?")
+    if _DESK_AGENDA.match(text):
+        return ForcedCall("desk", {"action": "agenda"})
+    if _DESK_PROJECTS.match(text):
+        return ForcedCall("desk", {"action": "projects"})
+    if _DESK_ADD.match(text) and not asking:
+        return ForcedCall("desk_add", None)
+    if (opened := _DESK_OPEN.match(text)) and (slug := known_project(opened.group("what"))):
+        args = {"action": "open", "project": slug}
+        for part, rx in _DESK_PARTS:
+            if rx.search(opened.group("what")):
+                args["part"] = part
+                break
+        return ForcedCall("desk", args)
+    if _DESK_CLOSE.match(text) and _desk.is_open():
+        return ForcedCall("desk", {"action": "close"})
+    if (not asking and (fact := _REMEMBER_FACT.match(text))
+            and (fact.group("that") or _FACT_VERB.search(fact.group("what")))
+            and known_project(fact.group("that") or fact.group("what"))):
+        return ForcedCall("desk_add", None)
+    return None
+
 
 def forced_call(user_text: str, recent_tools: frozenset[str],
                 strict_music: bool = False) -> ForcedCall | None:
@@ -890,6 +1059,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     "thanks!" in between doesn't break the follow-up.
     """
     text = user_text.replace("\u2019", "'")
+    if desk := desk_call(text):
+        return desk
     if _memory is not None and (forget := _FORGET.match(text)):
         what = _FORGET_TRAILER.sub("", forget.group("what")).strip()
         return ForcedCall("memory_forget", {"slug": "core", "text": what})

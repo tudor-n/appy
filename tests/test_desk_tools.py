@@ -1,0 +1,152 @@
+import json
+import unittest
+
+import tools
+from agent import SKIPPED_FORCED_REPLY
+from tools import ForcedCall
+
+
+class FakeView:
+    def __init__(self, open_=False):
+        self.calls = []
+        self.open_ = open_
+
+    def add(self, **fields):
+        self.calls.append(("add", fields))
+        return json.dumps({"ok": True})
+
+    def run(self, action, **args):
+        self.calls.append(("run", action, args))
+        return json.dumps({"ok": True})
+
+    def is_open(self):
+        return self.open_
+
+    def projects(self):
+        return []
+
+
+PROJECTS = [{"slug": "dummy", "title": "Dummy robot arm"}, {"slug": "fifi", "title": "Fifi"}]
+
+
+class DeskToolTests(unittest.TestCase):
+    def setUp(self):
+        self.view = FakeView()
+        tools.set_desk(self.view)
+        tools.set_desk_projects(PROJECTS)
+        tools.new_turn("remind me to call the dentist")
+
+    def tearDown(self):
+        tools.set_desk(None)
+        tools.set_desk_projects([])
+        tools.new_turn("")
+
+    def forced(self, text):
+        return tools.forced_call(text, frozenset())
+
+    def test_forced_add(self):
+        for text in ("remind me to call the dentist friday at 10", "Appy, remember to buy milk",
+                     "don't let me forget the lab report", "add a task: reprint the wrist sleeve",
+                     "put networks homework on my list", "add servos to my to-do list"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+
+    def test_forced_agenda_and_projects(self):
+        for text in ("show my tasks", "what do I need to look into?", "what's on my plate",
+                     "bring up my to-do list"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk", {"action": "agenda"}))
+        for text in ("bring up the projects", "show me my projects"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk", {"action": "projects"}))
+
+    def test_forced_open(self):
+        self.assertEqual(self.forced("bring up dummy"),
+                         ForcedCall("desk", {"action": "open", "project": "dummy"}))
+        self.assertEqual(self.forced("open Dummy's journal"),
+                         ForcedCall("desk", {"action": "open", "project": "dummy",
+                                             "part": "journal"}))
+        self.assertEqual(self.forced("show me fifi's specs"),
+                         ForcedCall("desk", {"action": "open", "project": "fifi", "part": "spec"}))
+
+    def test_forced_close_only_when_open(self):
+        for text in ("close it", "hide the list", "put it away"):
+            with self.subTest(text):
+                self.assertIsNone(self.forced(text))
+                self.view.open_ = True
+                self.assertEqual(self.forced(text), ForcedCall("desk", {"action": "close"}))
+                self.view.open_ = False
+
+    def test_remember_project_fact(self):
+        self.assertEqual(self.forced("remember that Dummy's wrist servo is an MG996R now"),
+                         ForcedCall("desk_add", None))
+
+    def test_never_forced(self):
+        self.view.open_ = False
+        for text in ("bring up the weather", "open the window", "show me how",
+                     "I can't remember to eat", "remind me what my PSU is?",
+                     "what do I need for the gripper?"):
+            with self.subTest(text):
+                call = self.forced(text)
+                self.assertNotIn(call and call.name, ("desk", "desk_add"))
+        self.assertIsNone(self.forced("remember that I like jazz"))
+
+    def test_memory_still_forced_without_project(self):
+        tools.set_memory(object())
+        try:
+            self.assertEqual(self.forced("remember that I like jazz"),
+                             ForcedCall("memory_remember", {"text": "I like jazz"}))
+        finally:
+            tools.set_memory(None)
+
+    def test_desk_off(self):
+        tools.set_desk(None)
+        self.assertIsNone(self.forced("remind me to call the dentist"))
+        for out in (tools.desk_add("task", "x"), tools.desk("agenda")):
+            self.assertEqual(json.loads(out), {"error": "the desk isn't set up"})
+
+    def test_known_project_prefers_most_keywords(self):
+        tools.set_desk_projects([{"slug": "robot-arm", "title": "Robot arm"},
+                                 {"slug": "arm-tracker", "title": "Arm tracker"}])
+        self.assertEqual(tools.known_project("the arm tracker"), "arm-tracker")
+        self.assertEqual(tools.known_project("ARM"), "robot-arm")  # a tie: the first
+        self.assertIsNone(tools.known_project("nothing"))
+
+    def test_schemas(self):
+        names = [t["function"]["name"] for t in tools.DESK_TOOL_SCHEMAS]
+        self.assertEqual(names, ["desk_add", "desk"])
+        by = {t["function"]["name"]: t["function"]["parameters"] for t in tools.DESK_TOOL_SCHEMAS}
+        self.assertEqual(by["desk_add"]["properties"]["kind"]["enum"],
+                         ["task", "reminder", "note", "spec", "journal"])
+        self.assertEqual(by["desk_add"]["required"], ["kind", "text"])
+        self.assertEqual(by["desk"]["properties"]["action"]["enum"],
+                         ["agenda", "projects", "open", "close", "search", "read", "done",
+                          "change", "delete"])
+        self.assertEqual(by["desk"]["properties"]["part"]["enum"],
+                         ["spec", "tasks", "journal", "notes"])
+        self.assertNotIn("said", by["desk_add"]["properties"])
+        self.assertEqual(len(tools.TOOL_SCHEMAS + tools.DESK_TOOL_SCHEMAS),
+                         len(tools.TOOL_SCHEMAS) + 2)
+        remember = next(t for t in tools.MEMORY_TOOL_SCHEMAS
+                        if t["function"]["name"] == "memory_remember")
+        self.assertIn(" Not for tasks, reminders or project specs: use desk_add.",
+                      remember["function"]["description"])
+
+    def test_desk_add_passes_said(self):
+        out = tools.run_tool("desk_add", json.dumps({"kind": "reminder", "text": "call", "due": "2026-12-04"}))
+        self.assertEqual(json.loads(out), {"ok": True})
+        self.assertEqual(self.view.calls,
+                         [("add", {"kind": "reminder", "text": "call", "due": "2026-12-04",
+                                   "said": "remind me to call the dentist"})])
+
+    def test_desk_routes(self):
+        tools.run_tool("desk", json.dumps({"action": "open", "project": "dummy"}))
+        action, args = self.view.calls[0][1], self.view.calls[0][2]
+        self.assertEqual((action, args["project"], args["part"]), ("open", "dummy", None))
+
+    def test_skipped_reply(self):
+        self.assertEqual(SKIPPED_FORCED_REPLY["desk_add"], "That didn't get filed. Tell me again?")
+
+
+if __name__ == "__main__":
+    unittest.main()

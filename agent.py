@@ -29,6 +29,7 @@ TOOL_LOOP_FALLBACK = "I got stuck going back and forth with my tools. Could you 
 EMPTY_REPLY_FALLBACK = "Sorry, I lost my train of thought there. Say that again?"
 SKIPPED_FORCED_REPLY = {
     "memory_remember": "That didn't get saved. Tell me again what to remember.",
+    "desk_add": "That didn't get filed. Tell me again?",
 }
 # Reply caps (max_tokens). Without them nothing stopped a runaway generation: seen live
 # 2026-12-02, a forced play_music round generated for 10 minutes and, since LM Studio holds
