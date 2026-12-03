@@ -17,6 +17,10 @@ TOOL_CHARS = 200
 # spec list cut at 200 characters let all its facts into memory, 2026-12-04)
 DESK_ADD_CHARS = 2000
 NO_REPLY = "(Appy failed to answer this; it never got a reply)"
+# Turns Appy started on its own (Appy 4.2: presence, alarms, proactivity). Their "user"
+# message is Appy's own prompt, not something Tudor said: it's left out, so nothing in it
+# is learned about him
+SELF_STARTED = ("presence", "alarm", "proactive")
 
 
 def estimate_tokens(text: str) -> int:
@@ -54,7 +58,9 @@ def render_turns(events: list[dict]) -> list[str]:
     for event in events:
         kind = event.get("type")
         at = f"[{_clock(event)}]"
-        if kind == "user":
+        if kind == "user" and event.get("source") in SELF_STARTED:
+            turns.append([f"{at} (Appy spoke up on its own: {event['source']}; Tudor said nothing)"])
+        elif kind == "user":
             turns.append([f"{at} U: {_flat(event.get('text'))}"])
         elif kind == "compaction":
             turns.append([f"{at} (summary of earlier conversation) {_flat(event.get('summary'))}"])

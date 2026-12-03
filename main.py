@@ -23,6 +23,7 @@ from desk_attach import SpecAttacher
 from desk_client import DeskClient, projects_block
 from desk_view import DeskView
 from note_attach import NoteAttacher, combine
+from presence import Presence, ScreenLockWatcher, arrive_turn, leave_turn
 from led_strip import LedStrip
 from power_strip import PowerStrip
 from taste.note import NoteReader
@@ -50,6 +51,18 @@ MUSIC_HOTWORDS = 40
 # Keep the mic shut this long after Appy's last sound: speaker latency + room echo
 ECHO_GRACE_S = 0.3
 QUIT_WORDS = {"quit", "exit", "shutdown"}
+
+
+# Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
+SELF_STARTED = ("presence", "alarm", "proactive")
+# A self-started turn waiting longer than this is old news ("welcome back" a minute later)
+SELF_STARTED_FRESH_S = 30.0
+
+
+def self_started_is_stale(queued_at: float, last_user_turn: float, now: float) -> bool:
+    """Drop a self-started turn if Tudor spoke after it was queued (his turn answered for
+    it: a greeting after he's already talking is odd) or it waited too long."""
+    return last_user_turn >= queued_at or now - queued_at > SELF_STARTED_FRESH_S
 
 
 def load_system_prompt() -> str:
@@ -247,6 +260,7 @@ def main():
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
     # re-send the real state so the mascot doesn't stay stuck listening.
     def on_speech_start():
+        presence.heard()  # he's talking: he's here
         status.heard_speech()
         ui.wake()
         ducker.hold("user")
@@ -254,6 +268,26 @@ def main():
     def on_speech_discarded():
         status.speech_discarded()
         ducker.release("user")
+
+    # Presence (4.2): the screen lock says whether Tudor is at the desk; Appy says bye and
+    # welcome back as turns of its own (see presence.py). APPY_PRESENCE=0 turns it off.
+    turn_times = {"end": time.monotonic(), "user": 0.0}
+
+    def queue_self_started(source: str, text: str | None):
+        if text:
+            turn_queue.put((source, text, time.monotonic()))
+
+    presence = Presence(
+        on_leave=lambda: queue_self_started("presence", leave_turn(
+            tools.current_mode(), time.monotonic() - turn_times["end"])),
+        # back by talking: his own turn is next, a greeting first would answer over it
+        on_arrive=lambda away, by_voice: None if by_voice else queue_self_started(
+            "presence", arrive_turn(away, tools.current_mode(), datetime.now().hour)))
+    lock_watcher = None
+    if os.getenv("APPY_PRESENCE", "1").strip() != "0":
+        lock_watcher = ScreenLockWatcher(on_start=presence.start_state,
+                                         on_change=presence.locked_changed)
+        lock_watcher.start()
 
     ear = Ear(on_speech_start=on_speech_start, on_speech_discarded=on_speech_discarded,
               # HEARING-WORKAROUND(respeaker): cap turns while the mic hears music
@@ -425,6 +459,29 @@ def main():
                 agent.maybe_compact(force=True)
                 agent.report_context()  # also when there was nothing to fold
                 continue
+            if source in SELF_STARTED:
+                queued_at = heard_meta[0] if heard_meta else time.monotonic()
+                if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
+                    print(f"[{source}] dropped: Tudor spoke meanwhile, or it waited too long")
+                    continue
+                tools.new_turn("")
+                log.user(text=user_input, source=source)
+                if memory:
+                    threading.Thread(target=memory.activity, daemon=True).start()
+                ear.pause()
+                status.begin_turn(queued=False)
+                try:
+                    now = datetime.now()
+                    agent.run_turn(user_input,
+                                   stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
+                                                          now.strftime("%a %-d %b %Y")),
+                                   effort=effort_state["value"], force=None)
+                    speaker.wait()
+                finally:
+                    ear.resume(grace=ECHO_GRACE_S)
+                    turn_times["end"] = time.monotonic()
+                agent.maybe_compact()
+                continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
             # Before the quit words, so a lyric can't quit Appy either.
             began, count = heard_meta if heard_meta else (None, None)
@@ -447,6 +504,7 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
+            turn_times["user"] = time.monotonic()
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
             now = datetime.now().strftime("%I:%M %p")
             day = datetime.now().strftime("%a %-d %b %Y")
@@ -471,6 +529,7 @@ def main():
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
+                turn_times["end"] = time.monotonic()
             # Between turns, once Appy has finished speaking; anything said meanwhile is
             # queued in turn_queue, not lost
             agent.maybe_compact()
@@ -482,6 +541,8 @@ def main():
     finally:
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
+        if lock_watcher:
+            lock_watcher.stop()
         log.end(reason=reason)
         if review_box["review"]:
             review_box["review"].stop()

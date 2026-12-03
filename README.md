@@ -244,6 +244,14 @@ voice).
 .venv/bin/python dev/check_desk.py 3            # live check that the model picks the right desk tool
 ```
 
+## Presence
+
+Appy knows whether Tudor is at the desk from the screen lock (`presence.py`): locked is away,
+unlocked is back (KDE locks the screen after a few idle minutes), and hearing him means he's
+here. In banter mode Appy says a short bye when he locks the screen (unless they were just
+talking) and welcomes him back after 10 minutes or more away; in focus mode it stays quiet.
+`APPY_PRESENCE=0` turns it off. `dev/check_presence.py` checks what the model says.
+
 ## Long-term memory
 
 Durable facts live on the Mac mini, in a git repo at `~/appy-data` (`memory/core.md` plus one
