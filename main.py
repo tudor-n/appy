@@ -19,7 +19,10 @@ from player import BackgroundPlayer
 from hearing import Ear
 from memory_client import MemoryClient, system_prompt
 from memory_review import MemoryReview
-from note_attach import NoteAttacher
+from desk_attach import SpecAttacher
+from desk_client import DeskClient, projects_block
+from desk_view import DeskView
+from note_attach import NoteAttacher, combine
 from led_strip import LedStrip
 from power_strip import PowerStrip
 from taste.note import NoteReader
@@ -94,6 +97,24 @@ def main():
         if review_box["review"]:
             review_box["review"].set_auto_approve(on)
 
+    desk_box: dict = {"view": None}  # the desk card's view, once memory is known
+
+    def on_desk_done(item_id: str):
+        if desk_box["view"]:
+            desk_box["view"].clicked_done(item_id)
+
+    def on_desk_undone(item_id: str):
+        if desk_box["view"]:
+            desk_box["view"].clicked_undone(item_id)
+
+    def on_desk_open(slug: str, part: str):
+        if desk_box["view"]:
+            desk_box["view"].clicked_open(slug, part)
+
+    def on_desk_undo(commits):
+        if desk_box["view"]:
+            desk_box["view"].undo(commits)
+
     # Start WebSocket bridge immediately so the UI shows "loading..." during boot
     ui = UiBridge(
         on_user_text=on_user_text,
@@ -104,6 +125,10 @@ def main():
         on_memory_decision=on_memory_decision,
         on_memory_undo=on_memory_undo,
         on_memory_auto_approve=on_memory_auto_approve,
+        on_desk_done=on_desk_done,
+        on_desk_undone=on_desk_undone,
+        on_desk_open=on_desk_open,
+        on_desk_undo=on_desk_undo,
     )
     ui.start()
     status.announce("booting")
@@ -254,6 +279,8 @@ def main():
         threading.Thread(target=load_music_names, daemon=True).start()
         maintenance.start()
 
+    spec_box: dict = {"attacher": None}  # SpecAttacher, once the desk is up
+
     def show_tool_card(name: str, result: str):
         """Pop a card out next to Appy for tools that have one."""
         if name == "get_weather" and (card := tools.weather_card(result)):
@@ -267,6 +294,13 @@ def main():
         if attacher and name in ("memory_remember", "memory_forget", "music_dislike"):
             # a new or changed note: re-read the index off the turn's thread
             threading.Thread(target=attacher.refresh, daemon=True).start()
+        if spec_box["attacher"] and name == "desk_add":  # a spec changed: attach it afresh
+            try:
+                added = json.loads(result)
+            except ValueError:
+                added = None
+            if isinstance(added, dict) and added.get("kind") == "spec" and added.get("project"):
+                spec_box["attacher"].changed(str(added["project"]))
         if name in ("memory_remember", "memory_forget"):  # the music note may have changed
             threading.Thread(target=note_reader.refresh, daemon=True).start()
 
@@ -291,6 +325,25 @@ def main():
     elif not os.getenv("MEMORY_URL", "").strip():
         print("[memory] off (MEMORY_URL not set)")
     prompt = system_prompt(load_system_prompt(), context)
+    # The desk (tasks, reminders, project notes) lives on the Mac beside memory
+    desk_client = DeskClient.from_memory(memory)
+    desk_view = None
+    spec_attacher = None
+    if desk_client:
+        def on_projects(projects):
+            tools.set_desk_projects(projects)
+            if spec_box["attacher"]:
+                spec_box["attacher"].refresh()
+        desk_view = DeskView(desk_client, ui, on_projects=on_projects)
+        desk_view.start()
+        desk_box["view"] = desk_view
+        tools.set_desk(desk_view)
+        desk_view.refresh_projects()
+        # Only at startup: the prompt stays fixed (KV cache). New projects arrive in tool results.
+        prompt += "\n\n" + projects_block(desk_view.projects())
+        spec_attacher = spec_box["attacher"] = SpecAttacher(desk_view)
+    else:
+        tools.set_desk(None)
     # Notes the user names get attached to their message (Gemma rarely calls memory_read)
     attacher = NoteAttacher(memory, context["index"]) if memory and context else None
     if os.getenv("APPY_DUMP_PROMPT"):  # exactly what the model gets as its system prompt
@@ -311,6 +364,7 @@ def main():
         temperature=float(os.getenv("TEMPERATURE", "0.4")),
         system_prompt=prompt,
         tools=(tools.TOOL_SCHEMAS + (tools.MEMORY_TOOL_SCHEMAS if memory else [])
+               + (tools.DESK_TOOL_SCHEMAS if desk_view else [])
                + (power_strip.schemas() if power_strip else [])
                + (led_strip.schemas() if led_strip else [])),
         speaker=speaker,
@@ -325,7 +379,7 @@ def main():
         context_limit=int(os.getenv("CONTEXT_TOKENS", "16384")),
         # APPY_DUMP_COMPACTION=1: write each compaction's prompt + summary next to the log
         compaction_dump=log.path.with_suffix("") if os.getenv("APPY_DUMP_COMPACTION") else None,
-        note_attacher=attacher,
+        note_attacher=combine(attacher, spec_attacher),
         pinned_expression=tools.pinned_expression,
     )
 
@@ -431,6 +485,8 @@ def main():
         log.end(reason=reason)
         if review_box["review"]:
             review_box["review"].stop()
+        if desk_view:
+            desk_view.stop()
         if memory:
             uploaded = memory.upload_log(log.path)
             print(f"[memory] log {'uploaded' if uploaded else 'kept locally'}")

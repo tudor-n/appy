@@ -82,3 +82,35 @@ class NoteAttacher:
         """The turn failed: Appy never saw these notes."""
         with self._lock:
             self._attached.difference_update(slugs)
+
+
+class _Combined:
+    def __init__(self, attachers):
+        self.attachers = attachers
+
+    def refresh(self) -> None:
+        for a in self.attachers:
+            a.refresh()
+
+    def attach(self, text: str) -> tuple[str, list[str]]:
+        blocks, ids = [], []
+        for i, a in enumerate(self.attachers):
+            block, got = a.attach(text)
+            if block:
+                blocks.append(block)
+            ids += [f"{i}:{x}" for x in got]
+        return "\n\n".join(blocks), ids
+
+    def release(self, ids: list[str]) -> None:
+        for i, a in enumerate(self.attachers):
+            mine = [x.split(":", 1)[1] for x in ids if x.startswith(f"{i}:")]
+            if mine:
+                a.release(mine)
+
+
+def combine(*attachers):
+    """One attacher out of several (None ones skipped); None if there are none."""
+    live = [a for a in attachers if a is not None]
+    if not live:
+        return None
+    return live[0] if len(live) == 1 else _Combined(live)
