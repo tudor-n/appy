@@ -16,7 +16,7 @@ from pathlib import Path
 
 import httpx
 
-from appy_memory.consolidator import ROUTE_SCHEMA, Consolidator, Rejected, Worker, rewrite, route
+from appy_memory.consolidator import Consolidator, Rejected, Worker, rewrite, route
 from appy_memory.llm import LLM, LLMError
 from appy_memory.vault import Vault
 
@@ -235,53 +235,66 @@ class FakeLLM:
 
 
 def routed(*notes) -> str:
-    return json.dumps({"notes": [dict(zip(("slug", "new", "title", "why"), n)) for n in notes]})
+    """route's answer: one "slug (Title): fact" line per (slug, new, title[, fact])."""
+    lines = []
+    for slug, _new, title, *fact in notes:
+        fact = fact[0] if fact and fact[0] else f"A new fact about {title or slug}."
+        lines.append(f"{slug} ({title}): {fact}" if title else f"{slug}: {fact}")
+    return "\n".join(lines) or "NONE"
 
 
 NOTE = "# Mark I suit\n> Iron Man style arm exoskeleton\n- The suit uses BLDC motors.\n"
 
 
 class RouteRewriteTests(unittest.TestCase):
-    def test_route_parses_and_validates(self):
-        llm = FakeLLM([routed(("Bad Slug", True, "X", "w"), ("core", True, "Core", "name"),
-                              ("mark-i-suit", True, "Mark I", "hud"), ("lumen", False, "", "kpi"),
-                              ("mark-i-suit", False, "", "dup"), ("extra-one", True, "E", "e"),
-                              ("extra-two", True, "F", "f"))])
-        notes, tokens = route(llm, "idx", "", [], "U: hi", existing={"mark-i-suit"})
+    def test_route_files_each_fact_under_a_note(self):
+        llm = FakeLLM(["- core: Tudor's full name is Tudor-Ioan.\n"
+                       "mark-i-suit: The HUD runs on a Pi Zero 2 W.\n"
+                       "Bad Slug: dropped\n"
+                       "`mark-i-suit`: The HUD drives a 1.3 inch OLED over SPI.\n"
+                       "lumen (Lumen BI): Lumen uses DuckDB.\n"
+                       "mark-i-suit: The HUD runs on a Pi Zero 2 W.\n"  # said twice
+                       "extra-one: e\nextra-two: f\n"])
+        with redirect_stdout(io.StringIO()) as out:
+            notes, tokens = route(llm, "idx", "", [], "U: hi", existing={"mark-i-suit"})
+        self.assertIn("dropped extra-one: e", out.getvalue())
         self.assertEqual(tokens, 100)
         self.assertEqual(notes, [
-            {"slug": "core", "new": False, "title": "Core", "why": "name"},
-            {"slug": "mark-i-suit", "new": False, "title": "Mark I", "why": "hud"},
-            {"slug": "lumen", "new": True, "title": "Lumen", "why": "kpi"},
-        ])
+            {"slug": "core", "new": False, "title": "Core",
+             "facts": ["Tudor's full name is Tudor-Ioan."]},
+            {"slug": "mark-i-suit", "new": False, "title": "Mark i suit",
+             "facts": ["The HUD runs on a Pi Zero 2 W.", "The HUD drives a 1.3 inch OLED over SPI."]},
+            {"slug": "lumen", "new": True, "title": "Lumen BI", "facts": ["Lumen uses DuckDB."]},
+        ])  # three notes at most: the rest is dropped, and logged
 
-    def test_route_schema_has_no_free_text(self):
-        # a free-text field let constrained decoding loop ("wayte-1234567890: ...")
-        props = ROUTE_SCHEMA["properties"]["notes"]["items"]["properties"]
-        self.assertEqual(sorted(props), ["new", "slug", "title"])
-        # LM Studio doesn't enforce "strict": without this Gemma adds fields of its own
-        self.assertIs(ROUTE_SCHEMA["additionalProperties"], False)
-        self.assertIs(ROUTE_SCHEMA["properties"]["notes"]["items"]["additionalProperties"], False)
+    def test_route_titles_a_new_note_from_its_slug(self):
+        notes, _ = route(FakeLLM(["workbench-prints: Tudor is designing a magnifier clamp."]),
+                         "", "", [], "w", existing=set())
+        self.assertEqual((notes[0]["new"], notes[0]["title"]), (True, "Workbench prints"))
+
+    def test_route_answers_in_plain_lines_not_json(self):
+        # under LM Studio's JSON grammar Gemma looped inside a free-text field
+        # ("wayte-1234567890: ..."), so route had no room to say which fact goes where
+        llm = FakeLLM([routed()])
+        route(llm, "idx-line", "- core fact", [], "U: window text", existing=set())
+        call = llm.calls[0]
+        self.assertIsNone(call.get("schema"))
+        self.assertEqual(call["temperature"], 0.1)
+        for text in ("idx-line", "- core fact", "U: window text", "NONE"):
+            self.assertIn(text, llm.prompt())
 
     def test_route_prompt_counts_hypothetical_project_ideas(self):
         llm = FakeLLM([routed()])
         route(llm, "", "", [], "w", existing=set())
         self.assertIn("hypothetical", llm.prompt())
-        self.assertIn("list the note anyway", llm.prompt())
+        self.assertIn("list it anyway", llm.prompt())  # the code drops what memory has
 
-    def test_route_empty_and_bad_json(self):
-        self.assertEqual(route(FakeLLM([routed()]), "", "", [], "w", existing=set())[0], [])
+    def test_route_none_and_garbage(self):
+        self.assertEqual(route(FakeLLM(["NONE"]), "", "", [], "w", existing=set())[0], [])
+        self.assertEqual(route(FakeLLM(["None."]), "", "", [], "w", existing=set())[0], [])
         with self.assertRaises(Rejected):
-            route(FakeLLM(["not json"]), "", "", [], "w", existing=set())
-
-    def test_route_sends_schema(self):
-        llm = FakeLLM([routed()])
-        route(llm, "idx-line", "- core fact", [], "U: window text", existing=set())
-        call = llm.calls[0]
-        self.assertEqual(call["schema"]["required"], ["notes"])
-        self.assertEqual((call["temperature"], call["max_tokens"]), (0.1, 400))
-        for text in ("idx-line", "- core fact", "U: window text"):
-            self.assertIn(text, llm.prompt())
+            route(FakeLLM(["I think the conversation is about music."]), "", "", [], "w",
+                  existing=set())
 
     def test_prompts_carry_forgotten_lines(self):
         forgotten = ["- Tudor lives in Sibiu.", "- The PSU is a Riden."]
@@ -295,10 +308,10 @@ class RouteRewriteTests(unittest.TestCase):
 
     def test_rewrite_new_note_ok(self):
         llm = FakeLLM(["# Lumen\n> Tudor's BI app\n- Lumen uses DuckDB.\n\nSUMMARY: new note for Lumen"])
-        text, summary, _ = rewrite(llm, "lumen", None, "Lumen", "w", [], why="BI app")
+        text, summary, _ = rewrite(llm, "lumen", None, "Lumen", "w", [], facts=["Lumen uses DuckDB."])
         self.assertEqual(text, "# Lumen\n> Tudor's BI app\n- Lumen uses DuckDB.\n")
         self.assertEqual(summary, "new note for Lumen")
-        self.assertIn("BI app", llm.prompt())
+        self.assertIn("- Lumen uses DuckDB.", llm.prompt())
         self.assertEqual((llm.calls[0]["temperature"], llm.calls[0]["max_tokens"]), (0.1, 1200))
         self.assertIsNone(llm.calls[0]["schema"])
 
@@ -392,6 +405,42 @@ class FocusTests(unittest.TestCase):
         self.assertIn("This note is about: Iron Man style arm exoskeleton", prompt)
         self.assertIn("music (Music): What Tudor plays and never wants", prompt)
         self.assertIn("core note", prompt)  # facts about Tudor himself go there
+
+    def test_the_prompt_lists_the_note_s_facts_to_add(self):
+        llm = FakeLLM([NOTE + "- The HUD runs on a Pi Zero 2 W.\nSUMMARY: added HUD"])
+        rewrite(llm, "mark-i-suit", NOTE, "Mark I suit", "w", [],
+                facts=["The HUD runs on a Pi Zero 2 W.", "The HUD uses a 1.3 inch OLED."])
+        prompt = llm.prompt()
+        self.assertIn("- The HUD runs on a Pi Zero 2 W.\n- The HUD uses a 1.3 inch OLED.", prompt)
+        self.assertIn("add only these", prompt)
+        # 2026-12-03 replay: "jv stands for Jarvis Version" took "Appy is on jv4.1.3" with it
+        self.assertIn("unless one of the new facts above changes", prompt)
+
+    def test_an_old_fact_the_new_ones_don_t_replace_is_put_back(self):
+        # replayed 2026-12-03: "jv stands for Jarvis Version" took "Appy is on jv4.1.3" with it
+        note = ("# Appy tech\n> Appy's stack: Rust overlay, Python brain\n"
+                "- Appy's overlay is written in Rust.\n- Appy is on version jv4.1.2.\n")
+        llm = FakeLLM(["# Appy tech\n> Appy's stack: Rust overlay, Python brain\n"
+                       "- Appy's overlay is written in Rust.\n"
+                       "- The jv in Appy's version stands for Jarvis Version.\nSUMMARY: jv"])
+        text, _, _ = rewrite(llm, "appy-tech", note, "Appy tech", "w", [],
+                             facts=["The jv in Appy's version stands for Jarvis Version."])
+        self.assertEqual(text.splitlines()[2:], [
+            "- Appy's overlay is written in Rust.", "- Appy is on version jv4.1.2.",
+            "- The jv in Appy's version stands for Jarvis Version."])
+
+    def test_a_replaced_fact_stays_replaced(self):
+        note = "# Bench\n> Tudor's lab bench\n- Tudor's bench PSU is a Riden RD6024.\n- The scope is a Rigol.\n"
+        llm = FakeLLM(["# Bench\n> Tudor's lab bench\n- Tudor's bench PSU is a Korad KA3005P.\n"
+                       "- The scope is a Rigol.\nSUMMARY: Korad"])
+        text, _, _ = rewrite(llm, "bench", note, "Bench", "w", [],
+                             facts=["Tudor replaced his Riden bench PSU with a Korad KA3005P."])
+        self.assertNotIn("Riden", text)
+        note = "# Mark I suit\n> g\n- The suit uses 12 V motors.\n"
+        llm = FakeLLM(["# Mark I suit\n> g\n- The suit uses 24 V motors.\nSUMMARY: 24 V"])
+        text, _, _ = rewrite(llm, "mark-i-suit", note, "Mark I suit", "w", [],
+                             facts=["The suit's motors are 24 V now."])
+        self.assertNotIn("12 V", text)
 
     def test_a_reworded_copy_is_rejected(self):
         llm = FakeLLM([MUSIC.replace("Tudor's favorite", "his favorite")
@@ -803,6 +852,23 @@ class RefreshTests(RunBase):
         self.assertEqual(item["base_hash"], self.vault.note_hash("mark-i-suit"))
         self.assertEqual(item["sessions"], [S1])
 
+    def test_a_redo_adds_the_facts_the_window_had_for_the_note(self):
+        self.vault.store_log(S1, log_bytes(("the helmet HUD will run on a Pi Zero 2 W", "ok")))
+        self.llm.responses = [routed(("mark-i-suit", False, "", "The HUD runs on a Pi Zero 2 W.")),
+                              HUD + "SUMMARY: a"]
+        self.run_quietly()
+        self.assertEqual(self.vault.proposal("mark-i-suit")["facts"],
+                         {f"{S1}/0": ["The HUD runs on a Pi Zero 2 W."]})
+        self.vault.remember("The suit has a 6S LiPo.", "mark-i-suit", "live")
+        self.vault.mark_stale("mark-i-suit")
+        self.llm.responses = [self.vault.note_text("mark-i-suit")
+                              + "- The HUD runs on a Pi Zero 2 W.\nSUMMARY: r"]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.consolidator().refresh("mark-i-suit"), "updated")
+        self.assertIn("add only these", self.llm.prompt(-1))
+        self.assertIn("- The HUD runs on a Pi Zero 2 W.", self.llm.prompt(-1))
+        self.assertIn("facts", self.vault.proposal("mark-i-suit"))  # kept for the next redo
+
     def test_refresh_cuts_the_log_as_the_proposal_was_cut(self):
         # review: the window size changed (5000 -> 2500); a proposal's sources are window
         # numbers, so a redo has to cut the log the same way or it reads the wrong stretch
@@ -959,6 +1025,22 @@ class AutoApproveRunTests(RunBase):
         self.assertEqual(self.vault.note_text("mark-i-suit"), redone)
 
 class FocusRunTests(RunBase):
+    def test_a_fact_the_memory_has_is_dropped_before_any_rewrite(self):
+        # 2026-12-02: the Slayer dislike (already saved by music_dislike) sent music to a
+        # rewrite, and "jv = Jarvis Version" went nowhere
+        self.vault.remember('Dislike: Tudor doesn\'t like "Slayer".', "music", "s0")
+        self.vault.store_log(S1, log_bytes(("don't like slayer. and jv means jarvis version", "Ha.")))
+        self.llm.responses = [
+            "music: Tudor doesn't like Slayer.\n"
+            "appy-tech (Appy tech): The jv in Appy's version names stands for Jarvis Version.",
+            "# Appy tech\n> Appy's tech\n- The jv in Appy's version names stands for Jarvis "
+            "Version.\nSUMMARY: jv",
+        ]
+        self.run_quietly()
+        self.assertEqual(len(self.llm.calls), 2)  # route + appy-tech; music never rewritten
+        self.assertIn("- The jv in Appy's version names stands for Jarvis Version.", self.llm.prompt(1))
+        self.assertEqual([p["slug"] for p in self.vault.proposals()], ["appy-tech"])
+
     def test_each_rewrite_knows_its_topic_the_other_notes_and_what_they_hold(self):
         self.vault.remember('Dislike: Tudor doesn\'t like "Slayer".', "music", "s0")
         self.vault.store_log(S1, log_bytes(("the HUD runs on a Pi Zero 2 W. and i hate slayer", "Noted.")))

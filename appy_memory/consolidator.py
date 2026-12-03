@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .llm import LLM, BadRequest, EmptyOutput, LLMError, ModelCrashed
 from .vault import (_SLUG, CORE, CORE_CAP, NOTE_CAP, NoteFormatError, VaultError, _gist,
-                    _match_key, check_lines, check_note, estimate_tokens)
+                    _match_key, _one_line, check_lines, check_note, estimate_tokens)
 
 MAX_ROUTED = 3
 MAX_REFRESHES = 3  # redos in a row for a proposal whose note keeps changing
@@ -25,55 +25,41 @@ MAX_CRASHES = 3
 # The window size proposals made before it was stored with them were cut at
 LEGACY_WINDOW_TOKENS = 5000
 
-ROUTE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "notes": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "slug": {"type": "string"},
-                    "new": {"type": "boolean"},
-                    "title": {"type": "string"},
-                },
-                # no free-text field: under the JSON grammar Gemma can loop inside one
-                "required": ["slug", "new", "title"],
-                "additionalProperties": False,  # LM Studio doesn't enforce "strict"
-            },
-        },
-    },
-    "required": ["notes"],
-    "additionalProperties": False,
-}
-
+# route answers in plain lines, not JSON: under LM Studio's JSON grammar Gemma looped inside
+# a free-text field ("wayte-1234567890: ..."), and without one it could only name notes, so
+# every note's rewrite got the whole window and took every fact in it (2026-12-02)
 ROUTE_PROMPT = """\
 You maintain the long-term memory of Appy, the desktop assistant of a person named Tudor. \
 The memory is a set of short notes: a core note about Tudor himself, and one note per \
 project or topic.
 
-Read the conversation below (U is Tudor, A is Appy) and decide which notes it should update.
+Read the conversation below (U is Tudor, A is Appy) and list the new durable facts in it, \
+each with the note it belongs in.
 
 Only durable facts count:
 - who Tudor is, his life, and the people and things around him
 - his standing preferences and routines
 - his projects: their design, parts, numbers, names, ideas, plans, decisions and status. \
 This includes projects that are hypothetical, planned or not built yet.
-A fact counts if Tudor said it, even in passing ("one more idea: ..."). When the \
-conversation shows a memory_remember call, only the text inside that call was saved: other \
-facts Tudor mentioned, even in the same message, still count.
-Ignore small talk, jokes, questions, Appy's own opinions and suggestions, one-off requests, \
-live data (weather, time), and anything the memory already says. Never route a fact that is \
-on the forgotten list.
+- facts about Appy itself that Tudor tells it (its versions, its name, how it is built)
+A fact counts if Tudor said it, even in passing ("one more idea: ..."), or answered \
+Appy's question with it. When the conversation shows a memory_remember call, only the \
+text inside that call was saved: other facts Tudor mentioned, even in the same message, \
+still count. A tool result that names a note and a line means that line is already saved.
+Ignore small talk, jokes, questions, Appy's own opinions and suggestions, one-off requests \
+(play this, turn that on), live data (weather, time), and anything the memory already says. \
+Never list a fact that is on the forgotten list.
 
-Most conversations change nothing, so the usual answer is {{"notes": []}}. Only list a note \
-when the conversation states something new and durable for it.
-Use "core" for facts about Tudor himself. Use an existing note's slug when the fact belongs \
-to its topic. Only for a new project or topic, make a new note: a short slug (lowercase \
-letters, digits and dashes) and a title. Set "new" to true only for a new note.
-You only see each note's one-line gist, not its full text. When Tudor states a fact about a \
-note's topic and you can't tell whether the note already has it, list the note anyway: the \
-next step reads the full note and drops anything already there.
+Write one line per fact, exactly like this:
+<slug>: <the fact as one short sentence in the third person, e.g. "Tudor's ..." or "The suit uses ...">
+The slug is "core" for a fact about Tudor himself, an existing note's slug for a fact about \
+its topic, or, for a new project or topic no note covers, a new short slug (lowercase \
+letters, digits and dashes) followed by its title in brackets: \
+"bench-psu (Bench PSU): Tudor's bench PSU is a Korad KA3005P."
+A note can have several facts, one line each. You only see each note's one-line gist, not \
+its full text: when you can't tell whether the memory already has a fact, list it anyway, \
+the next step drops anything already there.
+Most conversations have no new durable facts: then write only NONE.
 
 NOTE INDEX (slug | title | gist | updated):
 {index}
@@ -107,8 +93,7 @@ Rules:
 {format_rule}
 - Facts are "- " bullets: one short fact each, in the third person ("Tudor's ...", \
 "The suit uses ...").
-- Keep every existing fact unless the conversation changes or contradicts it; then replace \
-the old fact with the new one instead of keeping both.
+{keep_rule}
 - Only add facts Tudor stated or confirmed. Don't add small talk, questions, Appy's \
 suggestions or opinions, live data, or anything on the forgotten list.
 - Don't repeat a fact the note already has. If there is nothing new, output the note \
@@ -136,6 +121,16 @@ FOCUS_CORE = "Facts about one of Tudor's projects or topics go to its own note, 
 FOCUS_OTHERS = """
 This conversation also updates these notes; their facts go there, not here:
 {others}"""
+KEEP_RULE = ("- Keep every existing fact unless the conversation changes or contradicts it; then "
+             "replace the old fact with the new one instead of keeping both.")
+# With route's facts the rule names them: "jv stands for Jarvis Version" took "Appy is on
+# jv4.1.3" with it (replayed 2026-12-03), the conversation having mentioned an older version
+KEEP_RULE_FACTS = ("- Keep every existing fact as it is, unless one of the new facts above "
+                   "changes or contradicts it; then replace the old fact with the new one "
+                   "instead of keeping both.")
+FOCUS_FACTS = """
+The new facts for this note (add only these; the conversation is there to word them right):
+{facts}"""
 CORE_ABOUT = "Tudor himself: who he is, his life, the people around him, his standing preferences"
 
 # Words that don't make two facts different: "one of Tudor's favorite songs" reworded as
@@ -194,41 +189,55 @@ def _dump(path: Path | None, prompt: str, outputs: list[str]) -> None:
         print(f"[consolidator] couldn't write dump {path}: {exc}", flush=True)
 
 
+# "- `slug` (Title): fact", the dash, backticks and title optional
+_ROUTE_LINE = re.compile(r"^\s*(?:[-*]\s+)?`?([^`:()]+?)`?\s*(?:\(([^()]*)\))?\s*:\s*(.+?)\s*$")
+
+
 def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
           existing: set[str], dump: Path | None = None) -> tuple[list[dict], int]:
-    """The notes this window should update, as [{slug, new, title, why}], and tokens used."""
+    """The notes this window should update, as [{slug, new, title, facts}] (at most
+    MAX_ROUTED, in the order the model named them), and tokens used."""
     prompt = ROUTE_PROMPT.format(index=index or "(no notes yet)", core=core or "(empty)",
                                  forgotten=_listed(forgotten), window=window)
     try:
         out, tokens = llm.chat([{"role": "user", "content": prompt}], temperature=0.1,
-                               max_tokens=400, schema=ROUTE_SCHEMA)
+                               max_tokens=600)
     except (EmptyOutput, BadRequest) as exc:  # retrying the same request won't help
         _dump(dump, prompt, [""])
         raise Rejected(f"route: {exc}")
     _dump(dump, prompt, [out])
-    try:
-        items = json.loads(out)["notes"]
-        if not isinstance(items, list):
-            raise TypeError("notes is not a list")
-    except (ValueError, KeyError, TypeError) as exc:
-        raise Rejected(f"route: bad JSON ({exc})")
-    notes: list[dict] = []
-    for item in items:
-        if not isinstance(item, dict):
+    notes: dict[str, dict] = {}
+    parsed = False
+    for line in out.splitlines():
+        if line.strip().strip(".").upper() == "NONE":
+            parsed = True
             continue
-        slug = str(item.get("slug", "")).strip().lower()
-        if not _SLUG.match(slug) or any(n["slug"] == slug for n in notes):
+        m = _ROUTE_LINE.match(line)
+        if not m:
             continue
-        title = str(item.get("title", "")).strip()
-        new = slug != CORE and slug not in existing  # the model's flag only hints at this
-        if slug == CORE:
-            title = "Core"
-        elif not title:
-            title = slug.replace("-", " ").capitalize()
-        notes.append({"slug": slug, "new": new, "title": title, "why": str(item.get("why", ""))})
-        if len(notes) == MAX_ROUTED:
-            break
-    return notes, tokens
+        slug, title, fact = m.group(1).strip().lower(), (m.group(2) or "").strip(), m.group(3)
+        if not _SLUG.match(slug):
+            continue
+        parsed = True
+        fact = _one_line(fact.strip("\"'` "))
+        if not fact:
+            continue
+        if slug not in notes:
+            if len(notes) == MAX_ROUTED:  # bounds the rewrites one window can cost
+                print(f"[consolidator] route: over {MAX_ROUTED} notes, dropped "
+                      f"{slug}: {fact}", flush=True)
+                continue
+            if slug == CORE:
+                title = "Core"
+            elif not title:
+                title = slug.replace("-", " ").capitalize()
+            notes[slug] = {"slug": slug, "new": slug != CORE and slug not in existing,
+                           "title": title, "facts": []}
+        if fact not in notes[slug]["facts"]:
+            notes[slug]["facts"].append(fact)
+    if not parsed and out.strip():
+        raise Rejected("route: no fact lines in the answer")
+    return list(notes.values()), tokens
 
 
 def _split_output(out: str) -> tuple[list[str], str]:
@@ -250,14 +259,14 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _focus(slug: str, about: str, others: list[str], why: str) -> str:
+def _focus(slug: str, about: str, others: list[str], facts: list[str]) -> str:
     if slug == CORE:
         about = about or CORE_ABOUT
     text = FOCUS.format(about=about.rstrip(". "), elsewhere=FOCUS_CORE if slug == CORE else FOCUS_NOTE) if about else ""
     if others:
         text += FOCUS_OTHERS.format(others="\n".join(f"- {o}" for o in others))
-    if why:
-        text += f"\nThe facts to add are about: {why}."
+    if facts:
+        text += FOCUS_FACTS.format(facts="\n".join(f"- {f}" for f in facts))
     return text
 
 
@@ -268,6 +277,34 @@ def _filtered(lines: list[str], current: str | None, elsewhere: list[str]) -> li
     return [l for l in lines
             if not (l.startswith("- ") and _match_key(l) not in old
                     and any(_adds_nothing(l, o) for o in others))]
+
+
+def _put_back(lines: list[str], current: str | None) -> list[str]:
+    """`lines` with every old bullet the rewrite dropped back in its place, unless a new
+    bullet replaced it: has at least half its meaningful words ("bench PSU is a Riden" ->
+    "bench PSU is a Korad", "12 V motors" -> "24 V motors"). Seen replayed 2026-12-03: the
+    rewrite given "jv stands for Jarvis Version" dropped "Appy is on version jv4.1.3"."""
+    old = [l for l in (current or "").splitlines() if l.startswith("- ")]
+    out = list(lines)
+    keys = lambda: {_match_key(l) for l in out}
+    added = [l for l in lines if l.startswith("- ") and _match_key(l) not in
+             {_match_key(o) for o in old}]
+    for i, line in enumerate(old):
+        if _match_key(line) in keys():
+            continue
+        words = _words(line)
+        if any(len(words & _words(a)) * 2 >= len(words) for a in added):
+            continue  # replaced
+        at = None
+        for prev in reversed(old[:i]):  # after the old bullet that came before it
+            match = [j for j, l in enumerate(out) if _match_key(l) == _match_key(prev)]
+            if match:
+                at = match[0] + 1
+                break
+        if at is None:  # or before the first bullet
+            at = next((j for j, l in enumerate(out) if l.startswith("- ")), len(out))
+        out.insert(at, line)
+    return out
 
 
 def _only_rewording(lines: list[str], current: str | None) -> bool:
@@ -281,18 +318,21 @@ def _only_rewording(lines: list[str], current: str | None) -> bool:
 
 
 def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
-            forgotten: list[str], why: str = "", dump: Path | None = None, about: str = "",
-            others: list[str] | tuple = (), elsewhere: list[str] | tuple = ()) -> tuple[str, str, int]:
+            forgotten: list[str], facts: list[str] | tuple = (), dump: Path | None = None,
+            about: str = "", others: list[str] | tuple = (),
+            elsewhere: list[str] | tuple = ()) -> tuple[str, str, int]:
     """The note rewritten with this window's facts: (new_text, summary, tokens).
 
-    `about`: what the note is about (its gist); `others`: the other notes this window
+    `facts`: the new facts route filed under this note; `about`: what the note is about
+    (its gist); `others`: the other notes this window
     updates ("slug \u2014 Title: gist"); `elsewhere`: the bullets every other note (and
     proposal) holds, never added here again."""
     cap = CORE_CAP if slug == CORE else NOTE_CAP
     words = cap // 2
     prompt = REWRITE_PROMPT.format(
-        focus=_focus(slug, about, list(others), why),
+        focus=_focus(slug, about, list(others), list(facts)),
         format_rule=CORE_FORMAT if slug == CORE else NOTE_FORMAT.format(title=title),
+        keep_rule=KEEP_RULE_FACTS if facts else KEEP_RULE,
         words=words, forgotten=_listed(forgotten),
         current=(current or "(empty)") if slug == CORE else (current or "(this is a new note)"),
         window=window,
@@ -313,6 +353,8 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
                 checked = check_lines(slug, lines, current)
             except NoteFormatError as exc:
                 raise Rejected(exc.reason)
+            if facts and attempt == 0:  # a "shorter" retry may merge facts on purpose
+                checked = _put_back(checked, current)
             if _only_rewording(checked, current):
                 raise Rejected("only rewording: no new fact")
             checked = _filtered(checked, current, list(elsewhere))
@@ -440,7 +482,9 @@ class Consolidator:
                 continue
             self._wait_quiet()
             try:
-                text, summary, _ = rewrite(self.llm, slug, text, title, wins[k], forgotten)
+                facts = (item.get("facts") or {}).get(f"{sid}/{k}", ())
+                text, summary, _ = rewrite(self.llm, slug, text, title, wins[k], forgotten,
+                                           facts=facts)
             except Rejected as exc:
                 print(f"[consolidator] refresh {slug} ({sid} w{k}): {exc.reason}", flush=True)
                 continue
@@ -537,6 +581,17 @@ class Consolidator:
             return
         stats["tokens"] += used
         with self.lock:
+            known = self._elsewhere(None)
+            kept = []
+            for note in notes:
+                # a fact the memory already has (even in other words) never reaches a rewrite
+                note["facts"] = [f for f in note["facts"]
+                                 if not any(_adds_nothing(f, b) for b in known)]
+                if note["facts"]:
+                    kept.append(note)
+                else:
+                    stats["rejected"].append(f"{note['slug']}: already in memory")
+            notes = kept
             abouts = {n["slug"]: self._about(n) for n in notes}
         for note in notes:
             stats["routed"].append(note["slug"])
@@ -559,8 +614,9 @@ class Consolidator:
             return f"{note['title']}: {lines[1][2:].strip()}"
         return note["title"]
 
-    def _elsewhere(self, slug: str) -> list[str]:
-        """Every bullet in the other notes, core and their pending proposals. Under the lock."""
+    def _elsewhere(self, slug: str | None) -> list[str]:
+        """Every bullet in the notes other than `slug` (None: all of them), core and their
+        pending proposals. Under the lock."""
         out: list[str] = []
         for other in [CORE] + self.vault.note_slugs():
             if other == slug:
@@ -593,7 +649,7 @@ class Consolidator:
             self._wait_quiet()
             try:
                 text, summary, used = rewrite(
-                    self.llm, slug, current, title, window, forgotten, why=note["why"],
+                    self.llm, slug, current, title, window, forgotten, facts=note["facts"],
                     dump=self._dump(f"{sid}-w{k}-rewrite-{slug}.txt"), about=about,
                     others=others, elsewhere=elsewhere)
             except Rejected as exc:
@@ -606,7 +662,8 @@ class Consolidator:
                 now = (self.vault.note_hash(slug), (self.vault.proposal(slug) or {}).get("updated"))
                 if now == seen:
                     self.vault.save_proposal(slug, title, text, summary, sid, k,
-                                             window_tokens=self.window_tokens)
+                                             window_tokens=self.window_tokens,
+                                             facts=note["facts"])
                     stats["proposals"] += 1
                     self._auto_commit(slug)
                     return
