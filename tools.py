@@ -1016,6 +1016,25 @@ _DESK_PARTS = (("spec", re.compile(r"\bspecs?\b", re.IGNORECASE)),
                ("notes", re.compile(r"\bnotes\b", re.IGNORECASE)))
 
 
+_DESK_FILLER_END = re.compile(r"(?:[\s.!?,]+(?:please|pls|bud|buddy|appy))*[\s.!?]*$", re.IGNORECASE)
+
+
+def _open_call(what: str) -> ForcedCall | None:
+    """"dummy", "Dummy's journal", "the fifi project": the remainder must be only a project
+    reference (its name words, an optional part), or it isn't an open request."""
+    what = _DESK_FILLER_END.sub("", what)
+    part = None
+    for name, rx in _DESK_PARTS:
+        if (m := re.search(r"(?:'s|s')?\s+" + rx.pattern + r"$", what, re.IGNORECASE)):
+            part, what = name, what[:m.start()]
+            break
+    words = [w for w in re.findall(r"[a-z0-9]+", what.lower()) if w not in ("s", "the", "my", "project")]
+    slug = known_project(" ".join(words))
+    if not words or slug is None or not set(words) <= _desk_matcher[slug]:
+        return None
+    return ForcedCall("desk", {"action": "open", "project": slug, **({"part": part} if part else {})})
+
+
 def desk_call(text: str) -> ForcedCall | None:
     """The forced desk call for a clear desk request (only while the desk is set up)."""
     if _desk is None:
@@ -1027,13 +1046,8 @@ def desk_call(text: str) -> ForcedCall | None:
         return ForcedCall("desk", {"action": "projects"})
     if _DESK_ADD.match(text) and not asking:
         return ForcedCall("desk_add", None)
-    if (opened := _DESK_OPEN.match(text)) and (slug := known_project(opened.group("what"))):
-        args = {"action": "open", "project": slug}
-        for part, rx in _DESK_PARTS:
-            if rx.search(opened.group("what")):
-                args["part"] = part
-                break
-        return ForcedCall("desk", args)
+    if (opened := _DESK_OPEN.match(text)) and (call := _open_call(opened.group("what"))):
+        return call
     if _DESK_CLOSE.match(text) and _desk.is_open():
         return ForcedCall("desk", {"action": "close"})
     if (not asking and (fact := _REMEMBER_FACT.match(text))

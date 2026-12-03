@@ -144,6 +144,38 @@ class DeskToolTests(unittest.TestCase):
         action, args = self.view.calls[0][1], self.view.calls[0][2]
         self.assertEqual((action, args["project"], args["part"]), ("open", "dummy", None))
 
+    def test_open_needs_only_a_project_reference(self):
+        self.assertEqual(self.forced("show me the weather in Dummy").name, "get_weather")
+        self.assertIsNone(self.forced("show me how Dummy's servo works"))
+        self.assertEqual(self.forced("bring up dummy"),
+                         ForcedCall("desk", {"action": "open", "project": "dummy"}))
+        self.assertEqual(self.forced("open Dummy's journal, please"),
+                         ForcedCall("desk", {"action": "open", "project": "dummy",
+                                             "part": "journal"}))
+        self.assertEqual(self.forced("open the dummy project"),
+                         ForcedCall("desk", {"action": "open", "project": "dummy"}))
+
+    def test_desk_does_not_shadow_other_forced_calls(self):
+        class DJ:
+            def riff_state(self):
+                return "playing"
+
+            def names_playlist(self, words):
+                return False
+
+        tools.set_memory(object())
+        tools.set_dj(DJ())
+        self.view.open_ = True
+        try:
+            self.assertEqual(self.forced("forget that I like jazz").name, "memory_forget")
+            self.assertEqual(self.forced("play some jazz").name, "play_music")
+            self.assertEqual(self.forced("relax, show my tasks"),
+                             ForcedCall("desk", {"action": "agenda"}))
+            self.assertEqual(self.forced("bring up the weather").name, "get_weather")
+        finally:
+            tools.set_memory(None)
+            tools.set_dj(None)
+
     def test_skipped_reply(self):
         self.assertEqual(SKIPPED_FORCED_REPLY["desk_add"], "That didn't get filed. Tell me again?")
 
