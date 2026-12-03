@@ -218,9 +218,11 @@ class Vault:
         return sorted(found, key=lambda p: (str(p.get("updated", "")), p["slug"]))
 
     def save_proposal(self, slug: str, title: str, new_text: str, summary: str, session: str,
-                      window: int, window_tokens: int | None = None) -> dict:
+                      window: int, window_tokens: int | None = None,
+                      facts: list[str] | None = None) -> dict:
         """Write (or build on) the one pending proposal for this note. `window_tokens`: how
-        the session was cut into windows, so a redo can find `window` again."""
+        the session was cut into windows, so a redo can find `window` again; `facts`: the
+        facts that window had for this note, so a redo adds the same ones."""
         self._path(slug)
         old = self.proposal(slug) or {}
         now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -240,6 +242,11 @@ class Vault:
         }
         if window_tokens or old.get("window_tokens"):
             item["window_tokens"] = window_tokens or old["window_tokens"]
+        known = dict(old.get("facts") or {})
+        if facts:
+            known[f"{session}/{window}"] = list(facts)
+        if known:
+            item["facts"] = known
         _write_atomic(self.root / "pending" / f"{slug}.json",
                       json.dumps(item, ensure_ascii=False, indent=1))
         return item
@@ -308,6 +315,8 @@ class Vault:
         }
         if old.get("window_tokens"):
             item["window_tokens"] = old["window_tokens"]
+        if old.get("facts"):
+            item["facts"] = old["facts"]
         _write_atomic(self.root / "pending" / f"{slug}.json",
                       json.dumps(item, ensure_ascii=False, indent=1))
         return item

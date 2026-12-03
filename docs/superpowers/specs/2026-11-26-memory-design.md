@@ -117,12 +117,13 @@ New conversation to fold in:
 - **Yielding to live chat:** before each LLM call it checks whether `/activity` was pinged in the last 2 minutes. If so, it waits. Progress is saved per window, so a restart picks up where it stopped.
 - **Input per session:** a pruned transcript (`[HH:MM] U:` / `A:` lines, tool results cut to 200 characters, compaction summaries kept), split at turn boundaries into windows of about 5k tokens.
 - **For each window:**
-  1. **Route.** JSON output via `response_format` with a JSON schema; temperature 0.1, effort low, `max_tokens` 400.
+  1. **Route.** Plain lines, one per new durable fact: `slug: fact`, or `new-slug (Title): fact` for a new note; temperature 0.1, `max_tokens` 600.
      - Input: the index, `core.md`, the forgotten-lines list and the window.
-     - Output: `{"notes":[{"slug","new":bool,"title?","why"}]}`.
-     - An empty list is the expected common answer. The prompt says to default to nothing and keep only durable facts: identity, standing preferences, project facts, decisions and routines.
+     - `NONE` is the expected common answer. The prompt says to default to nothing and keep only durable facts: identity, standing preferences, project facts, decisions and routines.
+     - Code drops a fact whose meaningful words are all in one bullet the memory already has (any note, core or pending proposal), and a note left with no facts. At most 3 notes per window.
+     - *Changed 2026-12-03:* this was JSON (`{"notes":[{"slug","new","title"}]}`) under a schema. Gemma looped inside a free-text `why` field under the grammar, so the field went, and every note's rewrite then got the whole window with no topic: on 2026-12-02 one window made three junk proposals and lost two real facts.
   2. **Rewrite** each routed note. Plain markdown output; temperature 0.1, effort low, `max_tokens` 1200.
-     - Input: the current note, or its pending version if one exists, so several windows and sessions build up a single proposal. Also the window and the forgotten-lines list.
+     - Input: the current note, or its pending version if one exists, so several windows and sessions build up a single proposal. Also the facts route filed under it ("add only these"), the window (for wording), what the note is about, the other notes this window updates, and the forgotten-lines list. The facts are kept with the proposal, so a redo of a stale proposal adds the same ones.
      - Output: the full new note, plus one `SUMMARY:` line saying what changed.
      - Code checks that the title and gist lines are intact, that the note is under the cap (otherwise it retries once, asking for a shorter note), and that something actually changed.
      - It then writes or overwrites `pending/<slug>.json`, with `base_hash` set to the hash of the note as it is in the vault now.

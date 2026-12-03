@@ -56,10 +56,19 @@ DEMO_SEED = {
 
 
 def log(turns, crashed=False) -> bytes:
+    """A session log from (user, reply) turns; a turn (user, (tool, args, result), reply)
+    also has Appy call a tool."""
     events = [{"v": 1, "seq": 1, "ts": "2026-11-27T21:00:00+02:00", "type": "session_start"}]
-    for i, (user, reply) in enumerate(turns):
+    for i, turn in enumerate(turns):
+        user, reply = turn[0], turn[-1]
         ts = f"2026-11-27T21:{i // 2 + 1:02d}:{(i % 2) * 30:02d}+02:00"
         events.append({"ts": ts, "type": "user", "text": user, "source": "voice"})
+        if len(turn) == 3:
+            name, args, result = turn[1]
+            events.append({"ts": ts, "type": "tool_call", "call_id": str(i), "name": name,
+                           "args": json.dumps(args)})
+            events.append({"ts": ts, "type": "tool_result", "call_id": str(i), "name": name,
+                           "result": json.dumps(result)})
         events.append({"ts": ts, "type": "assistant", "text": reply, "expression": "neutral"})
     if not crashed:
         events.append({"ts": "2026-11-27T22:00:00+02:00", "type": "session_end", "reason": "quit"})
@@ -88,6 +97,47 @@ LUMEN_TURNS = [
     ("back to Lumen: the third KPI will be customer acquisition cost, from the marketing spend CSV",
      "CAC rounds out the unit economics."),
 ]
+
+# Like the 2026-12-02 evening (three junk proposals, two real facts lost): a few new facts
+# for different notes, one already saved by a tool, among music and light requests
+MIXED_SEED = {
+    "core": "- Tudor lives in Sibiu.\n- Tudor's laptop runs KDE Plasma.\n",
+    "appy-tech": ("# Appy tech\n> Appy's tech stack: Rust overlay, Python brain\n"
+                  "- Appy's overlay is written in Rust.\n- Appy's brain is written in Python.\n"
+                  "- Appy is on version jv4.1.2.\n"),
+    "dummy-tech": ("# Dummy tech\n> Tudor's robot arm: ESP32, MG996R servos\n"
+                   "- Dummy runs off Tudor's laptop.\n- Dummy's servos are MG996Rs.\n"),
+    "music": ("# Music\n> Lines labelled with a vibe list what Tudor plays for it; 'Dislike:' "
+              "lines list what he never wants.\n- 80s: The Cars.\n"
+              "- Dislike: Tudor doesn't like \"Slayer\".\n"),
+}
+LIGHTS = ("led_strip_set", {"on": True}, {"on": True, "white": "pure"})
+MIXED_TURNS = [
+    ("turn on the leds", LIGHTS, "Done, the lab is awake."),
+    ("play something 80s", ("play_music", {"kind": "vibe", "query": "80s"},
+                            {"playing": "You Might Think by The Cars"}), "The Cars it is."),
+    ("tonight I'm designing 3d prints for the workbench: an adjustable arm that holds Dummy's "
+     "camera, and a clamp for my magnifying glass", "Articulated or rigid for the arm?"),
+    ("don't know yet, I want to keep both as simple as possible", "Simple is easier to print."),
+    ("don't like slayer", ("music_dislike", {"target": "artist"},
+                           {"slug": "music", "line": "- Dislike: Tudor doesn't like \"Slayer\".",
+                            "skipped": True}), "Slayer stays off the list."),
+    ("you know what the jv in your version means?", "I'll let you tell me."),
+    ("jarvis version lol", "So we're living in a sci-fi movie."),
+    ("finished a prototype. I'll measure the real parts tomorrow and then print them",
+     "Better to measure before wasting filament."),
+    ("make the lights a bit warmer", ("led_strip_set", {"white": "warm"}, {"white": "warm"}),
+     "Warmer now."),
+]
+
+
+def _mixed_check(p: dict):
+    text = "\n".join(p.values())
+    ok = ("magnif" in text and "arvis" in text and "music" not in p and "Slayer" not in text
+          and "jv4.1.2" in p.get("appy-tech", "jv4.1.2"))  # nothing said changes the version
+    return ok, ("expected the magnifier clamp and \"Jarvis Version\" filed, the version line "
+                "kept, and no music or Slayer proposal; got " + ", ".join(sorted(p)))
+
 
 CASES = {
     "small_talk": dict(
@@ -129,6 +179,7 @@ CASES = {
                          ("recurring revenue" in p.get("lumen-project", "")
                           or "MRR" in p.get("lumen-project", "")),
                          "expected the HUD (mark-i-suit) and the MRR KPI (lumen-project)")),
+    "mixed_night": dict(turns=MIXED_TURNS, seed=MIXED_SEED, check=_mixed_check),
 }
 
 
