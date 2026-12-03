@@ -63,8 +63,12 @@ class FakeClient:
         self.calls.append(("rename", project, to))
         return self.rename_result
 
+    view_result = None
+
     def view(self, project, part):
         self.calls.append(("view", project, part))
+        if self.view_result is not None:
+            return self.view_result
         return {"slug": project, "title": project.upper(), "part": part,
                 "sections": [{"name": "Hardware", "lines": ["a: b"]}]}
 
@@ -349,6 +353,27 @@ class DeskViewTests(unittest.TestCase):
         self.assertIn(("pill", "change", "Renamed Dummy tech → Dummy", "c9"), self.ui.events)
         self.assertEqual(self.ui.cards()[-1]["slug"], "dummy")
         self.assertEqual(self.seen[-1], self.client.projects_list)
+
+    def test_a_rename_with_no_commit_shows_no_pill(self):
+        self.client.rename_result = {**self.client.rename_result, "commit": None}
+        self.view.run("rename", project="dummy-tech", text="Dummy")
+        self.assertFalse([e for e in self.ui.events if e[0] == "pill"])
+
+    def test_rename_follows_a_filtered_agenda(self):
+        self.client.rename_result = {**self.client.rename_result, "was": "dummy"}
+        self.view.run("agenda", project="dummy")
+        self.view.run("rename", project="dummy", text="Dummy")
+        self.assertEqual(self.view._filter, "dummy")
+        self.client.rename_result = {**self.client.rename_result, "was": "dummy",
+                                     "project": "dummy-arm"}
+        self.view.run("rename", project="dummy", text="Dummy arm")
+        self.assertEqual(self.view._filter, "dummy-arm")
+
+    def test_an_open_project_that_is_gone_shows_the_projects(self):
+        self.view.run("open", project="dummy")
+        self.client.view_result = {"error": "no project 'dummy'", "status": 404}
+        self.view._refresh_open()
+        self.assertEqual(self.ui.cards()[-1]["view"], "projects")
 
     def test_rename_errors(self):
         self.assertIn("error", json.loads(self.view.run("rename", project="dummy")))

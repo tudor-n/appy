@@ -263,6 +263,10 @@ impl App {
 
         let shell = self.ui.card_shell(kind);
         let size = self.ui.card_size(kind);
+        if kind == CardKind::Desk && card.leaving_since.is_some() {
+            // closing under a still pointer may send no "leave": don't hold it next time
+            self.ui.desk.hovered.set(false);
+        }
         let (target, rate) = if card.leaving_since.is_some() {
             if shell.is_present() {
                 shell.pop_out();

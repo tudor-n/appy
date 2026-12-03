@@ -114,6 +114,8 @@ class DeskClient:
             if "error" not in data:
                 return UNREACHABLE
             data = {**data, "status": r.status_code}  # an outage, not bad input (is_outage)
+        elif r.status_code == 404 and "error" in data:
+            data = {**data, "status": 404}  # a project that's gone (desk_view falls back)
         elif r.status_code >= 400 and "error" not in data:
             # e.g. {"detail": "Not Found"} from a route the Mac doesn't have yet
             detail = data.get("detail")

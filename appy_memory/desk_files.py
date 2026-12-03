@@ -133,10 +133,12 @@ _KEYED = re.compile(r"^[^:;]{1,40}:\s*\S")
 
 
 def spec_lines(text: str) -> List[str]:
-    """The spec facts in `text`: one per line (a leading "- " dropped), and `a: 1; b: 2`
+    """The spec facts in `text`: one per line (a real or a written "\\n"; a leading "- "
+    dropped), and `a: 1; b: 2`
     split when every part is `key: value` (a semicolon inside one value stays)."""
     out: List[str] = []
-    for raw in text.splitlines():
+    # a literal backslash-n counts too: the model may copy an escaped example
+    for raw in re.split(r"\r?\n|\\n", text):
         line = raw.strip()
         if line.startswith("- "):
             line = line[2:].strip()

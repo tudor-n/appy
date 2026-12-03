@@ -146,13 +146,17 @@ class DeskView:
             return _err(UNREACHABLE_TEXT)
         if "error" in result:
             return json.dumps(_error(result))
-        self.ui.desk_committed("change", str(result.get("summary") or ""),
-                               str(result.get("commit") or ""))
+        if result.get("commit"):  # (a pill with no commit would Undo something else)
+            self.ui.desk_committed("change", str(result.get("summary") or ""),
+                                   str(result["commit"]))
         self.refresh_projects()
-        with self._lock:
-            if self._slug == result.get("was"):
-                self._slug = result.get("project")
-        self._refresh_open()
+        with self._lock:  # the open card follows it, a project's tab or its agenda
+            was, now = result.get("was"), result.get("project")
+            if self._slug == was:
+                self._slug = now
+            if self._filter == was:
+                self._filter = now
+        self._refresh_open(fresh=False)  # just refreshed
         return json.dumps({"renamed": result.get("was"), "to": result.get("project"),
                            "title": result.get("title")})
 
@@ -201,7 +205,8 @@ class DeskView:
         if "error" in result:
             return _error(result)
         summary = str(result.get("summary") or "")
-        self.ui.desk_committed(action, summary, str(result.get("commit") or ""))
+        if result.get("commit"):  # (a pill with no commit would Undo something else)
+            self.ui.desk_committed(action, summary, str(result["commit"]))
         if fields.get("move_to"):  # may have made a project
             self.refresh_projects()
         self._refresh_open()
@@ -356,12 +361,16 @@ class DeskView:
                 self.refresh_projects()
         return slug
 
-    def _refresh_open(self) -> None:
-        """Re-fetch and re-send the open card; keep what's shown if the Mac can't answer."""
+    def _refresh_open(self, fresh: bool = True) -> None:
+        """Re-fetch and re-send the open card; keep what's shown if the Mac can't answer.
+        A project that's gone (an undone rename or add) shows the projects instead."""
         with self._lock:
             if not self._open:
                 return
-            built = self._build(self._view, self._filter, self._slug, self._part)
+            built = self._build(self._view, self._filter, self._slug, self._part, fresh)
+            if built.get("status") == 404 and (self._slug or self._filter):
+                self._view, self._slug, self._filter = "projects", None, None
+                built = self._build("projects", None, None, self._part, fresh)
             if "error" not in built:
                 self._payload = built["payload"]
             self._resend()

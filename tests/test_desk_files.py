@@ -79,6 +79,9 @@ class DeskFilesTest(unittest.TestCase):
         # a semicolon inside one value stays
         self.assertEqual(spec_lines("Power: 5 V; 3 A max"), ["Power: 5 V; 3 A max"])
         self.assertEqual(spec_lines("Runs on the laptop"), ["Runs on the laptop"])
+        # review: an escaped example copied by the model
+        self.assertEqual(spec_lines("Servos: 5x MG996R\\nFrame: aluminium"),
+                         ["Servos: 5x MG996R", "Frame: aluminium"])
 
     def test_journal_and_notes(self):
         j = append_dated("", "Dummy", date(2026, 12, 3), "v4.2 shipped", journal=True)

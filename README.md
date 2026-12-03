@@ -232,7 +232,9 @@ to open it, and say "close it" to close it. It stays open until asked (no timeou
 outside doesn't close it). "Bring up the projects" shows the projects view. A project's spec is one list of
 `Key: value` lines ("Dummy's wrist servo is an MG996R now" replaces the old wrist servo line
 and notes the change in the journal). "Rename dummy tech to dummy" renames a
-project (folder and titles, one commit, undoable; a name another project has is refused). Paste the lines in
+project (folder and titles, one commit, undoable; a name another project has is refused).
+A new project's name drops a trailing "tech" or "project" ("Dummy tech" files under `dummy`,
+"Green Tech" under `green`: rename it if that's wrong). Paste the lines in
 `docs/desk-prompt.md` into your `prompt.txt` (they draw the memory-versus-desk line in Appy's
 voice).
 

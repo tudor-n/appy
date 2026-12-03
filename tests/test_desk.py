@@ -223,6 +223,29 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.desk.add("note", "x", project="lumen-project", now=NOW)["project"], "lumen")
         self.assertEqual(self.desk.add("note", "x", project="robot-arm", now=NOW)["project"], "robot-arm")
 
+    def test_rename_to_the_same_name_is_refused(self):
+        # review: no commit, yet a pill whose plain Undo reverted an unrelated change
+        self.desk.add("note", "x", project="dummy", now=NOW)
+        with self.assertRaises(VaultError) as cm:
+            self.desk.rename("dummy", "dummy")
+        self.assertEqual(cm.exception.status, 400)
+        self.assertEqual(self.desk.rename("dummy", "Dummy arm")["project"], "dummy-arm")
+
+    def test_rename_takes_names_with_dots_and_apostrophes(self):
+        self.desk.add("note", "x", project="fifi", now=NOW)
+        r = self.desk.rename("fifi", "Fifi 2.0")
+        self.assertEqual((r["project"], r["title"]), ("fifi-20", "Fifi 2.0"))
+        r = self.desk.rename("fifi-20", "fifi's arm")
+        self.assertEqual((r["project"], r["title"]), ("fifis-arm", "Fifi's arm"))
+
+    def test_rename_refuses_a_folder_with_other_files(self):
+        self.desk.add("note", "x", project="dummy", now=NOW)
+        (self.root / "projects" / "dummy" / "wiring.png").write_bytes(b"x")
+        with self.assertRaises(VaultError) as cm:
+            self.desk.rename("dummy", "Dummy arm")
+        self.assertEqual(cm.exception.status, 409)
+        self.assertIn("wiring.png", str(cm.exception))
+
     def test_rename_moves_the_project_and_undo_brings_it_back(self):
         self.desk.add("spec", "Wrist servo: MG996R", project="dummy-v1", now=NOW)
         t = self.desk.add("task", "Print the clamp", project="dummy-v1", now=NOW)

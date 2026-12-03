@@ -261,12 +261,22 @@ class Desk:
         if not title:
             raise VaultError(400, "rename needs the new name")
         title = title[0].upper() + title[1:]
-        new = self._normalise(title)
+        # the slug keeps what a slug can hold ("Fifi 2.0" -> fifi-20, "Fifi's arm" -> fifis-arm)
+        new = self._normalise(re.sub(r"[^a-z0-9\s-]", "", title.lower()).strip() or "-")
         if new == GENERAL:
             raise VaultError(400, "General is taken: pick another name")
         if new != old and new in self._project_slugs():
             raise VaultError(409, "there's already a project '%s': pick another name" % new)
         was = self._title(old)
+        if new == old and title == was:
+            # no commit, so no pill: a pill's plain Undo would revert an unrelated change
+            raise VaultError(400, "it's already called %s" % title)
+        known = {self._rel(old, part).rsplit("/", 1)[-1] for part in PARTS}
+        others = sorted(p.name for p in (self.root / "projects" / old).iterdir()
+                        if p.name not in known) if new != old else []
+        if others:
+            raise VaultError(409, "projects/%s has other files (%s): move them first"
+                             % (old, ", ".join(others[:3])))
         tx = _Tx(self)
         for part in PARTS:
             path = self.root / self._rel(old, part)

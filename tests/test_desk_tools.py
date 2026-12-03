@@ -252,7 +252,9 @@ class DeskToolTests(unittest.TestCase):
                      "what's the controller on Dummy?", "is Dummy's servo an MG996R?",
                      "the clamp is printed in PETG", "my laptop has 32 GB of RAM",
                      "Dummy is cute", "hello Appy", "Dummy is OK now", "Fifi is ASAP for me",
-                     "my keyboard is aluminium"):
+                     "my keyboard is aluminium", "fifi is HUGE now", "I love dummy, he's GREAT",
+                     "dummy is my BEST project", "Fifi has been running all day, I'm so happy LMAO",
+                     "I'm going to work on dummy, the NASA video was cool"):
             with self.subTest(text):  # (the weather word may still force get_weather)
                 self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
 
@@ -285,6 +287,17 @@ class DeskToolTests(unittest.TestCase):
                     with self.subTest(text=text, projects=len(projects)):
                         self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
             self.assertEqual(self.forced("note that I like jazz").name, "memory_remember")
+            # review: facts about him or people stay memory's
+            tools.set_desk_projects(PROJECTS)
+            for text in ("note about my sister: she's allergic to nuts",
+                         "note about Mia: she likes jazz", "note for the record: I hate mushrooms",
+                         "note for future reference: my PSU is a Riden",
+                         "note on my health: I'm allergic to penicillin",
+                         "take a note on Tudor: likes jazz"):
+                with self.subTest(text):
+                    self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
+            self.assertEqual(self.forced("note about fifi: bigger wheels"),
+                             ForcedCall("desk_add", None))
         finally:
             tools.set_memory(None)
 
@@ -302,6 +315,17 @@ class DeskToolTests(unittest.TestCase):
         self.assertEqual(self.forced("mark it as done"), ForcedCall("desk", None))
         self.assertIsNone(self.forced("did I mark the servo order as done?"))
         self.assertIsNone(tools.desk_call("check the weather"))
+        # review: everyday sentences that matched, one ticking "dent-is-t" off
+        for text in ("set a timer for when the pasta is done",
+                     "set a reminder for when the laundry is done",
+                     "check if the LED strip is off", "check whether the lamp is off",
+                     "can you check if the lights are off",
+                     "set the volume to 30 when this song is finished",
+                     "set focus mode, I'm done chatting", "Mark is done with his exam",
+                     "check out this song, it kicks off", "tick tock, my time is off",
+                     "mark my words, this is done", "mark the time I'm completely done"):
+            with self.subTest(text):
+                self.assertIsNone(tools.desk_call(text))
 
     def test_bud_is_a_lead_in(self):
         # Tudor says "yo bud ..." / "bud, ..." all the time
@@ -320,6 +344,16 @@ class DeskToolTests(unittest.TestCase):
                              "text": text.rstrip("?").split()[-1]}))
         self.assertEqual(self.forced("rename fifi to Fifi Mk2"), ForcedCall(
             "desk", {"action": "rename", "project": "fifi", "text": "Fifi Mk2"}))
+        # review: the end of the sentence isn't part of the name
+        for text, name in (("rename dummy tech to dummy please", "dummy"),
+                           ("can you rename dummy tech to dummy, please?", "dummy"),
+                           ("rename the dummy tech project to dummy bud", "dummy"),
+                           ("rename dummy tech to just dummy", "dummy"),
+                           ("rename dummy tech to Dummy for me", "Dummy")):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text).fallback_args["text"], name)
+        self.assertIsNone(tools.desk_call(
+            "rename dummy tech to dummy and add a task to print the base"))
         for text in ("rename this playlist to chill", "rename lumen to lamp"):
             with self.subTest(text):  # names no desk project
                 self.assertIsNone(self.forced(text))
@@ -376,6 +410,15 @@ class LooseWrittenCallTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(tools.parse_written_call(text, "desk", _params("desk")), want)
 
+    def test_a_line_break_inside_a_written_string(self):
+        # review: a multi-line spec written as text didn't parse
+        self.assertEqual(tools.parse_written_call(
+            "desk_add(kind='spec', project='dummy', text='Servos: 5x MG996R\nFrame: aluminium')",
+            "desk_add", _params("desk_add")),
+            {"kind": "spec", "project": "dummy", "text": "Servos: 5x MG996R\nFrame: aluminium"})
+        self.assertEqual(tools.parse_written_call("desk:agenda", "desk", _params("desk")),
+                         {"action": "agenda"})
+
     def test_not_a_call(self):
         for text in ("desk is clear today", "desk agenda for the week is light, nothing due",
                      "desk_frobnicate(x='1')", "desk search part:shelf query:x",
@@ -394,13 +437,15 @@ class LooseWrittenCallTests(unittest.TestCase):
         start = lambda head: tools.written_call_start(head, tools.DESK_TOOL_SCHEMAS)
         for head, want in (("desk_add(kind", "desk_add"), ("desk(", "desk"),
                            ("desk_done(", "desk"), ("desk agenda\n", "desk"),
-                           ("desk search ", "desk"), ("desk call: ", "desk"), ("desk: ", "desk"),
+                           ("desk search ", "desk"), ("desk call: ", "desk"), ("desk: ", None),
                            ("desk project:dummy ", "desk"),
                            # still could be either
                            ("de", None), ("desk", None), ("desk_", None), ("desk_do", None),
                            ("desk ag", None),
+                           ("desk:agenda\n", "desk"),
                            # plain replies
                            ("Desk's clear", False), ("desk is clear", False), ("deskwork", False),
+                           ("desk: all clear today", False), ("desk done, nothing left", False),
                            ("desk_frob(", False), ("hello", False), ("desk, then", False)):
             with self.subTest(head):
                 self.assertEqual(start(head), want)

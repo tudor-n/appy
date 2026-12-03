@@ -113,7 +113,7 @@ class DeskClientTests(unittest.TestCase):
         c = DeskClient(httpx.Client(base_url="http://x", transport=httpx.MockTransport(
             lambda r: httpx.Response(404, json={"error": "the desk isn't set up"}))), SID)
         self.assertEqual(c.projects(), [])
-        self.assertEqual(c.agenda(), {"error": "the desk isn't set up"})
+        self.assertEqual(c.agenda(), {"error": "the desk isn't set up", "status": 404})
 
     def mock(self, status: int, body) -> DeskClient:
         return DeskClient(httpx.Client(base_url="http://x", transport=httpx.MockTransport(

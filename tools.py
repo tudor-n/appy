@@ -401,9 +401,9 @@ DESK_TOOL_SCHEMAS = [
                     "kind": {"type": "string",
                              "enum": ["task", "reminder", "note", "spec", "journal"]},
                     "text": {"type": "string", "description": (
-                        "One short sentence. For spec: Key: value, one fact per line, several "
-                        "facts on several lines (e.g. \"Wrist servo: MG996R, 180°\\nFrame: "
-                        "aluminium\"); the same key later replaces the old value.")},
+                        "One short sentence. For spec: Key: value (e.g. Wrist servo: MG996R), "
+                        "one fact per line, several facts on several lines; the same key later "
+                        "replaces the old value.")},
                     "project": {"type": "string"},
                     "due": {"type": "string"},
                     "remind": {"type": "string"},
@@ -1016,7 +1016,11 @@ def parse_written_call(text: str, name: str, params: dict | None = None) -> dict
 def _call_args(call_text: str) -> dict | None:
     """The literal, named arguments of `call_text` (one call, nothing else), else None."""
     try:
-        call = _JsonNames().visit(ast.parse(call_text, mode="eval").body)
+        try:
+            tree = ast.parse(call_text, mode="eval")
+        except SyntaxError:  # a real line break inside a string ("a: 1⏎b: 2")
+            tree = ast.parse(_escape_string_newlines(call_text), mode="eval")
+        call = _JsonNames().visit(tree.body)
         if not isinstance(call, ast.Call):
             return None
         if call.args:
@@ -1069,7 +1073,7 @@ def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
         args = {"action": named[1], **args}
         return args if _fits(args, params) else None
     line = text.strip().split("\n", 1)[0]
-    loose = re.match(rf"{re.escape(name)}(?:\s+call\b)?\s*:?\s+(.*)$", line)
+    loose = re.match(rf"{re.escape(name)}(?:\s+call\b)?\s*(?::\s*|\s+)(.*)$", line)
     if not loose:
         return None
     body, props = loose[1], list(params.get("properties", {}))
@@ -1107,15 +1111,15 @@ def written_call_start(head: str, schemas: list[dict]):
         return None if any(n.startswith(word) or word.startswith(n + "_") for n in names) else False
     rest = head[len(word):]
     if word in names and _actions(names[word]):
-        if rest.startswith(":"):
-            return word
-        token = re.match(r"\s+(\S+)(\s)?", rest)
-        if not rest[0].isspace():
+        if rest[0] != ":" and not rest[0].isspace():
             return False
+        token = re.match(r"\s*([^\s,]+)([\s,])?", rest[1:] if rest[0] == ":" else rest)
         if not token or not token[2]:
             return None  # the next word is still coming
         params = names[word]
-        if (token[1].rstrip(":,") in ("call", *_actions(params))
+        if token[2] == ",":  # "desk done, nothing left": prose
+            return False
+        if (token[1].rstrip(":") in ("call", *_actions(params))
                 or re.match(r"(" + "|".join(map(re.escape, params.get("properties", {})))
                             + r")[:=]", token[1])):
             return word
@@ -1124,6 +1128,22 @@ def written_call_start(head: str, schemas: list[dict]):
         if word.startswith(n + "_") and rest.startswith("("):
             return n if word[len(n) + 1:] in _actions(params) else False
     return False
+
+
+def _escape_string_newlines(text: str) -> str:
+    """`text` with line breaks inside quoted strings written as \\n."""
+    out, quote, i = [], None, 0
+    while i < len(text):
+        c = text[i]
+        if quote and c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            quote = None if quote == c else (quote or c)
+        out.append("\\n" if c == "\n" and quote else c)
+        i += 1
+    return "".join(out)
 
 
 class _JsonNames(ast.NodeTransformer):
@@ -1219,8 +1239,34 @@ def _open_call(what: str) -> ForcedCall | None:
 # "note for fifi: ..." is a desk note, even for a project the desk doesn't have yet (it's
 # made then): seen live with an empty desk, it went to memory as a fact
 _DESK_NOTE = re.compile(
-    _LEAD + r"(?:(?:make|take|add|write)\s+(?:a\s+)?)?note\s+(?:for|on|about)\s+"
-    r"(?!(?:me|myself|self)\b)(?:the\s+)?\w[\w' -]{0,40}?\s*:\s*\S", re.IGNORECASE)
+    _LEAD + r"(?:(?:make|take|add|write)\s+(?:a\s+)?)?note\s+(?P<prep>for|on|about)\s+"
+    r"(?:the\s+)?(?P<name>\w[\w' -]{0,40}?)\s*:\s*\S", re.IGNORECASE)
+# Not a project's name: "note for the record:", "note on my health:", "note about Tudor:"
+# are facts for memory (review, 4 Dec)
+_NOT_A_PROJECT = frozenset((
+    "my", "his", "her", "their", "our", "your", "a", "an", "record", "future", "reference",
+    "later", "now", "today", "tomorrow", "tonight", "me", "myself", "self", "tudor", "mom",
+    "mum", "dad", "sister", "brother", "girlfriend", "boyfriend", "friend", "work", "school"))
+
+
+def _project_named(words: str) -> str | None:
+    """The desk project all of `words` name (its slug or keywords), else None."""
+    said = [w for w in re.findall(r"[a-z0-9]+", words.lower()) if w not in ("the", "project", "s")]
+    slug = known_project(" ".join(said))
+    if not said or slug is None or not set(said) <= _desk_matcher.get(slug, set()) | {slug}:
+        return None
+    return slug
+
+
+def _note_for_desk(prep: str, name: str) -> bool:
+    """"note for X:" is a desk note when X is a project, or could be a new one: one or two
+    words, "for"/"on" (not "about": "note about Mia" is about a person), not a word like
+    "record" or "my"."""
+    if _project_named(name):
+        return True
+    words = name.lower().split()
+    return (prep.lower() in ("for", "on") and 1 <= len(words) <= 2
+            and words[0].strip("'") not in _NOT_A_PROJECT)
 # "rename dummy tech to dummy", "change dummy tech's name to dummy"
 _DESK_RENAME = re.compile(
     _LEAD + r"(?:rename\s+(?:the\s+)?(?P<old>.+?)(?:\s+project)?\s+(?:to|as|into)\s+(?P<new>.+?)"
@@ -1230,10 +1276,16 @@ _DESK_RENAME = re.compile(
 
 # "mark the servo order as done", "tick off the dentist", "cross the filament task off":
 # seen live, Gemma filed "Servo order: done" as a new task instead
+# The item: no comma, no verb or "when" ("check if the lamp is off", "Mark is done with his
+# exam", "set a timer for when the pasta is done" all matched once: review, 4 Dec)
+_DONE_ITEM = (r"(?!(?:if|whether|that|out|my\s+words)\b)"
+              r"(?:(?!\b(?:is|are|was|were|i'm|it's|when|while|for|with)\b)[^,;?])+?")
 _DESK_DONE = re.compile(
-    _LEAD + r"(?:mark|set)\s+(?P<a>.+?)\s+(?:as\s+)?(?:done|complete[d]?|finished)"
-    r"|" + _LEAD[1:] + r"(?:tick|cross|check)\s+(?:off\s+(?P<b>.+?)|(?P<c>.+?)\s+off)"
-    r"(?:\s+(?:the|my)\s+(?:list|desk|to-?do(?: list)?))?\s*[.!]*\s*$", re.IGNORECASE)
+    _LEAD + r"(?:mark\s+(?P<a>" + _DONE_ITEM + r")\s+(?:as\s+)?(?:done|complete[d]?|finished)"
+    r"|(?:tick|cross|check)\s+(?:off\s+(?P<b>" + _DONE_ITEM + r")|(?P<c>" + _DONE_ITEM
+    + r")\s+off))"
+    r"(?:\s+(?:on|from|off)?\s*(?:the|my)\s+(?:list|desk|to-?do(?: list)?))?\s*[.!]*\s*$",
+    re.IGNORECASE)
 
 
 def _done_query(what: str) -> str:
@@ -1242,13 +1294,24 @@ def _done_query(what: str) -> str:
     return re.sub(r"\s+(?:task|reminder|item|one)$", "", what, flags=re.IGNORECASE).strip()
 
 
+def _new_name(new: str) -> str | None:
+    """The name in "...to dummy please" / "to just dummy" / "to Dummy for me"; None when it
+    doesn't look like just a name ("dummy and add a task ...": the model reads that one)."""
+    name = _DESK_FILLER_END.sub("", new.strip())
+    name = re.sub(r"\s+for\s+me$", "", name, flags=re.IGNORECASE)
+    name = _DESK_FILLER_END.sub("", name)
+    name = re.sub(r"^(?:just|simply)\s+", "", name, flags=re.IGNORECASE).strip(" \"'")
+    if not name or "," in name or re.search(r"\band\b", name, re.IGNORECASE) or len(name.split()) > 4:
+        return None
+    return name
+
+
 def _rename_call(old: str, new: str) -> ForcedCall | None:
     """The rename for a desk project named by all of `old`'s words, else None."""
-    words = [w for w in re.findall(r"[a-z0-9]+", old.lower()) if w not in ("the", "project", "s")]
-    slug = known_project(" ".join(words))
-    if not words or slug is None or not set(words) <= _desk_matcher.get(slug, set()) | {slug}:
+    slug, name = _project_named(old), _new_name(new)
+    if slug is None or name is None:
         return None
-    return ForcedCall("desk", {"action": "rename", "project": slug, "text": new.strip()})
+    return ForcedCall("desk", {"action": "rename", "project": slug, "text": name})
 
 
 def desk_call(text: str) -> ForcedCall | None:
@@ -1260,11 +1323,13 @@ def desk_call(text: str) -> ForcedCall | None:
         return ForcedCall("desk", {"action": "agenda"})
     if _DESK_PROJECTS.match(text):
         return ForcedCall("desk", {"action": "projects"})
-    if (_DESK_ADD.match(text) or _DESK_NOTE.match(text)) and not asking:
+    note = _DESK_NOTE.match(text)
+    if (_DESK_ADD.match(text) or (note and _note_for_desk(note["prep"], note["name"]))) and not asking:
         return ForcedCall("desk_add", None)
     if not asking and (done := _DESK_DONE.match(text)):
         what = _done_query(done.group("a") or done.group("b") or done.group("c") or "")
-        if what and what.lower() not in ("it", "that", "this", "them", "those"):
+        # (a short query matches inside other items: "is" in "dentist")
+        if len(what) >= 3 and what.lower() not in ("it", "that", "this", "them", "those"):
             return ForcedCall("desk", {"action": "done", "query": what})
         return ForcedCall("desk", None)  # "mark it done": the model knows which
     if (renamed := _DESK_RENAME.match(text)) and (call := _rename_call(
@@ -1292,7 +1357,9 @@ _EXACT_VALUE = re.compile(
 _MATERIAL = re.compile(
     r"\b(?:petg|pla\+?|abs|tpu|asa|nylon|polycarbonate|alumin(?:i)?um|steel|brass|copper"
     r"|carbon fib(?:er|re)|acrylic|plywood|mdf)\b", re.IGNORECASE)
-_ACRONYM = re.compile(r"\b(?!(?:OK|LOL|OMG|WTF|ASAP|FYI|BTW|TBH|IDK|AI|PR|ETA)\b)[A-Z]{3,6}\b")
+# Capitals alone are emphasis ("fifi is HUGE now"): only a part's acronym counts
+_ACRONYM = re.compile(r"\b(?:ESP|PCA|PSU|PCB|USB|LED|CNC|MCU|IMU|BMS|TFT|OLED|LCD|GPIO|UART|SPI"
+                      r"|PWM|BLDC|ESC|RGB|SBC|SSD|HDD|RAM|CPU|GPU)\b")
 
 
 def _spec_value(text: str) -> bool:

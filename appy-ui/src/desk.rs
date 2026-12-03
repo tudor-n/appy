@@ -514,6 +514,10 @@ impl DeskCardUi {
         inner.pages.add_named(&body, Some(&name));
         if animate && moved {
             inner.pages.set_visible_child_full(&name, StackTransitionType::Crossfade);
+            if !inner.pages.is_transition_running() {
+                // GTK skipped it (animations off, or not mapped yet): no notify will come
+                drop_hidden_pages(&inner.pages);
+            }
         } else {
             // the same view again (a refresh): swapped in place, no fade
             inner.pages.set_visible_child_full(&name, StackTransitionType::None);
@@ -553,7 +557,9 @@ impl DeskCardUi {
         tab.set_focus_on_click(false);
         if current {
             mark_tab(&tab, true);
-        } else {
+        }
+        // every tab: after a click lights another one, this one must work again
+        {
             let (send, slug) = (self.sender(), slug.to_string());
             tab.connect_clicked(move |tab| {
                 if tab.has_css_class("current") {
