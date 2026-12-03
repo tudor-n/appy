@@ -16,11 +16,15 @@ UNREACHABLE = json.dumps({"error": "the desk is unreachable right now"})
 DESK_RULES = (
     "The desk holds Tudor's tasks, reminders and project notes (spec, journal, notes); it is "
     "separate from long-term memory. Facts about Tudor go to memory; project specs, numbers, "
-    "versions, tasks, reminders and dates go to the desk with desk_add. Answer questions about "
-    "a project's numbers, specs, architecture or tasks from its project notes (an attached "
-    "spec, or desk search/read), never from memory. Never say something is filed, done or "
-    "changed unless you called the tool this turn. Dates in desk calls are YYYY-MM-DD or "
-    "YYYY-MM-DD HH:MM, worked out from the date in the turn stamp."
+    "versions, tasks, reminders and dates go to the desk with desk_add. Any request to remind, "
+    "add, note, file, move, push, mark done, show, open or close something on the desk, and any "
+    "fact about a project (hardware, a part, a version, a number), needs a desk_add or desk tool call first (a real "
+    "tool call, never text like desk_add(...), and no [expression] tag before it), then a short reply. \"What do I need to do or look into?\" is desk "
+    "agenda. Never "
+    "say something is filed, done or changed unless you called the tool this turn. Answer "
+    "questions about a project's numbers, specs, architecture or tasks from its project notes "
+    "(an attached spec, or desk search/read), never from memory or by guessing. Dates in desk "
+    "calls are YYYY-MM-DD or YYYY-MM-DD HH:MM, worked out from the date in the turn stamp."
 )
 
 

@@ -388,10 +388,11 @@ DESK_TOOL_SCHEMAS = [
         "function": {
             "name": "desk_add",
             "description": (
-                "File a task, reminder, note, spec line or journal entry on the desk. Call it "
-                "whenever Tudor asks to be reminded of or to add something. project is a slug "
-                "from [Projects] (or a new one); leave it out for general. due/remind: "
-                "YYYY-MM-DD or YYYY-MM-DD HH:MM."
+                "File something on the desk; call it before saying it is filed. Never use it to tick off or change items (use desk). kind: reminder "
+                "(remind me...; put the time in remind, not due), task (something to do), spec (any statement of a fact, part, number or version of a "
+                "project, even without a verb like note), journal (what happened on a project), note (a loose idea, or a new "
+                "project). project is a slug from [Projects] (or a new one); omit for general. "
+                "due/remind: YYYY-MM-DD or YYYY-MM-DD HH:MM."
             ),
             "parameters": {
                 "type": "object",
@@ -402,7 +403,8 @@ DESK_TOOL_SCHEMAS = [
                     "project": {"type": "string"},
                     "due": {"type": "string"},
                     "remind": {"type": "string"},
-                    "prio": {"type": "string", "enum": ["high", "normal", "low"]},
+                    "prio": {"type": "string", "enum": ["high", "normal", "low"],
+                             "description": "high for urgent, low for no rush."},
                     "section": {"type": "string", "description": "Spec section heading."},
                 },
                 "required": ["kind", "text"],
@@ -414,9 +416,12 @@ DESK_TOOL_SCHEMAS = [
         "function": {
             "name": "desk",
             "description": (
-                "Show or change things on the desk: the agenda, the projects, a project's "
-                "spec/tasks/journal/notes, search, or tick/change/delete an item by id. "
-                "project is a slug from [Projects]; leave it out for general."
+                "Show or change things on the desk. agenda: what is due, open or to do (project optional). "
+                "projects: list them. open: put a project's spec/tasks/journal/notes on the "
+                "card (project + part; show my fifi tasks is open fifi tasks); close: close the card. read/search: get text for "
+                "yourself to answer a question. done: tick an item off (mark X as done). change/delete: an existing item, by id or "
+                "by query words (never search first to move, tick or change something); change sets due, remind (a new "
+                "date; push/reschedule a reminder = remind), prio, or move_to (to move an item to another project). project is a slug from [Projects]."
             ),
             "parameters": {
                 "type": "object",
@@ -429,10 +434,10 @@ DESK_TOOL_SCHEMAS = [
                     "part": {"type": "string", "enum": ["spec", "tasks", "journal", "notes"]},
                     "id": {"type": "string", "description": "Item id, e.g. t-1a2b."},
                     "due": {"type": "string"},
-                    "remind": {"type": "string"},
+                    "remind": {"type": "string", "description": "New reminder date: push the dentist to Tuesday sets remind."},
                     "prio": {"type": "string", "enum": ["high", "normal", "low"]},
                     "text": {"type": "string"},
-                    "move_to": {"type": "string", "description": "Project slug to move to."},
+                    "move_to": {"type": "string", "description": "Move an item here: move the filament task to fifi is action change, query filament, move_to fifi, no search first."},
                 },
                 "required": ["action"],
             },

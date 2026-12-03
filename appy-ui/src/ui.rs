@@ -517,7 +517,7 @@ fn brand_header() -> GtkBox {
     title.add_css_class("brand-title");
 
     let subtitle = Label::builder()
-        .label("AI assistant v4.1.3")
+        .label("AI assistant v4.2.0")
         .xalign(0.0)
         .halign(Align::Start)
         .build();

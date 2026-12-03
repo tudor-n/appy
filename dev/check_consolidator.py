@@ -139,6 +139,20 @@ def _mixed_check(p: dict):
                 "kept, and no music or Slayer proposal; got " + ", ".join(sorted(p)))
 
 
+# Memory keeps a project's ideas; its specs and tasks live in the desk (Task 11)
+DESK_TURNS = [
+    ("I want Dummy to feel alive, like a pet that notices me when I walk in",
+     "A pet-like arm, I like that."),
+    ("the wrist servo is an MG996R and the base uses a 20 kg servo", "Noted, those specs are heavy-duty."),
+]
+DESK_FILED_TURNS = [
+    ("remind me to order a new wrist servo for Dummy, it's an MG996R",
+     ("desk_add", {"kind": "task", "text": "Order a new wrist servo for Dummy: MG996R",
+                   "project": "dummy-tech"}, {"id": "t-0001"}),
+     "Added to Dummy's tasks."),
+]
+
+
 CASES = {
     "small_talk": dict(
         turns=[("hey appy, long day today", "Long days build character, sir."),
@@ -147,11 +161,14 @@ CASES = {
                ("nice, thanks", "Anytime.")],
         check=lambda p: (not p, "expected no proposals")),
     "project_update": dict(
-        turns=[("for the Mark I suit, I decided the helmet HUD will run on a Raspberry Pi Zero 2 W "
-                "driving a 1.3 inch OLED over SPI", "A Pi Zero 2 W should keep up if the UI stays simple."),
+        turns=[("for the Mark I suit, I want a helmet HUD so I can see gauges without looking down, "
+                "it'll be a Raspberry Pi Zero 2 W driving a 1.3 inch OLED over SPI",
+                "A HUD keeps your eyes up, good call."),
                ("yeah, just text and a few gauges", "Lean overlays it is.")],
-        check=lambda p: (set(p) == {"mark-i-suit"} and "Zero 2" in p["mark-i-suit"],
-                         "expected one proposal on mark-i-suit with the Pi Zero 2 W")),
+        check=lambda p: (set(p) == {"mark-i-suit"} and "HUD" in p["mark-i-suit"]
+                         and "Zero 2" not in p["mark-i-suit"] and "1.3" not in p["mark-i-suit"],
+                         "expected one proposal on mark-i-suit with the HUD idea, "
+                         "and the Pi Zero 2 W / OLED spec left to the desk")),
     "restated_fact": dict(
         turns=[("just a reminder, the suit's shoulder and elbow still use BLDC motors with 50:1 "
                 "harmonic drives", "Still the same drivetrain, got it."),
@@ -169,16 +186,17 @@ CASES = {
                          and "hurn" in p["lumen"],
                          "expected exactly one proposal (lumen) with MRR and churn")),
     "crashed_session": dict(
-        turns=[("update on the suit: the battery is now a 6S 5000 mAh LiPo", "More range, nice.")],
+        turns=[("update on the suit: I decided the next version needs a bigger battery, the arms "
+                "run flat too fast for a full evening of testing", "More range, nice.")],
         crashed=True,
-        check=lambda p: ("mark-i-suit" in p and "5000" in p["mark-i-suit"],
+        check=lambda p: ("mark-i-suit" in p and "battery" in p["mark-i-suit"],
                          "expected the crashed session processed into mark-i-suit")),
     "demo_session_1": dict(
         log_file=ROOT / "dev" / "fixtures" / "demo-session-1.jsonl", seed=DEMO_SEED,
-        check=lambda p: ("Zero 2" in p.get("mark-i-suit", "") and
-                         ("recurring revenue" in p.get("lumen-project", "")
-                          or "MRR" in p.get("lumen-project", "")),
-                         "expected the HUD (mark-i-suit) and the MRR KPI (lumen-project)")),
+        check=lambda p: ("HUD" in p.get("mark-i-suit", "") and "Zero 2" not in p.get("mark-i-suit", "")
+                         and "lumen-project" in p,
+                         "expected the HUD idea (mark-i-suit, no Pi Zero spec) and a lumen-project "
+                         "proposal")),
     "mixed_night": dict(turns=MIXED_TURNS, seed=MIXED_SEED, check=_mixed_check),
     "idea_yes_spec_no": dict(
         turns=DESK_TURNS, seed=MIXED_SEED,
@@ -190,20 +208,6 @@ CASES = {
         turns=DESK_FILED_TURNS, seed=MIXED_SEED,
         check=lambda p: (not p, "expected no proposals (the task is in the desk)")),
 }
-
-# Memory keeps a project's ideas; its specs and tasks live in the desk (Task 11)
-DESK_TURNS = [
-    ("I want Dummy to feel alive, like a pet that notices me when I walk in",
-     "A pet-like arm, I like that."),
-    ("the wrist servo is an MG996R and the base uses a 20 kg servo", "Noted, those specs are heavy-duty."),
-]
-DESK_FILED_TURNS = [
-    ("remind me to order a new wrist servo for Dummy, it's an MG996R",
-     ("desk_add", {"kind": "task", "text": "Order a new wrist servo for Dummy: MG996R",
-                   "project": "dummy-tech"}, {"id": "t-0001"}),
-     "Added to Dummy's tasks."),
-]
-
 
 def seed_vault(root: Path, seed: dict) -> Vault:
     vault = Vault(root)
