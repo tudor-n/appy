@@ -203,8 +203,10 @@ def parse_notes(text: str) -> List[dict]:
 # ---- agenda ----
 
 def _earliest(item: Item) -> Optional[str]:
-    """The earlier of due/remind as a sortable 'YYYY-MM-DD HH:MM' string."""
-    whens = [w if len(w) > 10 else w + " 00:00" for w in (item.due, item.remind) if w]
+    """The earlier of due/remind as a sortable 'YYYY-MM-DD HH:MM' string.
+
+    A date-only value counts as end of day, so it sorts after timed values that day."""
+    whens = [w if len(w) > 10 else w + " 23:59" for w in (item.due, item.remind) if w]
     return min(whens) if whens else None
 
 
@@ -217,8 +219,8 @@ def label(item: Item, today: datetime.date) -> Tuple[str, bool]:
     if delta < 0:
         return "%d %s" % (day.day, day.strftime("%b")), True
     if delta == 0:
-        has_time = (item.remind and len(item.remind) > 10) or (item.due and len(item.due) > 10)
-        return (when[11:] if has_time else "today"), False
+        timed = [w[11:] for w in (item.due, item.remind) if w and len(w) > 10 and w[:10] == when[:10]]
+        return (min(timed) if timed else "today"), False
     if delta == 1:
         return "tomorrow", False
     if delta < 7:

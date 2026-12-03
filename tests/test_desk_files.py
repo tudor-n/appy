@@ -105,3 +105,12 @@ class DeskFilesTest(unittest.TestCase):
                  Item("t-f", "task", "in 3 days", False, "2026-12-06", None)]
         ordered = sorted(items, key=lambda i: agenda_key(i, today, items.index(i)))
         self.assertEqual([i.id for i in ordered], ["t-d", "t-e", "t-f", "t-c", "t-b", "t-a"])
+
+    def test_label_and_order_with_due_and_remind_same_day(self):
+        today = date(2026, 12, 3)
+        both = Item("t-1", "task", "x", False, "2026-12-03", "2026-12-03 10:00")
+        self.assertEqual(label(both, today), ("10:00", False))
+        dateonly = Item("t-2", "task", "y", False, "2026-12-03", None)
+        timed = Item("t-3", "reminder", "z", False, None, "2026-12-03 18:00")
+        ordered = sorted([dateonly, timed], key=lambda i: agenda_key(i, today, 0))
+        self.assertEqual([i.id for i in ordered], ["t-3", "t-2"])
