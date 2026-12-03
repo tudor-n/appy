@@ -130,10 +130,9 @@ class GitRepo:
             else:
                 self._git("revert", "--no-edit", sha)
         except GitError:
-            for undo in (("revert", "--abort"), ("reset", "-q", "--hard", "HEAD")):
-                try:
-                    self._git(*undo)
-                except GitError:
-                    pass
+            try:
+                self._git("revert", "--abort")  # never reset --hard: it'd eat hand edits
+            except GitError:
+                pass
             raise
         return self._git("rev-parse", "--short", "HEAD").strip()

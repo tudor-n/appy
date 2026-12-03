@@ -200,6 +200,16 @@ class DeskTests(unittest.TestCase):
         self.assertTrue(u["undone"].startswith("desk: "))
         self.assertEqual(self.desk.agenda(today=NOW.date())["total"], 0)
 
+    def test_failed_undo_keeps_hand_edits(self):
+        r = self.desk.add("task", "x", project="dummy", session="2026-12-03_090000", now=NOW)
+        path = self.root / r["file"]
+        edited = path.read_text() + "hand edit, not committed\n"
+        path.write_text(edited)  # overlaps the file the undo would revert
+        with self.assertRaises(VaultError) as cm:
+            self.desk.undo(session="2026-12-03_090000")
+        self.assertEqual(cm.exception.status, 500)
+        self.assertEqual(path.read_text(), edited)
+
     def test_open_is_idempotent_and_ignores_log(self):
         self.desk.add("task", "x", said="s", now=NOW)
         Desk(self.root).open()
