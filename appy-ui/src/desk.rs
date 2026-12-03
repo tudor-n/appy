@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, Grid, Label, Orientation, PolicyType, ScrolledWindow, glib,
+    Align, Box as GtkBox, Button, Grid, Label, Orientation, PolicyType, Revealer,
+    RevealerTransitionType, ScrolledWindow, Stack, StackTransitionType, glib,
 };
 
 use crate::card::CardShell;
@@ -32,6 +33,16 @@ const PROJECT_BODY_MAX: i32 = 340;
 const LIST_BODY_MAX: i32 = 360;
 /// How long a ticked row takes to fade out (matches `.desk-row.fading` in style.css).
 const FADE: Duration = Duration::from_millis(300);
+/// A faded row then folds away (its height eases to nothing), in ms.
+const FOLD_MS: u32 = 220;
+/// A new view or tab crossfades in while the body's height eases to the new one, in ms
+/// (the bubbles' and chat's timing).
+const SWAP_MS: u32 = 220;
+/// A hovered row unfolds to its full text (and folds back), in ms.
+const UNFOLD_MS: u32 = 180;
+/// How much of the way to its new width the card goes each frame (list ↔ project view);
+/// the same exponential ease the cards move with.
+const WIDTH_EASE: f64 = 0.28;
 const TABS: [(DeskPart, &str); 4] = [
     (DeskPart::Spec, "spec"),
     (DeskPart::Tasks, "tasks"),
@@ -347,6 +358,14 @@ struct Inner {
     count: Label,
     tabs: GtkBox,
     scrolled: ScrolledWindow,
+    /// The body: each view or tab is a page, crossfaded in (see `SWAP_MS`).
+    pages: Stack,
+    /// What the body shows (view, part, project), to crossfade only when that changes.
+    shown: RefCell<Option<(DeskView, DeskPart, String)>>,
+    page_serial: Cell<u32>,
+    /// The width the card is easing to, and whether that's under way (`WIDTH_EASE`).
+    width_to: Rc<Cell<i32>>,
+    widening: Rc<Cell<bool>>,
     on_send: RefCell<Option<Rc<SendFn>>>,
     ticked: Rc<RefCell<Ticked>>,
 }
@@ -376,6 +395,20 @@ impl DeskCardUi {
             .propagate_natural_height(true)
             .max_content_height(LIST_BODY_MAX)
             .build();
+        let pages = Stack::builder()
+            .transition_type(StackTransitionType::Crossfade)
+            .transition_duration(SWAP_MS)
+            .interpolate_size(true)
+            .vhomogeneous(false)
+            .hhomogeneous(false)
+            .build();
+        // Once a crossfade is over, the page it left is dropped
+        pages.connect_transition_running_notify(|pages| {
+            if !pages.is_transition_running() {
+                drop_hidden_pages(pages);
+            }
+        });
+        scrolled.set_child(Some(&pages));
 
         let shell = CardShell::with_size(LIST_WIDTH, -1);
         shell.root.add_css_class("desk-card");
@@ -399,6 +432,11 @@ impl DeskCardUi {
                 count,
                 tabs,
                 scrolled,
+                pages,
+                shown: RefCell::new(None),
+                page_serial: Cell::new(0),
+                width_to: Rc::new(Cell::new(LIST_WIDTH)),
+                widening: Rc::new(Cell::new(false)),
                 on_send: RefCell::new(None),
                 ticked: Rc::new(RefCell::new(Ticked::default())),
             }),
@@ -429,9 +467,9 @@ impl DeskCardUi {
     pub fn set(&self, card: &DeskCard) {
         let inner = &self.inner;
         let project = card.view == DeskView::Project;
-        self.shell
-            .root
-            .set_size_request(if project { PROJECT_WIDTH } else { LIST_WIDTH }, -1);
+        // On screen, everything eases into the new view; popping in, it's just set
+        let animate = self.shell.is_present();
+        self.ease_width(if project { PROJECT_WIDTH } else { LIST_WIDTH }, animate);
         inner
             .scrolled
             .set_max_content_height(if project { PROJECT_BODY_MAX } else { LIST_BODY_MAX });
@@ -468,7 +506,44 @@ impl DeskCardUi {
         if body.first_child().is_none() {
             body.append(&dim_label("Nothing here yet."));
         }
-        inner.scrolled.set_child(Some(&body));
+        let key = (card.view, card.part, card.slug.clone());
+        let moved = inner.shown.replace(Some(key.clone())) != Some(key);
+        let serial = inner.page_serial.get().wrapping_add(1);
+        inner.page_serial.set(serial);
+        let name = format!("page{serial}");
+        inner.pages.add_named(&body, Some(&name));
+        if animate && moved {
+            inner.pages.set_visible_child_full(&name, StackTransitionType::Crossfade);
+        } else {
+            // the same view again (a refresh): swapped in place, no fade
+            inner.pages.set_visible_child_full(&name, StackTransitionType::None);
+            drop_hidden_pages(&inner.pages);
+        }
+    }
+
+    /// Ease the card to `width` (or set it, when it isn't on screen).
+    fn ease_width(&self, width: i32, animate: bool) {
+        let inner = &self.inner;
+        inner.width_to.set(width);
+        if !animate {
+            self.shell.root.set_size_request(width, -1);
+            return;
+        }
+        if inner.widening.replace(true) {
+            return; // the running ease picks up the new width
+        }
+        let (to, widening) = (inner.width_to.clone(), inner.widening.clone());
+        self.shell.root.add_tick_callback(move |root, _| {
+            let (now, target) = (root.width_request(), to.get());
+            let next = ease_step(now, target, WIDTH_EASE);
+            root.set_size_request(next, -1);
+            if next == target {
+                widening.set(false);
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
     }
 
     fn tab(&self, slug: &str, part: DeskPart, name: &str, current: bool) -> Button {
@@ -515,15 +590,9 @@ impl DeskCardUi {
             let row = GtkBox::new(Orientation::Horizontal, 6);
             let mark = Label::new(Some("○"));
             mark.add_css_class("desk-mark");
-            let text = Label::builder()
-                .label(text)
-                .xalign(0.0)
-                .hexpand(true)
-                .ellipsize(gtk4::pango::EllipsizeMode::End)
-                .build();
-            text.add_css_class("desk-text");
+            let (text_pages, short) = unfolding(text);
             row.append(&mark);
-            row.append(&text);
+            row.append(&text_pages);
             if let Some(project) = project {
                 let project = dim_label(project);
                 project.set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -546,13 +615,20 @@ impl DeskCardUi {
                 row.append(&bang);
             }
             let button = row_button(&row);
-            unfold_on_hover(&button, &text);
+            unfold_on_hover(&button, &text_pages, &short);
             if let Some(at) = struck_at {
                 strike(&button, &mark, true);
                 fade_later(&button, &self.inner.ticked, id, at);
             }
             self.tick_on_click(&button, &mark, model.clone(), index);
-            body.append(&button);
+            // held in a revealer so a faded row folds away instead of vanishing
+            let holder = Revealer::builder()
+                .transition_type(RevealerTransitionType::SlideUp)
+                .transition_duration(FOLD_MS)
+                .reveal_child(true)
+                .child(&button)
+                .build();
+            body.append(&holder);
         }
     }
 
@@ -665,7 +741,12 @@ fn fade_later(row: &Button, ticked: &Rc<RefCell<Ticked>>, id: &str, at: Instant)
     glib::timeout_add_local_once(wait, move || {
         if ticked.borrow().should_fade(&id, Instant::now()) {
             row.add_css_class("fading");
-            glib::timeout_add_local_once(FADE, move || row.set_visible(false));
+            glib::timeout_add_local_once(FADE, move || {
+                match row.parent().and_downcast::<Revealer>() {
+                    Some(holder) => holder.set_reveal_child(false), // folds away
+                    None => row.set_visible(false),
+                }
+            });
         }
     });
 }
@@ -690,23 +771,74 @@ fn mark_tab(tab: &Button, current: bool) {
     }
 }
 
-/// A row's text is one line, cut short; hovering the row shows all of it, wrapped to the
-/// card's width.
-fn unfold_on_hover(row: &Button, text: &Label) {
-    text.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-    text.set_max_width_chars(1); // the card's width decides, not the text
+/// A row's text: one line, cut short (the first page), or all of it wrapped to the card's
+/// width (the second). Returns the pages and the short label.
+fn unfolding(text: &str) -> (Stack, Label) {
+    let short = Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
+    short.add_css_class("desk-text");
+    let full = Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .wrap_mode(gtk4::pango::WrapMode::WordChar)
+        .max_width_chars(1) // the card's width decides, not the text
+        .build();
+    full.add_css_class("desk-text");
+    let pages = Stack::builder()
+        .transition_type(StackTransitionType::Crossfade)
+        .transition_duration(UNFOLD_MS)
+        .interpolate_size(true)
+        .vhomogeneous(false)
+        .hhomogeneous(false) // sized to the shown text: the row's labels keep their room
+        .hexpand(true)
+        .build();
+    pages.add_named(&short, Some("short"));
+    pages.add_named(&full, Some("full"));
+    pages.set_visible_child_name("short");
+    (pages, short)
+}
+
+/// Hovering the row unfolds its text when it's cut short; leaving folds it back.
+fn unfold_on_hover(row: &Button, pages: &Stack, short: &Label) {
     let motion = gtk4::EventControllerMotion::new();
-    let t = text.clone();
+    let (p, s) = (pages.clone(), short.clone());
     motion.connect_enter(move |_, _, _| {
-        t.set_ellipsize(gtk4::pango::EllipsizeMode::None);
-        t.set_wrap(true);
+        if s.layout().is_ellipsized() {
+            p.set_visible_child_name("full");
+        }
     });
-    let t = text.clone();
-    motion.connect_leave(move |_| {
-        t.set_wrap(false);
-        t.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    });
+    let p = pages.clone();
+    motion.connect_leave(move |_| p.set_visible_child_name("short"));
     row.add_controller(motion);
+}
+
+/// Drop every page but the one shown.
+fn drop_hidden_pages(pages: &Stack) {
+    let shown = pages.visible_child();
+    let mut child = pages.first_child();
+    while let Some(page) = child {
+        child = page.next_sibling();
+        if Some(&page) != shown.as_ref() {
+            pages.remove(&page);
+        }
+    }
+}
+
+/// One frame of the width ease: a share of the way to `to`, at least a pixel, landing on it.
+fn ease_step(now: i32, to: i32, share: f64) -> i32 {
+    let gap = (to - now) as f64;
+    if gap.abs() <= 1.0 {
+        return to;
+    }
+    let step = (gap * share).round();
+    let step = if step == 0.0 { gap.signum() } else { step };
+    now + step as i32
 }
 
 fn or<'a>(text: &'a str, fallback: &'a str) -> &'a str {
@@ -1066,5 +1198,19 @@ mod tests {
         // kinds newer than this UI: no Undo
         let o = burst(DeskKind::Other, "x", "c9", t0);
         assert_eq!(o.undo_label(), None);
+    }
+
+    #[test]
+    fn the_width_ease_lands_exactly_both_ways() {
+        for (from, to) in [(240, 320), (320, 240), (240, 241), (300, 300)] {
+            let (mut w, mut frames) = (from, 0);
+            while w != to {
+                let next = ease_step(w, to, WIDTH_EASE);
+                assert!((next - to).abs() < (w - to).abs(), "{from}->{to} stuck at {w}");
+                w = next;
+                frames += 1;
+            }
+            assert!(frames <= 20, "{from}->{to} took {frames} frames");
+        }
     }
 }

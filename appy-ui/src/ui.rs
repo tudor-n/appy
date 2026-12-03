@@ -497,6 +497,12 @@ fn install_styles() -> CssProvider {
 /// A transparent fullscreen overlay above normal windows, taking keyboard focus only
 /// when clicked.
 fn init_layer_shell(window: &ApplicationWindow) {
+    if !gtk4_layer_shell::is_supported() {
+        // No layer shell (GDK_BACKEND=broadway, for looking at the UI in a browser): a
+        // plain window, screen-sized, so the cards have room
+        window.set_default_size(1280, 800);
+        return;
+    }
     window.init_layer_shell();
     window.set_namespace(Some("appy-overlay"));
     window.set_layer(Layer::Top);
