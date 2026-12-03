@@ -336,6 +336,47 @@ class AgentTurnTests(unittest.TestCase):
         sent = client.calls[1]["messages"]
         self.assertEqual(sent[-2]["tool_calls"][0]["id"], sent[-1]["tool_call_id"])
 
+    def _desk_agent(self, scripts, ran):
+        agent, client, speaker, ui = make_agent(
+            scripts, run_tool=lambda n, a: ran.append((n, a)) or '{"ok":true}')
+        agent.tools = [{"type": "function", "function": {"name": "desk_add"}},
+                       {"type": "function", "function": {"name": "desk"}}]
+        return agent, client, speaker, ui
+
+    def test_a_call_written_as_text_is_never_spoken_and_is_retried_forced(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("[neutral] desk_add(kind='spec', project='dummy', text='MG996R')")],
+            [tool_chunk(0, "c1", "desk_add", '{"kind":"spec","text":"MG996R"}')],
+            [text_chunk("[happy] Filed.")],
+        ], ran)
+        run_quietly(agent, "Dummy's wrist servo is an MG996R now")
+
+        self.assertEqual(ran, [("desk_add", '{"kind":"spec","text":"MG996R"}')])
+        self.assertEqual(speaker.spoken, ["Filed."])
+        self.assertNotIn("desk_add(", " ".join(speaker.spoken))
+        self.assertEqual(client.calls[1]["tool_choice"], "required")
+        self.assertEqual([t["function"]["name"] for t in client.calls[1]["tools"]], ["desk_add"])
+
+    def test_a_call_written_as_text_twice_says_it_wasnt_done(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add(kind='spec', text='x')")],
+            [text_chunk("desk_add(kind='spec', text='x')")],
+        ], ran)
+        run_quietly(agent, "Appy is on 4.2")
+
+        self.assertEqual(ran, [])
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(" ".join(speaker.spoken), agent_mod.SKIPPED_FORCED_REPLY["desk_add"])
+
+    def test_a_reply_that_merely_starts_like_a_tool_name_is_spoken(self):
+        ran = []
+        agent, client, speaker, _ = self._desk_agent([[text_chunk("Desk work is dull, sir.")]], ran)
+        run_quietly(agent, "hi")
+        self.assertEqual(speaker.spoken, ["Desk work is dull, sir."])
+        self.assertEqual(len(client.calls), 1)
+
     def test_skipped_forced_call_without_fallback_says_it_wasnt_done(self):
         # "remember it": only the model knows what to save. If it skips the call anyway,
         # its "I've saved it" must not reach Tudor (seen live: three false claims in a row)

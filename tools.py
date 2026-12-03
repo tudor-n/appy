@@ -447,6 +447,7 @@ DESK_TOOL_SCHEMAS = [
 
 _desk = None  # a desk_view.DeskView, set by main() when memory is on
 _NO_DESK = json.dumps({"error": "the desk isn't set up"})
+_desk_slugs: set[str] = set()  # every project slug, even ones with no keywords (appy)
 _desk_matcher: dict[str, set[str]] = {}  # project slug -> keywords that name it
 
 
@@ -459,6 +460,8 @@ def set_desk_projects(projects: list[dict]) -> None:
     """Rebuild what known_project matches against (DeskView calls this when projects change)."""
     from note_attach import _keywords
     _desk_matcher.clear()
+    _desk_slugs.clear()
+    _desk_slugs.update(str(p.get("slug") or "") for p in projects if p.get("slug"))
     for p in projects:
         slug = str(p.get("slug") or "")
         if slug and (words := _keywords(slug, str(p.get("title") or ""))):
@@ -1062,6 +1065,24 @@ def desk_call(text: str) -> ForcedCall | None:
     return None
 
 
+# Exact-looking values (a digit, a model number, a version) in a statement about a project
+# are specs: they live in the desk. Gemma often writes the call out as text or just says "noted"
+_EXACT_VALUE = re.compile(r"\d|[A-Z]{2,}\d|\bv\d")
+
+
+def desk_spec_call(text: str) -> ForcedCall | None:
+    """"Dummy's wrist servo is an MG996R now": a statement (not a question) that names a known
+    project and holds an exact-looking value. The model picks the kind and the project."""
+    if (_desk is None or text.rstrip().endswith("?") or not _FACT_VERB.search(text)
+            or not _EXACT_VALUE.search(text)):
+        return None
+    words = set(re.findall(r"[a-z0-9]+", text.lower()))
+    # "appy" is no keyword (it's Appy's own name), so a slug said as a word counts too
+    if known_project(text) is None and not words & _desk_slugs:
+        return None
+    return ForcedCall("desk_add", None)
+
+
 def forced_call(user_text: str, recent_tools: frozenset[str],
                 strict_music: bool = False) -> ForcedCall | None:
     """The call the next turn must make: memory_forget / memory_remember for a clear
@@ -1106,6 +1127,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
                                                 names_playlist=getattr(_dj, "names_playlist",
                                                                        lambda words: False))):
         return music
+    if spec := desk_spec_call(text):
+        return spec
     weather = bool(_WEATHER_WORDS.search(user_text)) or (
         "get_weather" in recent_tools and bool(_TIME_FOLLOW_UP.search(user_text))
     )

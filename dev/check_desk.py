@@ -3,6 +3,8 @@
 Sends each phrasing with the real system prompt (prompt.txt + docs/desk-prompt.md + memory block + projects block),
 the full tool set main.py sends with memory on, and a fixed turn stamp to the LLM in .env
 (BASE_URL / MODEL). No forced call. Scores the first tool call; the tools are never executed.
+Two scores per run: (a) the model alone, (b) the production path (tools.forced_call forcing
+a tool, and agent.py's retry of a call written out as text).
 No project spec is attached, so case 13 (a spec question) needs a desk read/search call.
 
     .venv/bin/python dev/check_desk.py [runs, default 1]
@@ -89,6 +91,55 @@ CASES = [
 ]
 
 
+class StubDesk:
+    """Just enough desk for tools.desk_call: the card is open only for case 9."""
+    open_ = False
+
+    def is_open(self):
+        return self.open_
+
+
+def first_call(client, model, prompt, schemas, prior, text, only=None):
+    """One request; the first tool call as (name, args-dict-or-None, raw), plus the reply text."""
+    offered = [t for t in schemas if only and t["function"]["name"] == only] or schemas
+    extra = {"tool_choice": "required"} if only else {}
+    r = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "system", "content": prompt}, *prior,
+                  {"role": "user", "content": f"{STAMP} {text}"}],
+        tools=offered, temperature=0.4, reasoning_effort="none", max_tokens=300, **extra)
+    msg = r.choices[0].message
+    call = (msg.tool_calls or [None])[0]
+    if not call:
+        return None, msg.content or ""
+    try:
+        args = json.loads(call.function.arguments)
+    except ValueError:
+        args = None
+    return (call.function.name, args, call.function.arguments), msg.content or ""
+
+
+def production(client, model, prompt, schemas, prior, text, desk):
+    """What main.py + agent.py do: tools.forced_call forces a tool (only it is offered, with
+    tool_choice required; a skipped call is made with the forced fallback args), and a call
+    written out as text is retried once, forced. Returns (call or None, shown text)."""
+    forced = tools.forced_call(text, frozenset())
+    call, content = first_call(client, model, prompt, schemas, prior, text,
+                               forced.name if forced else None)
+    if call is None and not forced:
+        name = next((t["function"]["name"] for t in schemas
+                     if content.lstrip().lstrip("[").split("]", 1)[-1].lstrip()
+                     .startswith(t["function"]["name"] + "(")), None)
+        if name:  # agent.py: never speak it, retry once forcing that tool
+            forced = tools.ForcedCall(name, None)
+            call, content = first_call(client, model, prompt, schemas, prior, text, name)
+            content = f"(written as text, retried forced) {content}"
+    if call is None and forced and forced.fallback_args is not None:
+        call = (forced.name, forced.fallback_args, json.dumps(forced.fallback_args))
+        content = "(skipped, agent made the call) " + content
+    return call, content
+
+
 def main():
     load_dotenv(ROOT / ".env")
     if not os.getenv("BASE_URL"):
@@ -97,32 +148,34 @@ def main():
     base = (ROOT / os.getenv("PROMPT_FILE", "prompt.txt")).read_text(encoding="utf-8").strip()
     # docs/desk-prompt.md is what Tudor pastes into prompt.txt, so test with it appended
     lines = (ROOT / "docs" / "desk-prompt.md").read_text(encoding="utf-8").split("```")[1].strip()
-    prompt = system_prompt(base + "\n\n" + lines, SAMPLE) + "\n\n" + projects_block(FIXED_PROJECTS)
+    prompt = (system_prompt(base + "\n\n" + lines, SAMPLE) + "\n\n"
+              + projects_block(FIXED_PROJECTS))
     client = OpenAI(base_url=os.getenv("BASE_URL"), api_key=os.getenv("API_KEY", "ollama"))
     model = os.getenv("MODEL", "google/gemma-4-26b-a4b")
     schemas = tools.TOOL_SCHEMAS + tools.MEMORY_TOOL_SCHEMAS + tools.DESK_TOOL_SCHEMAS
+    desk = StubDesk()
+    tools.set_desk(desk)
+    tools.set_desk_projects(FIXED_PROJECTS)
+    tools.set_memory(object())  # memory is on, so its forced calls apply too
     print(f"model {model}, {len(schemas)} tools, system prompt {len(prompt)} chars\n")
 
     for run in range(1, runs + 1):
-        score = 0
+        score = {"a": 0, "b": 0}
         for i, (text, check, prior) in enumerate(CASES, 1):
-            r = client.chat.completions.create(
-                model=model,
-                messages=[{"role": "system", "content": prompt}, *prior,
-                          {"role": "user", "content": f"{STAMP} {text}"}],
-                tools=schemas, temperature=0.4, reasoning_effort="none", max_tokens=300)
-            msg = r.choices[0].message
-            call = (msg.tool_calls or [None])[0]
-            ok, shown = False, "(no call) " + (msg.content or "")[:70]
-            if call:
-                shown = f"{call.function.name} {call.function.arguments}"
-                try:
-                    ok = bool(check(call.function.name, json.loads(call.function.arguments)))
-                except ValueError:
-                    pass
-            score += ok
-            print(f"{'PASS' if ok else 'FAIL'} {i:2d} {text!r}\n        {shown}")
-        print(f"\nrun {run}: {score}/{len(CASES)}\n")
+            desk.open_ = bool(prior)
+            row = []
+            for mode in ("a", "b"):
+                if mode == "a":
+                    call, content = first_call(client, model, prompt, schemas, prior, text)
+                else:
+                    call, content = production(client, model, prompt, schemas, prior, text, desk)
+                ok = bool(call and call[1] is not None and check(call[0], call[1]))
+                score[mode] += ok
+                shown = f"{call[0]} {call[2]}" if call else "(no call) " + content[:60]
+                row.append(f"{'PASS' if ok else 'FAIL'} ({mode}) {shown}")
+            print(f"{i:2d} {text!r}\n      " + "\n      ".join(row))
+        print(f"\nrun {run}: (a) model alone {score['a']}/{len(CASES)}, "
+              f"(b) production path {score['b']}/{len(CASES)}\n")
 
 
 if __name__ == "__main__":

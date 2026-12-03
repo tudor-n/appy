@@ -176,6 +176,36 @@ class DeskToolTests(unittest.TestCase):
             tools.set_memory(None)
             tools.set_dj(None)
 
+    def test_a_statement_with_an_exact_value_about_a_project_forces_desk_add(self):
+        tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"},
+                                            {"slug": "workbench", "title": "Workbench"}])
+        for text in ("Dummy's wrist servo is an MG996R now", "Appy is on 4.2",
+                     "the workbench uses v2 clamps"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+
+    def test_other_sentences_do_not_force_a_spec(self):
+        for text in ("what's the controller on Dummy?", "is Dummy's servo an MG996R?",
+                     "the clamp is printed in PETG", "my laptop has 32 GB of RAM",
+                     "Dummy is cute", "hello Appy"):
+            with self.subTest(text):
+                self.assertIsNone(self.forced(text))
+
+    def test_a_music_request_with_a_number_still_goes_to_music(self):
+        class DJ:
+            def riff_state(self):
+                return "playing"
+
+            def names_playlist(self, words):
+                return False
+
+        tools.set_dj(DJ())
+        try:
+            self.assertEqual(self.forced("play some 80s music").name, "play_music")
+            self.assertEqual(self.forced("play something 80s for dummy").name, "play_music")
+        finally:
+            tools.set_dj(None)
+
     def test_skipped_reply(self):
         self.assertEqual(SKIPPED_FORCED_REPLY["desk_add"], "That didn't get filed. Tell me again?")
 

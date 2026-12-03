@@ -13,7 +13,7 @@ from compaction import (
 )
 from session_log import NullLogger
 from streaming import ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_repeats
-from tools import TOOL_SCHEMAS, run_tool as default_run_tool
+from tools import TOOL_SCHEMAS, ForcedCall, run_tool as default_run_tool
 
 KEEP_RECENT_TOOL_OUTPUTS = 6
 # A model that keeps calling tools would otherwise loop forever. After this many tool
@@ -342,6 +342,7 @@ class Agent:
         return True
 
     def _run_rounds(self, effort: str, speak_aloud: bool, force=None):
+        retried = False  # a call written out as text is retried once, forced
         said = ""  # what Appy already said this turn, before tool calls: never said again
         for round_no in range(MAX_TOOL_ROUNDS + 1):
             allow_tools = round_no < MAX_TOOL_ROUNDS
@@ -353,6 +354,17 @@ class Agent:
                 effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced),
                 said=said,
             )
+            if self.last_written_call and not tool_calls and not forced:
+                name = self.last_written_call
+                print(f"[model wrote {name}(...) as text; retrying it as a call] ", end="", flush=True)
+                if retried or not allow_tools:
+                    reply, expression = SKIPPED_FORCED_REPLY.get(name, TOOL_LOOP_FALLBACK), "skeptical"
+                    self._deliver(reply, expression, speak_aloud)
+                else:
+                    retried = True
+                    forced = ForcedCall(name, None)
+                    reply, expression, tool_calls, finish = self._stream_round(
+                        effort, speak_aloud, allow_tools, name, hold=True, said=said)
             if forced and finish in ("length", "timeout"):
                 # Stopped before it finished: whatever it wrote is no call to run. Treated
                 # as a skipped call, and what it wrote is logged to find out why it ran away
@@ -514,6 +526,28 @@ class Agent:
         chunker = SpeechChunker()
         tool_calls: dict[int, dict] = {}
         reply = ""
+        self.last_written_call = None
+        names = [t["function"]["name"] for t in tools]
+        probe, started = "", hold  # the start of an unheld reply, until it's clear it isn't a call
+
+        def gate(text: str):
+            """A reply that starts `desk_add(` is a call written out as text (the model
+            sometimes does that): it's collected, never printed or spoken."""
+            nonlocal reply, probe, started
+            if self.last_written_call:
+                reply += text
+                return
+            if started:
+                return on_text(text)
+            probe += text
+            head = probe.lstrip()
+            if not head:
+                return
+            if hit := next((n for n in names if head.startswith(n + "(")), None):
+                self.last_written_call, reply = hit, head
+            elif not any((n + "(").startswith(head) for n in names):
+                started = True
+                on_text(probe)
 
         def on_text(text: str):
             nonlocal reply
@@ -551,7 +585,7 @@ class Agent:
                 if delta.content:
                     text = tags.feed(hidden.feed(delta.content))
                     if text:
-                        on_text(text)
+                        gate(text)
         except openai.APITimeoutError:
             if not force_tool:
                 raise
@@ -560,7 +594,10 @@ class Agent:
         # A very short reply may still be held back waiting for a closing "]"
         leftover = tags.feed(hidden.flush()) + tags.flush()
         if leftover:
-            on_text(leftover)
+            gate(leftover)
+        if not started and not self.last_written_call and probe.strip():
+            started = True
+            on_text(probe)  # a short reply that was only waiting to see if it was a call
 
         tail = drop_repeats(chunker.flush(), said)
         if speak_aloud and tail:
