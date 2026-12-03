@@ -178,7 +178,7 @@ class DeskToolTests(unittest.TestCase):
         self.assertEqual(by["desk_add"]["required"], ["kind", "text"])
         self.assertEqual(by["desk"]["properties"]["action"]["enum"],
                          ["agenda", "projects", "open", "close", "search", "read", "done",
-                          "change", "delete"])
+                          "change", "delete", "rename"])
         self.assertEqual(by["desk"]["properties"]["part"]["enum"],
                          ["spec", "tasks", "journal", "notes"])
         self.assertNotIn("said", by["desk_add"]["properties"])
@@ -269,6 +269,35 @@ class DeskToolTests(unittest.TestCase):
                      "Has Dummy got an MG996R", "I wonder if Dummy's servo is an MG996R",
                      "any idea if Dummy's servo is an MG996R"):
             with self.subTest(text):
+                self.assertIsNone(self.forced(text))
+
+    def test_a_note_for_a_project_goes_to_the_desk_even_a_new_one(self):
+        # seen live: with an empty desk, "note for fifi: ..." went to memory as a fact
+        tools.set_memory(object())
+        try:
+            for projects in (PROJECTS, []):
+                tools.set_desk_projects(projects)
+                for text in ("note for fifi: figure out what's causing the voltage drop",
+                             "Appy, note for lumen: try a warmer LED", "note on Dummy: oil the base",
+                             "make a note for fifi: bigger wheels"):
+                    with self.subTest(text=text, projects=len(projects)):
+                        self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+            self.assertEqual(self.forced("note that I like jazz").name, "memory_remember")
+        finally:
+            tools.set_memory(None)
+
+    def test_rename_a_project(self):
+        tools.set_desk_projects(PROJECTS + [{"slug": "dummy-tech", "title": "Dummy tech"}])
+        for text in ("rename dummy tech to dummy", "rename the dummy tech project to Dummy",
+                     "Appy, can you rename dummy tech to dummy?", "change dummy tech's name to dummy"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall(
+                    "desk", {"action": "rename", "project": "dummy-tech",
+                             "text": text.rstrip("?").split()[-1]}))
+        self.assertEqual(self.forced("rename fifi to Fifi Mk2"), ForcedCall(
+            "desk", {"action": "rename", "project": "fifi", "text": "Fifi Mk2"}))
+        for text in ("rename this playlist to chill", "rename lumen to lamp"):
+            with self.subTest(text):  # names no desk project
                 self.assertIsNone(self.forced(text))
 
     def test_weather_with_appy_and_a_number_stays_weather(self):

@@ -260,7 +260,13 @@ impl ChatLog {
         pill.add_css_class("status-pill");
         pill.add_css_class("memory-pill");
         pill.set_halign(Align::Center);
-        let title = Label::new(Some(title_text));
+        // One line, cut short: a desk pill's title is a whole summary ("Spec: Dummy · ...")
+        // and unwrapped it stretched the overlay (the full text is in the unfolded list)
+        let title = Label::builder()
+            .label(title_text)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .max_width_chars(34)
+            .build();
         title.add_css_class("status-pill-text");
         pill.append(&title);
 

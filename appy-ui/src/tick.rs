@@ -269,6 +269,9 @@ impl App {
             }
             let (cx, cy) = body.center();
             ((cx - size.0 * 0.5, cy - size.1 * 0.5), CARD_EASE_LEAVING)
+        } else if kind == CardKind::Desk {
+            let hovered = self.ui.desk.hovered.get();
+            (layout::desk_target(slot, card.pos, size, self.ui.window_size(), hovered), CARD_EASE)
         } else {
             (slot, CARD_EASE)
         };

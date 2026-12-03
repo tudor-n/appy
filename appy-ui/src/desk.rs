@@ -337,6 +337,8 @@ type SendFn = dyn Fn(ClientEvent);
 /// the function given to `set_on_send`.
 pub struct DeskCardUi {
     pub shell: CardShell,
+    /// Whether the pointer is on the card (it holds still then: see `layout::desk_target`).
+    pub hovered: Rc<Cell<bool>>,
     inner: Rc<Inner>,
 }
 
@@ -381,8 +383,17 @@ impl DeskCardUi {
         shell.root.append(&tabs);
         shell.root.append(&scrolled);
 
+        let hovered = Rc::new(Cell::new(false));
+        let motion = gtk4::EventControllerMotion::new();
+        let h = hovered.clone();
+        motion.connect_enter(move |_, _, _| h.set(true));
+        let h = hovered.clone();
+        motion.connect_leave(move |_| h.set(false));
+        shell.root.add_controller(motion);
+
         Self {
             shell,
+            hovered,
             inner: Rc::new(Inner {
                 title,
                 count,
@@ -461,15 +472,27 @@ impl DeskCardUi {
     }
 
     fn tab(&self, slug: &str, part: DeskPart, name: &str, current: bool) -> Button {
-        let label = if current { name.to_uppercase() } else { name.to_string() };
-        let tab = Button::with_label(&label);
+        let tab = Button::with_label(name);
+        tab.set_widget_name(name);
         tab.add_css_class("desk-tab");
         tab.set_focus_on_click(false);
         if current {
-            tab.add_css_class("current");
+            mark_tab(&tab, true);
         } else {
             let (send, slug) = (self.sender(), slug.to_string());
-            tab.connect_clicked(move |_| {
+            tab.connect_clicked(move |tab| {
+                if tab.has_css_class("current") {
+                    return; // already asked for: its content is on the way
+                }
+                // Lit at once: the content follows when the backend sends it
+                let mut sibling = tab.parent().and_then(|p| p.first_child());
+                while let Some(other) = sibling {
+                    if let Ok(other) = other.clone().downcast::<Button>() {
+                        mark_tab(&other, false);
+                    }
+                    sibling = other.next_sibling();
+                }
+                mark_tab(tab, true);
                 send(ClientEvent::DeskOpen { slug: slug.clone(), part: Some(part) })
             });
         }
@@ -523,6 +546,7 @@ impl DeskCardUi {
                 row.append(&bang);
             }
             let button = row_button(&row);
+            unfold_on_hover(&button, &text);
             if let Some(at) = struck_at {
                 strike(&button, &mark, true);
                 fade_later(&button, &self.inner.ticked, id, at);
@@ -652,6 +676,37 @@ fn row_button(row: &GtkBox) -> Button {
     button.add_css_class("desk-row");
     button.set_cursor_from_name(Some("pointer"));
     button
+}
+
+/// A tab shown as the current one (upper case) or not (its plain name).
+fn mark_tab(tab: &Button, current: bool) {
+    let name = tab.widget_name();
+    if current {
+        tab.add_css_class("current");
+        tab.set_label(&name.to_uppercase());
+    } else {
+        tab.remove_css_class("current");
+        tab.set_label(&name);
+    }
+}
+
+/// A row's text is one line, cut short; hovering the row shows all of it, wrapped to the
+/// card's width.
+fn unfold_on_hover(row: &Button, text: &Label) {
+    text.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    text.set_max_width_chars(1); // the card's width decides, not the text
+    let motion = gtk4::EventControllerMotion::new();
+    let t = text.clone();
+    motion.connect_enter(move |_, _, _| {
+        t.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+        t.set_wrap(true);
+    });
+    let t = text.clone();
+    motion.connect_leave(move |_| {
+        t.set_wrap(false);
+        t.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    });
+    row.add_controller(motion);
 }
 
 fn or<'a>(text: &'a str, fallback: &'a str) -> &'a str {

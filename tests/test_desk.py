@@ -202,6 +202,45 @@ class DeskTests(unittest.TestCase):
         t = self.desk.view("dummy", "tasks", today=NOW.date())
         self.assertEqual([i["text"] for i in t["items"]], ["t"]); self.assertEqual(t["more"], 0)
 
+    def test_a_new_project_drops_a_trailing_tech_or_project(self):
+        # seen live: with an empty desk Gemma used the memory note's slug, "dummy-tech"
+        r = self.desk.add("spec", "Wrist servo: MG996R", project="dummy-tech", now=NOW)
+        self.assertEqual((r["project"], r["title"]), ("dummy", "Dummy"))
+        self.assertEqual(self.desk.add("note", "x", project="Dummy Tech", now=NOW)["project"], "dummy")
+        self.assertEqual(self.desk.add("note", "x", project="lumen-project", now=NOW)["project"], "lumen")
+        self.assertEqual(self.desk.add("note", "x", project="robot-arm", now=NOW)["project"], "robot-arm")
+
+    def test_rename_moves_the_project_and_undo_brings_it_back(self):
+        self.desk.add("spec", "Wrist servo: MG996R", project="dummy-v1", now=NOW)
+        t = self.desk.add("task", "Print the clamp", project="dummy-v1", now=NOW)
+        r = self.desk.rename("dummy-v1", "Dummy", now=NOW)
+        self.assertEqual((r["project"], r["title"], r["was"]), ("dummy", "Dummy", "dummy-v1"))
+        self.assertEqual(r["summary"], "Renamed Dummy v1 → Dummy")
+        self.assertEqual([p["slug"] for p in self.desk.projects()], ["dummy"])
+        self.assertTrue((self.root / "projects/dummy/spec.md").read_text().startswith("# Dummy\n"))
+        self.assertIn("Wrist servo: MG996R", (self.root / "projects/dummy/spec.md").read_text())
+        self.assertEqual(self.desk.agenda(today=NOW.date())["items"][0]["id"], t["id"])
+        self.assertFalse((self.root / "projects/dummy-v1").exists())
+        self.desk.undo(expect=r["commit"])
+        self.assertEqual([p["slug"] for p in self.desk.projects()], ["dummy-v1"])
+
+    def test_rename_keeps_the_slug_for_a_new_title_only(self):
+        self.desk.add("note", "x", project="lumen", now=NOW)
+        r = self.desk.rename("lumen", "LUMEN lamp v2", now=NOW)
+        self.assertEqual((r["project"], r["title"]), ("lumen-lamp-v2", "LUMEN lamp v2"))
+        r = self.desk.rename("lumen-lamp-v2", "lumen LAMP v2", now=NOW)
+        self.assertEqual((r["project"], r["title"]), ("lumen-lamp-v2", "Lumen LAMP v2"))
+
+    def test_rename_refuses_a_taken_name_or_a_missing_project(self):
+        self.desk.add("note", "x", project="dummy", now=NOW)
+        self.desk.add("note", "y", project="fifi", now=NOW)
+        for project, to, status in (("fifi", "Dummy", 409), ("nope", "x", 404), ("fifi", "", 400),
+                                    ("fifi", "General", 400)):
+            with self.subTest(to):
+                with self.assertRaises(VaultError) as cm:
+                    self.desk.rename(project, to, now=NOW)
+                self.assertEqual(cm.exception.status, status)
+
     def test_projects_listing(self):
         self.desk.add("task", "a", project="fifi", now=NOW); self.desk.add("note", "b", project="dummy", now=NOW)
         ps = self.desk.projects()

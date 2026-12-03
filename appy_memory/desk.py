@@ -37,7 +37,10 @@ _SESSION = re.compile(r"^[\w.-]{1,64}$")
 _CHANGE_FIELDS = ("due", "remind", "prio", "text", "move_to")
 # Words that can follow a project's name and still mean that project ("dummy arm"); any
 # other suffix ("fifi-v2") is a sibling project of its own
-_GENERIC_SUFFIX = ("arm", "robot", "bot", "project", "app")
+_GENERIC_SUFFIX = ("arm", "robot", "bot", "project", "app", "tech")
+# Dropped from a new project's name: "dummy-tech" is the memory note about Dummy, not a
+# project of its own (seen live, with an empty desk)
+_META_SUFFIX = ("tech", "project")
 
 
 def _clean(text) -> str:
@@ -110,6 +113,7 @@ class _Tx:
     def __init__(self, desk: "Desk"):
         self.desk = desk
         self.staged: dict = {}
+        self.removed: set = set()  # files to delete (a renamed project's old files)
 
     def read(self, rel: str) -> str:
         if rel in self.staged:
@@ -125,13 +129,25 @@ class _Tx:
             before = path.read_text(encoding="utf-8") if path.exists() else None
             if before != new:
                 old[rel] = before
+        gone = {rel: (root / rel).read_text(encoding="utf-8")
+                for rel in self.removed if (root / rel).exists()}
         try:
             for rel in old:
                 path = root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 _write_atomic(path, self.staged[rel])
-            return self.desk.git.commit(subject, body, paths=(".",)) if old else None
+            for rel in gone:
+                (root / rel).unlink()
+            for folder in {(root / rel).parent for rel in gone}:
+                try:
+                    folder.rmdir()  # only once it's empty
+                except OSError:
+                    pass
+            return self.desk.git.commit(subject, body, paths=(".",)) if old or gone else None
         except (GitError, OSError) as exc:
+            for rel, text in gone.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                _write_atomic(root / rel, text)
             for rel, before in old.items():
                 path = root / rel
                 if before is None:
@@ -219,6 +235,10 @@ class Desk:
         found = self._match(slug)
         if found:
             return found, False
+        words = slug.split("-")
+        while len(words) > 1 and words[-1] in _META_SUFFIX:
+            words.pop()
+        slug = "-".join(words)
         for part in PARTS:  # a new project starts with all four files, each just a title
             tx.staged.setdefault(self._rel(slug, part), "# %s\n" % _title_from_slug(slug))
         return slug, True
@@ -229,6 +249,39 @@ class Desk:
         if not found:
             raise VaultError(404, "no project '%s'" % slug)
         return found
+
+    def rename(self, project, to, session: str = "", now=None) -> dict:
+        """Give a project a new name: its folder moves to the new name's slug and every
+        file's title changes, in one commit (undo brings it all back). Refuses a name
+        another project has: merging two projects isn't a rename."""
+        old = self._existing(project)
+        if old == GENERAL:
+            raise VaultError(400, "General isn't a project: it can't be renamed")
+        title = _clean(to).strip()
+        if not title:
+            raise VaultError(400, "rename needs the new name")
+        title = title[0].upper() + title[1:]
+        new = self._normalise(title)
+        if new == GENERAL:
+            raise VaultError(400, "General is taken: pick another name")
+        if new != old and new in self._project_slugs():
+            raise VaultError(409, "there's already a project '%s': pick another name" % new)
+        was = self._title(old)
+        tx = _Tx(self)
+        for part in PARTS:
+            path = self.root / self._rel(old, part)
+            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            lines = text.split("\n")
+            if lines and lines[0].startswith("# "):
+                lines[0] = "# " + title
+            else:
+                lines.insert(0, "# " + title)
+            tx.staged[self._rel(new, part)] = "\n".join(lines) if text else "# %s\n" % title
+            if new != old:
+                tx.removed.add(self._rel(old, part))
+        sha = tx.commit("desk: rename %s: %s" % (old, title), "session=" + _session(session))
+        return {"project": new, "title": title, "was": old, "commit": sha,
+                "summary": "Renamed %s → %s" % (was, title)}
 
     def projects(self) -> list:
         seen: dict = {}

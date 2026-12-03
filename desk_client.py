@@ -82,6 +82,10 @@ class DeskClient:
         return self._data("POST", f"/desk/item/{id}",
                           body={**fields, "action": action, "session": self.session_id})
 
+    def rename(self, project: str, to: str) -> Optional[dict]:
+        return self._data("POST", "/desk/rename",
+                          body={"project": project, "to": to, "session": self.session_id})
+
     def undo(self, expect: Optional[str] = None) -> Optional[dict]:
         body = {"session": self.session_id}
         if expect:

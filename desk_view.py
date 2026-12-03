@@ -133,7 +133,28 @@ class DeskView:
             return self._show("project", None, args["project"], args.get("part") or "spec")
         if action in PILL_KINDS:
             return self._item_action(action, args)
+        if action == "rename":
+            return self._rename(args)
         return _err(f"unknown desk action {action}")
+
+    def _rename(self, args: dict) -> str:
+        """rename: project + text (the new name). Its pill is a "change" one (Undo works)."""
+        if not args.get("project") or not str(args.get("text") or "").strip():
+            return _err("rename needs project (which one) and text (its new name)")
+        result = self.client.rename(args["project"], str(args["text"]))
+        if result is None:
+            return _err(UNREACHABLE_TEXT)
+        if "error" in result:
+            return json.dumps(_error(result))
+        self.ui.desk_committed("change", str(result.get("summary") or ""),
+                               str(result.get("commit") or ""))
+        self.refresh_projects()
+        with self._lock:
+            if self._slug == result.get("was"):
+                self._slug = result.get("project")
+        self._refresh_open()
+        return json.dumps({"renamed": result.get("was"), "to": result.get("project"),
+                           "title": result.get("title")})
 
     def _item_action(self, action: str, args: dict) -> str:
         id = str(args.get("id") or "").lstrip("#")  # as the agenda lines show it
@@ -232,8 +253,8 @@ class DeskView:
             if "error" in result:
                 self.ui.desk_error(result["error"])
                 self._resend()  # so buttons the click disabled come back
-        elif kind == "open":
-            result = json.loads(self._show("project", None, job[1], job[2]))
+        elif kind == "open":  # a click: nobody reads the result, so no projects refresh
+            result = json.loads(self._show("project", None, job[1], job[2], fresh=False))
             if "error" in result:
                 self.ui.desk_error(result["error"])
                 self._resend()
@@ -261,10 +282,12 @@ class DeskView:
     # -- the card ----------------------------------------------------------------------
 
     def _show(self, view: str, project: Optional[str], slug: Optional[str],
-              part: Optional[str]) -> str:
-        """Fetch a view, send it as the card, and describe it for the model."""
+              part: Optional[str], fresh: bool = True) -> str:
+        """Fetch a view, send it as the card, and describe it for the model. `fresh`:
+        re-read the projects so the result's open_items / changed are current (a tab
+        click skips it: that's a git log on the Mac, and only the model reads them)."""
         with self._lock:
-            built = self._build(view, project, slug, part or self._part)
+            built = self._build(view, project, slug, part or self._part, fresh)
             if "error" in built:
                 return json.dumps(built)
             payload, result = built["payload"], built["result"]
@@ -276,7 +299,7 @@ class DeskView:
             return json.dumps({**result, "card": "open"})
 
     def _build(self, view: str, project: Optional[str], slug: Optional[str],
-               part: str) -> dict:
+               part: str, fresh: bool = True) -> dict:
         if view == "projects":
             projects = self.client.projects()
             if projects is None:
@@ -312,7 +335,8 @@ class DeskView:
         if "error" in data:
             return _error(data)
         found = data.get("slug", slug)
-        self.refresh_projects()  # open_items / changed must be current
+        if fresh:
+            self.refresh_projects()  # open_items / changed must be current
         info = next((p for p in self._projects if p["slug"] == found), {})
         if "items" in data:  # the tasks tab: only what the card draws
             data = {**data, "items": [{k: i[k] for k in CARD_ITEM_FIELDS if k in i}

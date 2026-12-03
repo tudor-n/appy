@@ -422,14 +422,15 @@ DESK_TOOL_SCHEMAS = [
                 "card (project + part; show my fifi tasks is open fifi tasks); close: close the card. read/search: get text for "
                 "yourself to answer a question. done: tick an item off (mark X as done). change/delete: an existing item. "
                 "done/change/delete take its id or query words (never search first to move, tick or change something); change sets due, remind (a new "
-                "date; push/reschedule a reminder = remind), prio, or move_to (to move an item to another project). project is a slug from [Projects]."
+                "date; push/reschedule a reminder = remind), prio, or move_to (to move an item to another project). rename: give a project "
+                "a new name (project + text, the new name). project is a slug from [Projects]."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
                                "enum": ["agenda", "projects", "open", "close", "search", "read",
-                                        "done", "change", "delete"]},
+                                        "done", "change", "delete", "rename"]},
                     "project": {"type": "string"},
                     "query": {"type": "string"},
                     "part": {"type": "string", "enum": ["spec", "tasks", "journal", "notes"]},
@@ -1119,6 +1120,27 @@ def _open_call(what: str) -> ForcedCall | None:
     return ForcedCall("desk", {"action": "open", "project": slug, **({"part": part} if part else {})})
 
 
+# "note for fifi: ..." is a desk note, even for a project the desk doesn't have yet (it's
+# made then): seen live with an empty desk, it went to memory as a fact
+_DESK_NOTE = re.compile(
+    _LEAD + r"(?:(?:make|take|add|write)\s+(?:a\s+)?)?note\s+(?:for|on|about)\s+"
+    r"(?!(?:me|myself|self)\b)(?:the\s+)?\w[\w' -]{0,40}?\s*:\s*\S", re.IGNORECASE)
+# "rename dummy tech to dummy", "change dummy tech's name to dummy"
+_DESK_RENAME = re.compile(
+    _LEAD + r"(?:rename\s+(?:the\s+)?(?P<old>.+?)(?:\s+project)?\s+(?:to|as)\s+(?P<new>.+?)"
+    r"|change\s+(?:the\s+)?(?P<old2>.+?)(?:\s+project)?'s\s+name\s+to\s+(?P<new2>.+?))"
+    r"\s*[?.!]*\s*$", re.IGNORECASE)
+
+
+def _rename_call(old: str, new: str) -> ForcedCall | None:
+    """The rename for a desk project named by all of `old`'s words, else None."""
+    words = [w for w in re.findall(r"[a-z0-9]+", old.lower()) if w not in ("the", "project", "s")]
+    slug = known_project(" ".join(words))
+    if not words or slug is None or not set(words) <= _desk_matcher.get(slug, set()) | {slug}:
+        return None
+    return ForcedCall("desk", {"action": "rename", "project": slug, "text": new.strip()})
+
+
 def desk_call(text: str) -> ForcedCall | None:
     """The forced desk call for a clear desk request (only while the desk is set up)."""
     if _desk is None:
@@ -1128,8 +1150,11 @@ def desk_call(text: str) -> ForcedCall | None:
         return ForcedCall("desk", {"action": "agenda"})
     if _DESK_PROJECTS.match(text):
         return ForcedCall("desk", {"action": "projects"})
-    if _DESK_ADD.match(text) and not asking:
+    if (_DESK_ADD.match(text) or _DESK_NOTE.match(text)) and not asking:
         return ForcedCall("desk_add", None)
+    if (renamed := _DESK_RENAME.match(text)) and (call := _rename_call(
+            renamed.group("old") or renamed.group("old2"), renamed.group("new") or renamed.group("new2"))):
+        return call
     if (opened := _DESK_OPEN.match(text)) and (call := _open_call(opened.group("what"))):
         return call
     if _DESK_CLOSE.match(text) and _desk.is_open():

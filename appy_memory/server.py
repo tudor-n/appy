@@ -83,6 +83,12 @@ class DeskItemBody(BaseModel):
     session: str = ""
 
 
+class DeskRenameBody(BaseModel):
+    project: str
+    to: str
+    session: str = ""
+
+
 class DeskUndoBody(BaseModel):
     expect: Optional[str] = None
     session: str = ""
@@ -300,6 +306,12 @@ def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = Non
     @app.get("/desk/view", dependencies=guarded)
     def desk_view(project: str, part: str = "spec"):
         return on_desk(desk.view if desk else None, project, part)
+
+    @app.post("/desk/rename", dependencies=guarded)
+    def desk_rename(body: DeskRenameBody):
+        result = on_desk(desk.rename if desk else None, body.project, body.to, session=body.session)
+        _say(f'desk rename {result["was"]} -> {result["project"]} -> {result["commit"]}')
+        return result
 
     @app.post("/desk/item/{item_id}", dependencies=guarded)
     def desk_item(item_id: str, body: DeskItemBody):

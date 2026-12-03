@@ -41,6 +41,9 @@ class FakeClient:
         self.add_result = {"id": "t-3333", "kind": "task", "commit": "c2",
                            "summary": "Filed under DUMMY", "created_project": False}
         self.undo_results = []
+        self.rename_result = {"project": "dummy", "title": "Dummy", "was": "dummy-tech",
+                              "commit": "c9", "summary": "Renamed Dummy tech → Dummy"}
+        self.project_fetches = 0
         self.calls = []
 
     def agenda(self, project=None):
@@ -53,7 +56,12 @@ class FakeClient:
         return {"items": items, "total": len(items)}
 
     def projects(self):
+        self.project_fetches += 1
         return self.projects_list
+
+    def rename(self, project, to):
+        self.calls.append(("rename", project, to))
+        return self.rename_result
 
     def view(self, project, part):
         self.calls.append(("view", project, part))
@@ -320,6 +328,34 @@ class DeskViewTests(unittest.TestCase):
         card = self.ui.cards()[-1]
         self.assertEqual((card["view"], card["slug"], card["part"]), ("project", "dummy", "journal"))
         self.assertTrue(self.view.is_open())
+
+    def test_a_tab_click_doesnt_refetch_the_projects(self):
+        # seen live: every tab switch waited on /desk/projects (a git log on the Mac)
+        self.view.run("open", project="dummy")
+        self.client.calls.clear()
+        fetched = self.client.project_fetches
+        self.view.clicked_open("dummy", "journal")
+        self.view._drain()
+        self.assertEqual(self.client.calls, [("view", "dummy", "journal")])
+        self.assertEqual(self.client.project_fetches, fetched)
+        self.assertEqual(self.ui.cards()[-1]["title"], "DUMMY")
+
+    def test_rename_shows_a_pill_and_follows_the_open_project(self):
+        self.client.projects_list = [{"slug": "dummy-tech", "title": "Dummy tech", "open": 0}]
+        self.view.run("open", project="dummy-tech")
+        self.client.projects_list = [{"slug": "dummy", "title": "Dummy", "open": 0}]
+        out = json.loads(self.view.run("rename", project="dummy-tech", text="Dummy"))
+        self.assertEqual(out, {"renamed": "dummy-tech", "to": "dummy", "title": "Dummy"})
+        self.assertIn(("pill", "change", "Renamed Dummy tech → Dummy", "c9"), self.ui.events)
+        self.assertEqual(self.ui.cards()[-1]["slug"], "dummy")
+        self.assertEqual(self.seen[-1], self.client.projects_list)
+
+    def test_rename_errors(self):
+        self.assertIn("error", json.loads(self.view.run("rename", project="dummy")))
+        self.client.rename_result = {"error": "there's already a project 'dummy'"}
+        self.assertIn("already", json.loads(self.view.run("rename", project="fifi", text="Dummy"))["error"])
+        self.client.rename_result = None
+        self.assertIn("error", json.loads(self.view.run("rename", project="fifi", text="x")))
 
     def test_undo_with_commits_newest_first_stops_at_first_error(self):
         self.view.run("agenda")

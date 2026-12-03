@@ -298,6 +298,16 @@ pub fn desk_slot(
     (clamp_span(x, w, win.0), clamp_span(y, h, win.1))
 }
 
+/// Where the desk card heads: its slot, except while the pointer is on it. Then its top
+/// stays where it is (kept on screen), so a row that unfolds on hover grows the card
+/// downward instead of pushing it up from under the pointer (its slot is bottom-aligned).
+pub fn desk_target(slot: Point, current: Point, desk: Size, win: Size, hovered: bool) -> Point {
+    if !hovered {
+        return slot;
+    }
+    (slot.0, clamp_span(current.1, desk.1, win.1))
+}
+
 /// Where the memory panel goes: above the chat (or below it when there's no room
 /// above), with its outer edge (the one away from Appy) lined up with the chat's, kept
 /// on screen. `sticky` (dragging) adds hysteresis like the chat's left/right flip.
@@ -733,5 +743,14 @@ mod tests {
         assert_eq!(monitor_at((1536.0, 100.0), &both), Some(1)); // the shared edge
         assert_eq!(monitor_at((100.0, 100.0), &both), None); // above the laptop: no screen
         assert_eq!(monitor_at((4000.0, 100.0), &both), None);
+    }
+
+    #[test]
+    fn desk_card_holds_its_top_while_hovered() {
+        let (slot, now) = ((40.0, 100.0), (40.0, 140.0));
+        assert_eq!(desk_target(slot, now, (240.0, 300.0), (1000.0, 800.0), false), slot);
+        assert_eq!(desk_target(slot, now, (240.0, 300.0), (1000.0, 800.0), true), (40.0, 140.0));
+        // kept on screen when it grows past the bottom
+        assert_eq!(desk_target(slot, (40.0, 700.0), (240.0, 300.0), (1000.0, 800.0), true), (40.0, 500.0));
     }
 }
