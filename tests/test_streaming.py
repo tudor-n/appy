@@ -94,6 +94,12 @@ class ExpressionTagParserTests(unittest.TestCase):
         self.assertEqual(feed_all(p, [text]), "Late night for a chat, sir.")
         self.assertEqual(p.expression, "happy")
 
+    def test_an_echoed_turn_stamp_with_the_day_is_dropped_and_the_tag_read(self):
+        p = ExpressionTagParser()
+        text = "[10:32 PM \u00b7 Thu 3 Dec 2026 \u00b7 BANTER] [happy] Friday at ten, sir."
+        self.assertEqual(feed_all(p, [text]), "Friday at ten, sir.")
+        self.assertEqual(p.expression, "happy")
+
     def test_an_echoed_turn_stamp_split_across_pieces(self):
         p = ExpressionTagParser()
         self.assertEqual(p.feed("[12:30 AM \u00b7 FO"), "")

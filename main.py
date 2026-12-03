@@ -393,8 +393,9 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
-            tools.new_turn()  # a yes to "Remove X from Y?" counts from this message on
+            tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
             now = datetime.now().strftime("%I:%M %p")
+            day = datetime.now().strftime("%a %-d %b %Y")
             log.user(text=user_input, source=source)
             if memory:  # the Mac's consolidator yields to live chat
                 threading.Thread(target=memory.activity, daemon=True).start()
@@ -403,7 +404,7 @@ def main():
             try:
                 agent.run_turn(
                     user_input,
-                    stamp=tools.turn_stamp(now),
+                    stamp=tools.turn_stamp(now, day),
                     effort=effort_state["value"],
                     force=tools.forced_call(
                         user_input, agent.recent_tools,

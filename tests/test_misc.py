@@ -893,6 +893,20 @@ class ModeTests(unittest.TestCase):
     def test_banter_stamp(self):
         self.assertEqual(tools.turn_stamp("09:00 AM"), "[09:00 AM \u00b7 BANTER]")
 
+    def test_stamp_carries_the_day(self):
+        self.assertEqual(tools.turn_stamp("10:32 PM", "Thu 3 Dec 2026"),
+                         "[10:32 PM \u00b7 Thu 3 Dec 2026 \u00b7 BANTER]")
+        tools.set_mode("focus")
+        self.assertEqual(tools.turn_stamp("10:32 PM", "Thu 3 Dec 2026"),
+                         "[10:32 PM \u00b7 Thu 3 Dec 2026 \u00b7 FOCUS]")
+
+    def test_turn_text_is_the_message_that_started_the_turn(self):
+        self.assertEqual(tools.turn_text(), "")
+        tools.new_turn("remind me x")
+        self.assertEqual(tools.turn_text(), "remind me x")
+        tools.new_turn()
+        self.assertEqual(tools.turn_text(), "")
+
 
 class DislikeForcedCallTests(unittest.TestCase):
     def tearDown(self):

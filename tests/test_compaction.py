@@ -140,9 +140,10 @@ class ModeLeftOutTests(unittest.TestCase):
     def test_render_strips_the_turn_stamp(self):
         for mode in tools.VALID_MODES:
             tools.set_mode(mode)
-            stamp = tools.turn_stamp("10:32 PM")
-            text = render([{"role": "user", "content": f"{stamp} lock in, servo jitter"}])
-            self.assertEqual(text, "User: lock in, servo jitter")
+            for stamp in (tools.turn_stamp("10:32 PM"),
+                          tools.turn_stamp("10:32 PM", "Thu 3 Dec 2026")):
+                text = render([{"role": "user", "content": f"{stamp} lock in, servo jitter"}])
+                self.assertEqual(text, "User: lock in, servo jitter")
 
     def test_render_keeps_other_brackets(self):
         text = render([{"role": "user", "content": "[Memory changed since your last reply: a]\n\nhi"}])

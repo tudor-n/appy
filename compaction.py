@@ -29,7 +29,7 @@ ALREADY_SAID_START = "\n\n(You already told the user"
 # "[10:32 PM · FOCUS] ". Appy's mode lives in tools and every message carries the
 # current one, so the summariser never sees it: a summary saying "Appy is in focus mode"
 # would go stale after a switch (tests keep this in sync with turn_stamp).
-TURN_STAMP = re.compile(r"^\[\d{1,2}:\d{2} [AP]M(?: \u00b7 [A-Z]+)?\] ")
+TURN_STAMP = re.compile(r"^\[\d{1,2}:\d{2} [AP]M(?: \u00b7 [^\]\u00b7]+)*\] ")
 # Tools whose calls and results stay out of the summary for the same reason
 MODE_TOOLS = frozenset({"set_mode"})
 

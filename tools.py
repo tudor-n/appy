@@ -476,9 +476,11 @@ def pinned_expression() -> str | None:
     return "focused" if _mode["value"] == "focus" else None
 
 
-def turn_stamp(now: str) -> str:
-    """The tag that starts every user message: `[10:32 PM · FOCUS]`."""
-    return f"[{now} \u00b7 {current_mode().upper()}]"
+def turn_stamp(now: str, day: str = "") -> str:
+    """The tag that starts every user message: `[10:32 PM · FOCUS]`, or with the day
+    `[10:32 PM · Thu 3 Dec 2026 · FOCUS]` so "Friday at 10" can be worked out."""
+    parts = [now, day, current_mode().upper()] if day else [now, current_mode().upper()]
+    return f"[{' \u00b7 '.join(parts)}]"
 
 
 TOOL_MAP = {
@@ -928,10 +930,19 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
 STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "led_strip_status"})
 
 
-def new_turn() -> None:
+_turn = {"text": ""}  # Tudor's words for the current turn
+
+
+def new_turn(user_text: str = "") -> None:
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message."""
+    _turn["text"] = user_text
     if new := getattr(_dj, "new_turn", None):
         new()
+
+
+def turn_text() -> str:
+    """Tudor's exact words for the current turn, "" before any turn."""
+    return _turn["text"]
 
 
 def run_tool(name: str, arguments: str) -> str:
