@@ -238,6 +238,21 @@ class DeskTests(unittest.TestCase):
         r = self.desk.rename("fifi-20", "fifi's arm")
         self.assertEqual((r["project"], r["title"]), ("fifis-arm", "Fifi's arm"))
 
+    def test_rename_keeps_letters_with_accents_and_refuses_symbols(self):
+        # re-review R5
+        self.desk.add("note", "x", project="fifi", now=NOW)
+        self.assertEqual(self.desk.rename("fifi", "Mașină")["project"], "masina")
+        with self.assertRaises(VaultError) as cm:
+            self.desk.rename("masina", "🤖🤖")
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_rename_ignores_a_finder_file(self):
+        # re-review R6: .DS_Store isn't "other files"; the old folder doesn't stay behind
+        self.desk.add("note", "x", project="dummy", now=NOW)
+        (self.root / "projects" / "dummy" / ".DS_Store").write_bytes(b"x")
+        self.assertEqual(self.desk.rename("dummy", "Dummy arm")["project"], "dummy-arm")
+        self.assertFalse((self.root / "projects" / "dummy").exists())
+
     def test_rename_refuses_a_folder_with_other_files(self):
         self.desk.add("note", "x", project="dummy", now=NOW)
         (self.root / "projects" / "dummy" / "wiring.png").write_bytes(b"x")

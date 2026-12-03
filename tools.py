@@ -401,9 +401,9 @@ DESK_TOOL_SCHEMAS = [
                     "kind": {"type": "string",
                              "enum": ["task", "reminder", "note", "spec", "journal"]},
                     "text": {"type": "string", "description": (
-                        "One short sentence. For spec: Key: value (e.g. Wrist servo: MG996R), "
-                        "one fact per line, several facts on several lines; the same key later "
-                        "replaces the old value.")},
+                        "One short sentence. For spec: Key: value, one fact per line, several "
+                        "facts on several lines (e.g. \"Wrist servo: MG996R, 180°\\nFrame: "
+                        "aluminium\"); the same key later replaces the old value.")},
                     "project": {"type": "string"},
                     "due": {"type": "string"},
                     "remind": {"type": "string"},
@@ -1117,13 +1117,19 @@ def written_call_start(head: str, schemas: list[dict]):
         if not token or not token[2]:
             return None  # the next word is still coming
         params = names[word]
-        if token[2] == ",":  # "desk done, nothing left": prose
-            return False
-        if (token[1].rstrip(":") in ("call", *_actions(params))
-                or re.match(r"(" + "|".join(map(re.escape, params.get("properties", {})))
-                            + r")[:=]", token[1])):
+        key = r"(?:" + "|".join(map(re.escape, params.get("properties", {}))) + r")\s*[:=]"
+        if re.match(key, token[1]):  # "desk action:done, ...", "desk: project=dummy, ..."
             return word
-        return False
+        if token[1].rstrip(":") not in ("call", *_actions(params)):
+            return False
+        if token[2] != ",":
+            return word
+        # "desk done, query: x" is a call, "desk done, nothing left" is prose
+        after = (rest[1:] if rest[0] == ":" else rest)[token.end():]
+        nxt = re.match(r"\s*([\w-]+)(\s*[:=]|[^\w:=-])", after)
+        if not nxt:
+            return None if re.fullmatch(r"\s*[\w-]*\s*", after) else False
+        return word if re.match(key, nxt[1] + nxt[2].strip()) else False
     for n, params in names.items():
         if word.startswith(n + "_") and rest.startswith("("):
             return n if word[len(n) + 1:] in _actions(params) else False
@@ -1141,7 +1147,7 @@ def _escape_string_newlines(text: str) -> str:
             continue
         if c in "'\"":
             quote = None if quote == c else (quote or c)
-        out.append("\\n" if c == "\n" and quote else c)
+        out.append({"\n": "\\n", "\r": "\\r"}.get(c, c) if quote else c)
         i += 1
     return "".join(out)
 
@@ -1240,13 +1246,16 @@ def _open_call(what: str) -> ForcedCall | None:
 # made then): seen live with an empty desk, it went to memory as a fact
 _DESK_NOTE = re.compile(
     _LEAD + r"(?:(?:make|take|add|write)\s+(?:a\s+)?)?note\s+(?P<prep>for|on|about)\s+"
-    r"(?:the\s+)?(?P<name>\w[\w' -]{0,40}?)\s*:\s*\S", re.IGNORECASE)
+    r"(?:the\s+)?(?P<name>\w[\w' -]{0,40}?)\s*:\s*(?P<body>\S.*?)\s*$", re.IGNORECASE | re.DOTALL)
 # Not a project's name: "note for the record:", "note on my health:", "note about Tudor:"
 # are facts for memory (review, 4 Dec)
 _NOT_A_PROJECT = frozenset((
     "my", "his", "her", "their", "our", "your", "a", "an", "record", "future", "reference",
     "later", "now", "today", "tomorrow", "tonight", "me", "myself", "self", "tudor", "mom",
-    "mum", "dad", "sister", "brother", "girlfriend", "boyfriend", "friend", "work", "school"))
+    "mum", "dad", "sister", "brother", "girlfriend", "boyfriend", "friend", "work", "school",
+    "you", "yourself", "appy", "real", "this", "that", "it", "us", "everyone", "myself"))
+# "note for Mia: she likes jazz": a note about a person, not a project
+_ABOUT_SOMEONE = re.compile(r"(?:she|he|they|her|his|their|i|i'm|i've|my)\b", re.IGNORECASE)
 
 
 def _project_named(words: str) -> str | None:
@@ -1258,7 +1267,7 @@ def _project_named(words: str) -> str | None:
     return slug
 
 
-def _note_for_desk(prep: str, name: str) -> bool:
+def _note_for_desk(prep: str, name: str, body: str = "") -> bool:
     """"note for X:" is a desk note when X is a project, or could be a new one: one or two
     words, "for"/"on" (not "about": "note about Mia" is about a person), not a word like
     "record" or "my"."""
@@ -1266,7 +1275,7 @@ def _note_for_desk(prep: str, name: str) -> bool:
         return True
     words = name.lower().split()
     return (prep.lower() in ("for", "on") and 1 <= len(words) <= 2
-            and words[0].strip("'") not in _NOT_A_PROJECT)
+            and words[0].strip("'") not in _NOT_A_PROJECT and not _ABOUT_SOMEONE.match(body))
 # "rename dummy tech to dummy", "change dummy tech's name to dummy"
 _DESK_RENAME = re.compile(
     _LEAD + r"(?:rename\s+(?:the\s+)?(?P<old>.+?)(?:\s+project)?\s+(?:to|as|into)\s+(?P<new>.+?)"
@@ -1278,13 +1287,14 @@ _DESK_RENAME = re.compile(
 # seen live, Gemma filed "Servo order: done" as a new task instead
 # The item: no comma, no verb or "when" ("check if the lamp is off", "Mark is done with his
 # exam", "set a timer for when the pasta is done" all matched once: review, 4 Dec)
-_DONE_ITEM = (r"(?!(?:if|whether|that|out|my\s+words)\b)"
-              r"(?:(?!\b(?:is|are|was|were|i'm|it's|when|while|for|with)\b)[^,;?])+?")
+_DONE_ITEM = (r"(?!(?:if|whether|out|my\s+words)\b)"
+              r"(?:(?!\b(?:is|are|was|were|i'm|it's|when|while)\b)[^,;?])+?")
 _DESK_DONE = re.compile(
     _LEAD + r"(?:mark\s+(?P<a>" + _DONE_ITEM + r")\s+(?:as\s+)?(?:done|complete[d]?|finished)"
     r"|(?:tick|cross|check)\s+(?:off\s+(?P<b>" + _DONE_ITEM + r")|(?P<c>" + _DONE_ITEM
     + r")\s+off))"
-    r"(?:\s+(?:on|from|off)?\s*(?:the|my)\s+(?:list|desk|to-?do(?: list)?))?\s*[.!]*\s*$",
+    r"(?:\s+(?:on|from|off)?\s*(?:the|my)\s+(?:list|desk|to-?do(?: list)?))?"
+    r"(?:[\s,]+(?:please|pls|thanks|thank\s+you|bud|buddy|appy))*\s*[.!]*\s*$",
     re.IGNORECASE)
 
 
@@ -1294,12 +1304,19 @@ def _done_query(what: str) -> str:
     return re.sub(r"\s+(?:task|reminder|item|one)$", "", what, flags=re.IGNORECASE).strip()
 
 
+# (a bare "appy" stays: "Dummy Appy" may be the name; ", appy" is him talking to Appy)
+_NAME_FILLER_END = re.compile(
+    r"(?:[\s,]+(?:please|pls|thanks|thank\s+you|bud|buddy|now|instead|then|okay|ok)"
+    r"|,\s*appy)*[\s.!?,]*$", re.IGNORECASE)
+
+
 def _new_name(new: str) -> str | None:
     """The name in "...to dummy please" / "to just dummy" / "to Dummy for me"; None when it
     doesn't look like just a name ("dummy and add a task ...": the model reads that one)."""
-    name = _DESK_FILLER_END.sub("", new.strip())
-    name = re.sub(r"\s+for\s+me$", "", name, flags=re.IGNORECASE)
-    name = _DESK_FILLER_END.sub("", name)
+    name = new.strip()
+    for _ in range(3):  # "dummy for me please", "dummy now, thanks"
+        name = _NAME_FILLER_END.sub("", name)
+        name = re.sub(r"\s+for\s+me$", "", name, flags=re.IGNORECASE)
     name = re.sub(r"^(?:just|simply)\s+", "", name, flags=re.IGNORECASE).strip(" \"'")
     if not name or "," in name or re.search(r"\band\b", name, re.IGNORECASE) or len(name.split()) > 4:
         return None
@@ -1324,12 +1341,21 @@ def desk_call(text: str) -> ForcedCall | None:
     if _DESK_PROJECTS.match(text):
         return ForcedCall("desk", {"action": "projects"})
     note = _DESK_NOTE.match(text)
-    if (_DESK_ADD.match(text) or (note and _note_for_desk(note["prep"], note["name"]))) and not asking:
+    if note and not asking and _note_for_desk(note["prep"], note["name"], note["body"]):
+        # the args are plain: the fallback if the model only says "added" (seen live)
+        return ForcedCall("desk_add", {"kind": "note", "text": note["body"],
+                                       "project": _project_named(note["name"]) or note["name"]})
+    if _DESK_ADD.match(text) and not asking:
         return ForcedCall("desk_add", None)
     if not asking and (done := _DESK_DONE.match(text)):
         what = _done_query(done.group("a") or done.group("b") or done.group("c") or "")
-        # (a short query matches inside other items: "is" in "dentist")
-        if len(what) >= 3 and what.lower() not in ("it", "that", "this", "them", "those"):
+        if re.fullmatch(r"#?[a-z]-[0-9a-f]{3,}", what, re.IGNORECASE):
+            return ForcedCall("desk", {"action": "done", "id": what.lstrip("#")})
+        # (a short query matches inside other items: "is" in "dentist"; "the first one",
+        # "both": the model knows which)
+        if len(what) >= 3 and not re.fullmatch(
+                r"(?:it|that|this|them|those|both|all(?: of them)?|everything|"
+                r"(?:the\s+)?(?:first|second|third|last|other|top)(?:\s+one)?)", what, re.IGNORECASE):
             return ForcedCall("desk", {"action": "done", "query": what})
         return ForcedCall("desk", None)  # "mark it done": the model knows which
     if (renamed := _DESK_RENAME.match(text)) and (call := _rename_call(

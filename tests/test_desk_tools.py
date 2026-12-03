@@ -285,10 +285,14 @@ class DeskToolTests(unittest.TestCase):
                              "Appy, note for lumen: try a warmer LED", "note on Dummy: oil the base",
                              "make a note for fifi: bigger wheels"):
                     with self.subTest(text=text, projects=len(projects)):
-                        self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+                        forced = self.forced(text)
+                        self.assertEqual((forced.name, forced.fallback_args["kind"]),
+                                         ("desk_add", "note"))
             self.assertEqual(self.forced("note that I like jazz").name, "memory_remember")
             # review: facts about him or people stay memory's
             tools.set_desk_projects(PROJECTS)
+            self.assertEqual(self.forced("note on Dummy: oil the base").fallback_args,
+                             {"kind": "note", "project": "dummy", "text": "oil the base"})
             for text in ("note about my sister: she's allergic to nuts",
                          "note about Mia: she likes jazz", "note for the record: I hate mushrooms",
                          "note for future reference: my PSU is a Riden",
@@ -296,8 +300,18 @@ class DeskToolTests(unittest.TestCase):
                          "take a note on Tudor: likes jazz"):
                 with self.subTest(text):
                     self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
-            self.assertEqual(self.forced("note about fifi: bigger wheels"),
-                             ForcedCall("desk_add", None))
+            self.assertEqual(self.forced("note about fifi: bigger wheels"), ForcedCall(
+                "desk_add", {"kind": "note", "project": "fifi", "text": "bigger wheels"}))
+            # live: forced, Gemma still said "I've added that" without calling: the args
+            # are plain here, so they're the fallback
+            self.assertEqual(self.forced("note for Lumen: brighter LEDs"), ForcedCall(
+                "desk_add", {"kind": "note", "project": "Lumen", "text": "brighter LEDs"}))
+            # re-review R2
+            for text in ("note for you: I hate mushrooms", "note for yourself: I like jazz",
+                         "note for real: I'm tired", "note on this: it's broken",
+                         "note for Mia: she likes jazz", "note for Mia: her birthday is in May"):
+                with self.subTest(text):
+                    self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
         finally:
             tools.set_memory(None)
 
@@ -315,6 +329,22 @@ class DeskToolTests(unittest.TestCase):
         self.assertEqual(self.forced("mark it as done"), ForcedCall("desk", None))
         self.assertIsNone(self.forced("did I mark the servo order as done?"))
         self.assertIsNone(tools.desk_call("check the weather"))
+        # re-review R1: real requests the first fix stopped forcing
+        for text, query in (("mark the servo order as done please", "servo order"),
+                            ("mark the servo order as done, thanks", "servo order"),
+                            ("mark the servo order as done bud", "servo order"),
+                            ("tick off the dentist please", "dentist"),
+                            ("mark the call with mom as done", "call with mom"),
+                            ("mark the order for servos as done", "order for servos")):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text),
+                                 ForcedCall("desk", {"action": "done", "query": query}))
+        for text in ("tick that off", "cross that off", "mark that as done",
+                     "mark the first one as done", "mark both as done"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk", None))
+        self.assertEqual(self.forced("mark #t-1a2b as done"),
+                         ForcedCall("desk", {"action": "done", "id": "t-1a2b"}))
         # review: everyday sentences that matched, one ticking "dent-is-t" off
         for text in ("set a timer for when the pasta is done",
                      "set a reminder for when the laundry is done",
@@ -354,6 +384,13 @@ class DeskToolTests(unittest.TestCase):
                 self.assertEqual(self.forced(text).fallback_args["text"], name)
         self.assertIsNone(tools.desk_call(
             "rename dummy tech to dummy and add a task to print the base"))
+        # re-review R4
+        for end in ("now", "instead", "then", "thanks", "okay", "please, thanks"):
+            with self.subTest(end):
+                self.assertEqual(self.forced(f"rename dummy tech to dummy {end}").fallback_args["text"],
+                                 "dummy")
+        self.assertEqual(self.forced("rename dummy tech to Dummy Appy").fallback_args["text"],
+                         "Dummy Appy")
         for text in ("rename this playlist to chill", "rename lumen to lamp"):
             with self.subTest(text):  # names no desk project
                 self.assertIsNone(self.forced(text))
@@ -416,6 +453,9 @@ class LooseWrittenCallTests(unittest.TestCase):
             "desk_add(kind='spec', project='dummy', text='Servos: 5x MG996R\nFrame: aluminium')",
             "desk_add", _params("desk_add")),
             {"kind": "spec", "project": "dummy", "text": "Servos: 5x MG996R\nFrame: aluminium"})
+        self.assertEqual(tools.parse_written_call(  # re-review R7: CRLF
+            "desk_add(kind='spec', project='dummy', text='Servos: 5x MG996R\r\nFrame: aluminium')",
+            "desk_add", _params("desk_add"))["text"], "Servos: 5x MG996R\r\nFrame: aluminium")
         self.assertEqual(tools.parse_written_call("desk:agenda", "desk", _params("desk")),
                          {"action": "agenda"})
 
@@ -446,6 +486,11 @@ class LooseWrittenCallTests(unittest.TestCase):
                            # plain replies
                            ("Desk's clear", False), ("desk is clear", False), ("deskwork", False),
                            ("desk: all clear today", False), ("desk done, nothing left", False),
+                           # re-review R3: a comma after a key:value or before one is a call
+                           ("desk: action:done, query: servo order", "desk"),
+                           ("desk action:done, query: servo order", "desk"),
+                           ("desk done, query: servo order", "desk"),
+                           ("desk: project=dummy, action=open", "desk"), ("desk done, qu", None),
                            ("desk_frob(", False), ("hello", False), ("desk, then", False)):
             with self.subTest(head):
                 self.assertEqual(start(head), want)

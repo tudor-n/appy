@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime
 import os
 import re
+import unicodedata
 import secrets
 from pathlib import Path
 
@@ -261,8 +262,13 @@ class Desk:
         if not title:
             raise VaultError(400, "rename needs the new name")
         title = title[0].upper() + title[1:]
-        # the slug keeps what a slug can hold ("Fifi 2.0" -> fifi-20, "Fifi's arm" -> fifis-arm)
-        new = self._normalise(re.sub(r"[^a-z0-9\s-]", "", title.lower()).strip() or "-")
+        # the slug keeps what a slug can hold ("Fifi 2.0" -> fifi-20, "Fifi's arm" -> fifis-arm,
+        # "Mașină" -> masina)
+        plain = unicodedata.normalize("NFKD", title.lower()).encode("ascii", "ignore").decode()
+        plain = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s-]", "", plain)).strip(" -")
+        if not plain:
+            raise VaultError(400, "a name needs a letter or a digit")
+        new = self._normalise(plain)
         if new == GENERAL:
             raise VaultError(400, "General is taken: pick another name")
         if new != old and new in self._project_slugs():
@@ -272,8 +278,9 @@ class Desk:
             # no commit, so no pill: a pill's plain Undo would revert an unrelated change
             raise VaultError(400, "it's already called %s" % title)
         known = {self._rel(old, part).rsplit("/", 1)[-1] for part in PARTS}
-        others = sorted(p.name for p in (self.root / "projects" / old).iterdir()
-                        if p.name not in known) if new != old else []
+        folder = self.root / "projects" / old
+        others = sorted(p.name for p in folder.iterdir()
+                        if p.name not in known and not p.name.startswith(".")) if new != old else []
         if others:
             raise VaultError(409, "projects/%s has other files (%s): move them first"
                              % (old, ", ".join(others[:3])))
@@ -290,6 +297,14 @@ class Desk:
             if new != old:
                 tx.removed.add(self._rel(old, part))
         sha = tx.commit("desk: rename %s: %s" % (old, title), "session=" + _session(session))
+        if new != old and folder.is_dir():  # only hidden files left (a Finder .DS_Store)
+            for p in folder.iterdir():
+                if p.is_file() and p.name.startswith("."):
+                    p.unlink()
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
         return {"project": new, "title": title, "was": old, "commit": sha,
                 "summary": "Renamed %s → %s" % (was, title)}
 
