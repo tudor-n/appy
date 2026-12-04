@@ -2,8 +2,9 @@
 
 Places: "desk" (the laptop camera sees him, outside the doorway), "workbench" (the workbench
 camera sees him), "doorway" (just walking in), "corner" (out of view, most likely the
-printer/whiteboard blind spot: deduced, since he's unseen but didn't go out the door), "out" (last seen in the doorway, then
-unseen everywhere for LEAVE_AFTER_S), and "unknown" (Appy just started and hasn't seen him).
+printer/whiteboard blind spot: deduced, since he's unseen but didn't go out the door), "out"
+(last seen in the doorway, then unseen everywhere for LEAVE_AFTER_S), and "unknown" (Appy just
+started and hasn't seen him).
 
 Only two things are events: on_arrive(away_s, first_today, place) when he's first seen after
 the start or after being out, and on_leave() when he goes out. Whether Appy *says* anything is
