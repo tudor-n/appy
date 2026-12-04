@@ -22,7 +22,8 @@ Tudor's examples set the tone:
 **Goals:**
 - One short remark when he settles at a new place inside the room, with at most one offer that
   fits the place and what's actually on.
-- A break nudge after an hour at one place without a real break.
+- A break nudge after an hour in the room without a break (leaving, or telling Appy he's taking
+  one).
 
 **Non-goals:**
 - Changing the hello or the bye (2a). They stay as they are.
@@ -84,19 +85,24 @@ Tudor's examples set the tone:
 
 ## The break nudge (Tudor)
 
-- After **60 min at one place without a real break**, the next line Appy says on its own at that
-  place is a break suggestion ("How about a break, boss? You've been at it for an hour.").
+- **One hour for the whole room (Tudor):** after **60 min in the room without a break**, the
+  next line Appy says on its own is a break suggestion ("How about a break, boss? You've been at
+  it for an hour."). Desk, workbench and corner all count; moving between them doesn't reset it.
   Then the hour starts over.
-- **One hour per spot (Tudor):** each place keeps its own hour. Desk 40 min, then the workbench
-  30 min: no nudge yet (the bench's hour has only reached 30). Time at another place doesn't add
-  to it; a short trip there pauses it, a long one resets it (below).
-  - Desk 40 min, bench 5 min, desk again: the desk's hour carries on from 40 (the 5 min don't
-    count).
-- **What counts as a break (my call, agreed in 2a):** leaving the room, or being away from that
-  place for 10 min or more. A two-minute printer trip doesn't reset the hour; neither does a
-  flicker to "corner".
+  - Tudor first picked one hour per spot, then changed it: the cameras can't tell a break from
+    work (lying in bed may well read as "at the desk"), so where he is can't decide it.
+- **What counts as a break (Tudor):** leaving the room, or **telling Appy** he's taking one
+  ("I'm taking a break"). Nothing else: a printer trip or a stretch in the corner is still the
+  room.
+  - **An announced break (my calls):** the hour stops, and Appy says nothing on its own about
+    the place (no remarks, no nudge) while he's on it. It ends, and a fresh hour starts, when he
+    tells Appy he's back, or when he leaves the room and comes back, or when Appy restarts.
+    Forgetting to say he's back only means no nudges, never a wrong one.
+  - **How Appy hears it (my call):** a small tool the model calls (`take_break`, on or off), like
+    its other tools, so any wording works ("gonna lie down for a bit", "ok I'm back"). The model
+    answers as usual in that turn.
 - It follows the same quiet rules as a remark: banter only, not within 60 s of a turn, waits
-  until it's quiet. The arrival place gets the nudge too (it's only exempt from the remark).
+  until it's quiet. It can come at any place, the arrival place included.
 - In focus mode the hour keeps counting but nothing is said; when it comes due in focus, it's
   marked done and the hour starts over (no catch-up later).
 - A nudge that is due takes the place of a remark due at the same moment: one line, never two.
@@ -129,8 +135,11 @@ Tudor's examples set the tone:
 - `presence/remarks.py`: the rules, pure logic with a fake clock: settle times, once per place
   per hour, the arrival place, the break hour, the quiet window, focus handling. It's told the
   current place every second (from the watcher's housekeeping tick), about each arrival, and
-  when the last turn was; it calls back with `("remark", place)` or `("break", place, minutes)`.
+  when the last turn was; it calls back with `("remark", place)` or `("break", place, minutes)`. It's also told about announced breaks
+  (`take_break` on/off).
 - `presence/turns.py`: `remark_turn(...)` and `break_turn(...)`, like `hello_turn`.
+- `tools.py`: the `take_break` tool (on: bool), passed through to presence; available in both
+  modes.
 - A small "what's on" reader (lamp, LED strip, music, desk agenda), wired in `main.py` from the
   objects that already exist there (`tools` power and LED strip, the DJ, the desk client).
 - `presence/__init__.py` `build()` wires it all and keeps its promise: it never crashes Appy.
@@ -139,13 +148,13 @@ Tudor's examples set the tone:
 
 - Unit tests (no cameras, fake clock): settle times; no remark at the arrival place (including
   doorway then desk); once per place per hour; flickers; the quiet window; focus (nothing said,
-  nothing saved up); break after 60 min, reset by 10 min away or leaving, not by a 2 min trip;
+  nothing saved up); break after 60 min across places, reset by leaving or an announced break,
+  none while on an announced break, a fresh hour when he says he's back;
   nudge beats remark; blind camera; the state reader leaving out a part that fails.
 - `dev/check_presence.py`: remark and break cases against the real model (tone, length, one
   offer at most, no offer of what's on, no tool calls).
 - **Live test:** a dev setting (`APPY_PRESENCE_FAST=1`, my call) shortens every timing (settle
-  10 s, corner 20 s, the once-per-place hour 3 min, the break hour 2 min, 10 min away 1 min, the
-  quiet window 10 s), so Tudor can walk desk → workbench → corner and see a break nudge in one
+  10 s, corner 20 s, the once-per-place hour 3 min, the break hour 2 min, the quiet window 10 s), so Tudor can walk desk → workbench → corner and see a break nudge in one
   short session.
 
 ## Left to the builder
