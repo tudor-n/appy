@@ -60,6 +60,23 @@ class TakeBreakToolTests(unittest.TestCase):
         tools.set_presence(None)
         self.assertIn("error", json.loads(tools.run_tool("take_break", '{"on": true}')))
 
+    def test_saying_so_forces_the_call(self):
+        # live test 2026-12-04: Gemma answered "i'm takin a break." without the tool (0/4 in a replay)
+        tools.set_presence(self.FakeHub())
+        for said, on in (("i'm takin a break.", True), ("I'm taking a break", True),
+                         ("ok gonna take a quick break", True), ("I'm going to lie down for a bit", True),
+                         ("i'm back", False), ("Okay, I'm back.", False)):
+            call = tools.forced_call(said, frozenset())
+            self.assertEqual((call.name, call.fallback_args), ("take_break", {"on": on}), said)
+        for said in ("don't take a break", "what's a good break?", "back to the code"):
+            call = tools.forced_call(said, frozenset())
+            self.assertFalse(call is not None and call.name == "take_break", said)
+
+    def test_no_forced_break_without_presence(self):
+        tools.set_presence(None)
+        call = tools.forced_call("i'm taking a break", frozenset())
+        self.assertFalse(call is not None and call.name == "take_break")
+
     def test_take_break_schema(self):
         schema = next(t["function"] for t in tools.PRESENCE_TOOL_SCHEMAS
                       if t["function"]["name"] == "take_break")

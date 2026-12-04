@@ -66,11 +66,42 @@ class TurnTests(unittest.TestCase):
         self.assertIn("9 h", text)
         self.assertIn("door", text)
 
+    def test_no_turn_tells_the_model_about_tools(self):
+        # live test 2026-12-04: it carried "No tool calls." over to Tudor's "sure"; main.py
+        # turns tools off for these turns instead
+        for text in (hello_turn(None, True, "desk", "banter", 9), bye_turn("banter"),
+                     remark_turn("desk", 10, {"led": False}), break_turn("desk", 61, 16)):
+            self.assertNotIn("tool", text.lower())
+
+    def test_each_place_offers_its_own_things(self):
+        # Tudor (live test): the LED strip "has no relevance" at the workbench. Each place
+        # offers what his examples gave it
+        everything_off = {"lamp": False, "led": False, "music": False, "dummy": False,
+                          "usb": False, "tasks": ["Fix the arm"]}
+        offers = {p: remark_turn(p, 15, everything_off).split("only of")[1]
+                  for p in ("desk", "workbench", "corner")}
+        self.assertIn("LED strip", offers["desk"])
+        self.assertIn("today's tasks", offers["desk"])
+        self.assertNotIn("music", offers["desk"])
+        self.assertIn("music", offers["workbench"])
+        self.assertIn("Dummy", offers["workbench"])
+        self.assertNotIn("LED", offers["workbench"])
+        self.assertNotIn("lamp", offers["workbench"])
+        self.assertIn("lamp", offers["corner"])
+        self.assertNotIn("LED", offers["corner"])
+        self.assertIn("Make no offer", remark_turn("workbench", 15, {"led": False, "lamp": False}))
+        # model check: told the lamp and music were on at the desk, it talked about them
+        desk = remark_turn("desk", 10, {"lamp": True, "music": True, "led": False})
+        self.assertNotIn("lamp", desk)
+        self.assertNotIn("music", desk)
+        # model check: "power up Dummy, or should we start with some music?" was two offers
+        self.assertIn("never both", offers["workbench"])
+
     def test_remark_turn(self):
-        text = remark_turn("workbench", 15, {"lamp": False, "led": True, "music": False})
+        text = remark_turn("workbench", 15, {"music": False, "dummy": True})
         self.assertTrue(text.startswith("[presence]"))
-        for words in ("workbench", "afternoon", "lamp is off", "LED strip is on", "no music",
-                      "at most one", "No tool calls.", "rock"):
+        for words in ("workbench", "afternoon", "Dummy is on", "no music", "at most one",
+                      "rock"):
             self.assertIn(words, text)
 
     def test_remark_turn_workbench_power(self):
@@ -86,9 +117,9 @@ class TurnTests(unittest.TestCase):
         self.assertIn("Make no offer", on)
         self.assertNotIn("at most one", on)
         self.assertIn("Make no offer", remark_turn("desk", 10, {"tasks": []}))
-        off = remark_turn("corner", 15, {"lamp": False, "music": True})
-        self.assertIn("the lamp", off.split("only of")[1])
-        self.assertNotIn("music", off.split("only of")[1])
+        off = remark_turn("workbench", 15, {"music": False, "dummy": True, "usb": True})
+        self.assertIn("music", off.split("only of")[1])
+        self.assertNotIn("Dummy", off.split("only of")[1])
         self.assertIn("today's tasks", remark_turn("desk", 10, {"tasks": ["Fix the arm"]}).split("only of")[1])
 
     def test_remark_turn_corner_is_a_guess(self):
@@ -106,7 +137,7 @@ class TurnTests(unittest.TestCase):
     def test_break_turn(self):
         text = break_turn("desk", 62, 16)
         self.assertTrue(text.startswith("[presence]"))
-        for words in ("1 h 2 min", "break", "No tool calls.", "Tell him to take a break"):
+        for words in ("1 h 2 min", "break", "Tell him to take a break"):
             self.assertIn(words, text)
         self.assertNotIn("lamp", text)
 

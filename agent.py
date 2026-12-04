@@ -264,12 +264,17 @@ class Agent:
         speak_aloud: bool = True,
         force=None,
         stamp: str = "",
+        tools: bool = True,
     ):
         """Run one user turn to completion. Never raises on LLM/network errors.
 
         `stamp` (e.g. "[10:32 PM · FOCUS]", see tools.turn_stamp) goes at the very start
         of the message the model sees. Memory notes are matched on `user_text` alone, so
         the mode word in the stamp can't pull in a note about focus.
+
+        `tools=False` sends tool_choice="none": a turn Appy starts itself that must only talk
+        (presence). Said in the text instead ("No tool calls."), the model carried it over to
+        Tudor's "sure" on the next turn and skipped the tool (live test 2026-12-04).
 
         `force` (a tools.ForcedCall) makes the first round call that tool: the model
         picks the arguments, and if it skips the call anyway the agent makes it itself
@@ -294,7 +299,7 @@ class Agent:
         self.messages.append({"role": "user", "content": content})
         self.status.set_phase("thinking")
         try:
-            self._run_rounds(effort, speak_aloud, force)
+            self._run_rounds(effort, speak_aloud, force, use_tools=tools)
         except Exception as exc:
             # Roll the whole turn back. Keeping the unanswered user message would put two
             # user messages in a row on the next turn, which strict chat templates
@@ -354,12 +359,12 @@ class Agent:
             self.status.set_phase("idle")
         return True
 
-    def _run_rounds(self, effort: str, speak_aloud: bool, force=None):
+    def _run_rounds(self, effort: str, speak_aloud: bool, force=None, use_tools: bool = True):
         retried = False  # a call written out as text is retried once, forced
         said = ""  # what Appy already said this turn, before tool calls: never said again
         made: set[tuple[str, str]] = set()  # calls written as text and made this turn
         for round_no in range(MAX_TOOL_ROUNDS + 1):
-            allow_tools = round_no < MAX_TOOL_ROUNDS
+            allow_tools = use_tools and round_no < MAX_TOOL_ROUNDS
             forced = force if round_no == 0 else None
             # A forced round is held back (not spoken or shown) until we know the model
             # actually called the tool: LM Studio's tool_choice="required" is only a

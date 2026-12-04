@@ -56,7 +56,7 @@ CASES = [
 ]
 # what a case must not offer, because it's already on: (case name start, words)
 ALREADY_ON = {"remark, desk": ("light", "music", "lamp", "led"), "remark, corner": ("lamp",)}
-BREAK = re.compile(r"\b(break|stretch|breather|rest|walk|step away|get up)\b", re.I)
+BREAK = re.compile(r"\b(break|stretch|breather|rest|walk|step away|get up|coffee|grab)\b", re.I)
 OFFER = re.compile(r"\b(want|shall|should|how about|turn (it|them|the \w+) on|put on)\b", re.I)
 MAX_WORDS = 25
 
@@ -76,19 +76,23 @@ def main():
             r = client.chat.completions.create(
                 model=model, messages=[{"role": "system", "content": prompt},
                                        {"role": "user", "content": f"{stamp} {text}"}],
-                tools=schemas, temperature=0.4, reasoning_effort="none", max_tokens=200)
+                tools=schemas, tool_choice="none",  # as main.py runs presence turns
+                temperature=0.4, reasoning_effort="none", max_tokens=200)
             msg = r.choices[0].message
             reply = (msg.content or "").strip()
             words = len(re.sub(r"^\[\w+\]", "", reply).split())
             problems = [p for p, bad in (
-                ("tool call", bool(msg.tool_calls)), ("no [tag]", not re.match(r"^\[\w+\]", reply)),
+                ("tool call", bool(msg.tool_calls)),
+                ("mentions tools", "tool" in reply.lower()), ("no [tag]", not re.match(r"^\[\w+\]", reply)),
                 ("echoes [presence]", "presence" in reply.lower()),
                 (f"{words} words", words > MAX_WORDS),
                 ("more than one offer", len(OFFER.findall(reply)) > 1),
+                ("offers music and Dummy", name.startswith("remark, workbench")
+                 and "music" in reply.lower() and ("dummy" in reply.lower() or "usb" in reply.lower())),
                 ("no break suggested", name.startswith("break")
                  and not BREAK.search(reply)),
                 ("offers what's on", any(name.startswith(k) and OFFER.search(reply)
-                                         and any(w in reply.lower() for w in on)
+                                         and any(re.search(rf"\b{w}", reply, re.I) for w in on)
                                          for k, on in ALREADY_ON.items()))) if bad]
             total += 1
             passed += not problems

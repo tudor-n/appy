@@ -596,6 +596,16 @@ def set_presence(hub) -> None:
     _presence = hub
 
 
+# "i'm takin a break." / "I'm back": Gemma answered these without calling take_break (0/4 in a
+# replay, live test 2026-12-04), so forced_call forces it. Anchored at the start: "don't take a
+# break" and "what's a good break?" aren't one
+_LEAD = r"^\W*(?:(?:ok(?:ay)?|alright|right|so|well)\W+)?"
+_BREAK = re.compile(_LEAD + r"(?:i'?m\s+|i\s+am\s+|i'?ll\s+|gonna\s+|going\s+to\s+)*"
+                    r"(?:(?:tak(?:e|ing|in))\s+a\s+(?:\w+\s+)?break\b"
+                    r"|(?:lie|lay|lying|laying)\s+down\b|break\s+time\b)", re.I)
+_BACK = re.compile(_LEAD + r"(?:i'?m|i\s+am)\s+back\b", re.I)
+
+
 def take_break(on=True) -> str:
     if _presence is None:
         return json.dumps({"error": "Presence isn't running."})
@@ -1509,6 +1519,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
             and (fact.group("that") or _FACT_VERB.search(fact.group("what")))):
         what = fact.group("that") or fact.group("what")
         return ForcedCall("memory_remember", {"text": _FORGET_TRAILER.sub("", what).strip()})
+    if _presence is not None and (_BREAK.match(text) or _BACK.match(text)):
+        return ForcedCall("take_break", {"on": bool(_BREAK.match(text))})
     if (mode := _MODE.match(text)) or _DONE.match(text):
         target = "banter" if not mode or mode.group("banter") else "focus"
         rest = mode and mode.group("rest")

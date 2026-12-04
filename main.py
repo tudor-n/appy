@@ -15,6 +15,7 @@ import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 from presence.byes import Byes
 from presence.state import led_on, outlet_on, today_tasks
+from presence.turns import READS
 import tools
 from agent import Agent, model_client
 from dj import DJ, Ducker
@@ -282,24 +283,27 @@ def main():
     desk_box: dict = {"client": None}  # the desk client is made further down
 
     def room_state(place: str) -> dict:
-        """What a remark may offer: each reader is run with a time limit (presence/state.py)."""
-        readers = {"music": lambda: dj.riff_state() == "playing"}
-        if power_strip:
+        """What a remark may offer at this place (presence.turns.READS): each reader is run
+        with a time limit (presence/state.py)."""
+        wanted = READS.get(place, ())
+        readers = {}
+        if "music" in wanted:
+            readers["music"] = lambda: dj.riff_state() == "playing"
+        outlets = [name for name in ("lamp", "dummy", "usb") if name in wanted]
+        if power_strip and outlets:
             strip: dict = {}
             strip_lock = threading.Lock()
 
             def outlet(name):
-                with strip_lock:  # one strip call for all three outlets (they run in parallel)
+                with strip_lock:  # one strip call for all the outlets (they run in parallel)
                     if "json" not in strip:
                         strip["json"] = power_strip.status()
                 return outlet_on(strip["json"], name)
-            readers["lamp"] = lambda: outlet("lamp")
-            if place == "workbench":
-                readers["dummy"] = lambda: outlet("dummy")
-                readers["usb"] = lambda: outlet("usb")
-        if led_strip:
+            for name in outlets:
+                readers[name] = lambda name=name: outlet(name)
+        if "led" in wanted and led_strip:
             readers["led"] = lambda: led_on(led_strip.status())
-        if place == "desk" and desk_box["client"]:
+        if "tasks" in wanted and desk_box["client"]:
             readers["tasks"] = lambda: today_tasks(desk_box["client"].agenda(), date.today())
         return readers
 
@@ -537,7 +541,9 @@ def main():
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
-                                   effort=effort_state["value"], force=None)
+                                   effort=effort_state["value"], force=None,
+                                   # presence turns only talk (offers are answered by his "yes")
+                                   tools=source not in ("presence", "remark"))
                     speaker.wait()
                     said = True
                 finally:
