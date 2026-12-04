@@ -13,6 +13,7 @@ load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
+from presence.byes import Byes
 import tools
 from agent import Agent, model_client
 from dj import DJ, Ducker
@@ -406,6 +407,11 @@ def main():
         pinned_expression=tools.pinned_expression,
     )
 
+    # Presence's bye: ready-made lines, their audio made now, so it plays the moment Tudor
+    # steps through the door (the model was 1-11 s late, he was out of earshot)
+    byes = Byes(speaker.render)
+    threading.Thread(target=byes.warm, daemon=True).start()
+
     def on_memory_change(line: str):
         agent.note_memory_change(line)
         if attacher:
@@ -447,6 +453,29 @@ def main():
             if source == "compact":  # the UI's compact button; runs between turns
                 agent.maybe_compact(force=True)
                 agent.report_context()  # also when there was nothing to fold
+                continue
+            if source == "bye":  # presence: he just walked out; said at once, no model
+                queued_at = heard_meta[0] if heard_meta else time.monotonic()
+                if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
+                    continue
+                line, expression = byes.next()
+                samples = byes.audio(line)
+                log.user(text=user_input, source="presence")
+                ear.pause()
+                try:
+                    print(f"Appy [{expression}]: {line}\n", flush=True)
+                    if samples is not None:
+                        speaker.play(samples)
+                    else:  # its audio isn't made yet (just started): make it now
+                        speaker.speak(line)
+                    now = datetime.now()
+                    agent.record_said(user_input, line, expression,
+                                      stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
+                                                             now.strftime("%a %-d %b %Y"),
+                                                             presence.place_words()))
+                    speaker.wait()
+                finally:
+                    ear.resume(grace=ECHO_GRACE_S)
                 continue
             if source in SELF_STARTED:
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()

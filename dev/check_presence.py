@@ -1,4 +1,5 @@
-"""Live check: what Appy says when Tudor walks into or out of the room (presence/turns.py).
+"""Live check: what Appy says when Tudor walks into the room (presence/turns.py). The bye is
+ready-made (presence/byes.py), not the model's.
 
 Sends each presence prompt with the real system prompt (prompt.txt + docs/desk-prompt.md +
 a sample memory block + projects block) and the full tool set to the LLM in .env (BASE_URL /
@@ -18,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 from openai import OpenAI
 
-from presence import bye_turn, hello_turn
+from presence import hello_turn
 import tools
 from desk_client import projects_block
 from memory_client import system_prompt
@@ -26,8 +27,6 @@ from memory_client import system_prompt
 SAMPLE = {"core": "- Tudor lives in Sibiu.", "index": "appy | Appy | Tudor's voice assistant project | 2026-11-26"}
 PROJECTS = [{"slug": s, "title": s.title()} for s in ("dummy", "appy", "fifi", "workbench")]
 CASES = [
-    ("bye, evening", "[09:41 PM · Thu 3 Dec 2026 · BANTER · at the coding desk since 18:02]",
-     bye_turn("banter")),
     ("back after 25 min, afternoon, workbench",
      "[03:12 PM · Thu 3 Dec 2026 · BANTER · at the workbench]",
      hello_turn(25 * 60, False, "workbench", "banter", 15)),
@@ -62,7 +61,7 @@ def main():
                 ("tool call", bool(msg.tool_calls)), ("no [tag]", not re.match(r"^\[\w+\]", reply)),
                 ("echoes [presence]", "presence" in reply.lower()),
                 (f"{words} words", words > MAX_WORDS),
-                ("question in a bye", name.startswith("bye") and "?" in reply)) if bad]
+                ("question", False)) if bad]
             total += 1
             passed += not problems
             print(f"{'PASS' if not problems else 'FAIL'} {name}: {reply!r}"

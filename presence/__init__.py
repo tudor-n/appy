@@ -54,7 +54,8 @@ def _start(queue, mode, env, data, models_dir, sysfs, without) -> Hub:
         door,
         on_arrive=lambda away, first, place: queue("presence", hello_turn(
             away, first, place, mode(), datetime.now().hour)),
-        on_leave=lambda: queue("presence", bye_turn(mode())),
+        # the bye is ready-made and said at once (presence/byes.py, main.py "bye")
+        on_leave=lambda: queue("bye", bye_turn(mode())),
         state_file=data / "presence_state.json")
     frames = {"laptop": LaptopCamera(cams["laptop"])}
     if "bench" in cams and env.get("APPY_PRESENCE_CAMERAS", "").strip() != "laptop":

@@ -88,6 +88,20 @@ class Speaker:
                     self.audio_queue.task_done()
                     self._activity.done()
 
+    def render(self, text: str):
+        """`text`'s audio, made now, for a line that must play in an instant later (presence's
+        ready-made bye)."""
+        clean = speakable(text.strip())
+        if not clean:
+            return None
+        samples, _ = self.kokoro.create(clean, voice=self.voice, speed=self.speed, lang="en-us")
+        return samples.astype(np.float32)
+
+    def play(self, samples) -> None:
+        """Audio from render(), straight to the speakers."""
+        self._activity.add()
+        self.audio_queue.put(samples)
+
     def speak(self, text: str):
         clean = speakable(text.strip())
         if clean:
