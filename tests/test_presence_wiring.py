@@ -36,6 +36,39 @@ class StampTests(unittest.TestCase):
         self.assertEqual(out.strip(), "Morning, sir.")
 
 
+class TakeBreakToolTests(unittest.TestCase):
+    class FakeHub:
+        def __init__(self):
+            self.breaks = []
+
+        def take_break(self, on):
+            self.breaks.append(on)
+
+    def tearDown(self):
+        tools.set_presence(None)
+
+    def test_take_break_reaches_presence(self):
+        import json
+        hub = self.FakeHub()
+        tools.set_presence(hub)
+        self.assertIs(json.loads(tools.run_tool("take_break", '{"on": true}'))["break"], True)
+        self.assertIs(json.loads(tools.run_tool("take_break", '{"on": false}'))["break"], False)
+        self.assertEqual(hub.breaks, [True, False])
+
+    def test_take_break_without_presence(self):
+        import json
+        tools.set_presence(None)
+        self.assertIn("error", json.loads(tools.run_tool("take_break", '{"on": true}')))
+
+    def test_take_break_schema(self):
+        schema = next(t["function"] for t in tools.PRESENCE_TOOL_SCHEMAS
+                      if t["function"]["name"] == "take_break")
+        self.assertNotIn("take_break", [t["function"]["name"] for t in tools.TOOL_SCHEMAS])
+        self.assertIn("break", schema["description"])
+        self.assertIn("back", schema["description"])
+        self.assertEqual(schema["parameters"]["properties"]["on"]["type"], "boolean")
+
+
 class BuildTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
