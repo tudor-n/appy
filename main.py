@@ -23,7 +23,6 @@ from desk_attach import SpecAttacher
 from desk_client import DeskClient, projects_block
 from desk_view import DeskView
 from note_attach import NoteAttacher, combine
-from presence import Presence, ScreenLockWatcher, arrive_turn, leave_turn
 from led_strip import LedStrip
 from power_strip import PowerStrip
 from taste.note import NoteReader
@@ -269,25 +268,23 @@ def main():
         status.speech_discarded()
         ducker.release("user")
 
-    # Presence (4.2): the screen lock says whether Tudor is at the desk; Appy says bye and
-    # welcome back as turns of its own (see presence.py). APPY_PRESENCE=0 turns it off.
+    # Presence (4.2): where Tudor is in the room (see presence/).
     turn_times = {"end": time.monotonic(), "user": 0.0}
 
     def queue_self_started(source: str, text: str | None):
         if text:
             turn_queue.put((source, text, time.monotonic()))
 
-    presence = Presence(
-        on_leave=lambda: queue_self_started("presence", leave_turn(
-            tools.current_mode(), time.monotonic() - turn_times["end"])),
-        # back by talking: his own turn is next, a greeting first would answer over it
-        on_arrive=lambda away, by_voice: None if by_voice else queue_self_started(
-            "presence", arrive_turn(away, tools.current_mode(), datetime.now().hour)))
-    lock_watcher = None
-    if os.getenv("APPY_PRESENCE", "1").strip() != "0":
-        lock_watcher = ScreenLockWatcher(on_start=presence.start_state,
-                                         on_change=presence.locked_changed)
-        lock_watcher.start()
+    class _Here:  # Task 9 wires the camera hub here; until then he's always in the room
+        @staticmethod
+        def is_present() -> bool:
+            return True
+
+        @staticmethod
+        def heard() -> None:
+            pass
+
+    presence = _Here()
 
     ear = Ear(on_speech_start=on_speech_start, on_speech_discarded=on_speech_discarded,
               # HEARING-WORKAROUND(respeaker): cap turns while the mic hears music
@@ -541,8 +538,6 @@ def main():
     finally:
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
-        if lock_watcher:
-            lock_watcher.stop()
         log.end(reason=reason)
         if review_box["review"]:
             review_box["review"].stop()
