@@ -260,7 +260,6 @@ def main():
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
     # re-send the real state so the mascot doesn't stay stuck listening.
     def on_speech_start():
-        presence.heard()  # he's talking: he's here
         status.heard_speech()
         ui.wake()
         ducker.hold("user")
@@ -497,6 +496,8 @@ def main():
                 print(f"You (UI): {user_input}")
 
             turn_times["user"] = time.monotonic()
+            # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
+            presence.heard()
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
             now = datetime.now().strftime("%I:%M %p")
             day = datetime.now().strftime("%a %-d %b %Y")
@@ -533,8 +534,8 @@ def main():
     finally:
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
-        presence.stop()  # the cameras' light goes off with Appy
         log.end(reason=reason)
+        presence.stop()  # after the log: stopping waits on the camera threads
         if review_box["review"]:
             review_box["review"].stop()
         if desk_view:

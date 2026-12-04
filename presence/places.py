@@ -49,12 +49,13 @@ class Places:
         self._came_in_at = clock()
         # the camera threads, the timer and the voice path all call in
         self._lock = threading.RLock()
+        self._paused = False  # the laptop camera is blind: nothing moves, nothing is said
 
     # what the cameras say
 
     def observe(self, camera: str, tudor_box: Box | None) -> None:
         with self._lock:
-            if tudor_box is None:
+            if self._paused or tudor_box is None:
                 return
             now = self._clock()
             if camera == "laptop":
@@ -86,7 +87,7 @@ class Places:
     def tick(self) -> None:
         """Time-based moves: to the corner, or out of the room."""
         with self._lock:
-            if self._place not in SEEN_PLACES or self._last_seen is None:
+            if self._paused or self._place not in SEEN_PLACES or self._last_seen is None:
                 return
             unseen = self._clock() - self._last_seen
             if self._last_in_door:
@@ -107,9 +108,16 @@ class Places:
                 self._last_in_door = False
                 self._first_today()
 
+    def pause(self) -> None:
+        """The laptop camera went blind: freeze, so no bye or hello comes from stale sightings
+        (the bench camera alone can't tell the doorway). resume() picks up again."""
+        with self._lock:
+            self._paused = True
+
     def resume(self, present: bool) -> None:
         """The camera sees again after being blind: pick up silently."""
         with self._lock:
+            self._paused = False
             self._set("corner" if present else "out")
             self._last_in_door, self._last_seen = False, None
             if not present:

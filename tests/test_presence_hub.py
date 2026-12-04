@@ -30,6 +30,9 @@ class FakePlaces:
     def resume(self, present):
         self.resumed.append(present)
 
+    def pause(self):
+        self.resumed.append("pause")
+
 
 class Clock:
     def __init__(self):
@@ -92,7 +95,7 @@ class HubTests(unittest.TestCase):
         self.hub.camera_ok(False)
         self.hub.camera_ok(True)
         self.hub.camera_ok(True)
-        self.assertEqual(self.places.resumed, [True])
+        self.assertEqual(self.places.resumed, ["pause", True])
 
     def test_the_camera_starting_healthy_resumes_nothing(self):
         self.hub.camera_ok(True)
@@ -132,3 +135,53 @@ class HubTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BlindWithRealPlacesTests(unittest.TestCase):
+    """The hub and the real place machine together (review: a blind camera only hid the
+    place from questions; the place machine still said bye and hello)."""
+
+    def setUp(self):
+        import tempfile
+        from datetime import date
+        from pathlib import Path
+
+        from presence.places import Places
+        self._tmp = tempfile.TemporaryDirectory()
+        self.t = [1000.0]
+        self.events = []
+        self.places = Places((0.8, 0.0, 1.0, 1.0),
+                             on_arrive=lambda *a: self.events.append(("arrive",) + a),
+                             on_leave=lambda: self.events.append("leave"),
+                             state_file=Path(self._tmp.name) / "s.json", clock=lambda: self.t[0],
+                             today=lambda: date(2026, 12, 4))
+        self.hub = Hub(self.places, clock=lambda: self.t[0])
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_lights_off_by_the_door_is_no_bye(self):
+        self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
+        self.t[0] += 1
+        self.places.observe("laptop", (0.82, 0.1, 0.98, 1.0))  # at the light switch
+        self.t[0] += 1
+        self.hub.camera_ok(False)                               # lights off: blind
+        for _ in range(60):
+            self.t[0] += 0.5
+            self.places.tick()
+        self.assertNotIn("leave", self.events)
+        self.assertTrue(self.hub.is_present())
+
+    def test_a_bench_sighting_while_blind_is_no_hello(self):
+        self.hub.camera_ok(False)  # a dark room at startup
+        self.places.observe("bench", (0.4, 0.3, 0.7, 1.0))
+        self.assertEqual(self.events, [])
+
+    def test_seeing_again_starts_from_in_the_room(self):
+        self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
+        self.hub.camera_ok(False)
+        self.t[0] += 600
+        self.hub.camera_ok(True)
+        self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
+        self.assertEqual(len(self.events), 1)  # only the first hello: no second arrival
+        self.assertEqual(self.places.place(), "desk")

@@ -72,6 +72,20 @@ class BuildTests(unittest.TestCase):
         self.assertIsNone(hub.place_line())
         self.assertIn("models", said)
 
+    def test_a_broken_model_never_crashes_appy(self):
+        from tests.test_presence_cameras import fake_sysfs
+        config.save_door((0.8, 0, 1, 1), self.data / "presence.json")
+        config.save_face(np.ones((3, 128), np.float32), self.data / "face.npy")
+        (self.data / "models").mkdir()
+        for name in presence.FILES.values():
+            (self.data / "models" / name).write_bytes(b"not a model")
+        sysfs = fake_sysfs(self.data / "sys", [(0, "Integrated Camera: Integrated C", 0, "1-6", "fixed")])
+        hub, said = self.build({}, sysfs=sysfs)
+        self.assertTrue(hub.is_present())
+        self.assertIsNone(hub.place_line())
+        self.assertIn("cameras off", said)
+        hub.stop()
+
     def test_the_hub_can_always_be_stopped(self):
         hub, _ = self.build({})
         hub.stop()

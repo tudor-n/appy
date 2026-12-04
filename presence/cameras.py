@@ -24,9 +24,13 @@ REOPEN_S = 2.0      # while failing, try to open it again this often
 DARK_MEAN = 20      # a frame darker than this (mean grey, 0-255) sees nothing
 DARK_S = 10.0       # dark this long: blind
 GOOD_S = 2.0        # good frames this long: healthy again
+OTHERS_CHECK_S = 1.0  # how often Appy checks whether another program (a video call) wants the camera
+# Always holding the camera without streaming: not a reason to let go
+CAMERA_SERVICES = {"pipewire", "wireplumber", "pipewire-media-session", "xdg-desktop-portal"}
 
 POLL_S = 0.5        # how often Appy asks Dummy's server for the workbench frame
 TAKEBACK_S = 10.0   # Dummy answers but sends no fresh frame this long: Appy takes the camera back
+RETRY_DUMMY_S = 60.0  # ...and hands it back this often, in case Dummy's camera was just slow to start
 DUMMY_FRAME = "http://127.0.0.1:8080/frame.jpg?raw=1"
 
 
@@ -63,6 +67,35 @@ def find_cameras(sysfs: Path = SYSFS, env=os.environ) -> dict[str, str]:
     return out
 
 
+def others_using(device: str, proc: Path = Path("/proc"), me: int | None = None) -> bool:
+    """Whether a program other than Appy (and PipeWire, which always holds it) has the camera
+    open: only one program can stream a webcam, so Appy lets a video call have it."""
+    me = os.getpid() if me is None else me
+    targets = {device, os.path.realpath(device)}
+    try:
+        pids = [e for e in os.scandir(proc) if e.name.isdigit() and int(e.name) != me]
+    except OSError:
+        return False
+    for pid in pids:
+        try:
+            fds = os.scandir(f"{pid.path}/fd")
+        except OSError:
+            continue  # not ours to read, or gone
+        with fds:
+            if not any(_link(fd.path) in targets for fd in fds):
+                continue
+        if _read(Path(pid.path) / "comm") not in CAMERA_SERVICES:
+            return True
+    return False
+
+
+def _link(path: str) -> str:
+    try:
+        return os.readlink(path)
+    except OSError:
+        return ""
+
+
 def _open_cv(device: str):
     import cv2
     cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
@@ -80,8 +113,11 @@ class Frames(Protocol):
 
 class LaptopCamera:
     def __init__(self, device: str, open_capture: Callable = _open_cv,
-                 clock: Callable[[], float] = time.monotonic):
-        self._device, self._open, self._clock = device, open_capture, clock
+                 clock: Callable[[], float] = time.monotonic,
+                 others: Callable[[str], bool] = others_using):
+        self._device, self._open, self._clock, self._others = device, open_capture, clock, others
+        self._busy = False
+        self._checked_at: float | None = None
         self._cap = None
         self._opened_at = 0.0
         self._healthy = True
@@ -91,6 +127,16 @@ class LaptopCamera:
 
     def read(self) -> np.ndarray | None:
         now = self._clock()
+        if self._checked_at is None or now - self._checked_at >= OTHERS_CHECK_S:
+            self._checked_at = now
+            try:
+                self._busy = self._others(self._device)
+            except Exception:
+                self._busy = False
+        if self._busy:  # a video call has it: let go, and count as blind until it's done
+            self._release()
+            self._healthy, self._good_since, self._fail_since = False, None, None
+            return None
         if self._cap is None:
             self._cap, self._opened_at = self._open(self._device), now
         try:
@@ -157,6 +203,7 @@ class BenchCamera:
         self._jpg: bytes | None = None
         self._fresh_at = 0.0
         self._last_frame_at: float | None = None
+        self._took_back_at = 0.0
 
     def poll(self) -> None:
         answer = self._fetch()
@@ -171,10 +218,14 @@ class BenchCamera:
                 if answer is None:
                     self.mode = "own"
                 elif not self._take(answer, now) and now - self._fresh_at >= TAKEBACK_S:
-                    self.mode, self._jpg = "dummy-no-frames", None
+                    self.mode, self._jpg, self._took_back_at = "dummy-no-frames", None, now
                     self._ensure_open()
             elif answer is None:
                 self.mode = "own"
+            elif now - self._took_back_at >= RETRY_DUMMY_S:  # dummy-no-frames: another go
+                self._release()
+                self.mode, self._fresh_at = "dummy", now
+                self._take(answer, now)
             if self.mode != "dummy":
                 self._ensure_open()
 

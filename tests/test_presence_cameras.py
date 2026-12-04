@@ -70,6 +70,25 @@ def fake_sysfs(root: Path, cams):
     return root / "video4linux"
 
 
+class OthersTests(unittest.TestCase):
+    def test_pipewire_holding_the_camera_does_not_count(self):
+        from presence.cameras import others_using
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            dev = proc / "dev" / "video0"
+            dev.parent.mkdir()
+            dev.write_text("")
+            for pid, comm, fd_target in ((10, "pipewire", dev), (11, "zoom", dev),
+                                         (12, "firefox", proc / "elsewhere")):
+                (proc / str(pid) / "fd").mkdir(parents=True)
+                (proc / str(pid) / "comm").write_text(comm + "\n")
+                os.symlink(fd_target, proc / str(pid) / "fd" / "3")
+            self.assertTrue(others_using(str(dev), proc=proc, me=99))
+            self.assertFalse(others_using(str(dev), proc=proc, me=11))  # only Appy itself
+            (proc / "11" / "fd" / "3").unlink()
+            self.assertFalse(others_using(str(dev), proc=proc, me=99))  # only PipeWire
+
+
 class FindCameraTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -109,8 +128,10 @@ class LaptopCameraTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
         self.frame = BRIGHT
+        self.call = False  # another program (a video call) has the camera open
         self.opener = Opener(lambda: self.frame)
-        self.cam = LaptopCamera("/dev/video0", open_capture=self.opener, clock=self.clock)
+        self.cam = LaptopCamera("/dev/video0", open_capture=self.opener, clock=self.clock,
+                                others=lambda device: self.call)
 
     def run_for(self, seconds, step=0.2):
         end = self.clock.t + seconds
@@ -145,6 +166,21 @@ class LaptopCameraTests(unittest.TestCase):
         self.run_for(1.8)
         self.assertFalse(self.cam.ok())
         self.run_for(0.6)
+        self.assertTrue(self.cam.ok())
+
+    def test_a_video_call_gets_the_camera(self):
+        # only one program can stream a webcam: Appy holding it would break Tudor's calls
+        self.run_for(2)
+        self.call = True
+        self.run_for(1.2)
+        self.assertEqual(self.opener.open_now(), [])  # let go
+        self.assertFalse(self.cam.ok())               # blind, so no bye or hello meanwhile
+        self.run_for(30)
+        self.assertEqual(self.opener.open_now(), [])  # never grabs it back mid-call
+        self.call = False
+        self.run_for(5)
+        self.assertEqual(len(self.opener.open_now()), 1)
+        self.run_for(3)
         self.assertTrue(self.cam.ok())
 
     def test_close_releases(self):
@@ -200,13 +236,30 @@ class BenchCameraTests(unittest.TestCase):
         self.poll_for(1.0)
         self.assertEqual(self.cam.mode, "dummy-no-frames")
         self.assertEqual(len(self.opener.open_now()), 1)
-        self.poll_for(60)
+        self.poll_for(45)
         self.assertEqual(self.cam.mode, "dummy-no-frames")  # no flapping
         self.assertEqual(len(self.opener.open_now()), 1)
         self.answer = None
         self.poll_for(0.5)
         self.assertEqual(self.cam.mode, "own")
         self.assertEqual(len(self.opener.open_now()), 1)
+
+    def test_a_slow_dummy_gets_another_go_every_minute(self):
+        # Dummy answers 503 both with vision off and before its first frame: if its camera
+        # took over 10 s to start, it must not stay blind for the whole session (review)
+        self.cam.poll()
+        self.answer = (503, b"no frame")
+        self.poll_for(10.5)
+        self.assertEqual(self.cam.mode, "dummy-no-frames")
+        self.poll_for(50)
+        self.assertEqual(self.cam.mode, "dummy-no-frames")
+        self.poll_for(10.5)
+        self.assertEqual(self.cam.mode, "dummy")              # handed back for another try
+        self.assertEqual(self.opener.open_now(), [])
+        for i in range(60):                                   # this time its camera starts
+            self.answer = (200, jpeg(60 + i))
+            self.poll_for(0.5)
+        self.assertEqual(self.cam.mode, "dummy")
 
     def test_a_frozen_dummy_frame_is_no_frame(self):
         self.cam.poll()

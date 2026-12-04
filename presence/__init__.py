@@ -34,6 +34,13 @@ def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],
         return without("no doorway or face learned yet (run: appy --setup-presence)")
     if not all((models_dir / name).exists() for name in FILES.values()):
         return without("the models are missing (run: appy --setup-presence)")
+    try:
+        return _start(queue, mode, quiet_for, env, data, models_dir, sysfs, without)
+    except Exception as exc:  # a broken model or camera must never stop Appy from starting
+        return without(f"{type(exc).__name__}: {exc}")
+
+
+def _start(queue, mode, quiet_for, env, data, models_dir, sysfs, without) -> Hub:
     from presence.cameras import BenchCamera, LaptopCamera, find_cameras
     cams = find_cameras(sysfs, env)
     if "laptop" not in cams:

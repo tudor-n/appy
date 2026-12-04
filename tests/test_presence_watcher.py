@@ -142,6 +142,38 @@ class WatcherTests(unittest.TestCase):
         w.step("laptop")
         self.assertEqual(w.summary(), "laptop: 1 tudor | bench: nobody")
 
+    def test_stopping_never_closes_a_camera_still_being_read(self):
+        # releasing a capture inside another thread's read() can crash natively (review)
+        import threading
+
+        import presence.watcher as watcher_mod
+        release, closed = threading.Event(), []
+
+        class Stuck(FakeFrames):
+            def read(self):
+                release.wait(5)
+                return None
+
+            def close(self):
+                closed.append("stuck")
+
+        class Fine(FakeFrames):
+            def close(self):
+                closed.append("fine")
+
+        w = self.make(cameras={"laptop": Fine(), "bench": Stuck()})
+        old = watcher_mod.JOIN_S
+        watcher_mod.JOIN_S = 0.2
+        try:
+            w.start()
+            import time
+            time.sleep(0.3)
+            w.stop()
+        finally:
+            watcher_mod.JOIN_S = old
+            release.set()
+        self.assertEqual(closed, ["fine"])
+
     def test_rates(self):
         w = self.make(cameras={"laptop": FakeFrames(), "bench": FakeFrames()})
         self.assertEqual((w.fps("laptop"), w.fps("bench")), (5.0, 2.0))

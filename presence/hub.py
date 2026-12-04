@@ -33,6 +33,8 @@ class Hub:
         self._seeing = ok
         if ok:
             self._places.resume(True)
+        else:
+            self._places.pause()
 
     def _live(self) -> Places | None:
         return self._places if self._seeing else None

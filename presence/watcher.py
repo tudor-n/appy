@@ -13,6 +13,7 @@ from presence.tracker import Tracker
 FPS = {"laptop": 5.0, "bench": 2.0}
 CPU_FPS = 2.0       # without CUDA, both cameras at this rate
 HOUSEKEEPING_S = 0.5
+JOIN_S = 1.0        # how long stop() waits for each thread
 
 
 class Watcher:
@@ -24,6 +25,7 @@ class Watcher:
         self._trackers = {name: Tracker() for name in cameras}
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self._camera_threads: dict[str, threading.Thread] = {}
         self._model_lock = threading.Lock()  # the cameras' threads take turns on the models
         self._warned: set[str] = set()
 
@@ -70,14 +72,15 @@ class Watcher:
 
     def start(self) -> None:
         for name in self._cams:
-            self._spawn(self._camera_loop, name)
+            self._camera_threads[name] = self._spawn(self._camera_loop, name)
         self._spawn(self._housekeeping)
 
-    def _spawn(self, target, *args) -> None:
+    def _spawn(self, target, *args) -> threading.Thread:
         t = threading.Thread(target=target, args=args, name=f"presence-{args[0] if args else 'tick'}",
                              daemon=True)
         t.start()
         self._threads.append(t)
+        return t
 
     def _camera_loop(self, camera: str) -> None:
         while not self._stop.is_set():
@@ -101,8 +104,11 @@ class Watcher:
     def stop(self) -> None:
         self._stop.set()
         for t in self._threads:
-            t.join(timeout=2.0)
-        for cam in self._cams.values():
+            t.join(timeout=JOIN_S)
+        for name, cam in self._cams.items():
+            thread = self._camera_threads.get(name)
+            if thread is not None and thread.is_alive():
+                continue  # still inside a read: releasing it under that thread can crash
             try:
                 cam.close()
             except Exception:
