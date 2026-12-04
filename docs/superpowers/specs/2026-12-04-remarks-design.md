@@ -113,12 +113,17 @@ Tudor's examples set the tone:
   time of day, how long he's been there, and **what's on right now**:
   - the lamp: the power strip outlet named `lamp` (it is, in `~/nedis-strip/config.toml`), on or
     off. No outlet by that name: the lamp is left out;
+  - at the workbench only: the `dummy` outlet (DUMMY, the robot arm) and the `usb` switch (all
+    the strip's USB ports), on or off (**Tudor**: "add a suggestion for starting the usbs and
+    dummy when at the workbench"). Both off → "want me to power up Dummy and the USB ports?"
+    counts as the one offer;
   - the LED strip, on or off, from its status;
   - music: playing or not, from the DJ's `riff_state()` (enough: Appy's music is the DJ);
   - at the desk only: up to 3 of today's tasks from the desk agenda, overdue first, then due
     today, so it can bring them up like Tudor's example.
 - Instructions: one short, casual line about the place, with **at most one** offer, and only of
-  something that's off or not playing (lamp or LED strip, music, today's tasks). Tudor's
+  something that's off or not playing (lamp or LED strip, music, at the workbench Dummy and the
+  USB ports, at the desk today's tasks). Tudor's
   examples go in as the tone to aim for, not lines to repeat. No tool calls. A "yes" from Tudor
   is a normal turn, where the model has its tools as usual.
 - The break nudge is its own instruction: suggest a break, mention how long; no offer needed.
