@@ -135,13 +135,16 @@ opens it while it runs.
 - The workbench camera sees him from further away and at an angle, so setup also takes about 5 s
   of samples from it if it's reachable.
 - `bin/appy --setup-presence --face` redoes only the face; `--door` redoes only the doorway.
-- Until setup is done, presence falls back to the screen lock (below).
+- Until setup is done, Appy treats him as always in the room (below).
 
-### Fallbacks (my call, agreed with Tudor)
+### Fallbacks
 
-- **The laptop camera is missing, failing, blind (dark), or not set up:** presence uses the old
-  screen-lock rules from the draft (locked means away, unlocked means back). Hearing his voice
-  always means he's here.
+**Tudor (2026-12-04):** the screen lock goes; it's deleted, not kept as a fallback.
+
+**My call:** when the laptop camera is missing, failing, blind (dark), held by another app, or not
+set up yet, Appy treats Tudor as in the room: no hello, no bye, no place in the turn. It never
+decides he left because it can't see him. When the camera works again it picks up silently from
+"in the room".
 - **The workbench camera is unreachable:** the workbench is simply never seen, so time there
   counts as "the corner". No bye, since he didn't go through the doorway.
 - **Off switch:** `APPY_PRESENCE=0`. `APPY_PRESENCE_CAMERAS=laptop` uses only the laptop camera.
@@ -207,10 +210,8 @@ came into the room.
 
 ## Code layout (my call)
 
-`presence.py` becomes a package, `presence/`. The screen-lock code moves into
-`presence/screenlock.py` and stays as the fallback. `presence/__init__.py` re-exports what
-`main.py`, alarms and proactivity use today (`Presence`, `ScreenLockWatcher`, `arrive_turn`,
-`leave_turn`, `is_present`, `here_for`).
+`presence.py` (the screen lock) is deleted and replaced by a package, `presence/`, which exports
+what `main.py`, alarms and proactivity use (`is_present`, `here_for`, `heard`).
 
 ## Builds and tests
 
