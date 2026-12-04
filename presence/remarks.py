@@ -33,10 +33,12 @@ class Timings:
     away_s: float = 600.0      # away from the desk this long for a "back at the desk" line
 
 
-# APPY_PRESENCE_FAST=1, for the live test (Tudor: "make it immediate"): settling and the quiet
-# window are short. The break hour and the once-per-place hour stay an hour: a nudge every
-# minute nagged him through the whole test (and a remark a minute at one place would too)
-FAST = Timings(3.0, 3.0, 3600.0, 3600.0, 5.0, 30.0, 10.0)
+# What Appy runs with (v4.3.1). Made for the live test (Tudor: "make it immediate"), then kept:
+# "it makes it feel quite alive and doesn't annoy me. can we keep them for a while?" Settling,
+# the quiet window and the trip back to the desk are seconds; the break hour and the
+# once-per-place hour stay an hour (a nudge every minute nagged him). Timings() is the calmer,
+# minute-scale set from the design: APPY_PRESENCE_CALM=1
+LIVELY = Timings(3.0, 3.0, 3600.0, 3600.0, 5.0, 30.0, 10.0)
 
 
 class Remarks:

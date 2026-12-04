@@ -199,3 +199,8 @@ Tudor's examples set the tone:
 - **Projects at the desk (Tudor: "no offers for projects"):** the desk also offers to open one of
   his projects on the desk, naming up to 5 from the desk's project list (read like the tasks,
   left out when the Mac is unreachable). A trip under a minute (fast mode) reads "under a minute".
+- **The quick timings stay (Tudor, v4.3.1):** "i currently like these time limits for starters.
+  it makes it feel quite alive and doesn't annoy me. can we keep them for a while?" What was the
+  live-test mode is now the default (`LIVELY`: settle 3 s, quiet 5 s, back at the desk after
+  10 s; the break and once-per-place hours stay an hour). `APPY_PRESENCE_FAST` is gone;
+  `APPY_PRESENCE_CALM=1` gives the minute-scale timings above. The UI label is v4.3.1.

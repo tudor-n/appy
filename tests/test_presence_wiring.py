@@ -200,11 +200,14 @@ class RemarksWiringTests(unittest.TestCase):
         self.assertEqual(dropped, [False])
         self.assertEqual(self.queued, [])
 
-    def test_fast_mode(self):
-        from presence.remarks import FAST, Timings
+    def test_lively_timings_by_default(self):
+        # Tudor (2026-12-04, v4.3.1): the live-test timings "feel quite alive and don't annoy
+        # me", keep them for a while; the minute-scale ones stay one setting away
+        from presence.remarks import LIVELY, Timings
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(self.remarks({"APPY_PRESENCE_FAST": "1"})._t, FAST)
-            self.assertEqual(self.remarks({})._t, Timings())
+            self.assertEqual(self.remarks({})._t, LIVELY)
+            self.assertEqual(self.remarks({"APPY_PRESENCE_CALM": "1"})._t, Timings())
+        self.assertEqual((LIVELY.settle_s, LIVELY.repeat_s, LIVELY.break_s), (3.0, 3600.0, 3600.0))
 
 
 if __name__ == "__main__":

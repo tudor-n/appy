@@ -270,17 +270,18 @@ moment he steps through the door. Focus mode tracks but says nothing. Every turn
 says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).
 
 **Remarks and the break nudge** (`presence/remarks.py`, banter only): when he settles at a new
-place in the room (a minute; the corner two, since it's a guess), Appy says one line about it
-with offers that fit the spot, only of what's off: at the desk the LED strip, music, today's
-tasks and opening one of his projects (by name); at the workbench music, Dummy and the USB ports; at the corner (the printer) the lamp and
-music (`presence/state.py` checks what's on, 3 s limit per part). Not where he arrives (the hello
-is that line), once per place per hour, and never within a minute of a turn. Coming back to the
-desk after 10+ min at the workbench or the corner gets its own line ("Back to the code, sir?"),
-whatever the desk's hour says; a shorter trip is quiet. After an hour in the room without a break, it tells him to take
+place in the room (3 s), Appy says one line about it with offers that fit the spot, only of
+what's off: at the desk the LED strip, music, today's tasks and opening one of his projects (by
+name); at the workbench music, Dummy and the USB ports; at the corner (the printer) the lamp and
+music (`presence/state.py` checks what's on, 3 s limit per part). Not where he arrives (the
+hello is that line), once per place per hour, and never within 5 s of a turn. Coming back to the
+desk after 10+ s at the workbench or the corner gets its own line ("Back to the code, sir?"),
+whatever the desk's hour says. After an hour in the room without a break, it tells him to take
 one; leaving the room or saying so ("I'm taking a break", then "I'm back": the `take_break`
-tool) resets the hour, and nothing is said while he's on a break. `APPY_PRESENCE_FAST=1` makes
-the remarks near-immediate for a live test (settle 3 s, back at the desk after 10 s away); the
-break nudge stays at an hour.
+tool) resets the hour, and nothing is said while he's on a break. These quick timings came from
+the live test and stayed (Tudor, v4.3.1: "it makes it feel quite alive"); `APPY_PRESENCE_CALM=1`
+switches to the calmer ones from the design (settle a minute, the corner two, quiet a minute,
+back at the desk after 10 min).
 
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face

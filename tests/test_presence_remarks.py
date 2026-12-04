@@ -1,6 +1,6 @@
 import unittest
 
-from presence.remarks import FAST, Remarks, Timings
+from presence.remarks import LIVELY, Remarks, Timings
 
 
 class RemarksBase(unittest.TestCase):
@@ -98,8 +98,8 @@ class BackAtTheDeskTests(RemarksBase):
         self.stay("desk", 300)
         self.assertEqual(len(self.backs()), 2)
 
-    def test_fast_mode_needs_only_seconds_away(self):
-        self.assertLess(FAST.away_s, 30)
+    def test_lively_needs_only_seconds_away(self):
+        self.assertLess(LIVELY.away_s, 30)
 
 
 class RemarksTests(RemarksBase):
@@ -255,14 +255,14 @@ class RemarksTests(RemarksBase):
         self.assertEqual(self.due, [])
 
     def test_fast_timings(self):
-        self.r = self.make(FAST)
+        self.r = self.make(LIVELY)
         self.stay("desk", 4)
         self.stay("workbench", 4)
         self.assertEqual(self.due, [("remark", "workbench", 0)])
         # the break hour stays an hour in fast mode (Tudor, live test: a nudge every minute nagged)
         self.stay("workbench", 600)
         self.assertEqual(self.due, [("remark", "workbench", 0)])
-        self.assertEqual(FAST.break_s, 3600.0)
+        self.assertEqual(LIVELY.break_s, 3600.0)
 
 
 class TurnInProgressTests(RemarksBase):

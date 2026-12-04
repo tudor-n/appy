@@ -19,7 +19,7 @@ from presence.hub import Hub  # noqa: E402
 from presence.models import FILES, MODELS_DIR, FaceId, PersonDetector  # noqa: E402
 from presence.places import Places  # noqa: E402
 from presence.setup import appy_running  # noqa: E402
-from presence.remarks import FAST, Remarks  # noqa: E402
+from presence.remarks import LIVELY, Remarks  # noqa: E402
 from presence.turns import bye_turn, hello_turn  # noqa: E402
 from presence.watcher import Watcher  # noqa: E402
 
@@ -38,10 +38,10 @@ def main() -> int:
 
     def due(kind, place, minutes):
         what = f"a remark at {place}" if kind == "remark" else f"a break nudge ({minutes} min in)"
-        print(f"\n>>> Appy would say {what} (fast timings)")
+        print(f"\n>>> Appy would say {what} (lively timings)")
         remarks.result(True)
 
-    remarks = Remarks(due, lambda: "banter", FAST, log=lambda line: None)
+    remarks = Remarks(due, lambda: "banter", LIVELY, log=lambda line: None)
 
     def arrive(away, first, place):
         remarks.arrived()

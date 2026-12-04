@@ -15,7 +15,7 @@ from presence import config
 from presence.cameras import SYSFS
 from presence.hub import Hub
 from presence.models import FILES, MODELS_DIR
-from presence.remarks import FAST, Remarks, Timings
+from presence.remarks import LIVELY, Remarks, Timings
 from presence.state import read_state
 from presence.turns import break_turn, bye_turn, hello_turn, remark_turn
 
@@ -50,9 +50,9 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
     """The remark rules (PR 2b), wired to say what's due: what's on is read in a background
     thread (state(place) gives the readers, see presence/state.py), then the turn is queued as
     "remark" for main.py, which reports back whether it was said."""
-    fast = env.get("APPY_PRESENCE_FAST", "").strip() == "1"
-    if fast:
-        print("[presence] fast timings (APPY_PRESENCE_FAST)")
+    calm = env.get("APPY_PRESENCE_CALM", "").strip() == "1"
+    if calm:
+        print("[presence] calm timings (APPY_PRESENCE_CALM)")
 
     def say(kind: str, place: str, minutes: int, came_from: str | None = None) -> None:
         try:
@@ -68,7 +68,7 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             remarks.result(False)
 
     remarks = Remarks(lambda *due: threading.Thread(target=say, args=due, daemon=True).start(),
-                      mode, FAST if fast else Timings())
+                      mode, Timings() if calm else LIVELY)
     return remarks
 
 
