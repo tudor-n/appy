@@ -34,6 +34,7 @@ class PlacesTests(unittest.TestCase):
         self.state = Path(self._tmp.name) / "presence_state.json"
         self.w = World()
         self.events = []
+        self.logged = []
         self.p = self.make()
 
     def tearDown(self):
@@ -43,7 +44,8 @@ class PlacesTests(unittest.TestCase):
         return Places(DOOR, on_arrive=lambda away, first, place: self.events.append(
                           ("arrive", None if away is None else round(away), first, place)),
                       on_leave=lambda: self.events.append("leave"), state_file=self.state,
-                      clock=self.w.clock, today=self.w.today, wall=self.w.wall)
+                      clock=self.w.clock, today=self.w.today, wall=self.w.wall,
+                      log=self.logged.append)
 
     def run_for(self, seconds, camera=None, box=None, step=0.5):
         end = self.w.t + seconds
@@ -75,6 +77,13 @@ class PlacesTests(unittest.TestCase):
         self.run_for(60)
         self.assertEqual(self.p.place(), "corner")
         self.assertNotIn("leave", self.events)
+
+    def test_every_move_is_logged(self):
+        # live retest 2026-12-04: the stamp isn't logged, so a wrong "at your desk" couldn't
+        # be traced; each move now prints a line in Appy's terminal
+        self.p.observe("laptop", DESK)
+        self.run_for(6)
+        self.assertEqual(self.logged, ["[presence] unknown -> desk", "[presence] desk -> corner"])
 
     def test_first_sighting_is_an_arrival_and_first_of_the_day(self):
         self.p.observe("laptop", DESK)

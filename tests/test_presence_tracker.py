@@ -124,6 +124,31 @@ class TrackerTests(unittest.TestCase):
             tracks = self.tr.update([Person(DESK, None)], t)
         self.assertEqual(tracks[0].identity, "tudor")
 
+    def test_his_name_does_not_stay_on_the_chair_he_walked_away_from(self):
+        # live retest 2026-12-04: named by his face at the desk, the track slid onto the chair
+        # as he walked off, and a face-backed name never went stale: "at your desk" from the
+        # whiteboard corner
+        chair = (0.34, 0.49, 0.64, 0.99)
+        self.tr.update([Person(DESK, True)], 0.0)
+        t = 0.5
+        while t < 19.9:
+            tracks = self.tr.update([Person(chair, None)], t)
+            self.assertEqual(tracks[0].identity, "tudor", t)
+            t += 0.5
+        self.assertEqual(self.tr.update([Person(chair, None)], 20.5)[0].identity, "unknown")
+
+    def test_sitting_still_his_face_keeps_his_name(self):
+        for i in range(13):
+            t = i * 5.0
+            tracks = self.tr.update([Person(DESK, True if i % 2 == 0 else None)], t)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_moving_about_with_his_back_turned_keeps_his_name(self):
+        self.tr.update([Person(DESK, True)], 0.0)
+        for i in range(1, 61):
+            tracks = self.tr.update([Person(moved(DESK, 0.03 * (i % 4)), None)], i * 0.5)
+        self.assertEqual(tracks[0].identity, "tudor")
+
     def test_two_new_people_after_losing_him_are_not_named(self):
         self.tr.update([Person(DESK, True)], 0.0)
         self.tr.update([], 2.1)

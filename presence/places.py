@@ -39,9 +39,11 @@ class Places:
                  on_leave: Callable[[], None], state_file: Path,
                  clock: Callable[[], float] = time.monotonic,
                  today: Callable[[], date] = date.today,
-                 wall: Callable[[], datetime] = datetime.now):
+                 wall: Callable[[], datetime] = datetime.now,
+                 log: Callable[[str], None] = print):
         self._door, self._on_arrive, self._on_leave = door, on_arrive, on_leave
         self._state_file, self._clock, self._today, self._wall = state_file, clock, today, wall
+        self._log = log  # each move, in Appy's terminal: the stamp itself isn't logged
         self._place = "unknown"
         self._since: datetime | None = None
         self._last_seen: float | None = None
@@ -158,6 +160,7 @@ class Places:
 
     def _set(self, place: str) -> None:
         if place != self._place:
+            self._log(f"[presence] {self._place} -> {place}")
             self._place, self._since = place, self._wall()
 
     def _first_today(self) -> bool:

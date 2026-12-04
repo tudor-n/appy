@@ -21,6 +21,9 @@ OVERLAP_IOU = 0.1     # two people coming this close: both names are dropped unt
 PICKED_UP_S = 10.0    # a name picked up without his face lasts this long unless a face confirms it
 STILL_S = 3.0         # ...and goes sooner if the box doesn't move at all: a chair doesn't walk
 STILL_IOU = 0.9       # (live test 2026-12-04: the pushed-out chair got his name and kept it)
+STALE_S = 20.0        # even a name from his face goes when his face hasn't been seen this long and
+                      # the box has stood still STILL_S: the track slid onto the chair he walked
+                      # away from (live retest 2026-12-04). At the desk his face renews it.
 REACQUIRE_S = 6.0     # a new person where he was lost, this soon after (or alone), is him: walk
                       # test 4 lost him 5 s between the desk and the door
 
@@ -69,6 +72,7 @@ class Track:
     picked_up_at: float | None = None   # named "tudor" without his face (see PICKED_UP_S)
     picked_up_box: Box | None = None
     moved: bool = False
+    still_since: float = 0.0            # when the box last moved
 
 
 @dataclass
@@ -90,6 +94,8 @@ class Tracker:
         seen = self._match(people, now)
         self._drop_lost(now, {id(t) for t, _ in seen})
         for track, person in seen:
+            if iou(track.box, person.box) < STILL_IOU:
+                track.still_since = now
             track.box, track.last_seen = person.box, now
             if person.face is not None:
                 track.identity = "tudor" if person.face else "other"
@@ -100,6 +106,9 @@ class Tracker:
                 track.moved = track.moved or iou(track.box, track.picked_up_box) < STILL_IOU
                 if held >= PICKED_UP_S or (held >= STILL_S and not track.moved):
                     track.identity, track.picked_up_at = "unknown", None
+            elif track.identity == "tudor" and track.face_checked_at is not None \
+                    and now - track.face_checked_at >= STALE_S and now - track.still_since >= STILL_S:
+                track.identity = "unknown"
         # two people who were apart walking into each other: the names could swap, so both go.
         # Something that turns up already overlapping him (the chair he pushed out standing up,
         # walk test 3) is the new one: it stays unknown and he keeps his name.
@@ -126,7 +135,7 @@ class Tracker:
         for pi, person in enumerate(people):
             if pi not in used_p:
                 name = self._reacquire(person.box, now, alone=len(people) == 1)
-                track = Track(next(self._ids), person.box, name, now)
+                track = Track(next(self._ids), person.box, name, now, still_since=now)
                 if name == "tudor" and person.face is None:
                     track.picked_up_at, track.picked_up_box = now, person.box
                 self._tracks.append(track)
