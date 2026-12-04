@@ -224,10 +224,14 @@ class UiBridge:
         self.last_desk = None
         self.emit({"type": "desk_card_close"})
 
-    def desk_committed(self, kind: str, summary: str, commit: str = ""):
-        """A desk change, shown as a pill in the chat; `commit`: so its Undo can name it."""
+    def desk_committed(self, kind: str, summary: str, commit: str = "", what: str = "",
+                       detail: str = "", new_project: str = ""):
+        """A desk change, shown as a pill in the chat; `commit`: so its Undo can name it.
+        `what` changed ("task", "spec", "project", ...) and `detail` (its line when the pill
+        unfolds) let the pill count changes ("Filed 2 tasks"); `new_project`: one it made."""
         self.emit({"type": "desk_committed", "kind": kind, "summary": summary,
-                   "commit": commit})
+                   "commit": commit, "what": what, "detail": detail,
+                   "new_project": new_project})
 
     def desk_error(self, text: str):
         """A desk action failed: shown in the chat."""

@@ -256,14 +256,32 @@ impl Ticked {
     }
 }
 
-/// One pill's worth of desk changes.
+/// One desk change as a pill gets it (a `desk_committed` message).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeskChange {
+    pub kind: DeskKind,
+    /// What changed: "task", "reminder", "note", "journal", "spec", "project" (or "").
+    pub what: String,
+    /// The pill's unfolded line for it ("Fifi: buy tape"); "" falls back to `summary`.
+    pub detail: String,
+    /// The title of a project this change made, or "".
+    pub new_project: String,
+    pub summary: String,
+    pub commit: String,
+}
+
+/// One pill's worth of desk changes: its title counts them ("Filed 2 tasks", "Marked a
+/// task done · created a project"), like the memory pills; hovering lists each one.
 #[derive(Debug, Clone)]
 pub struct DeskBurst {
     /// A burst of undos (they never mix with changes).
     undo: bool,
     /// Every change was of a kind this UI doesn't know (no Undo for those).
     unknown: bool,
-    summaries: Vec<String>,
+    /// (kind, what, how many), in the order they first came.
+    groups: Vec<(DeskKind, String, usize)>,
+    new_projects: usize,
+    lines: Vec<(String, bool)>,
     /// Each change's commit ("" when the backend sent none).
     commits: Vec<String>,
     /// Set once the pill's Undo was clicked: nothing joins it after that.
@@ -271,17 +289,64 @@ pub struct DeskBurst {
     last: Instant,
 }
 
+/// "a task" / "2 tasks" (and "an item", "a journal entry").
+fn counted(what: &str, n: usize) -> String {
+    let (one, many) = match what {
+        "task" => ("task", "tasks"),
+        "reminder" => ("reminder", "reminders"),
+        "note" => ("note", "notes"),
+        "journal" => ("journal entry", "journal entries"),
+        "spec" => ("spec", "specs"),
+        "project" => ("project", "projects"),
+        "change" => ("desk change", "desk changes"),
+        _ => ("item", "items"),
+    };
+    match n {
+        1 if one.starts_with(['a', 'e', 'i', 'o', 'u']) => format!("an {one}"),
+        1 => format!("a {one}"),
+        _ => format!("{n} {many}"),
+    }
+}
+
+/// "Filed 2 tasks", "Marked a task done", "Renamed a project".
+fn phrase(kind: DeskKind, what: &str, n: usize) -> String {
+    match (kind, what) {
+        (DeskKind::Add, "task") => format!("Filed {}", counted(what, n)),
+        (DeskKind::Add, "reminder") => format!("Set {}", counted(what, n)),
+        (DeskKind::Add, "journal") => format!("Wrote {}", counted(what, n)),
+        (DeskKind::Add, "spec") => format!("Updated {}", counted(what, n)),
+        (DeskKind::Add, _) => format!("Added {}", counted(what, n)),
+        (DeskKind::Done, _) => format!("Marked {} done", counted(what, n)),
+        (DeskKind::Undone, _) => format!("Reopened {}", counted(what, n)),
+        (DeskKind::Change, "project") => format!("Renamed {}", counted(what, n)),
+        (DeskKind::Change, _) => format!("Changed {}", counted(what, n)),
+        (DeskKind::Delete, _) => format!("Deleted {}", counted(what, n)),
+        (DeskKind::Undo, _) => format!("Undid {}", counted("change", n)),
+        (DeskKind::Other, _) => format!("Made {}", counted("change", n)),
+    }
+}
+
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) => c.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 impl DeskBurst {
-    pub fn new(kind: DeskKind, summary: &str, commit: &str, now: Instant) -> Self {
+    pub fn new(change: &DeskChange, now: Instant) -> Self {
         let mut burst = Self {
-            undo: kind == DeskKind::Undo,
+            undo: change.kind == DeskKind::Undo,
             unknown: true,
-            summaries: Vec::new(),
+            groups: Vec::new(),
+            new_projects: 0,
+            lines: Vec::new(),
             commits: Vec::new(),
             closed: Rc::new(Cell::new(false)),
             last: now,
         };
-        burst.add(kind, summary, commit, now);
+        burst.add(change, now);
         burst
     }
 
@@ -292,25 +357,53 @@ impl DeskBurst {
             && now.saturating_duration_since(self.last) <= BURST_WINDOW
     }
 
-    pub fn add(&mut self, kind: DeskKind, summary: &str, commit: &str, now: Instant) {
-        self.summaries.push(summary.to_string());
-        self.commits.push(commit.to_string());
-        self.unknown &= kind == DeskKind::Other;
+    pub fn add(&mut self, change: &DeskChange, now: Instant) {
+        let what = if matches!(change.kind, DeskKind::Undo | DeskKind::Other) {
+            String::new()
+        } else {
+            change.what.clone()
+        };
+        match self.groups.iter_mut().find(|(k, w, _)| *k == change.kind && *w == what) {
+            Some(group) => group.2 += 1,
+            None => self.groups.push((change.kind, what, 1)),
+        }
+        let detail = if change.detail.is_empty() { &change.summary } else { &change.detail };
+        let struck = matches!(change.kind, DeskKind::Done | DeskKind::Delete);
+        self.lines.push((detail.clone(), struck));
+        if !change.new_project.is_empty() {
+            self.new_projects += 1;
+            self.lines.push((format!("New project: {}", change.new_project), false));
+        }
+        self.commits.push(change.commit.clone());
+        self.unknown &= change.kind == DeskKind::Other;
         self.last = now;
     }
 
-    /// One change: its summary ("Done: buy tape"); several: "3 desk changes".
+    /// "Filed 2 tasks", "Added a note · created a project", or past two kinds of change
+    /// the first and a count ("Added a note · 3 more changes").
     pub fn title(&self) -> String {
-        match (self.summaries.as_slice(), self.undo) {
-            ([one], _) => one.clone(),
-            (all, false) => format!("{} desk changes", all.len()),
-            (all, true) => format!("Undid {} desk changes", all.len()),
+        let mut parts: Vec<String> =
+            self.groups.iter().map(|(kind, what, n)| phrase(*kind, what, *n)).collect();
+        if self.new_projects > 0 {
+            parts.push(match self.new_projects {
+                1 => "Created a project".to_string(),
+                n => format!("Created {n} projects"),
+            });
         }
+        if parts.len() > 2 {
+            let rest = self.commits.len() - self.groups[0].2;
+            let more = if rest == 1 { "1 more change".into() } else { format!("{rest} more changes") };
+            return format!("{} · {more}", parts[0]);
+        }
+        let mut parts = parts.into_iter();
+        let first = parts.next().unwrap_or_default();
+        parts.fold(first, |title, part| format!("{title} · {}", lower_first(&part)))
     }
 
-    /// What the pill unfolds into: every change's summary.
+    /// What the pill unfolds into: each change (a ticked-off or deleted one struck
+    /// through), and any project it made.
     pub fn lines(&self) -> Vec<(String, bool)> {
-        self.summaries.iter().map(|s| (s.clone(), false)).collect()
+        self.lines.clone()
     }
 
     /// The `desk_undo`s the Undo button sends: one naming exactly the pill's commits
@@ -1148,26 +1241,81 @@ mod tests {
         assert_eq!(ids(&t.draw(&agenda_of(&["t-1", "t-2"], 0), ms(600))), ["t-1", "t-2"]);
     }
 
+    fn change(kind: DeskKind, what: &str, detail: &str, commit: &str) -> DeskChange {
+        DeskChange {
+            kind,
+            what: what.into(),
+            detail: detail.into(),
+            new_project: String::new(),
+            summary: format!("summary of {detail}"),
+            commit: commit.into(),
+        }
+    }
+
     fn burst(kind: DeskKind, summary: &str, commit: &str, at: Instant) -> DeskBurst {
-        DeskBurst::new(kind, summary, commit, at)
+        DeskBurst::new(&change(kind, "task", summary, commit), at)
     }
 
     #[test]
-    fn desk_burst_titles() {
+    fn desk_burst_titles_count_what_changed() {
+        // Tudor: a pill that said "Filed under Fifi" and unfolded into the same words
         let t0 = Instant::now();
-        let mut b = burst(DeskKind::Add, "Added: buy tape", "c1", t0);
-        assert_eq!(b.title(), "Added: buy tape");
-        b.add(DeskKind::Done, "Done: flash the ESP32", "c2", t0);
-        b.add(DeskKind::Change, "Changed: x", "c3", t0);
-        assert_eq!(b.title(), "3 desk changes");
+        let mut b = DeskBurst::new(&change(DeskKind::Add, "task", "Fifi: buy tape", "c1"), t0);
+        assert_eq!(b.title(), "Filed a task");
+        assert_eq!(b.lines(), vec![("Fifi: buy tape".into(), false)]);
+        b.add(&change(DeskKind::Add, "task", "Fifi: flash it", "c2"), t0);
+        assert_eq!(b.title(), "Filed 2 tasks");
+        let mut d = DeskBurst::new(&change(DeskKind::Done, "task", "Buy tape", "c3"), t0);
+        assert_eq!(d.title(), "Marked a task done");
+        d.add(&change(DeskKind::Done, "task", "Flash it", "c4"), t0);
+        assert_eq!(d.title(), "Marked 2 tasks done");
+        assert_eq!(d.lines()[0], ("Buy tape".into(), true)); // done: struck through
+        for (kind, what, title) in [
+            (DeskKind::Add, "reminder", "Set a reminder"),
+            (DeskKind::Add, "note", "Added a note"),
+            (DeskKind::Add, "journal", "Wrote a journal entry"),
+            (DeskKind::Add, "spec", "Updated a spec"),
+            (DeskKind::Undone, "task", "Reopened a task"),
+            (DeskKind::Change, "reminder", "Changed a reminder"),
+            (DeskKind::Change, "project", "Renamed a project"),
+            (DeskKind::Delete, "task", "Deleted a task"),
+            (DeskKind::Undo, "", "Undid a desk change"),
+            (DeskKind::Other, "", "Made a desk change"),
+            (DeskKind::Add, "", "Added an item"),
+        ] {
+            assert_eq!(DeskBurst::new(&change(kind, what, "x", "c"), t0).title(), title);
+        }
+    }
+
+    #[test]
+    fn desk_burst_tells_a_new_project_and_mixes_kinds() {
+        let t0 = Instant::now();
+        let mut first = change(DeskKind::Add, "note", "Lumen: warmer LED", "c1");
+        first.new_project = "Lumen".into();
+        let mut b = DeskBurst::new(&first, t0);
+        assert_eq!(b.title(), "Added a note · created a project");
         assert_eq!(
             b.lines(),
-            vec![
-                ("Added: buy tape".into(), false),
-                ("Done: flash the ESP32".into(), false),
-                ("Changed: x".into(), false)
-            ]
+            vec![("Lumen: warmer LED".into(), false), ("New project: Lumen".into(), false)]
         );
+        let mut only = change(DeskKind::Change, "task", "Buy tape → Fifi", "c0");
+        only.new_project = "Fifi".into();
+        let moved = DeskBurst::new(&only, t0);
+        assert_eq!(moved.title(), "Changed a task · created a project");
+        b.add(&change(DeskKind::Done, "task", "Buy tape", "c2"), t0);
+        b.add(&change(DeskKind::Add, "task", "Fifi: x", "c3"), t0);
+        assert_eq!(b.title(), "Added a note · 2 more changes");
+        // a backend without `what`/`detail`: the summary, and "an item"
+        let old = DeskChange {
+            kind: DeskKind::Add,
+            what: String::new(),
+            detail: String::new(),
+            new_project: String::new(),
+            summary: "Filed under Fifi".into(),
+            commit: "c".into(),
+        };
+        let o = DeskBurst::new(&old, t0);
+        assert_eq!((o.title(), o.lines()), ("Added an item".into(), vec![("Filed under Fifi".into(), false)]));
     }
 
     #[test]
@@ -1175,7 +1323,7 @@ mod tests {
         let t0 = Instant::now();
         let mut b = burst(DeskKind::Add, "a", "c1", t0);
         assert!(b.accepts(DeskKind::Done, t0 + Duration::from_secs(3)));
-        b.add(DeskKind::Done, "b", "c2", t0 + Duration::from_secs(3));
+        b.add(&change(DeskKind::Done, "task", "b", "c2"), t0 + Duration::from_secs(3));
         assert!(b.accepts(DeskKind::Add, t0 + Duration::from_secs(6))); // from the newest
         assert!(!b.accepts(DeskKind::Add, t0 + Duration::from_secs(8)));
         assert!(!b.accepts(DeskKind::Undo, t0 + Duration::from_secs(4)));
@@ -1190,15 +1338,15 @@ mod tests {
     fn desk_burst_undo_names_its_commits_newest_first() {
         let t0 = Instant::now();
         let mut b = burst(DeskKind::Add, "a", "c1", t0);
-        b.add(DeskKind::Done, "b", "c2", t0);
+        b.add(&change(DeskKind::Done, "task", "b", "c2"), t0);
         assert_eq!(b.undo_what(), vec![vec!["c2".to_string(), "c1".to_string()]]);
         assert_eq!(b.undo_label(), Some("Undo"));
         // a change without a commit: one plain undo per change
-        b.add(DeskKind::Change, "c", "", t0);
+        b.add(&change(DeskKind::Change, "task", "c", ""), t0);
         assert_eq!(b.undo_what(), vec![Vec::<String>::new(); 3]);
         // an undo pill's button steps back once more
         let mut u = burst(DeskKind::Undo, "Undid: a", "r1", t0);
-        u.add(DeskKind::Undo, "Undid: b", "r2", t0);
+        u.add(&change(DeskKind::Undo, "", "Undid: b", "r2"), t0);
         assert_eq!((u.undo_what(), u.undo_label()), (vec![vec![]], Some("Undo earlier")));
         assert_eq!(u.title(), "Undid 2 desk changes");
         // kinds newer than this UI: no Undo

@@ -168,10 +168,12 @@ class UiBridgeTests(unittest.TestCase):
         bridge = UiBridge()
         sent = []
         bridge.emit = sent.append
-        bridge.desk_committed("add", "Added: x", "abc")
+        bridge.desk_committed("add", "Added: x", "abc", what="task", detail="Fifi: x",
+                              new_project="Fifi")
         bridge.desk_error("nope")
         self.assertEqual(sent, [{"type": "desk_committed", "kind": "add",
-                                 "summary": "Added: x", "commit": "abc"},
+                                 "summary": "Added: x", "commit": "abc", "what": "task",
+                                 "detail": "Fifi: x", "new_project": "Fifi"},
                                 {"type": "desk_error", "text": "nope"}])
 
     def test_memory_error_event(self):

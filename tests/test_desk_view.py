@@ -13,6 +13,7 @@ def entry(id, text, project=None, label="", prio="normal", overdue=False):
 class FakeUi:
     def __init__(self):
         self.events = []
+        self.about = []  # each pill's what / detail / new_project
 
     def desk_card(self, payload):
         self.events.append(("card", payload))
@@ -20,8 +21,9 @@ class FakeUi:
     def desk_card_close(self):
         self.events.append(("close",))
 
-    def desk_committed(self, kind, summary, commit=""):
+    def desk_committed(self, kind, summary, commit="", **about):
         self.events.append(("pill", kind, summary, commit))
+        self.about.append(about)
 
     def desk_error(self, text):
         self.events.append(("error", text))
@@ -37,9 +39,10 @@ class FakeClient:
         self.projects_list = [{"slug": "dummy", "title": "DUMMY", "open": 1, "changed": "2026-12-03"},
                               {"slug": "appy", "title": "Appy", "open": 0, "changed": "2026-12-01"}]
         self.agenda_result = "ok"  # or None / error dict
-        self.item_result = {"item": {}, "commit": "c1", "summary": "Done: buy tape"}
-        self.add_result = {"id": "t-3333", "kind": "task", "commit": "c2",
-                           "summary": "Filed under DUMMY", "created_project": False}
+        self.item_result = {"item": {"kind": "task", "text": "buy tape"}, "commit": "c1",
+                            "summary": "Done: buy tape"}
+        self.add_result = {"id": "t-3333", "kind": "task", "commit": "c2", "project": "dummy",
+                           "title": "DUMMY", "summary": "Filed under DUMMY", "created_project": False}
         self.undo_results = []
         self.rename_result = {"project": "dummy", "title": "Dummy", "was": "dummy-tech",
                               "commit": "c9", "summary": "Renamed Dummy tech → Dummy"}
@@ -374,6 +377,31 @@ class DeskViewTests(unittest.TestCase):
         self.client.view_result = {"error": "no project 'dummy'", "status": 404}
         self.view._refresh_open()
         self.assertEqual(self.ui.cards()[-1]["view"], "projects")
+
+    def test_a_pill_says_what_changed(self):
+        # Tudor: the pill's title and its unfolded line said the same thing ("Filed under
+        # Fifi"); the overlay counts changes from `what` and unfolds into `detail`
+        self.view.add(kind="task", text="buy tape", project="dummy", due="fri")
+        self.client.add_result = {**self.client.add_result, "summary": "Filed under DUMMY · due Fri"}
+        self.view.add(kind="task", text="buy tape", project="dummy", due="fri")
+        self.client.add_result = {**self.client.add_result, "project": None, "title": "General",
+                                  "summary": "Filed under General"}
+        self.view.add(kind="task", text="call mom")
+        self.client.add_result = {**self.client.add_result, "kind": "spec", "created_project": True,
+                                  "project": "lumen", "title": "Lumen", "summary": "Spec: Lumen · A, B"}
+        self.view.add(kind="spec", text="LED: warm\nPSU: 12 V", project="lumen")
+        self.assertEqual(self.ui.about, [
+            {"what": "task", "detail": "DUMMY: buy tape", "new_project": ""},
+            {"what": "task", "detail": "DUMMY: buy tape · due Fri", "new_project": ""},
+            {"what": "task", "detail": "call mom", "new_project": ""},
+            {"what": "spec", "detail": "Lumen: LED: warm; PSU: 12 V", "new_project": "Lumen"}])
+
+    def test_item_and_rename_pills_say_what_changed(self):
+        self.view.run("done", id="t-1111")
+        self.view.run("rename", project="dummy-tech", text="Dummy")
+        self.assertEqual(self.ui.about, [
+            {"what": "task", "detail": "buy tape"},
+            {"what": "project", "detail": "Dummy tech → Dummy"}])
 
     def test_rename_errors(self):
         self.assertIn("error", json.loads(self.view.run("rename", project="dummy")))

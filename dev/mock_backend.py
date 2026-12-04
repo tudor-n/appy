@@ -275,7 +275,8 @@ class MockDesk:
             await ws.send_json({"type": "desk_error", "text": f"No item {id}"})
             return
         await ws.send_json({"type": "desk_committed", "kind": kind.removeprefix("desk_"),
-                            "summary": summary, "commit": self._commit()})
+                            "summary": summary, "commit": self._commit(), "what": "task",
+                            "detail": item["text"]})
         # like the real backend, which re-sends the card after the Mac answers (in the
         # background, so clicks in the meantime still arrive)
         asyncio.create_task(self.resend_later(ws))
@@ -295,10 +296,14 @@ async def play_desk(ws: WebSocket, desk: MockDesk) -> None:
         (desk.projects(), 3.5),
         (desk.project("dummy"), 3.5),
         (desk.project("dummy", "tasks"), 3.0),
-        ({"type": "desk_committed", "kind": "add", "summary": "Added: buy kapton tape",
-          "commit": desk._commit()}, 1.0),
+        ({"type": "desk_committed", "kind": "add", "summary": "Filed under General",
+          "commit": desk._commit(), "what": "task", "detail": "buy kapton tape"}, 1.0),
         ({"type": "desk_committed", "kind": "change", "summary": "Changed: order 2 servos (due Fri)",
-          "commit": desk._commit()}, 2.5),
+          "commit": desk._commit(), "what": "task", "detail": "order 2 servos · due Fri"}, 5.0),
+        # past the burst window: a pill of its own, that made a project
+        ({"type": "desk_committed", "kind": "add", "summary": "Noted in Lumen",
+          "commit": desk._commit(), "what": "note", "detail": "Lumen: try a warmer LED",
+          "new_project": "Lumen"}, 2.5),
         ({"type": "desk_card_close"}, 2.0),
         (desk.agenda(), 0.0),
     ]

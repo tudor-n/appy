@@ -10,9 +10,9 @@ use gtk4::{
     Revealer, RevealerTransitionType, ScrolledWindow, glib,
 };
 
-use crate::desk::DeskBurst;
+use crate::desk::{DeskBurst, DeskChange};
 use crate::memory::MemoryBurst;
-use crate::protocol::{DeskKind, MemoryKind};
+use crate::protocol::MemoryKind;
 use crate::state::{FRAME_SECS, per_frame};
 
 /// Oldest entries are dropped beyond this many, to bound memory and layout cost.
@@ -201,26 +201,20 @@ impl ChatLog {
     }
 
     /// A desk change (task added, ticked, changed, undone): a pill like the memory
-    /// pills, grouped the same way ("3 desk changes"), with its own burst and Undo.
-    pub fn push_desk(
-        &self,
-        kind: DeskKind,
-        summary: &str,
-        commit: &str,
-        undo: Rc<dyn Fn(Vec<String>)>,
-    ) {
+    /// pills, grouped the same way ("Filed 2 tasks"), with its own burst and Undo.
+    pub fn push_desk(&self, change: &DeskChange, undo: Rc<dyn Fn(Vec<String>)>) {
         let now = Instant::now();
         {
             let mut current = self.desk.borrow_mut();
-            if let Some(pill) = current.as_mut().filter(|p| p.burst.accepts(kind, now)) {
-                pill.burst.add(kind, summary, commit, now);
+            if let Some(pill) = current.as_mut().filter(|p| p.burst.accepts(change.kind, now)) {
+                pill.burst.add(change, now);
                 pill.title.set_label(&pill.burst.title());
                 fill_facts(&pill.list, &pill.burst.lines());
                 *pill.undo_what.borrow_mut() = pill.burst.undo_what();
                 return;
             }
         }
-        let burst = DeskBurst::new(kind, summary, commit, now);
+        let burst = DeskBurst::new(change, now);
         let what = Rc::new(RefCell::new(burst.undo_what()));
         let (title, list) = self.push_pill(
             &burst.title(),

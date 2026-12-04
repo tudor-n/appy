@@ -37,6 +37,16 @@ def _error(data: dict) -> dict:
     return {"error": str(data["error"]), **({"status": data["status"]} if "status" in data else {})}
 
 
+def _add_detail(data: dict, text: str, summary: str) -> str:
+    """A desk_add's line in the unfolded pill: "Fifi: buy tape · due Fri" (no project:
+    just the text; a spec's lines joined with "; ")."""
+    text = "; ".join(line.strip().removeprefix("- ") for line in re.split(r"\r?\n|\\n", text)
+                     if line.strip())
+    when = summary.split(" · ", 1)[1] if summary.startswith("Filed under") and " · " in summary else ""
+    project = str(data.get("title") or "") if data.get("project") else ""
+    return (f"{project}: " if project else "") + text + (f" · {when}" if when else "")
+
+
 def _agenda_line(item: dict) -> str:
     """"Buy filament (Fri) #t-1a2b": the id lets the model tick it off or change it."""
     label = f" ({item['label']})" if item.get("label") else ""
@@ -93,7 +103,11 @@ class DeskView:
         except ValueError:
             return raw
         if isinstance(data, dict) and data.get("commit"):
-            self.ui.desk_committed("add", str(data.get("summary") or ""), str(data["commit"]))
+            summary = str(data.get("summary") or "")
+            self.ui.desk_committed(
+                "add", summary, str(data["commit"]), what=str(data.get("kind") or ""),
+                detail=_add_detail(data, str(fields.get("text") or ""), summary),
+                new_project=str(data.get("title") or "") if data.get("created_project") else "")
             if data.get("created_project"):
                 self.refresh_projects()
             self._refresh_open()
@@ -147,8 +161,9 @@ class DeskView:
         if "error" in result:
             return json.dumps(_error(result))
         if result.get("commit"):  # (a pill with no commit would Undo something else)
-            self.ui.desk_committed("change", str(result.get("summary") or ""),
-                                   str(result["commit"]))
+            summary = str(result.get("summary") or "")
+            self.ui.desk_committed("change", summary, str(result["commit"]), what="project",
+                                   detail=summary.removeprefix("Renamed "))
         self.refresh_projects()
         with self._lock:  # the open card follows it, a project's tab or its agenda
             was, now = result.get("was"), result.get("project")
@@ -206,7 +221,10 @@ class DeskView:
             return _error(result)
         summary = str(result.get("summary") or "")
         if result.get("commit"):  # (a pill with no commit would Undo something else)
-            self.ui.desk_committed(action, summary, str(result["commit"]))
+            item = result.get("item") or {}
+            self.ui.desk_committed(action, summary, str(result["commit"]),
+                                   what=str(item.get("kind") or ""),
+                                   detail=str(item.get("text") or ""))
         if fields.get("move_to"):  # may have made a project
             self.refresh_projects()
         self._refresh_open()

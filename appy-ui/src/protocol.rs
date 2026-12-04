@@ -181,6 +181,15 @@ pub enum BackendEvent {
         /// The change's commit, so the pill's Undo can name it.
         #[serde(default)]
         commit: String,
+        /// What changed ("task", "note", "spec", "project", ...), for the pill's title.
+        #[serde(default)]
+        what: String,
+        /// The change's line in the unfolded pill ("Fifi: buy tape").
+        #[serde(default)]
+        detail: String,
+        /// The title of a project the change made.
+        #[serde(default)]
+        new_project: String,
     },
     /// The desk card was asked to close.
     DeskCardClose,

@@ -8,6 +8,7 @@ use gtk4::prelude::*;
 
 use crate::app::App;
 use crate::chat::format_live_dots;
+use crate::desk::DeskChange;
 use crate::protocol::{AppyState, BackendEvent, ClientEvent, Widget};
 use crate::state::{ActiveStatus, Card, SharedState};
 use crate::card::CardKind;
@@ -114,12 +115,16 @@ impl App {
                 kind,
                 summary,
                 commit,
+                what,
+                detail,
+                new_project,
             } => {
                 let tx = self.sender();
                 let undo: Rc<dyn Fn(Vec<String>)> = Rc::new(move |commits| {
                     let _ = tx.send(ClientEvent::DeskUndo { commits });
                 });
-                self.ui.chat.push_desk(kind, &summary, &commit, undo);
+                let change = DeskChange { kind, what, detail, new_project, summary, commit };
+                self.ui.chat.push_desk(&change, undo);
             }
             BackendEvent::DeskError { text } => {
                 // A failed tick comes back un-struck when the backend re-sends the card
