@@ -1,10 +1,9 @@
 """What Appy is told to say when Tudor walks into or out of the room (Appy 4.2, PR 2a)."""
 from __future__ import annotations
 
-# Out of the room at least this long before Appy greets him back (Tudor: shorter trips get no
-# hello; the bye on the way out still comes)
-GREET_AFTER_S = 10 * 60
-# Walking out this soon after a turn is him leaving mid-conversation: no bye on top of the answer
+# Back in under this: "a quick trip" rather than "after 0 min". Every return gets a hello
+# (Tudor, 2026-12-04: the 10-minute rule went; "we can tune it later on if it gets annoying")
+QUICK_TRIP_S = 90
 
 
 def _duration(seconds: float) -> str:
@@ -33,14 +32,18 @@ def _where(place: str) -> str:
 def hello_turn(away_s: float | None, first_today: bool, place: str, mode: str,
                hour: int) -> str | None:
     """What Appy is told when Tudor comes into the room, or None to say nothing: banter mode
-    only, and only the first time today or after GREET_AFTER_S out of the room."""
+    only, the first time today or whenever he comes back in (not after a restart: he never
+    left)."""
     if mode != "banter":
         return None
-    back = away_s is not None and away_s >= GREET_AFTER_S
+    back = away_s is not None
     if not (first_today or back):
         return None
     when = _part_of_day(hour)
-    if back:
+    if back and away_s < QUICK_TRIP_S:
+        what = (f"Tudor just came back into the room from a quick trip out; he's "
+                f"{_where(place)}, and it's {when}.")
+    elif back:
         what = (f"Tudor just came back into the room after {_duration(away_s)} out; he's "
                 f"{_where(place)}, and it's {when}.")
     else:

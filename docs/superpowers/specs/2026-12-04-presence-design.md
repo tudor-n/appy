@@ -185,12 +185,12 @@ decides he left because it can't see him. When the camera works again it picks u
   small to recognise (about 20 px), so the hello comes a few seconds after he walks in, as he
   gets near the desk. Greeting anyone who walks in the door was rejected: a friend or family
   member coming in while he's out would get his welcome back.
-- **Short trips (Tudor):** bye always comes on the way out, but the hello on his return
-  comes only if he was out for 10 minutes or more. A shorter trip still counts as a break for
-  the break nudge.
-- **Bye:** when he leaves through the doorway (**Tudor**). It's skipped if a turn ended less than
-  a minute ago, so walking out right after asking something doesn't add a bye on top of the
-  answer (from the draft).
+- **Short trips (Tudor):** bye always comes on the way out. The hello on his return first came
+  only after 10 minutes or more out; after the live tests (2026-12-04) every return gets one
+  ("we can tune it later on if it gets annoying"), worded "a quick trip" under 90 s. A shorter
+  trip still counts as a break for the break nudge.
+- **Bye:** when he leaves through the doorway (**Tudor**). The draft skipped it within a minute of
+  a turn; Tudor dropped that after the live test: a bye every time he leaves.
 - **Focus mode:** it still tracks, but there's no hello and no bye (**Tudor**).
 - **Moving between places:** says nothing in 2a.
 - **Where he is in every turn (my call):** the turn context gets one line, like "Tudor is at the

@@ -49,10 +49,14 @@ class TurnTests(unittest.TestCase):
         self.assertIn("coding desk", first)
         self.assertIn("morning", first)
         self.assertIn("first", first.lower())
-        self.assertIsNone(hello_turn(599, False, "desk", "banter", 15))
         back = hello_turn(600, False, "workbench", "banter", 15)
         self.assertIn("10 min", back)
         self.assertIn("workbench", back)
+        # every return, however short (Tudor, 2026-12-04: "we can tune it later")
+        quick = hello_turn(40, False, "desk", "banter", 15)
+        self.assertIn("quick trip", quick)
+        self.assertNotIn("0 min", quick)
+        self.assertIn("3 min", hello_turn(170, False, "desk", "banter", 15))
         self.assertIsNone(hello_turn(None, False, "desk", "banter", 9))  # a restart, same day
         for args in ((None, True, "desk"), (600, False, "desk"), (3600, True, "corner")):
             self.assertIsNone(hello_turn(*args, "focus", 9))
