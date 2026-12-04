@@ -149,6 +149,52 @@ class TrackerTests(unittest.TestCase):
             tracks = self.tr.update([Person(moved(DESK, 0.03 * (i % 4)), None)], i * 0.5)
         self.assertEqual(tracks[0].identity, "tudor")
 
+    def run_frames(self, frames, start=0.0, step=0.2):
+        t, tracks = start, []
+        for people in frames:
+            tracks = self.tr.update([Person(b, None) for b in people], t)
+            t += step
+        return tracks, t
+
+    def test_getting_up_the_box_that_walks_off_is_him_not_the_chair(self):
+        # debug run, exit 2 (2026-12-04): his name stayed on the chair, he walked out "unknown"
+        seated, chair = (0.01, 0.39, 0.77, 0.99), (0.46, 0.48, 0.73, 0.99)
+        self.tr.update([Person(seated, True)], 0.0)
+        tracks, t = self.run_frames([
+            [(0.22, 0.42, 0.99, 0.99)], [(0.24, 0.43, 0.80, 0.99)],
+            [(0.24, 0.43, 0.80, 0.99), (0.00, 0.09, 0.28, 1.00)],
+            [chair, (0.10, 0.20, 0.32, 0.99)], [chair, (0.18, 0.29, 0.36, 0.99)],
+            [chair, (0.22, 0.33, 0.40, 0.95)], [chair, (0.26, 0.35, 0.42, 0.93)],
+            [chair, (0.29, 0.37, 0.43, 0.92)], [chair, (0.31, 0.42, 0.43, 0.84)],
+            [chair, (0.33, 0.45, 0.41, 0.77)]], start=0.2)
+        names = {tr.box: tr.identity for tr in tracks}
+        self.assertEqual(names[(0.33, 0.45, 0.41, 0.77)], "tudor")
+        self.assertEqual(names[chair], "unknown")
+
+    def test_getting_up_when_his_box_vanishes_the_walker_is_him(self):
+        # debug run, exit 3: his box went, the walking box was already "someone new"
+        self.tr.update([Person((0.00, 0.41, 0.80, 0.99), True)], 0.0)
+        chair = (0.30, 0.47, 0.74, 0.99)
+        tracks, t = self.run_frames([
+            [(0.03, 0.39, 0.80, 0.99)],
+            [(0.14, 0.47, 0.89, 0.99), (0.46, 0.48, 0.72, 0.77)],
+            [(0.14, 0.47, 0.89, 0.99), chair, (0.03, 0.11, 0.37, 0.99)],
+            [chair, (0.06, 0.20, 0.33, 0.99)], [chair, (0.09, 0.28, 0.30, 0.99)],
+            [(0.17, 0.33, 0.35, 0.96)], [(0.24, 0.38, 0.38, 0.94)],
+            [(0.30, 0.43, 0.40, 0.84)], [(0.33, 0.45, 0.42, 0.77)]], start=0.2)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_someone_walking_past_him_does_not_take_his_name_for_long(self):
+        # a split that isn't him: his face settles it
+        self.tr.update([Person(DESK, True)], 0.0)
+        passer = [(0.55 + 0.04 * i, 0.15, 0.80 + 0.04 * i, 1.0) for i in range(6)]
+        for i, b in enumerate(passer):
+            self.tr.update([Person(DESK, None), Person(b, None)], 0.2 * (i + 1))
+        tracks = self.tr.update([Person(DESK, True), Person((0.80, 0.15, 1.0, 1.0), None)], 1.4)
+        names = {tr.box: tr.identity for tr in tracks}
+        self.assertEqual(names[DESK], "tudor")
+        self.assertEqual(names[(0.80, 0.15, 1.0, 1.0)], "unknown")
+
     def test_two_new_people_after_losing_him_are_not_named(self):
         self.tr.update([Person(DESK, True)], 0.0)
         self.tr.update([], 2.1)

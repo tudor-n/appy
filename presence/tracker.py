@@ -24,6 +24,16 @@ STILL_IOU = 0.9       # (live test 2026-12-04: the pushed-out chair got his name
 STALE_S = 20.0        # even a name from his face goes when his face hasn't been seen this long and
                       # the box has stood still STILL_S: the track slid onto the chair he walked
                       # away from (live retest 2026-12-04). At the desk his face renews it.
+# Getting up, one box becomes several (him, the chair, one over both) and his name can stay on
+# the chair or a box that vanishes (debug run 2026-12-04, exits 2 and 3: he walked out "unknown",
+# no bye). A box that turned up next to his within SPLIT_S and keeps moving (WALK_FRAMES frames
+# in a row) while his own box has stood still SPLIT_STILL_S, or vanished, takes the name. The
+# chair moves once (the detector reshaping it) and stops. His face settles any mix-up.
+SPLIT_S = 5.0
+SPLIT_NEAR = 0.05     # "next to": boxes overlapping, or this close
+SPLIT_STILL_S = 1.0
+WALK_FRAMES = 3
+SPLIT_BORN_IOU = 0.75 # ...and has moved off where it turned up
 REACQUIRE_S = 6.0     # a new person where he was lost, this soon after (or alone), is him: walk
                       # test 4 lost him 5 s between the desk and the door
 
@@ -50,6 +60,12 @@ def merge_nested(boxes: list[Box], share: float = NESTED_SHARE) -> list[Box]:
                        for j, o in enumerate(boxes))]
 
 
+def _near(a: Box, b: Box, margin: float = SPLIT_NEAR) -> bool:
+    """Overlapping, or less than `margin` apart."""
+    return (a[0] - margin < b[2] and b[0] - margin < a[2]
+            and a[1] - margin < b[3] and b[1] - margin < a[3])
+
+
 def inside(a: Box, area: Box) -> float:
     """The share of a's area that lies inside `area` (0..1)."""
     size = _area(a)
@@ -73,6 +89,9 @@ class Track:
     picked_up_box: Box | None = None
     moved: bool = False
     still_since: float = 0.0            # when the box last moved
+    moving_frames: int = 0              # frames in a row it moved
+    split_at: float | None = None       # turned up next to his box (see SPLIT_S)
+    born_box: Box | None = None
 
 
 @dataclass
@@ -96,6 +115,9 @@ class Tracker:
         for track, person in seen:
             if iou(track.box, person.box) < STILL_IOU:
                 track.still_since = now
+                track.moving_frames = track.moving_frames + 1 if id(track) in before else 0
+            else:
+                track.moving_frames = 0
             track.box, track.last_seen = person.box, now
             if person.face is not None:
                 track.identity = "tudor" if person.face else "other"
@@ -118,10 +140,30 @@ class Tracker:
                     and iou(was_a, was_b) < OVERLAP_IOU:
                 for t in (a, b):
                     t.identity, t.face_checked_at = "unknown", None
+        confirmed = {id(t) for t, p in seen if p.face is True}
+        if confirmed:  # his face settles it: nobody else keeps his name
+            for t in self._tracks:
+                if t.identity == "tudor" and id(t) not in confirmed:
+                    t.identity, t.picked_up_at = "unknown", None
+        else:
+            self._hand_over_on_split([t for t, _ in seen], now)
         tudor = self.tudor()
         if tudor is not None:
             self._last_tudor_box = tudor.box
         return [t for t, _ in seen]
+
+    def _hand_over_on_split(self, seen: list[Track], now: float) -> None:
+        him = self.tudor()
+        if him is None or (him.last_seen == now and now - him.still_since < SPLIT_STILL_S):
+            return
+        walkers = [t for t in seen if t.identity == "unknown" and t.split_at is not None
+                   and now - t.split_at <= SPLIT_S and t.moving_frames >= WALK_FRAMES
+                   and iou(t.box, t.born_box) < SPLIT_BORN_IOU]
+        if walkers:
+            walker = max(walkers, key=lambda t: t.moving_frames)
+            walker.identity, walker.picked_up_at, walker.picked_up_box = "tudor", now, walker.box
+            walker.moved, walker.split_at = True, None
+            him.identity, him.face_checked_at, him.picked_up_at = "unknown", None, None
 
     def _match(self, people: list[Person], now: float) -> list[tuple[Track, Person]]:
         pairs = sorted(((iou(t.box, p.box), ti, pi) for ti, t in enumerate(self._tracks)
@@ -138,6 +180,9 @@ class Tracker:
                 track = Track(next(self._ids), person.box, name, now, still_since=now)
                 if name == "tudor" and person.face is None:
                     track.picked_up_at, track.picked_up_box = now, person.box
+                him = self.tudor()
+                if name == "unknown" and him is not None and _near(him.box, person.box):
+                    track.split_at, track.born_box = now, person.box
                 self._tracks.append(track)
                 seen.append((track, person))
         return seen
