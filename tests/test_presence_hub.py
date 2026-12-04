@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime
 
-from presence import Hub, bye_turn, hello_turn
+from presence import Hub, break_turn, bye_turn, hello_turn, remark_turn
 
 
 class FakePlaces:
@@ -65,6 +65,39 @@ class TurnTests(unittest.TestCase):
         text = hello_turn(9 * 3600, True, "doorway", "banter", 8)
         self.assertIn("9 h", text)
         self.assertIn("door", text)
+
+    def test_remark_turn(self):
+        text = remark_turn("workbench", 15, {"lamp": False, "led": True, "music": False})
+        self.assertTrue(text.startswith("[presence]"))
+        for words in ("workbench", "afternoon", "lamp is off", "LED strip is on", "no music",
+                      "at most one", "No tool calls.", "rock"):
+            self.assertIn(words, text)
+
+    def test_remark_turn_workbench_power(self):
+        off = remark_turn("workbench", 15, {"dummy": False, "usb": False})
+        self.assertIn("Dummy is off", off)
+        self.assertIn("USB ports are off", off)
+        self.assertIn("one offer", off)
+        self.assertIn("Dummy is on", remark_turn("workbench", 15, {"dummy": True, "usb": True}))
+
+    def test_remark_turn_corner_is_a_guess(self):
+        text = remark_turn("corner", 15, {})
+        self.assertIn("probably", text)
+        self.assertIn("printer", text)
+        self.assertNotIn("lamp is", text)
+
+    def test_remark_turn_desk_tasks(self):
+        text = remark_turn("desk", 10, {"tasks": ["Fix the arm", "Order PLA"]})
+        for words in ("Fix the arm", "Order PLA", "morning"):
+            self.assertIn(words, text)
+        self.assertIn("nothing due today", remark_turn("desk", 10, {"tasks": []}))
+
+    def test_break_turn(self):
+        text = break_turn("desk", 62, 16)
+        self.assertTrue(text.startswith("[presence]"))
+        for words in ("1 h 2 min", "break", "No tool calls."):
+            self.assertIn(words, text)
+        self.assertNotIn("lamp", text)
 
     def test_bye_rules(self):
         # every time he leaves, even right after talking (Tudor, 2026-12-04); never in focus

@@ -14,9 +14,9 @@ from presence import config
 from presence.cameras import SYSFS
 from presence.hub import Hub
 from presence.models import FILES, MODELS_DIR
-from presence.turns import bye_turn, hello_turn
+from presence.turns import break_turn, bye_turn, hello_turn, remark_turn
 
-__all__ = ["Hub", "build", "hello_turn", "bye_turn"]
+__all__ = ["Hub", "build", "hello_turn", "bye_turn", "remark_turn", "break_turn"]
 
 
 def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],

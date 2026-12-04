@@ -60,3 +60,51 @@ def bye_turn(mode: str) -> str | None:
         return None
     return ("[presence] Tudor just walked out of the room. Say one short, casual bye (a few "
             "words), no question. No tool calls.")
+
+
+# Tudor's own examples (2026-12-04): the tone to aim for, not lines to repeat
+_TONE = {
+    "workbench": "Time for some hardware, sir? Want me to put on some rock?",
+    "desk": "Ah, you're on the clean side. Want me to turn on the lights?",
+    "corner": "Doing some brainstorming, or checking the printer? Want me to turn on the lamp?",
+}
+
+
+def _on_off(state: dict, key: str, on: str, off: str) -> str | None:
+    if key not in state:
+        return None
+    return on if state[key] else off
+
+
+def remark_turn(place: str, hour: int, state: dict) -> str:
+    """What Appy is told when Tudor has settled at a new place in the room (presence/remarks.py
+    decides when). `state` is what's on right now; a key that couldn't be read is missing."""
+    facts = [f for f in (
+        _on_off(state, "lamp", "the lamp is on", "the lamp is off"),
+        _on_off(state, "led", "the LED strip is on", "the LED strip is off"),
+        _on_off(state, "music", "music is playing", "no music is playing"),
+        _on_off(state, "dummy", "Dummy is on", "Dummy is off"),
+        _on_off(state, "usb", "the USB ports are on", "the USB ports are off"),
+    ) if f]
+    if place == "desk" and "tasks" in state:
+        tasks = state["tasks"]
+        facts.append("today's tasks: " + "; ".join(tasks) if tasks else "nothing due today")
+    what = (f"Tudor just settled {_where(place)}; it's {_part_of_day(hour)}."
+            + (f" Right now: {', '.join(facts)}." if facts else ""))
+    offers = "the lamp or the LED strip, music"
+    if place == "workbench":
+        offers += ", powering up Dummy and the USB ports (both together are one offer)"
+    if place == "desk":
+        offers += ", or going over today's tasks"
+    return (f"[presence] {what} Say one short, casual line about where he is, like: "
+            f"\"{_TONE.get(place, _TONE['desk'])}\" (the tone, don't repeat it). Make at most one "
+            f"offer, and only of something that's off or not playing ({offers}); no other "
+            f"question. No tool calls.")
+
+
+def break_turn(place: str, minutes: int, hour: int) -> str:
+    """What Appy is told after an hour in the room without a break."""
+    return (f"[presence] Tudor has been at it for {_duration(minutes * 60)} without a break; he's "
+            f"{_where(place)}, and it's {_part_of_day(hour)}. Suggest a break in one short, "
+            f"casual line, like: \"How about a break, boss? You've been at it for an hour.\" "
+            f"(the tone, don't repeat it). No offer. No tool calls.")
