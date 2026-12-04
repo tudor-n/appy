@@ -217,6 +217,15 @@ class MockDesk:
         return [{**i, "project": DESK_TITLES.get(i["project"]) if mixed and i["project"] else None}
                 for i in items]
 
+    def added(self, id: str, text: str, slug: str) -> dict:
+        self.open[id] = {"id": id, "text": text, "kind": "task", "label": "", "prio": "normal",
+                         "overdue": False, "project": slug}
+        return self.project(slug, "tasks")
+
+    def removed(self, id: str, slug: str) -> dict:
+        self.open.pop(id, None)
+        return self.project(slug, "tasks")
+
     def agenda(self) -> dict:
         items = self._items()
         return {"type": "widget", "widget": "desk", "view": "agenda", "title": "TO DO",
@@ -296,6 +305,9 @@ async def play_desk(ws: WebSocket, desk: MockDesk) -> None:
         (desk.projects(), 3.5),
         (desk.project("dummy"), 3.5),
         (desk.project("dummy", "tasks"), 3.0),
+        # refreshes of the same view: a task filed (it unfolds in), one gone (folds away)
+        (lambda: desk.added("t-9e9e", "Order more PETG", "dummy"), 2.0),
+        (lambda: desk.removed("t-5e6f", "dummy"), 2.5),
         ({"type": "desk_committed", "kind": "add", "summary": "Filed under General",
           "commit": desk._commit(), "what": "task", "detail": "buy kapton tape"}, 1.0),
         ({"type": "desk_committed", "kind": "change", "summary": "Changed: order 2 servos (due Fri)",
@@ -307,7 +319,13 @@ async def play_desk(ws: WebSocket, desk: MockDesk) -> None:
         ({"type": "desk_card_close"}, 2.0),
         (desk.agenda(), 0.0),
     ]
+    if os.getenv("MOCK_DESK_SCENARIO") == "rows":  # just rows coming and going
+        steps = [(desk.project("dummy", "tasks"), 4.0),
+                 (lambda: desk.added("t-9e9e", "Order more PETG", "dummy"), 4.0),
+                 (lambda: desk.removed("t-5e6f", "dummy"), 4.0)]
     for event, pause in steps:
+        if callable(event):
+            event = event()
         print(f"[desk] -> {event.get('view') or event.get('widget') or event['type']}")
         if event.get("widget") == "desk":
             await desk.show(ws, event)

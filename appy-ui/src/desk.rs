@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, Grid, Label, Orientation, PolicyType, Revealer,
-    RevealerTransitionType, ScrolledWindow, Stack, StackTransitionType, glib,
+    Align, Box as GtkBox, Button, Label, Orientation, PolicyType, Revealer,
+    RevealerTransitionType, ScrolledWindow, SizeGroup, SizeGroupMode, Stack,
+    StackTransitionType, Widget, glib,
 };
 
 use crate::card::CardShell;
@@ -33,6 +34,9 @@ const PROJECT_BODY_MAX: i32 = 340;
 const LIST_BODY_MAX: i32 = 360;
 /// How long a ticked row takes to fade out (matches `.desk-row.fading` in style.css).
 const FADE: Duration = Duration::from_millis(300);
+/// A row that a refresh adds unfolds in this long (and fades in, style.css `.desk-entry`);
+/// one it takes away folds the same way as a ticked row (`FOLD_MS`).
+const ENTRY_MS: u32 = 220;
 /// A faded row then folds away (its height eases to nothing), in ms.
 const FOLD_MS: u32 = 220;
 /// A new view or tab crossfades in while the body's height eases to the new one, in ms
@@ -597,7 +601,7 @@ impl DeskCardUi {
             _ => self.fill_rows(&body, card),
         }
         if body.first_child().is_none() {
-            body.append(&dim_label("Nothing here yet."));
+            entry(&body, "empty", &dim_label("Nothing here yet."));
         }
         let key = (card.view, card.part, card.slug.clone());
         let moved = inner.shown.replace(Some(key.clone())) != Some(key);
@@ -612,7 +616,12 @@ impl DeskCardUi {
                 drop_hidden_pages(&inner.pages);
             }
         } else {
-            // the same view again (a refresh): swapped in place, no fade
+            // the same view again (a refresh): swapped in place, and on screen its new
+            // rows unfold and the gone ones fold away (they move over from the old page)
+            let old = inner.pages.visible_child().and_downcast::<GtkBox>();
+            if let (true, Some(old)) = (animate, old) {
+                carry_over(&old, &body);
+            }
             inner.pages.set_visible_child_full(&name, StackTransitionType::None);
             drop_hidden_pages(&inner.pages);
         }
@@ -682,7 +691,7 @@ impl DeskCardUi {
                     let more = dim_label(&format!("+ {n} more"));
                     more.set_xalign(1.0);
                     more.add_css_class("desk-more");
-                    body.append(&more);
+                    entry(body, "more", &more);
                 }
                 continue;
             };
@@ -721,13 +730,7 @@ impl DeskCardUi {
             }
             self.tick_on_click(&button, &mark, model.clone(), index);
             // held in a revealer so a faded row folds away instead of vanishing
-            let holder = Revealer::builder()
-                .transition_type(RevealerTransitionType::SlideUp)
-                .transition_duration(FOLD_MS)
-                .reveal_child(true)
-                .child(&button)
-                .build();
-            body.append(&holder);
+            entry(body, &format!("item:{id}"), &button);
         }
     }
 
@@ -777,49 +780,168 @@ impl DeskCardUi {
             button.connect_clicked(move |_| {
                 send(ClientEvent::DeskOpen { slug: slug.clone(), part: None })
             });
-            body.append(&button);
+            entry(body, &format!("project:{}", p.slug), &button);
         }
     }
 }
 
-/// The spec by section, as `key  value` lines (a plain bullet without a key).
+/// The spec by section, as `key  value` lines (a plain bullet without a key); one entry
+/// per line, so a changed line folds out and its new value unfolds in.
 fn fill_spec(body: &GtkBox, card: &DeskCard) {
+    let keys = SizeGroup::new(SizeGroupMode::Horizontal); // the key column lines up
     for section in &card.sections {
         if !section.name.is_empty() {
-            body.append(&heading(&section.name));
+            entry(body, &format!("section:{}", section.name), &heading(&section.name));
         }
-        let grid = key_grid();
-        for (row, line) in section.lines.iter().enumerate() {
-            let row = row as i32;
-            if line.key.is_empty() {
-                grid.attach(&wrapped(&format!("• {}", line.value)), 0, row, 2, 1);
+        for line in &section.lines {
+            let row = if line.key.is_empty() {
+                key_row(None, &format!("• {}", line.value), &keys)
             } else {
-                grid.attach(&key_label(&line.key), 0, row, 1, 1);
-                grid.attach(&wrapped(&line.value), 1, row, 1, 1);
-            }
+                key_row(Some(&line.key), &line.value, &keys)
+            };
+            entry(body, &format!("spec:{}:{}", line.key, line.value), &row);
         }
-        body.append(&grid);
     }
 }
 
 /// The journal, newest day first (as sent).
 fn fill_journal(body: &GtkBox, card: &DeskCard) {
     for day in &card.days {
-        body.append(&heading(&day.date));
-        for entry in &day.entries {
-            body.append(&wrapped(&format!("– {entry}")));
+        entry(body, &format!("day:{}", day.date), &heading(&day.date));
+        for text in &day.entries {
+            entry(body, &format!("entry:{}:{text}", day.date), &wrapped(&format!("– {text}")));
         }
     }
 }
 
 /// Dated notes.
 fn fill_notes(body: &GtkBox, card: &DeskCard) {
-    let grid = key_grid();
-    for (row, line) in card.lines.iter().enumerate() {
-        grid.attach(&key_label(&line.date), 0, row as i32, 1, 1);
-        grid.attach(&wrapped(&line.text), 1, row as i32, 1, 1);
+    let keys = SizeGroup::new(SizeGroupMode::Horizontal);
+    for line in &card.lines {
+        let row = key_row(Some(&line.date), &line.text, &keys);
+        entry(body, &format!("note:{}:{}", line.date, line.text), &row);
     }
-    body.append(&grid);
+}
+
+/// One `key  value` line; the keys of a list share `keys`, so their column lines up.
+fn key_row(key: Option<&str>, value: &str, keys: &SizeGroup) -> GtkBox {
+    let row = GtkBox::new(Orientation::Horizontal, 10);
+    row.add_css_class("desk-lines");
+    if let Some(key) = key {
+        let key = key_label(key);
+        keys.add_widget(&key);
+        row.append(&key);
+    }
+    row.append(&wrapped(value));
+    row
+}
+
+/// Append `child` to the card body as an entry: held in a revealer named `key`, so a
+/// refresh can tell which entries are new and which are gone (see `carry_over`).
+fn entry(body: &GtkBox, key: &str, child: &impl IsA<Widget>) -> Revealer {
+    let holder = Revealer::builder()
+        .transition_type(RevealerTransitionType::SlideDown)
+        .transition_duration(ENTRY_MS)
+        .reveal_child(true)
+        .child(child)
+        .build();
+    holder.set_widget_name(key);
+    holder.add_css_class("desk-entry");
+    body.append(&holder);
+    holder
+}
+
+/// Fold an entry away (a ticked row once it's faded, or one a refresh took away).
+fn fold(holder: &Revealer) {
+    holder.set_transition_type(RevealerTransitionType::SlideUp);
+    holder.set_transition_duration(FOLD_MS);
+    holder.set_sensitive(false);
+    holder.add_css_class("leaving");
+    holder.set_reveal_child(false);
+}
+
+/// Which entries a refresh adds (`entering`, by index in `new`) and takes away (`gone`,
+/// by index in `old`). Keys are counted, so two identical lines are two entries.
+fn entry_diff(old: &[String], new: &[String]) -> (Vec<usize>, Vec<usize>) {
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for key in old {
+        *left.entry(key.as_str()).or_default() += 1;
+    }
+    let mut entering = Vec::new();
+    for (i, key) in new.iter().enumerate() {
+        match left.get_mut(key.as_str()) {
+            Some(n) if *n > 0 => *n -= 1,
+            _ => entering.push(i),
+        }
+    }
+    let mut gone = Vec::new();
+    for (i, key) in old.iter().enumerate().rev() {
+        if let Some(n) = left.get_mut(key.as_str()).filter(|n| **n > 0) {
+            *n -= 1;
+            gone.push(i);
+        }
+    }
+    gone.reverse();
+    (entering, gone)
+}
+
+fn entries(body: &GtkBox) -> Vec<Revealer> {
+    let mut out = Vec::new();
+    let mut child = body.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Ok(holder) = widget.downcast::<Revealer>() {
+            out.push(holder);
+        }
+    }
+    out
+}
+
+/// A refresh of the page `old` into `new`: entries only `new` has unfold in, and entries
+/// only `old` had move over to where they were and fold away (then go).
+fn carry_over(old: &GtkBox, new: &GtkBox) {
+    let (was, now) = (entries(old), entries(new));
+    let key = |h: &Revealer| h.widget_name().to_string();
+    let (entering, gone) = entry_diff(
+        &was.iter().map(key).collect::<Vec<_>>(),
+        &now.iter().map(key).collect::<Vec<_>>(),
+    );
+    for i in entering {
+        let holder = &now[i];
+        holder.set_reveal_child(false); // not on screen yet: no animation for this one
+        holder.add_css_class("entering");
+        holder.add_tick_callback(|holder, _| {
+            holder.set_reveal_child(true);
+            holder.remove_css_class("entering");
+            glib::ControlFlow::Break
+        });
+    }
+    // each gone entry goes back after the one it followed (kept or gone itself)
+    let mut after: Option<Widget> = None;
+    let mut kept: HashMap<String, Vec<Revealer>> = HashMap::new();
+    for holder in now.iter().rev() {
+        kept.entry(key(holder)).or_default().push(holder.clone());
+    }
+    for (i, holder) in was.iter().enumerate() {
+        if gone.contains(&i) {
+            old.remove(holder);
+            new.insert_child_after(holder, after.as_ref());
+            if holder.reveals_child() {
+                fold(holder);
+            }
+            let (leaving, page) = (holder.clone(), new.clone());
+            glib::timeout_add_local_once(Duration::from_millis(FOLD_MS as u64 + 60), move || {
+                if leaving.parent().as_ref() == Some(page.upcast_ref::<Widget>()) {
+                    page.remove(&leaving);
+                }
+            });
+            after = Some(holder.clone().upcast());
+        } else {
+            if let Some(same) = kept.get_mut(&key(holder)).and_then(|v| v.pop()) {
+                after = Some(same.upcast());
+            }
+        }
+    }
 }
 
 fn strike(row: &Button, mark: &Label, struck: bool) {
@@ -842,7 +964,7 @@ fn fade_later(row: &Button, ticked: &Rc<RefCell<Ticked>>, id: &str, at: Instant)
             row.add_css_class("fading");
             glib::timeout_add_local_once(FADE, move || {
                 match row.parent().and_downcast::<Revealer>() {
-                    Some(holder) => holder.set_reveal_child(false), // folds away
+                    Some(holder) => fold(&holder),
                     None => row.set_visible(false),
                 }
             });
@@ -948,12 +1070,6 @@ fn clear(container: &GtkBox) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
-}
-
-fn key_grid() -> Grid {
-    let grid = Grid::builder().column_spacing(10).row_spacing(2).build();
-    grid.add_css_class("desk-lines");
-    grid
 }
 
 fn heading(text: &str) -> Label {
@@ -1352,6 +1468,27 @@ mod tests {
         // kinds newer than this UI: no Undo
         let o = burst(DeskKind::Other, "x", "c9", t0);
         assert_eq!(o.undo_label(), None);
+    }
+
+    #[test]
+    fn a_refresh_tells_new_and_gone_entries() {
+        let k = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        // a task added in the middle, another ticked off
+        assert_eq!(
+            entry_diff(&k(&["item:a", "item:b", "more"]), &k(&["item:a", "item:c", "more"])),
+            (vec![1], vec![1])
+        );
+        // nothing changed: nothing moves
+        assert_eq!(entry_diff(&k(&["a", "b"]), &k(&["a", "b"])), (vec![], vec![]));
+        // a spec value changed: the old line goes, the new one comes
+        assert_eq!(
+            entry_diff(&k(&["spec:PSU:5 V", "spec:Frame:alu"]), &k(&["spec:PSU:12 V", "spec:Frame:alu"])),
+            (vec![0], vec![0])
+        );
+        // two identical lines are two entries; one of them going is one change
+        assert_eq!(entry_diff(&k(&["x", "x", "y"]), &k(&["x", "y"])), (vec![], vec![1]));
+        // the first item on an empty card
+        assert_eq!(entry_diff(&k(&["empty"]), &k(&["item:a"])), (vec![0], vec![0]));
     }
 
     #[test]

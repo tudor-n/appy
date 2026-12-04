@@ -360,6 +360,15 @@ button.desk-row:hover {
 button.desk-row:focus-visible {
     outline: 1px solid rgba(0, 0, 0, 0.35);
 }
+/* A desk card row a refresh adds unfolds and fades in; one it takes away (or a ticked one,
+   once faded) folds and fades out (desk.rs: ENTRY_MS, FOLD_MS) */
+revealer.desk-entry {
+    transition: opacity 220ms ease;
+}
+revealer.desk-entry.entering,
+revealer.desk-entry.leaving {
+    opacity: 0;
+}
 /* A ticked row fades out (desk.rs waits as long before hiding it) */
 button.desk-row.fading {
     opacity: 0;
