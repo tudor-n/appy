@@ -154,6 +154,14 @@ decides he left because it can't see him. When the camera works again it picks u
   greet him again the same day (my call: with restarts during development, "first after
   Appy starts" would repeat). It's a short model turn that knows
   the time of day, how long he was gone (if he left), and where he is.
+- **The hallway doesn't count (Tudor, 2026-12-04):** the laptop camera sees past the door into
+  the hallway. In walk test 2 his track followed him out there, every hallway sighting counted as
+  "passing the doorway", and the bye never came. A box in the doorway box but shorter than 80% of
+  it is further off (live: him in the doorway 93%, three steps into the hallway 70%), and ignored.
+- **Furniture (my call, 2026-12-04):** with nobody in view the detector still finds the empty
+  chair (0.17-0.57). Setup learns these spots (`--furniture`: 15 s out of view), and Appy adds
+  to them while he's at the workbench or out (same spot 10 s, no face). A box in one of them is
+  nobody, so the chair can't inherit his name.
 - **The hello comes once Appy recognises him (Tudor, 2026-12-04):** at the door his face is too
   small to recognise (about 20 px), so the hello comes a few seconds after he walks in, as he
   gets near the desk. Greeting anyone who walks in the door was rejected: a friend or family

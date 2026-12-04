@@ -266,9 +266,17 @@ says where he is (`[10:32 PM · BANTER · at the workbench since 10:20]`).
 
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
-from about 5 s at the laptop (and the workbench camera, if it's reachable). `--door` or `--face`
-redoes one part. Only face embeddings (numbers, no pictures) and the doorway box are kept, in
-`~/.local/share/appy/`. No frame is saved or sent anywhere.
+from about 5 s at the laptop, then you step out of view for 15 s so it learns what in the empty
+picture only looks like a person (the chair). `--door`, `--face` or `--furniture` redoes one
+part. Only face embeddings (numbers, no pictures), the doorway box and the furniture boxes are
+kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
+
+- **The workbench camera** looks down at the table and sees no face: a body there is Tudor while
+  he's in the room, never an arrival.
+- **The hallway** (seen through the doorway) doesn't count: in the doorway box but shorter than
+  80% of it is someone further off.
+- **Furniture** is learned on top of setup while he's at the workbench or out: whatever stays in
+  the same spot for 10 s with no face in it.
 
 - **The laptop camera's light** is on while Appy runs.
 - **Without a camera that can see** (not set up, dark, another app using it), Tudor counts as in

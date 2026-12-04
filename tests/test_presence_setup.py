@@ -32,6 +32,15 @@ class ConfigTests(unittest.TestCase):
         config.save_face(faces, self.dir / "face.npy")
         np.testing.assert_array_equal(config.load_face(self.dir / "face.npy"), faces)
 
+    def test_door_and_furniture_share_the_file(self):
+        path = self.dir / "presence.json"
+        config.save_door((0.1, 0.2, 0.3, 0.4), path)
+        config.save_furniture([(0.41, 0.49, 0.7, 0.99)], path)
+        config.save_door((0.2, 0.2, 0.3, 0.4), path)
+        self.assertEqual(config.load_furniture(path), [(0.41, 0.49, 0.7, 0.99)])
+        self.assertEqual(config.load_door(path), (0.2, 0.2, 0.3, 0.4))
+        self.assertEqual(config.load_furniture(self.dir / "nope.json"), [])
+
     def test_missing_or_broken_files_are_none(self):
         self.assertIsNone(config.load_door(self.dir / "nope.json"))
         (self.dir / "presence.json").write_text("{bad")

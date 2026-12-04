@@ -7,7 +7,7 @@
 #   appy --no-update  start the checkout as it is
 #   appy --update     only update (and rebuild what changed), don't start
 #   appy spotify-login  one-time Spotify login for the music tools (README, "Music")
-#   appy --setup-presence [--door|--face]  mark the doorway and learn Tudor's face (cameras)
+#   appy --setup-presence [--door|--face|--furniture]  doorway, face, empty-room check (cameras)
 #
 # Updating fast-forwards a clean `main` to origin/main; on another branch, with local
 # changes, offline, or diverged, it says why and starts what's there.

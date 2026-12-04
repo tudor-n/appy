@@ -49,8 +49,9 @@ def _start(queue, mode, quiet_for, env, data, models_dir, sysfs, without) -> Hub
     from presence.places import Places
     from presence.watcher import Watcher
 
+    door = config.load_door(data / "presence.json")
     places = Places(
-        config.load_door(data / "presence.json"),
+        door,
         on_arrive=lambda away, first, place: queue("presence", hello_turn(
             away, first, place, mode(), datetime.now().hour)),
         on_leave=lambda: queue("presence", bye_turn(mode(), quiet_for())),
@@ -62,7 +63,8 @@ def _start(queue, mode, quiet_for, env, data, models_dir, sysfs, without) -> Hub
     faces = FaceId(models_dir / FILES["yunet"], models_dir / FILES["sface"],
                    config.load_face(data / "face.npy"))
     hub = Hub(places)
-    hub.watcher = Watcher(frames, detector, faces, places, hub)
+    hub.watcher = Watcher(frames, detector, faces, places, hub, door=door,
+                          furniture=config.furniture(data / "presence.json"))
     hub.watcher.start()
     print(f"[presence] watching {' + '.join(frames)} ({'GPU' if detector.on_gpu else 'CPU'})")
     return hub

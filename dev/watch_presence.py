@@ -53,7 +53,8 @@ def main() -> int:
     detector = PersonDetector(MODELS_DIR / FILES["yolo"])
     faces = FaceId(MODELS_DIR / FILES["yunet"], MODELS_DIR / FILES["sface"], config.load_face())
     hub = Hub(places)
-    watcher = Watcher(frames, detector, faces, places, hub)
+    watcher = Watcher(frames, detector, faces, places, hub, door=config.load_door(),
+                      furniture=config.furniture())
     hub.watcher = watcher
     watcher.start()
     print(f"Watching {' + '.join(frames)} on the {'GPU' if detector.on_gpu else 'CPU'}. Ctrl+C stops.")

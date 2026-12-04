@@ -8,7 +8,8 @@ import time
 from typing import Callable
 
 from presence.models import attach_faces
-from presence.tracker import Tracker, merge_nested
+from presence.scene import Furniture, past_the_door
+from presence.tracker import Box, Tracker, inside, merge_nested
 
 FPS = {"laptop": 5.0, "bench": 2.0}
 # The bench camera looks down at the table: from above, Tudor working there scored 0.07-0.76
@@ -17,12 +18,15 @@ CONF = {"laptop": 0.45, "bench": 0.20}
 CPU_FPS = 2.0       # without CUDA, both cameras at this rate
 HOUSEKEEPING_S = 0.5
 JOIN_S = 1.0        # how long stop() waits for each thread
+LEARN_IN = ("workbench", "out")  # he's surely not at the desk: what the laptop sees is furniture
 
 
 class Watcher:
     def __init__(self, cameras: dict, detector, faces, places, hub,
-                 fps: dict[str, float] | None = None, clock: Callable[[], float] = time.monotonic):
+                 fps: dict[str, float] | None = None, clock: Callable[[], float] = time.monotonic,
+                 door: Box | None = None, furniture: Furniture | None = None):
         self._cams, self._detector, self._faces = cameras, detector, faces
+        self._door, self._furniture = door, furniture
         self._places, self._hub, self._clock = places, hub, clock
         self._fps = fps or FPS
         self._trackers = {name: Tracker() for name in cameras}
@@ -48,18 +52,30 @@ class Watcher:
             return
         now = self._clock()
         tracker = self._trackers[camera]
+        learning = (camera == "laptop" and self._furniture is not None
+                    and self._places.place() in LEARN_IN)
         try:
             with self._model_lock:
-                boxes = merge_nested(self._detector.detect(frame, CONF.get(camera, 0.45)))
+                found = merge_nested(self._detector.detect(frame, CONF.get(camera, 0.45)))
+                if camera == "laptop":
+                    found = [b for b in found if not past_the_door(b, self._door)]
+                boxes = found
+                if camera == "laptop" and self._furniture is not None:
+                    boxes = [b for b in found if not self._furniture.matches(b)]
                 faces = []
-                if camera != "bench" and boxes and (
-                        tracker.needs_faces(now) or len(boxes) > tracker.visible(now)):
+                if camera != "bench" and ((learning and found) or (boxes and (
+                        tracker.needs_faces(now) or len(boxes) > tracker.visible(now)))):
                     faces = self._faces.faces(frame)
         except Exception as exc:
             if camera not in self._warned:  # once per camera: a broken model would flood
                 self._warned.add(camera)
                 print(f"[presence] {camera} frame skipped: {type(exc).__name__}: {exc}")
             return
+        if learning:  # a box with a face in it is never furniture
+            self._furniture.learn([b for b in boxes
+                                   if not any(inside(f, b) >= 0.5 for f, _ in faces)], now)
+        elif camera == "laptop" and self._furniture is not None:
+            self._furniture.stop_learning()
         seen = tracker.update(attach_faces(boxes, faces), now)
         tudor = tracker.tudor()
         box = tudor.box if tudor and tudor.last_seen == now else None

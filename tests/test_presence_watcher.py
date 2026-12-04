@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 
 import numpy as np
 
+from presence.scene import FURNITURE_S, Furniture
 from presence.tracker import Person
 from presence.watcher import Watcher
 
@@ -59,7 +60,10 @@ class FakeFaces:
 
 class FakePlaces:
     def __init__(self):
-        self.seen, self.ticks = [], 0
+        self.seen, self.ticks, self.where = [], 0, "desk"
+
+    def place(self):
+        return self.where
 
     def observe(self, camera, box):
         self.seen.append((camera, box))
@@ -77,13 +81,84 @@ class FakeHub:
 
 
 class WatcherTests(unittest.TestCase):
-    def make(self, boxes=(HIM,), faces=((FACE, True),), cameras=None):
+    def make(self, boxes=(HIM,), faces=((FACE, True),), cameras=None, door=None, furniture=None):
         self.clock = Clock()
         self.detector, self.faces = FakeDetector(boxes), FakeFaces(faces)
         self.places, self.hub = FakePlaces(), FakeHub()
         self.cams = cameras or {"laptop": FakeFrames()}
         return Watcher(self.cams, self.detector, self.faces, self.places, self.hub,
-                       clock=self.clock)
+                       clock=self.clock, door=door, furniture=furniture)
+
+    def test_the_hallway_is_not_the_room(self):
+        door = (0.2844, 0.4208, 0.4328, 0.7854)
+        w = self.make(boxes=[(0.34, 0.48, 0.40, 0.73)], faces=(), door=door)
+        w.step("laptop")
+        self.assertEqual(self.places.seen, [("laptop", None)])
+        self.assertEqual(w.summary(), "laptop: nobody")
+
+    def test_furniture_is_nobody(self):
+        chair = (0.41, 0.49, 0.70, 0.99)
+        w = self.make(boxes=[chair], faces=(), furniture=Furniture([chair]))
+        w.step("laptop")
+        self.assertEqual(w.summary(), "laptop: nobody")
+        self.assertEqual(self.faces.calls, 0)
+
+    def test_the_chair_cannot_take_his_name_when_he_walks_off(self):
+        # a lone person right after losing him is him: the empty chair must not be that person
+        chair = (0.41, 0.49, 0.70, 0.99)
+        w = self.make(furniture=Furniture([chair]))
+        w.step("laptop")
+        self.detector.boxes, self.faces.result = [], []
+        for t in (0.5, 1.0, 1.5, 2.1):
+            self.clock.t = t
+            w.step("laptop")
+        self.detector.boxes = [chair]
+        self.clock.t = 2.5
+        w.step("laptop")
+        self.assertEqual(self.places.seen[-1], ("laptop", None))
+
+    def test_followed_into_the_hallway_he_is_lost_at_the_door(self):
+        # walk test 2, 2026-12-04: his track followed him out into the hallway, every sighting
+        # there counted as "passing the doorway", and the bye never came
+        door = (0.2844, 0.4208, 0.4328, 0.7854)
+        in_door = (0.33, 0.43, 0.42, 0.77)
+        w = self.make(boxes=[in_door], faces=(((0.36, 0.45, 0.38, 0.48), True),), door=door)
+        w.step("laptop")
+        self.assertEqual(self.places.seen[-1], ("laptop", in_door))
+        self.detector.boxes = [(0.34, 0.48, 0.40, 0.73)]
+        self.clock.t = 0.5
+        w.step("laptop")
+        self.assertEqual(self.places.seen[-1], ("laptop", None))
+
+    def test_it_learns_furniture_while_he_is_at_the_workbench_or_out(self):
+        chair = (0.41, 0.49, 0.70, 0.99)
+        furniture = Furniture([])
+        w = self.make(boxes=[chair], faces=(), furniture=furniture)
+        self.places.where = "workbench"
+        for t in range(int(FURNITURE_S) + 1):
+            self.clock.t = float(t)
+            w.step("laptop")
+        self.assertTrue(furniture.matches(chair))
+
+    def test_it_learns_nothing_while_he_could_be_at_the_desk(self):
+        chair = (0.41, 0.49, 0.70, 0.99)
+        furniture = Furniture([])
+        w = self.make(boxes=[chair], faces=(), furniture=furniture)
+        self.places.where = "corner"
+        for t in range(int(FURNITURE_S) + 1):
+            self.clock.t = float(t)
+            w.step("laptop")
+        self.assertFalse(furniture.matches(chair))
+
+    def test_a_face_is_never_furniture(self):
+        # someone sitting still at the desk while he's out, facing the camera
+        furniture = Furniture([])
+        w = self.make(furniture=furniture, faces=((FACE, False),))
+        self.places.where = "out"
+        for t in range(int(FURNITURE_S) + 1):
+            self.clock.t = float(t)
+            w.step("laptop")
+        self.assertFalse(furniture.matches(HIM))
 
     def test_a_face_check_runs_only_when_the_tracker_needs_one(self):
         w = self.make()
