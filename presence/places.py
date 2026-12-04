@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from datetime import date, datetime
 from pathlib import Path
@@ -46,69 +47,75 @@ class Places:
         self._laptop_at: float | None = None
         self._left_at: float | None = None
         self._came_in_at = clock()
+        # the camera threads, the timer and the voice path all call in
+        self._lock = threading.RLock()
 
     # what the cameras say
 
     def observe(self, camera: str, tudor_box: Box | None) -> None:
-        if tudor_box is None:
-            return
-        now = self._clock()
-        if camera == "laptop":
-            self._laptop_at = now
-            in_door = self._door is not None and inside(tudor_box, self._door) >= DOOR_SHARE
-            seen_at = "doorway" if in_door else "desk"
-        else:
-            in_door = False
-            seen_at = "workbench"
-            if self._laptop_at is not None and now - self._laptop_at < LAPTOP_WINS_S:
-                seen_at = None  # the laptop just saw him: its place stands
-        self._last_seen, self._last_in_door = now, in_door
-        arriving = self._place in ("out", "unknown")
-        if seen_at == "doorway" and not arriving:
-            return  # passing the doorway inside the room: still where he was
-        if seen_at is None:
-            if arriving:
-                seen_at = "workbench"
-            else:
+        with self._lock:
+            if tudor_box is None:
                 return
-        if arriving:
-            away = None if self._left_at is None else now - self._left_at
-            self._set(seen_at)
-            self._came_in_at, self._left_at = now, None
-            self._notify(self._on_arrive, away, self._first_today(), seen_at)
-        elif seen_at != self._place:
-            self._set(seen_at)
+            now = self._clock()
+            if camera == "laptop":
+                self._laptop_at = now
+                in_door = self._door is not None and inside(tudor_box, self._door) >= DOOR_SHARE
+                seen_at = "doorway" if in_door else "desk"
+            else:
+                in_door = False
+                seen_at = "workbench"
+                if self._laptop_at is not None and now - self._laptop_at < LAPTOP_WINS_S:
+                    seen_at = None  # the laptop just saw him: its place stands
+            self._last_seen, self._last_in_door = now, in_door
+            arriving = self._place in ("out", "unknown")
+            if seen_at == "doorway" and not arriving:
+                return  # passing the doorway inside the room: still where he was
+            if seen_at is None:
+                if arriving:
+                    seen_at = "workbench"
+                else:
+                    return
+            if arriving:
+                away = None if self._left_at is None else now - self._left_at
+                self._set(seen_at)
+                self._came_in_at, self._left_at = now, None
+                self._notify(self._on_arrive, away, self._first_today(), seen_at)
+            elif seen_at != self._place:
+                self._set(seen_at)
 
     def tick(self) -> None:
         """Time-based moves: to the corner, or out of the room."""
-        if self._place not in SEEN_PLACES or self._last_seen is None:
-            return
-        unseen = self._clock() - self._last_seen
-        if self._last_in_door:
-            if unseen >= LEAVE_AFTER_S:
-                self._set("out")
-                self._left_at = self._last_seen
-                self._notify(self._on_leave)
-        elif unseen >= CORNER_AFTER_S and self._place != "corner":
-            self._set("corner")
+        with self._lock:
+            if self._place not in SEEN_PLACES or self._last_seen is None:
+                return
+            unseen = self._clock() - self._last_seen
+            if self._last_in_door:
+                if unseen >= LEAVE_AFTER_S:
+                    self._set("out")
+                    self._left_at = self._last_seen
+                    self._notify(self._on_leave)
+            elif unseen >= CORNER_AFTER_S and self._place != "corner":
+                self._set("corner")
 
     def heard(self) -> None:
         """A voice turn: he's in the room. Back from out (or before any sighting) he's back
         talking, so no hello: his own turn is next."""
-        if self._place in ("out", "unknown"):
-            self._set("corner")
-            self._came_in_at, self._left_at = self._clock(), None
-            self._last_in_door = False
-            self._first_today()
+        with self._lock:
+            if self._place in ("out", "unknown"):
+                self._set("corner")
+                self._came_in_at, self._left_at = self._clock(), None
+                self._last_in_door = False
+                self._first_today()
 
     def resume(self, present: bool) -> None:
         """The camera sees again after being blind: pick up silently."""
-        self._set("corner" if present else "out")
-        self._last_in_door, self._last_seen = False, None
-        if not present:
-            self._left_at = self._clock()
+        with self._lock:
+            self._set("corner" if present else "out")
+            self._last_in_door, self._last_seen = False, None
+            if not present:
+                self._left_at = self._clock()
 
-    # what the rest of Appy asks
+        # what the rest of Appy asks
 
     def place(self) -> str:
         return self._place

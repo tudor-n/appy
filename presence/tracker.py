@@ -118,6 +118,10 @@ class Tracker:
                 self._lost_tudor = _Lost(t.box, t.last_seen + LOST_S)
         self._tracks = keep
 
+    def visible(self, now: float) -> int:
+        """How many tracks are alive (seen in the last LOST_S)."""
+        return sum(1 for t in self._tracks if now - t.last_seen <= LOST_S)
+
     def tudor(self) -> Track | None:
         """His track, while it's alive (seen in the last LOST_S)."""
         return next((t for t in self._tracks if t.identity == "tudor"), None)
