@@ -5,7 +5,7 @@ import queue
 import signal
 import threading
 import time  # HEARING-WORKAROUND(respeaker): only for replied_at
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -14,6 +14,8 @@ load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 from presence.byes import Byes
+from presence.state import led_on, outlet_on, project_names, today_tasks
+from presence.turns import READS
 import tools
 from agent import Agent, model_client
 from dj import DJ, Ducker
@@ -55,7 +57,7 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
-SELF_STARTED = ("presence", "alarm", "proactive")
+SELF_STARTED = ("presence", "remark", "alarm", "proactive")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 
@@ -261,11 +263,13 @@ def main():
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
     # re-send the real state so the mascot doesn't stay stuck listening.
     def on_speech_start():
+        presence.turn_started()  # no remark while he's talking
         status.heard_speech()
         ui.wake()
         ducker.hold("user")
 
     def on_speech_discarded():
+        presence.turn_done()
         status.speech_discarded()
         ducker.release("user")
 
@@ -276,8 +280,38 @@ def main():
         if text:
             turn_queue.put((source, text, time.monotonic()))
 
+    desk_box: dict = {"client": None}  # the desk client is made further down
+
+    def room_state(place: str) -> dict:
+        """What a remark may offer at this place (presence.turns.READS): each reader is run
+        with a time limit (presence/state.py)."""
+        wanted = READS.get(place, ())
+        readers = {}
+        if "music" in wanted:
+            readers["music"] = lambda: dj.riff_state() == "playing"
+        outlets = [name for name in ("lamp", "dummy", "usb") if name in wanted]
+        if power_strip and outlets:
+            strip: dict = {}
+            strip_lock = threading.Lock()
+
+            def outlet(name):
+                with strip_lock:  # one strip call for all the outlets (they run in parallel)
+                    if "json" not in strip:
+                        strip["json"] = power_strip.status()
+                return outlet_on(strip["json"], name)
+            for name in outlets:
+                readers[name] = lambda name=name: outlet(name)
+        if "led" in wanted and led_strip:
+            readers["led"] = lambda: led_on(led_strip.status())
+        if "tasks" in wanted and desk_box["client"]:
+            readers["tasks"] = lambda: today_tasks(desk_box["client"].agenda(), date.today())
+        if "projects" in wanted and desk_box["client"]:
+            readers["projects"] = lambda: project_names(desk_box["client"].projects())
+        return readers
+
     # APPY_PRESENCE=0 turns it off; without the cameras he's always "in the room"
-    presence = presence_pkg.build(queue_self_started, tools.current_mode)
+    presence = presence_pkg.build(queue_self_started, tools.current_mode, state=room_state)
+    tools.set_presence(presence)
 
     ear = Ear(on_speech_start=on_speech_start, on_speech_discarded=on_speech_discarded,
               # HEARING-WORKAROUND(respeaker): cap turns while the mic hears music
@@ -351,6 +385,7 @@ def main():
     prompt = system_prompt(load_system_prompt(), context)
     # The desk (tasks, reminders, project notes) lives on the Mac beside memory
     desk_client = DeskClient.from_memory(memory)
+    desk_box["client"] = desk_client
     desk_view = None
     spec_attacher = None
     if desk_client:
@@ -389,6 +424,7 @@ def main():
         system_prompt=prompt,
         tools=(tools.TOOL_SCHEMAS + (tools.MEMORY_TOOL_SCHEMAS if memory else [])
                + (tools.DESK_TOOL_SCHEMAS if desk_view else [])
+               + (tools.PRESENCE_TOOL_SCHEMAS if presence.remarks is not None else [])
                + (power_strip.schemas() if power_strip else [])
                + (led_strip.schemas() if led_strip else [])),
         speaker=speaker,
@@ -458,6 +494,7 @@ def main():
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
                 if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
                     continue
+                presence.turn_started()
                 line, expression = byes.next()
                 samples = byes.audio(line)
                 log.user(text=user_input, source="presence")
@@ -476,28 +513,46 @@ def main():
                     speaker.wait()
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
+                    presence.turn_done()
                 continue
             if source in SELF_STARTED:
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
                 if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
                     print(f"[{source}] dropped: Tudor spoke meanwhile, or it waited too long")
+                    if source == "remark":
+                        presence.remark_result(False)  # still due: it comes in the next quiet minute
                     continue
+                if source == "remark" and not presence.remark_wanted():
+                    # he moved on, spoke, went into focus or on a break since it was queued
+                    print("[remark] dropped: no longer fits")
+                    presence.remark_result(False)
+                    continue
+                presence.turn_started()
                 tools.new_turn("")
-                log.user(text=user_input, source=source)
+                # logged as "presence": the memory side leaves those prompts out (it's Appy's own
+                # prompt, not something Tudor said)
+                log.user(text=user_input, source="presence" if source == "remark" else source)
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
                 status.begin_turn(queued=False)
+                said = False
                 try:
                     now = datetime.now()
                     agent.run_turn(user_input,
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
-                                   effort=effort_state["value"], force=None)
+                                   effort=effort_state["value"], force=None,
+                                   # presence turns only talk (offers are answered by his "yes")
+                                   tools=source not in ("presence", "remark"))
                     speaker.wait()
+                    said = True
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
+                    presence.turn_done()  # the remark rules keep quiet for a minute after any turn
+                    if source == "remark":
+                        presence.remark_result(said)
                 agent.maybe_compact()
                 continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
@@ -523,6 +578,7 @@ def main():
                 print(f"You (UI): {user_input}")
 
             turn_times["user"] = time.monotonic()
+            presence.turn_started()
             # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
             presence.heard()
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
@@ -549,6 +605,7 @@ def main():
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
+                presence.turn_done()
             # Between turns, once Appy has finished speaking; anything said meanwhile is
             # queued in turn_queue, not lost
             agent.maybe_compact()

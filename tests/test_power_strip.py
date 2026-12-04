@@ -74,6 +74,11 @@ class SchemaTests(QuietTest):
         self.assertIn("lamp = outlet 2", outlet["description"])
         self.assertEqual(sorted(switch["function"]["parameters"]["required"]), ["on", "outlet"])
 
+    def test_the_switch_names_its_outlets(self):
+        # live test 2026-12-04: the lamp was only an enum value, and "the lamp" went to the LEDs
+        desc = make()[0].schemas()[1]["function"]["description"]
+        self.assertIn("monitor, lamp, usb", desc)
+
     def test_every_schema_has_a_matching_tool(self):
         strip, _ = make()
         for s in strip.schemas():

@@ -32,6 +32,18 @@ class ConfigTests(unittest.TestCase):
         config.save_face(faces, self.dir / "face.npy")
         np.testing.assert_array_equal(config.load_face(self.dir / "face.npy"), faces)
 
+    def test_dark_samples_are_added_to_the_face(self):
+        # --face-dark: his face again in the evening light, kept alongside the daytime samples
+        path = self.dir / "face.npy"
+        config.add_face(np.ones((2, 4), np.float32), path)          # nothing learned yet
+        self.assertEqual(config.load_face(path).shape, (2, 4))
+        config.add_face(np.zeros((3, 4), np.float32), path)
+        self.assertEqual(config.load_face(path).shape, (5, 4))
+
+    def test_the_dark_face_flag(self):
+        from presence.setup import FLAGS
+        self.assertIn("--face-dark", FLAGS)
+
     def test_door_and_furniture_share_the_file(self):
         path = self.dir / "presence.json"
         config.save_door((0.1, 0.2, 0.3, 0.4), path)

@@ -1072,3 +1072,18 @@ class RecordSaidTests(unittest.TestCase):
         self.assertIn(("assistant", {"text": "Later, boss.", "expression": "neutral"}), log.events)
         self.assertEqual(speaker.spoken, [])   # the caller plays the ready-made audio
         self.assertEqual(client.calls, [])
+
+
+class NoToolsTurnTests(unittest.TestCase):
+    def test_a_turn_without_tools_says_so_to_the_model(self):
+        # presence turns (live test 2026-12-04): "No tool calls." in their text made the model
+        # skip the tool on Tudor's "sure" to the offer; the API's tool_choice does it instead
+        agent, client, _, _ = make_agent([[text_chunk("[happy] Back at the bench, sir?")]])
+        run_quietly(agent, "[presence] Tudor just settled at the workbench.", tools=False)
+        self.assertEqual(client.calls[0]["tool_choice"], "none")
+        self.assertEqual(agent.messages[-1]["content"], "Back at the bench, sir?")
+
+    def test_tools_are_on_by_default(self):
+        agent, client, _, _ = make_agent([[text_chunk("Hi.")]])
+        run_quietly(agent, "hi")
+        self.assertNotIn("tool_choice", client.calls[0])

@@ -269,11 +269,27 @@ walks out: a ready-made line (`presence/byes.py`) whose audio is made at startup
 moment he steps through the door. Focus mode tracks but says nothing. Every turn's stamp
 says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).
 
+**Remarks and the break nudge** (`presence/remarks.py`, banter only): when he settles at a new
+place in the room (3 s), Appy says one line about it with offers that fit the spot, only of
+what's off: at the desk the LED strip, music, today's tasks and opening one of his projects (by
+name); at the workbench music, Dummy and the USB ports; at the corner (the printer) the lamp and
+music (`presence/state.py` checks what's on, 3 s limit per part). Not where he arrives (the
+hello is that line), once per place per hour, and never within 5 s of a turn. Coming back to the
+desk after 10+ s at the workbench or the corner gets its own line ("Back to the code, sir?"),
+whatever the desk's hour says. After an hour in the room without a break, it tells him to take
+one; leaving the room or saying so ("I'm taking a break", then "I'm back": the `take_break`
+tool) resets the hour, and nothing is said while he's on a break. These quick timings came from
+the live test and stayed (Tudor, v4.3.1: "it makes it feel quite alive"); `APPY_PRESENCE_CALM=1`
+switches to the calmer ones from the design (settle a minute, the corner two, quiet a minute,
+back at the desk after 10 min).
+
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
 from about 5 s at the laptop, then you step out of view for 15 s so it learns what in the empty
 picture only looks like a person (the chair). `--door`, `--face` or `--furniture` redoes one
-part. Only face embeddings (numbers, no pictures), the doorway box and the furniture boxes are
+part. `--face-dark` (in the evening, lights off, just the LED strip) adds samples of your face in
+that light to the daytime ones; in a dark picture a face that doesn't match counts as "can't
+tell", never as someone else. Only face embeddings (numbers, no pictures), the doorway box and the furniture boxes are
 kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
 
 - **The workbench camera** looks down at the table and sees no face: a body there is Tudor while

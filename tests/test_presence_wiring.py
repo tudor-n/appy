@@ -36,6 +36,56 @@ class StampTests(unittest.TestCase):
         self.assertEqual(out.strip(), "Morning, sir.")
 
 
+class TakeBreakToolTests(unittest.TestCase):
+    class FakeHub:
+        def __init__(self):
+            self.breaks = []
+
+        def take_break(self, on):
+            self.breaks.append(on)
+
+    def tearDown(self):
+        tools.set_presence(None)
+
+    def test_take_break_reaches_presence(self):
+        import json
+        hub = self.FakeHub()
+        tools.set_presence(hub)
+        self.assertIs(json.loads(tools.run_tool("take_break", '{"on": true}'))["break"], True)
+        self.assertIs(json.loads(tools.run_tool("take_break", '{"on": false}'))["break"], False)
+        self.assertEqual(hub.breaks, [True, False])
+
+    def test_take_break_without_presence(self):
+        import json
+        tools.set_presence(None)
+        self.assertIn("error", json.loads(tools.run_tool("take_break", '{"on": true}')))
+
+    def test_saying_so_forces_the_call(self):
+        # live test 2026-12-04: Gemma answered "i'm takin a break." without the tool (0/4 in a replay)
+        tools.set_presence(self.FakeHub())
+        for said, on in (("i'm takin a break.", True), ("I'm taking a break", True),
+                         ("ok gonna take a quick break", True), ("I'm going to lie down for a bit", True),
+                         ("i'm back", False), ("Okay, I'm back.", False)):
+            call = tools.forced_call(said, frozenset())
+            self.assertEqual((call.name, call.fallback_args), ("take_break", {"on": on}), said)
+        for said in ("don't take a break", "what's a good break?", "back to the code"):
+            call = tools.forced_call(said, frozenset())
+            self.assertFalse(call is not None and call.name == "take_break", said)
+
+    def test_no_forced_break_without_presence(self):
+        tools.set_presence(None)
+        call = tools.forced_call("i'm taking a break", frozenset())
+        self.assertFalse(call is not None and call.name == "take_break")
+
+    def test_take_break_schema(self):
+        schema = next(t["function"] for t in tools.PRESENCE_TOOL_SCHEMAS
+                      if t["function"]["name"] == "take_break")
+        self.assertNotIn("take_break", [t["function"]["name"] for t in tools.TOOL_SCHEMAS])
+        self.assertIn("break", schema["description"])
+        self.assertIn("back", schema["description"])
+        self.assertEqual(schema["parameters"]["properties"]["on"]["type"], "boolean")
+
+
 class BuildTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -89,6 +139,75 @@ class BuildTests(unittest.TestCase):
     def test_the_hub_can_always_be_stopped(self):
         hub, _ = self.build({})
         hub.stop()
+
+
+class RemarksWiringTests(unittest.TestCase):
+    def setUp(self):
+        self.queued = []
+        self.arrived = []
+
+    def remarks(self, env=None, state=None):
+        return presence.remarks_for(lambda s, t: self.queued.append((s, t)), lambda: "banter",
+                                    state, env or {})
+
+    def wait_for_queue(self):
+        import time
+        deadline = time.monotonic() + 2
+        while not self.queued and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    def test_a_due_remark_is_queued_with_the_state(self):
+        r = self.remarks(state=lambda place: {"lamp": lambda: False})
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "corner", 0)
+            self.wait_for_queue()
+        self.assertEqual(len(self.queued), 1)
+        source, text = self.queued[0]
+        self.assertEqual(source, "remark")
+        self.assertIn("printer", text)
+        self.assertIn("lamp is off", text)
+
+    def test_a_due_back_is_queued_as_a_desk_remark(self):
+        r = self.remarks(state=lambda place: {"led": lambda: False})
+        with redirect_stdout(io.StringIO()):
+            r._on_due("back", "desk", 25, "workbench")
+            self.wait_for_queue()
+        source, text = self.queued[0]
+        self.assertEqual(source, "remark")
+        self.assertIn("25 min at the workbench", text)
+        self.assertIn("LED strip is off", text)
+
+    def test_a_due_break_is_queued(self):
+        r = self.remarks()
+        with redirect_stdout(io.StringIO()):
+            r._on_due("break", "desk", 61)
+            self.wait_for_queue()
+        self.assertEqual(self.queued[0][0], "remark")
+        self.assertIn("1 h 1 min", self.queued[0][1])
+
+    def test_a_broken_state_reader_reports_dropped(self):
+        def state(place):
+            raise RuntimeError("no strip")
+        r = self.remarks(state=state)
+        dropped = []
+        r.result = dropped.append
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "desk", 0)
+            import time
+            deadline = time.monotonic() + 2
+            while not dropped and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(dropped, [False])
+        self.assertEqual(self.queued, [])
+
+    def test_lively_timings_by_default(self):
+        # Tudor (2026-12-04, v4.3.1): the live-test timings "feel quite alive and don't annoy
+        # me", keep them for a while; the minute-scale ones stay one setting away
+        from presence.remarks import LIVELY, Timings
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.remarks({})._t, LIVELY)
+            self.assertEqual(self.remarks({"APPY_PRESENCE_CALM": "1"})._t, Timings())
+        self.assertEqual((LIVELY.settle_s, LIVELY.repeat_s, LIVELY.break_s), (3.0, 3600.0, 3600.0))
 
 
 if __name__ == "__main__":

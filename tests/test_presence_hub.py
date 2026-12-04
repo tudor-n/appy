@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime
 
-from presence import Hub, bye_turn, hello_turn
+from presence import Hub, break_turn, bye_turn, hello_turn, remark_turn
 
 
 class FakePlaces:
@@ -66,12 +66,148 @@ class TurnTests(unittest.TestCase):
         self.assertIn("9 h", text)
         self.assertIn("door", text)
 
+    def test_no_turn_tells_the_model_about_tools(self):
+        # live test 2026-12-04: it carried "No tool calls." over to Tudor's "sure"; main.py
+        # turns tools off for these turns instead
+        for text in (hello_turn(None, True, "desk", "banter", 9), bye_turn("banter"),
+                     remark_turn("desk", 10, {"led": False}), break_turn("desk", 61, 16)):
+            self.assertNotIn("tool", text.lower())
+
+    def test_each_place_offers_its_own_things(self):
+        # Tudor (live test): the LED strip "has no relevance" at the workbench. Each place
+        # offers what his examples gave it
+        everything_off = {"lamp": False, "led": False, "music": False, "dummy": False,
+                          "usb": False, "tasks": ["Fix the arm"]}
+        offers = {p: remark_turn(p, 15, everything_off).split("only of")[1]
+                  for p in ("desk", "workbench", "corner")}
+        self.assertIn("LED strip", offers["desk"])
+        self.assertIn("today's tasks", offers["desk"])
+        for place in ("desk", "workbench", "corner"):   # Tudor: music anywhere in the lab
+            self.assertIn("music", offers[place])
+        self.assertIn("music", offers["workbench"])
+        self.assertIn("Dummy", offers["workbench"])
+        self.assertNotIn("LED", offers["workbench"])
+        self.assertNotIn("lamp", offers["workbench"])
+        self.assertIn("lamp", offers["corner"])
+        self.assertNotIn("LED", offers["corner"])
+        self.assertIn("Make no offer", remark_turn("workbench", 15, {"led": False, "lamp": False}))
+        # model check: told the lamp was on at the desk, it talked about it
+        desk = remark_turn("desk", 10, {"lamp": True, "music": True, "led": False})
+        self.assertNotIn("lamp", desk)
+        self.assertIn("music is playing", desk)
+        self.assertNotIn("music", desk.split("only of")[1])
+        # Tudor (live test): "it can ask for more than 1 thing"
+        whole = remark_turn("workbench", 15, everything_off)
+        self.assertIn("one or more", whole)
+        self.assertNotIn("at most one", whole)
+        self.assertNotIn("never both", whole)
+
+    def test_remark_turn(self):
+        text = remark_turn("workbench", 15, {"music": False, "dummy": True})
+        self.assertTrue(text.startswith("[presence]"))
+        for words in ("workbench", "afternoon", "Dummy is on", "no music", "one or more",
+                      "rock"):
+            self.assertIn(words, text)
+
+    def test_remark_turn_workbench_power(self):
+        off = remark_turn("workbench", 15, {"dummy": False, "usb": False})
+        self.assertIn("Dummy is off", off)
+        self.assertIn("USB ports are off", off)
+        self.assertIn("Dummy is on", remark_turn("workbench", 15, {"dummy": True, "usb": True}))
+
+    def test_only_what_is_known_to_be_off_is_offered(self):
+        # final review: a part that couldn't be read (or is on) must not be offered
+        on = remark_turn("corner", 15, {"lamp": True})
+        self.assertIn("Make no offer", on)
+        self.assertNotIn("one or more", on)
+        self.assertIn("Make no offer", remark_turn("desk", 10, {"tasks": []}))
+        off = remark_turn("workbench", 15, {"music": False, "dummy": True, "usb": True})
+        self.assertIn("music", off.split("only of")[1])
+        self.assertNotIn("Dummy", off.split("only of")[1])
+        self.assertIn("today's tasks", remark_turn("desk", 10, {"tasks": ["Fix the arm"]}).split("only of")[1])
+
+    def test_remark_turn_corner_is_a_guess(self):
+        text = remark_turn("corner", 15, {})
+        self.assertIn("probably", text)
+        self.assertIn("printer", text)
+        self.assertNotIn("lamp is", text)
+        # Tudor (live test): printer remarks only, no whiteboard
+        self.assertNotIn("whiteboard", text.lower())
+        self.assertNotIn("brainstorm", text.lower())
+
+    def test_remark_turn_desk_tasks(self):
+        text = remark_turn("desk", 10, {"tasks": ["Fix the arm", "Order PLA"]})
+        for words in ("Fix the arm", "Order PLA", "morning"):
+            self.assertIn(words, text)
+        self.assertIn("nothing due today", remark_turn("desk", 10, {"tasks": []}))
+
+    def test_break_turn(self):
+        text = break_turn("desk", 62, 16)
+        self.assertTrue(text.startswith("[presence]"))
+        for words in ("1 h 2 min", "break", "Tell him to take a break"):
+            self.assertIn(words, text)
+        self.assertNotIn("lamp", text)
+
+    def test_back_at_the_desk(self):
+        text = remark_turn("desk", 15, {"led": False}, back=("workbench", 25))
+        self.assertIn("back at the coding desk", text)
+        self.assertIn("25 min at the workbench", text)
+        self.assertIn("the LED strip", text.split("only of")[1])    # the desk's offers
+        corner = remark_turn("desk", 15, {}, back=("corner", 70))
+        self.assertIn("1 h 10 min", corner)
+        self.assertIn("printer", corner)
+
+    def test_the_desk_offers_his_projects(self):
+        # Tudor (live test 2026-12-04): "no offers for projects"
+        state = {"led": True, "music": True, "tasks": [], "projects": ["Appy", "Fifi"]}
+        for text in (remark_turn("desk", 21, state), remark_turn("desk", 21, state, back=("workbench", 12))):
+            offers = text.split("only of")[1]
+            self.assertIn("Appy, Fifi", offers)
+            self.assertIn("project", offers)
+        self.assertNotIn("Appy, Fifi", remark_turn("workbench", 21, state))
+        self.assertIn("Make no offer", remark_turn("desk", 21, {**state, "projects": []}))
+
+    def test_a_trip_under_a_minute(self):
+        # fast mode: "after 0 min" read oddly
+        text = remark_turn("desk", 21, {}, back=("workbench", 0))
+        self.assertIn("after under a minute at the workbench", text)
+        self.assertNotIn("0 min", text)
+
     def test_bye_rules(self):
         # every time he leaves, even right after talking (Tudor, 2026-12-04); never in focus
         bye = bye_turn("banter")
         self.assertIn("room", bye)
         self.assertIn("[presence]", bye)
         self.assertIsNone(bye_turn("focus"))
+
+
+class FakeRemarks:
+    def __init__(self):
+        self.ticks, self.resets, self.turns, self.breaks, self.results = [], 0, 0, [], []
+
+    def tick(self, place):
+        self.ticks.append(place)
+
+    def reset(self):
+        self.resets += 1
+
+    def turn_done(self):
+        self.turns += 1
+
+    def take_break(self, on):
+        self.breaks.append(on)
+
+    def result(self, said):
+        self.results.append(said)
+
+    started = 0
+    wanted = False
+
+    def turn_started(self):
+        self.started += 1
+
+    def still_wanted(self):
+        return self.wanted
 
 
 class HubTests(unittest.TestCase):
@@ -141,6 +277,42 @@ class HubTests(unittest.TestCase):
                            (datetime(2026, 12, 4, 12, 35), "for 2 h 15 min")):
             hub = Hub(self.places, clock=self.clock, wall=lambda now=now: now)
             self.assertEqual(hub.place_words(), f"at the coding desk {words}")
+
+    def test_remarks_follow_the_place_while_seeing(self):
+        fake = self.hub.remarks = FakeRemarks()
+        self.places._place = "workbench"
+        self.hub.tick()
+        self.assertEqual(fake.ticks, ["workbench"])
+        self.hub.camera_ok(False)
+        self.hub.tick()
+        self.assertEqual(fake.ticks, ["workbench"])
+
+    def test_blind_then_seeing_again_starts_over(self):
+        fake = self.hub.remarks = FakeRemarks()
+        self.hub.camera_ok(False)
+        self.assertEqual(fake.resets, 0)
+        self.hub.camera_ok(True)
+        self.assertEqual(fake.resets, 1)
+
+    def test_turn_started_and_still_wanted(self):
+        fake = self.hub.remarks = FakeRemarks()
+        fake.wanted = True
+        self.hub.turn_started()
+        self.assertEqual(fake.started, 1)
+        self.assertTrue(self.hub.remark_wanted())
+        self.assertFalse(Hub(None, clock=self.clock).remark_wanted())
+
+    def test_passthroughs_and_no_remarks(self):
+        fake = self.hub.remarks = FakeRemarks()
+        self.hub.turn_done()
+        self.hub.take_break(True)
+        self.hub.remark_result(False)
+        self.assertEqual((fake.turns, fake.breaks, fake.results), (1, [True], [False]))
+        bare = Hub(None, clock=self.clock)
+        for call in (bare.tick, bare.turn_done, lambda: bare.take_break(True),
+                     lambda: bare.remark_result(True)):
+            call()
+        self.assertIsNone(bare.remarks)
 
     def test_heard_reaches_places(self):
         self.hub.heard()

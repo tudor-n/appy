@@ -1,6 +1,7 @@
-"""`appy --setup-presence [--door | --face | --furniture]`: fetch the models, mark the doorway on
-the laptop camera's picture, learn Tudor's face, and learn what in the empty picture only looks
-like a person (the chair). With no flag, all of it."""
+"""`appy --setup-presence [--door | --face | --furniture | --face-dark]`: fetch the models, mark
+the doorway on the laptop camera's picture, learn Tudor's face, and learn what in the empty
+picture only looks like a person (the chair). With no flag, all of those. `--face-dark` (only on
+its own) adds samples of his face in the evening light (the LED strip only) to the ones he has."""
 from __future__ import annotations
 
 import subprocess
@@ -23,7 +24,7 @@ MIN_SAMPLES = 5
 WALK_AWAY_S = 6.0   # to get out of the laptop camera's view
 EMPTY_S = 15.0      # then it watches the empty picture this long
 EMPTY_CONF = 0.3    # lower than Appy's bar (0.45): the chair scored 0.17-0.57, live
-FLAGS = ("--door", "--face", "--furniture")
+FLAGS = ("--door", "--face", "--furniture", "--face-dark")
 
 
 def collect(frames: Iterable[np.ndarray], embed: Callable[[np.ndarray], np.ndarray | None],
@@ -90,11 +91,16 @@ def setup_door(device: str) -> bool:
     return True
 
 
-def setup_face(models: dict, cams: dict) -> bool:
+def setup_face(models: dict, cams: dict, dark: bool = False) -> bool:
     import cv2
     faces = FaceId(models["yunet"], models["sface"], None)
-    input("Sit at the laptop and look at its camera. Press Enter, then turn your head a little "
-          "left and right for a few seconds...")
+    if dark:
+        input("Set the room the way it is in the evening (lights off, just the LED strip), sit "
+              "at the laptop and look at its camera. Press Enter, then turn your head a little "
+              "left and right for a few seconds...")
+    else:
+        input("Sit at the laptop and look at its camera. Press Enter, then turn your head a "
+              "little left and right for a few seconds...")
     cam = LaptopCamera(cams["laptop"])
     try:
         samples = collect(_live(cam, LOOK_S, "Appy: learning your face", "Look at the camera"),
@@ -106,8 +112,14 @@ def setup_face(models: dict, cams: dict) -> bool:
         print(f"Only {len(samples)} clear looks at your face (need {MIN_SAMPLES}): more light, "
               f"or alone in the picture? Nothing saved.")
         return False
+    if dark:
+        config.add_face(samples)
+        print(f"Face in the dark learned ({len(samples)} more samples, next to the daytime ones). "
+              f"Only these numbers are kept, no pictures.")
+        return True
     config.save_face(samples)
-    print(f"Face learned ({len(samples)} samples). Only these numbers are kept, no pictures.")
+    print(f"Face learned ({len(samples)} samples). Only these numbers are kept, no pictures."
+          f" (This replaced any dark samples: run --face-dark again in the evening.)")
     return True
 
 
@@ -148,7 +160,7 @@ def main(argv: list[str]) -> int:
     if unknown:
         print(f"unknown option {unknown[0]} (use {', '.join(FLAGS)}, or nothing for all)")
         return 2
-    chosen = set(argv) or set(FLAGS)
+    chosen = set(argv) or set(FLAGS) - {"--face-dark"}  # the evening face is its own step
     if appy_running():
         print("Quit Appy first (it uses the camera).")
         return 1
@@ -163,6 +175,12 @@ def main(argv: list[str]) -> int:
         ok = setup_door(cams["laptop"]) and ok
     if "--face" in chosen:
         ok = setup_face(models, cams) and ok
+    if "--face-dark" in chosen:
+        if config.load_face() is None:
+            print("Learn your face in normal light first (--face), then --face-dark.")
+            ok = False
+        else:
+            ok = setup_face(models, cams, dark=True) and ok
     if "--furniture" in chosen:
         ok = setup_furniture(models, cams["laptop"]) and ok
     print("Presence is set up: start Appy." if config.ready() else

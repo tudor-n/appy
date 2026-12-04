@@ -70,7 +70,28 @@ class TrackerTests(unittest.TestCase):
         self.tr.update([Person(DESK, None)], 10.0)
         self.assertTrue(self.tr.needs_faces(10.1))
         tracks = self.tr.update([Person(DESK, False)], 10.1)
-        self.assertEqual(tracks[0].identity, "other")
+        self.assertEqual(tracks[0].identity, "tudor")       # one misread is only a doubt
+        tracks = self.tr.update([Person(DESK, False)], 12.2)
+        self.assertEqual(tracks[0].identity, "other")       # two in a row: someone else
+
+    def test_one_misread_of_his_face_is_only_a_doubt(self):
+        # live test 2026-12-04: turning to the door, one check read his face as someone else's,
+        # the track walked out as "other" and there was no bye
+        self.tr.update([Person(DESK, True)], 0.0)
+        tracks = self.tr.update([Person(moved(DESK, 0.02), False)], 0.2)
+        self.assertEqual(tracks[0].identity, "tudor")
+        self.assertFalse(self.tr.needs_faces(1.0))
+        for i in range(2, 12):                               # back turned, walking off
+            tracks = self.tr.update([Person(moved(DESK, 0.02 * i), None)], 0.2 * i)
+        self.assertEqual(tracks[0].identity, "tudor")
+        self.assertTrue(self.tr.needs_faces(2.3))           # a second look soon
+
+    def test_his_face_again_clears_the_doubt(self):
+        self.tr.update([Person(DESK, True)], 0.0)
+        self.tr.update([Person(DESK, False)], 0.2)
+        self.tr.update([Person(DESK, True)], 2.4)
+        tracks = self.tr.update([Person(DESK, False)], 12.6)
+        self.assertEqual(tracks[0].identity, "tudor")       # a fresh doubt, not the second
 
     def test_walking_off_with_his_back_turned_alone_is_still_him(self):
         # walk test 2026-12-04: lost at the desk, then a lone back-turned person in the doorway

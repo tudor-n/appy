@@ -20,6 +20,7 @@ class Hub:
         self._seeing = places is not None
         self._started = clock()
         self.watcher = None  # the camera loop, when there is one (stopped with the hub)
+        self.remarks = None  # presence.remarks.Remarks, when the cameras run (PR 2b)
 
     def stop(self) -> None:
         if self.watcher is not None:
@@ -33,6 +34,8 @@ class Hub:
         self._seeing = ok
         if ok:
             self._places.resume(True)
+            if self.remarks is not None:
+                self.remarks.reset()
         else:
             self._places.pause()
 
@@ -46,6 +49,31 @@ class Hub:
     def here_for(self) -> float:
         p = self._live()
         return self._clock() - self._started if p is None else p.here_for()
+
+    def tick(self) -> None:
+        """From the watcher's housekeeping: the place to the remark rules, while seeing (a
+        blind camera's place is frozen and unreliable)."""
+        if self.remarks is not None and (p := self._live()):
+            self.remarks.tick(p.place())
+
+    def turn_started(self) -> None:
+        if self.remarks is not None:
+            self.remarks.turn_started()
+
+    def remark_wanted(self) -> bool:
+        return self.remarks is not None and self.remarks.still_wanted()
+
+    def turn_done(self) -> None:
+        if self.remarks is not None:
+            self.remarks.turn_done()
+
+    def take_break(self, on: bool) -> None:
+        if self.remarks is not None:
+            self.remarks.take_break(on)
+
+    def remark_result(self, said: bool) -> None:
+        if self.remarks is not None:
+            self.remarks.result(said)
 
     def heard(self) -> None:
         if p := self._live():

@@ -50,7 +50,7 @@ def hello_turn(away_s: float | None, first_today: bool, place: str, mode: str,
         what = f"You're seeing Tudor for the first time today; he's {_where(place)}, and it's {when}."
     return (f"[presence] {what} Greet him in one short line, casual: something specific (what "
             f"you two were on, or the time of day), not a stock line. No question unless "
-            f"something is due soon. No tool calls.")
+            f"something is due soon.")
 
 
 def bye_turn(mode: str) -> str | None:
@@ -59,4 +59,89 @@ def bye_turn(mode: str) -> str | None:
     if mode != "banter":
         return None
     return ("[presence] Tudor just walked out of the room. Say one short, casual bye (a few "
-            "words), no question. No tool calls.")
+            "words), no question.")
+
+
+# What each place may offer, from Tudor's examples (live test 2026-12-04: the LED strip "has no
+# relevance" at the workbench). presence.state reads only these (READS)
+OFFERS = {
+    # music anywhere in the lab (Tudor, live test)
+    "desk": (("led", "the LED strip (the lights)"), ("music", "music"),
+             ("tasks", "going over today's tasks"),
+             # Tudor (live test 2026-12-04): "no offers for projects"
+             ("projects", "opening one of his projects on the desk")),
+    "workbench": (("music", "music"),
+                  ("power", "powering up Dummy and the USB ports")),
+    "corner": (("lamp", "the lamp"), ("music", "music")),
+}
+READS = {"desk": ("led", "music", "tasks", "projects"), "workbench": ("music", "dummy", "usb"),
+         "corner": ("lamp", "music")}
+CORNER_WORDS = "probably at the 3D printer (out of the cameras' view)"
+
+# Tudor's own examples (2026-12-04): the tone to aim for, not lines to repeat
+_TONE = {
+    "workbench": "Time for some hardware, sir? Want me to put on some rock?",
+    "desk": "Ah, you're on the clean side. Want me to turn on the lights?",
+    "corner": "Checking on the printer, sir? Want me to turn on the lamp?",
+}
+_BACK_TONE = "Back to the code, sir? Want me to pull up today's tasks?"
+
+
+def _on_off(state: dict, key: str, on: str, off: str) -> str | None:
+    if key not in state:
+        return None
+    return on if state[key] else off
+
+
+def remark_turn(place: str, hour: int, state: dict,
+                back: tuple[str, int] | None = None) -> str:
+    """What Appy is told when Tudor has settled at a new place in the room (presence/remarks.py
+    decides when). `state` is what's on right now; a key that couldn't be read is missing.
+    `back` = (the spot, minutes away): he's back at the desk after a while there (Tudor, B)."""
+    state = {k: v for k, v in state.items() if k in READS.get(place, ())}  # this place's things
+    facts = [f for f in (
+        _on_off(state, "lamp", "the lamp is on", "the lamp is off"),
+        _on_off(state, "led", "the LED strip is on", "the LED strip is off"),
+        _on_off(state, "music", "music is playing", "no music is playing"),
+        _on_off(state, "dummy", "Dummy is on", "Dummy is off"),
+        _on_off(state, "usb", "the USB ports are on", "the USB ports are off"),
+    ) if f]
+    if place == "desk" and "tasks" in state:
+        tasks = state["tasks"]
+        facts.append("today's tasks: " + "; ".join(tasks) if tasks else "nothing due today")
+    # the corner remark is about the printer only (Tudor: "no whiteboard remarks, just printer
+    # ones"); the turn stamp still says printer/whiteboard, since he could be at either
+    where = CORNER_WORDS if place == "corner" else _where(place)
+    if back:
+        spot, minutes = back
+        gone = CORNER_WORDS if spot == "corner" else _where(spot)
+        away = _duration(minutes * 60) if minutes else "under a minute"  # fast mode
+        where = f"back {where} after {away} {gone}"
+    what = (f"Tudor just settled {where}; it's {_part_of_day(hour)}."
+            + (f" Right now: {', '.join(facts)}." if facts else ""))
+    # only this place's things (OFFERS), and only what's known to be off (final review: a part
+    # that couldn't be read was still offered)
+    offers = []
+    for key, words in OFFERS.get(place, ()):
+        if key == "tasks" and state.get("tasks"):
+            offers.append(words)
+        elif key == "projects" and state.get("projects"):
+            offers.append(f"{words} ({', '.join(state['projects'])})")
+        elif key == "power" and (state.get("dummy") is False or state.get("usb") is False):
+            offers.append(words)
+        elif state.get(key) is False:
+            offers.append(words)
+    # Tudor (live test 2026-12-04): "it can ask for more than 1 thing"
+    offer = (f"You can offer one or more things, only of: {', '.join(offers)}; no other question."
+             if offers else "Make no offer.")
+    return (f"[presence] {what} Say one short, casual line about where he is, like: "
+            f"\"{_BACK_TONE if back else _TONE.get(place, _TONE['desk'])}\" (the tone, don't "
+            f"repeat it). {offer}")
+
+
+def break_turn(place: str, minutes: int, hour: int) -> str:
+    """What Appy is told after an hour in the room without a break."""
+    return (f"[presence] Tudor has been at it for {_duration(minutes * 60)} without a break; he's "
+            f"{_where(place)}, and it's {_part_of_day(hour)}. Tell him to take a break, outright "
+            f"(saying how long he's been at it isn't enough), in one short, casual line, like: \"How about a break, boss? You've been at it for an hour.\" "
+            f"(the tone, don't repeat it). No offer.")

@@ -34,6 +34,10 @@ SPLIT_NEAR = 0.05     # "next to": boxes overlapping, or this close
 SPLIT_STILL_S = 1.0
 WALK_FRAMES = 3
 SPLIT_BORN_IOU = 0.75 # ...and has moved off where it turned up
+# One "someone else" reading of a face on his track is only a doubt, looked at again soon: two in
+# a row rename it (live test 2026-12-04: turning to the door, one check misread his face, the
+# track walked out as "other" and there was no bye)
+OTHER_READS = 2
 REACQUIRE_S = 6.0     # a new person where he was lost, this soon after (or alone), is him: walk
                       # test 4 lost him 5 s between the desk and the door
 
@@ -92,6 +96,7 @@ class Track:
     moving_frames: int = 0              # frames in a row it moved
     split_at: float | None = None       # turned up next to his box (see SPLIT_S)
     born_box: Box | None = None
+    doubts: int = 0                     # "someone else" readings in a row on his track
 
 
 @dataclass
@@ -119,9 +124,13 @@ class Tracker:
             else:
                 track.moving_frames = 0
             track.box, track.last_seen = person.box, now
-            if person.face is not None:
+            if person.face is False and track.identity == "tudor" \
+                    and track.doubts + 1 < OTHER_READS:
+                track.doubts += 1   # look again in FACE_RECHECK_OTHER_S, not FACE_RECHECK_S
+                track.face_checked_at = now - (FACE_RECHECK_S - FACE_RECHECK_OTHER_S)
+            elif person.face is not None:
                 track.identity = "tudor" if person.face else "other"
-                track.face_checked_at = now
+                track.face_checked_at, track.doubts = now, 0
                 track.picked_up_at = None
             elif track.identity == "tudor" and track.picked_up_at is not None:
                 held = now - track.picked_up_at

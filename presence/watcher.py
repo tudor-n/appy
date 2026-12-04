@@ -103,6 +103,10 @@ class Watcher:
             tracks = tracker.visible_tracks(now) if tracker else []
             parts.append(f"{name}: " + (" ".join(
                 f"{t.identity}({','.join(f'{v:.2f}' for v in t.box)})" for t in tracks) or "-"))
+        # the last face check's score and light (dark-mode calibration, see models.DARK_LIGHT)
+        reads = getattr(self._faces, "last", None) or []
+        if reads:
+            parts.append(" ".join(f"face {c:.2f} light {l:.0f}" for c, l in reads))
         return " | ".join(parts)
 
     def start(self) -> None:
@@ -129,15 +133,20 @@ class Watcher:
     def _housekeeping(self) -> None:
         while not self._stop.wait(HOUSEKEEPING_S):
             try:
-                bench = self._cams.get("bench")
-                if bench is not None and hasattr(bench, "poll"):
-                    bench.poll()
-                self._places.tick()
-                if self._debug and time.monotonic() - self._debug_at >= 1.0:
-                    self._debug_at = time.monotonic()
-                    print(f"[presence:debug] {self.detail()} | {self._places.place()}", flush=True)
+                self.housekeep()
             except Exception as exc:
                 print(f"[presence] housekeeping: {type(exc).__name__}: {exc}")
+
+    def housekeep(self) -> None:
+        """One round: the bench camera's hand-back, time-based moves, then the remark rules."""
+        bench = self._cams.get("bench")
+        if bench is not None and hasattr(bench, "poll"):
+            bench.poll()
+        self._places.tick()
+        self._hub.tick()
+        if self._debug and time.monotonic() - self._debug_at >= 1.0:
+            self._debug_at = time.monotonic()
+            print(f"[presence:debug] {self.detail()} | {self._places.place()}", flush=True)
 
     def stop(self) -> None:
         self._stop.set()

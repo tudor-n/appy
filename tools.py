@@ -382,6 +382,27 @@ def memory_forget(slug: str, text: str) -> str:
 
 
 # The desk (desk_view.DeskView): tasks, reminders, notes, specs and journals per project.
+# Sent to the model only when presence's cameras run (main.py): "I'm taking a break" / "I'm back".
+PRESENCE_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "take_break",
+            "description": (
+                "Tudor says he's taking a break (lying down, stepping away, done for a bit): "
+                "on=true, and you won't bring up where he is or nudge him until he's back. He "
+                "says he's back: on=false, and the hour before the next break nudge starts "
+                "over. Only when he says so."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"on": {"type": "boolean"}},
+                "required": ["on"],
+            },
+        },
+    },
+]
+
 # Sent to the model only when MEMORY_URL is set (see MEMORY_TOOL_SCHEMAS).
 DESK_TOOL_SCHEMAS = [
     {
@@ -567,6 +588,36 @@ def led_strip_set(on=None, white=None, color=None, brightness=None) -> str:
     return _led_strip.set(on=on, white=white, color=color, brightness=brightness)
 
 
+_presence = None  # the presence hub (presence.Hub), set by main()
+
+
+def set_presence(hub) -> None:
+    global _presence
+    _presence = hub
+
+
+# "i'm takin a break." / "I'm back": Gemma answered these without calling take_break (0/4 in a
+# replay, live test 2026-12-04), so forced_call forces it. Anchored at the start: "don't take a
+# break" and "what's a good break?" aren't one
+_LEAD = r"^\W*(?:(?:ok(?:ay)?|alright|right|so|well)\W+)?"
+_BREAK = re.compile(_LEAD + r"(?:i'?m\s+|i\s+am\s+|i'?ll\s+|gonna\s+|going\s+to\s+)*"
+                    r"(?:(?:tak(?:e|ing|in))\s+a\s+(?:\w+\s+)?break\b"
+                    r"|(?:lie|lay|lying|laying)\s+down\b|break\s+time\b)", re.I)
+_BACK = re.compile(_LEAD + r"(?:i'?m|i\s+am)\s+back\b", re.I)
+
+
+def take_break(on=True) -> str:
+    if _presence is None:
+        return json.dumps({"error": "Presence isn't running."})
+    if isinstance(on, str):
+        on = on.strip().lower() in ("true", "yes", "1", "on")
+    on = bool(on)
+    _presence.take_break(on)
+    note = ("Break noted: no remarks or nudges until he's back." if on
+            else "Welcome back noted: the hour starts now.")
+    return json.dumps({"break": on, "note": note})
+
+
 # How Appy talks: "banter" (default) or "focus". Kept here rather than in the system
 # prompt, which must stay byte-for-byte the same all run (KV cache); every user message
 # carries the mode in its stamp instead (see turn_stamp).
@@ -615,6 +666,7 @@ TOOL_MAP = {
     "desk_add": desk_add,
     "desk": desk,
     "set_mode": set_mode,
+    "take_break": take_break,
     "play_music": play_music,
     "music_control": music_control,
     "music_dislike": music_dislike,
@@ -1467,6 +1519,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
             and (fact.group("that") or _FACT_VERB.search(fact.group("what")))):
         what = fact.group("that") or fact.group("what")
         return ForcedCall("memory_remember", {"text": _FORGET_TRAILER.sub("", what).strip()})
+    if _presence is not None and (_BREAK.match(text) or _BACK.match(text)):
+        return ForcedCall("take_break", {"on": bool(_BREAK.match(text))})
     if (mode := _MODE.match(text)) or _DONE.match(text):
         target = "banter" if not mode or mode.group("banter") else "focus"
         rest = mode and mode.group("rest")

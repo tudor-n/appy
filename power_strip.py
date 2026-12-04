@@ -77,7 +77,8 @@ class PowerStrip:
                 "function": {
                     "name": "power_strip_switch",
                     "description": (
-                        "Turn an outlet of the lab power strip on or off. Call it whenever the "
+                        f"Turn an outlet of the lab power strip on or off (outlets: "
+                        f"{', '.join(self.names)}). Call it whenever the "
                         "user wants something on the strip powered on or off, however they say "
                         "it ('kill', 'cut', 'shut down', 'power up', 'start'), and match their "
                         "words to the closest outlet name. Nothing is switched unless you call "

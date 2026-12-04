@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from presence.models import MODELS_DIR, FILES, PersonDetector, attach_faces, decode_yolo, \
-    ensure_models, face_verdict, letterbox
+    ensure_models, face_light, face_verdict, letterbox
 from presence.tracker import Person
 
 
@@ -61,6 +61,20 @@ class VerdictTests(unittest.TestCase):
         self.assertIsNone(face_verdict(22, 0.9))
         self.assertTrue(face_verdict(80, 0.5))
         self.assertFalse(face_verdict(80, 0.2))
+
+    def test_in_the_dark_no_match_is_no_verdict(self):
+        # live test 2026-12-04, room lit only by the LED strip: one check read his face as
+        # someone else's and the bye never came. A match still counts in the dark
+        self.assertIsNone(face_verdict(80, 0.2, light=30))
+        self.assertTrue(face_verdict(80, 0.5, light=30))
+        self.assertFalse(face_verdict(80, 0.2, light=150))
+
+    def test_face_light_is_the_mean_grey_of_the_face(self):
+        frame = np.full((100, 200, 3), 200, np.uint8)
+        frame[10:50, 20:60] = 20                     # a dim face in a bright picture
+        self.assertAlmostEqual(face_light(frame, (20, 10, 40, 40)), 20, delta=1)
+        self.assertAlmostEqual(face_light(frame, (100, 60, 40, 30)), 200, delta=1)
+        self.assertGreaterEqual(face_light(frame, (190, 90, 40, 40)), 0)   # off the edge: no crash
 
 
 class AttachTests(unittest.TestCase):
