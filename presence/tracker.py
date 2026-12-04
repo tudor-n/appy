@@ -1,0 +1,132 @@
+"""Who is who across frames: person boxes become tracks, and a face check names a track
+"tudor" or "other". The name stays while his back is turned (no face), until the track is
+lost or two people overlap (then both are checked again: a swap there is how a friend would
+get his "welcome back").
+
+Boxes are (x1, y1, x2, y2), normalised 0..1 to the frame.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from itertools import count
+
+Box = tuple[float, float, float, float]
+
+MATCH_IOU = 0.3       # a box this close to a track's last box is the same person
+LOST_S = 2.0          # a track unseen this long is gone
+FACE_RECHECK_S = 10.0 # a known track's face is checked again this often (a wrong name can't stick)
+OVERLAP_IOU = 0.1     # two people this close: both names are dropped until faces are seen again
+REACQUIRE_S = 3.0     # a new person where he was lost, this soon after, is him turning back
+
+
+def _area(b: Box) -> float:
+    return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+
+def _overlap(a: Box, b: Box) -> float:
+    return _area((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
+
+
+def iou(a: Box, b: Box) -> float:
+    inter = _overlap(a, b)
+    union = _area(a) + _area(b) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def inside(a: Box, area: Box) -> float:
+    """The share of a's area that lies inside `area` (0..1)."""
+    size = _area(a)
+    return _overlap(a, area) / size if size > 0 else 0.0
+
+
+@dataclass
+class Person:
+    box: Box
+    face: bool | None  # True: Tudor's face; False: someone else's; None: no face this frame
+
+
+@dataclass
+class Track:
+    id: int
+    box: Box
+    identity: str  # "tudor" | "other" | "unknown"
+    last_seen: float
+    face_checked_at: float | None = None
+
+
+@dataclass
+class _Lost:
+    box: Box
+    at: float  # when it counts as lost: last_seen + LOST_S
+
+
+class Tracker:
+    def __init__(self):
+        self._tracks: list[Track] = []
+        self._ids = count(1)
+        self._lost_tudor: _Lost | None = None
+        self._last_tudor_box: Box | None = None
+
+    def update(self, people: list[Person], now: float) -> list[Track]:
+        """One frame's people; returns the tracks seen in it."""
+        seen = self._match(people, now)
+        self._drop_lost(now, {id(t) for t, _ in seen})
+        for track, person in seen:
+            track.box, track.last_seen = person.box, now
+            if person.face is not None:
+                track.identity = "tudor" if person.face else "other"
+                track.face_checked_at = now
+        for (a, _), (b, _) in ((x, y) for i, x in enumerate(seen) for y in seen[i + 1:]):
+            if iou(a.box, b.box) >= OVERLAP_IOU:
+                for t in (a, b):
+                    t.identity, t.face_checked_at = "unknown", None
+        tudor = self.tudor()
+        if tudor is not None:
+            self._last_tudor_box = tudor.box
+        return [t for t, _ in seen]
+
+    def _match(self, people: list[Person], now: float) -> list[tuple[Track, Person]]:
+        pairs = sorted(((iou(t.box, p.box), ti, pi) for ti, t in enumerate(self._tracks)
+                        for pi, p in enumerate(people)), reverse=True)
+        used_t, used_p, seen = set(), set(), []
+        for score, ti, pi in pairs:
+            if score < MATCH_IOU or ti in used_t or pi in used_p:
+                continue
+            used_t.add(ti), used_p.add(pi)
+            seen.append((self._tracks[ti], people[pi]))
+        for pi, person in enumerate(people):
+            if pi not in used_p:
+                track = Track(next(self._ids), person.box, self._reacquire(person.box, now), now)
+                self._tracks.append(track)
+                seen.append((track, person))
+        return seen
+
+    def _reacquire(self, box: Box, now: float) -> str:
+        lost = self._lost_tudor
+        if lost and now - lost.at <= REACQUIRE_S and iou(lost.box, box) >= MATCH_IOU \
+                and self.tudor() is None:
+            self._lost_tudor = None
+            return "tudor"
+        return "unknown"
+
+    def _drop_lost(self, now: float, seen: set[int]) -> None:
+        keep = []
+        for t in self._tracks:
+            if id(t) in seen or now - t.last_seen <= LOST_S:
+                keep.append(t)
+            elif t.identity == "tudor":
+                self._lost_tudor = _Lost(t.box, t.last_seen + LOST_S)
+        self._tracks = keep
+
+    def tudor(self) -> Track | None:
+        """His track, while it's alive (seen in the last LOST_S)."""
+        return next((t for t in self._tracks if t.identity == "tudor"), None)
+
+    def last_tudor_box(self) -> Box | None:
+        """Where he was last seen, even after his track is gone."""
+        return self._last_tudor_box
+
+    def needs_faces(self, now: float) -> bool:
+        return any(t.identity == "unknown" or t.face_checked_at is None
+                   or now - t.face_checked_at > FACE_RECHECK_S
+                   for t in self._tracks if now - t.last_seen <= LOST_S)
