@@ -10,11 +10,10 @@ from typing import Callable, Iterable
 import numpy as np
 
 from presence import config
-from presence.cameras import BenchCamera, LaptopCamera, find_cameras
+from presence.cameras import LaptopCamera, find_cameras
 from presence.models import FaceId, ensure_models
 
 ENROLL_N = 20       # face samples from the laptop camera
-BENCH_N = 10        # and from the workbench camera, if it's reachable
 GAP_S = 0.2         # at least this far apart, so they're not 20 copies of one pose
 LOOK_S = 8.0        # the most time a camera gets to collect them
 MIN_SAMPLES = 5
@@ -100,19 +99,6 @@ def setup_face(models: dict, cams: dict) -> bool:
         print(f"Only {len(samples)} clear looks at your face (need {MIN_SAMPLES}): more light, "
               f"or alone in the picture? Nothing saved.")
         return False
-    if "bench" in cams:
-        input("Now stand at the workbench, facing its camera. Press Enter when you're there...")
-        bench = BenchCamera(cams["bench"])
-        bench.poll()
-        try:
-            extra = collect(_live(bench, LOOK_S, "Appy: the workbench camera", "Look this way"),
-                            faces.embed, time.monotonic, BENCH_N)
-        finally:
-            bench.close()
-            cv2.destroyAllWindows()
-        print(f"{len(extra)} looks from the workbench camera.")
-        if len(extra):
-            samples = np.vstack([samples, extra])
     config.save_face(samples)
     print(f"Face learned ({len(samples)} samples). Only these numbers are kept, no pictures.")
     return True
