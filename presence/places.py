@@ -1,0 +1,160 @@
+"""Where Tudor is in the room, from what each camera sees of him.
+
+Places: "desk" (the laptop camera sees him, outside the doorway), "workbench" (the workbench
+camera sees him), "doorway" (just walking in), "corner" (the printer/whiteboard blind spot:
+deduced, since he's unseen but didn't go out the door), "out" (last seen in the doorway, then
+unseen everywhere for LEAVE_AFTER_S), and "unknown" (Appy just started and hasn't seen him).
+
+Only two things are events: on_arrive(away_s, first_today, place) when he's first seen after
+the start or after being out, and on_leave() when he goes out. Whether Appy *says* anything is
+decided by presence.turns. Appy never decides he left because it can't see him.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import date, datetime
+from pathlib import Path
+from typing import Callable
+
+from presence.tracker import Box, inside
+
+LEAVE_AFTER_S = 15.0   # unseen this long after a doorway sighting: he's out of the room
+CORNER_AFTER_S = 5.0   # unseen this long elsewhere: he's in the blind spot
+DOOR_SHARE = 0.5       # a box at least this much inside the doorway box is "in the doorway"
+LAPTOP_WINS_S = 1.0    # both cameras see him (the bench in the laptop's view): the laptop's place
+
+PLACE_WORDS = {"desk": "at the coding desk", "workbench": "at the workbench",
+               "corner": "by the printer/whiteboard", "out": "out of the room",
+               "doorway": "coming in the door"}
+SEEN_PLACES = ("desk", "workbench", "doorway")
+
+
+class Places:
+    def __init__(self, door: Box | None, on_arrive: Callable[[float | None, bool, str], None],
+                 on_leave: Callable[[], None], state_file: Path,
+                 clock: Callable[[], float] = time.monotonic,
+                 today: Callable[[], date] = date.today,
+                 wall: Callable[[], datetime] = datetime.now):
+        self._door, self._on_arrive, self._on_leave = door, on_arrive, on_leave
+        self._state_file, self._clock, self._today, self._wall = state_file, clock, today, wall
+        self._place = "unknown"
+        self._since: datetime | None = None
+        self._last_seen: float | None = None
+        self._last_in_door = False
+        self._laptop_at: float | None = None
+        self._left_at: float | None = None
+        self._came_in_at = clock()
+
+    # what the cameras say
+
+    def observe(self, camera: str, tudor_box: Box | None) -> None:
+        if tudor_box is None:
+            return
+        now = self._clock()
+        if camera == "laptop":
+            self._laptop_at = now
+            in_door = self._door is not None and inside(tudor_box, self._door) >= DOOR_SHARE
+            seen_at = "doorway" if in_door else "desk"
+        else:
+            in_door = False
+            seen_at = "workbench"
+            if self._laptop_at is not None and now - self._laptop_at < LAPTOP_WINS_S:
+                seen_at = None  # the laptop just saw him: its place stands
+        self._last_seen, self._last_in_door = now, in_door
+        arriving = self._place in ("out", "unknown")
+        if seen_at == "doorway" and not arriving:
+            return  # passing the doorway inside the room: still where he was
+        if seen_at is None:
+            if arriving:
+                seen_at = "workbench"
+            else:
+                return
+        if arriving:
+            away = None if self._left_at is None else now - self._left_at
+            self._set(seen_at)
+            self._came_in_at, self._left_at = now, None
+            self._notify(self._on_arrive, away, self._first_today(), seen_at)
+        elif seen_at != self._place:
+            self._set(seen_at)
+
+    def tick(self) -> None:
+        """Time-based moves: to the corner, or out of the room."""
+        if self._place not in SEEN_PLACES or self._last_seen is None:
+            return
+        unseen = self._clock() - self._last_seen
+        if self._last_in_door:
+            if unseen >= LEAVE_AFTER_S:
+                self._set("out")
+                self._left_at = self._last_seen
+                self._notify(self._on_leave)
+        elif unseen >= CORNER_AFTER_S and self._place != "corner":
+            self._set("corner")
+
+    def heard(self) -> None:
+        """A voice turn: he's in the room. Back from out (or before any sighting) he's back
+        talking, so no hello: his own turn is next."""
+        if self._place in ("out", "unknown"):
+            self._set("corner")
+            self._came_in_at, self._left_at = self._clock(), None
+            self._last_in_door = False
+            self._first_today()
+
+    def resume(self, present: bool) -> None:
+        """The camera sees again after being blind: pick up silently."""
+        self._set("corner" if present else "out")
+        self._last_in_door, self._last_seen = False, None
+        if not present:
+            self._left_at = self._clock()
+
+    # what the rest of Appy asks
+
+    def place(self) -> str:
+        return self._place
+
+    def is_present(self) -> bool:
+        return self._place != "out"
+
+    def here_for(self) -> float:
+        return 0.0 if self._place == "out" else self._clock() - self._came_in_at
+
+    def since(self) -> datetime | None:
+        return self._since
+
+    def place_line(self) -> str | None:
+        if self._place == "unknown" or self._since is None:
+            return None
+        if self._place == "doorway":
+            return "Tudor is coming in the door."
+        return f"Tudor is {PLACE_WORDS[self._place]} (since {self._since:%H:%M})."
+
+    # inside
+
+    def _set(self, place: str) -> None:
+        if place != self._place:
+            self._place, self._since = place, self._wall()
+
+    def _first_today(self) -> bool:
+        today = self._today().isoformat()
+        try:
+            last = json.loads(self._state_file.read_text(encoding="utf-8")).get("last_hello")
+        except (OSError, ValueError, AttributeError):
+            last = None
+        if last == today:
+            return False
+        try:
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"last_hello": today}), encoding="utf-8")
+            os.replace(tmp, self._state_file)
+        except OSError as exc:
+            print(f"[presence] couldn't save the last hello: {exc}")
+        return True
+
+    @staticmethod
+    def _notify(handler, *args) -> None:
+        try:
+            handler(*args)
+        except Exception as exc:  # a handler must never break the camera loop
+            print(f"[presence] handler failed: {type(exc).__name__}: {exc}")
