@@ -29,3 +29,7 @@ tagged `HEARING-WORKAROUND(respeaker)`.
 ## Desk
 
 The desk (tasks, reminders, project notes): `desk_client.py` (HTTP client, `DESK_RULES`, the projects block), `desk_view.py` (the overlay card and pills), `desk_attach.py` (attaches a named project's spec to a message), `appy_memory/desk.py` and `appy_memory/desk_files.py` (the Mac-side store and file format).
+
+## Presence
+
+Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and workbench cameras, sharing the workbench one with Dummy), `models.py` (YOLO person detector, YuNet/SFace faces), `tracker.py` (who is who across frames), `places.py` (desk, workbench, corner, out), `hub.py` (what Appy asks; a blind camera means "in the room"), `watcher.py` (the camera loop), `turns.py` (hello and bye), `scene.py` (the hallway and furniture the detector takes for people), `setup.py` (`appy --setup-presence`). Tests never open a real camera.

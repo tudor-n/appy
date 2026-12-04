@@ -20,3 +20,6 @@ silero-vad
 faster-whisper
 transformers
 huggingface_hub
+
+# Presence (cameras): capture, YuNet/SFace faces, the setup window
+opencv-python>=4.8

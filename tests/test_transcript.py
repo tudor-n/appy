@@ -35,6 +35,17 @@ class RenderTests(unittest.TestCase):
             "[00:13] U: thanks",
         ])
 
+    def test_a_turn_appy_started_hides_its_prompt(self):
+        turns = render_turns([
+            ev("user", text="[presence] Tudor just locked his screen and is stepping away",
+               source="presence"),
+            ev("assistant", text="Later, bud.", expression="happy"),
+        ])
+        self.assertEqual(len(turns), 1)
+        self.assertNotIn("locked his screen", turns[0])
+        self.assertIn("on its own: presence", turns[0])
+        self.assertIn("A: Later, bud.", turns[0])
+
     def test_tool_text_is_cut_to_200(self):
         events = [ev("user", text="q", source="text"),
                   ev("tool_call", call_id="c", name="t", args="a" * 300),

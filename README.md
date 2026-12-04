@@ -244,6 +244,55 @@ voice).
 .venv/bin/python dev/check_desk.py 3            # live check that the model picks the right desk tool
 ```
 
+## Presence
+
+Appy knows where Tudor is in the room (`presence/`, design in
+`docs/superpowers/specs/2026-12-04-presence-design.md`):
+
+- **The coding desk and the doorway:** the laptop's built-in camera.
+- **The workbench:** the USB webcam Dummy also uses. While Dummy's server sends frames, Appy
+  reads them from it (`/frame.jpg?raw=1`); otherwise Appy opens the camera itself.
+- **Out of view (probably the printer/whiteboard corner):** deduced, since he's unseen but didn't
+  go out the door. Appy says it that way, since anywhere the cameras can't see counts.
+- **Out of the room:** last seen in the doorway, then unseen for 2 s (so the bye comes while he
+  can still hear it).
+- **Video calls:** quit Appy first. It lets go of the camera when another app opens it, but a
+  call app that tried while Appy had it (Discord) doesn't try again.
+
+A person detector (YOLO11n) finds bodies, even from behind. A face check (YuNet + SFace) tells
+whether one is Tudor, and a tracker keeps that name while his back is turned. Strangers are
+ignored.
+
+**Hello and bye:** in banter mode Appy says hello the first time it sees him each day, and
+every time he comes back into the room. It says a short bye every time he
+walks out: a ready-made line (`presence/byes.py`) whose audio is made at startup, so it plays the
+moment he steps through the door. Focus mode tracks but says nothing. Every turn's stamp
+says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).
+
+**Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
+`~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
+from about 5 s at the laptop, then you step out of view for 15 s so it learns what in the empty
+picture only looks like a person (the chair). `--door`, `--face` or `--furniture` redoes one
+part. Only face embeddings (numbers, no pictures), the doorway box and the furniture boxes are
+kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
+
+- **The workbench camera** looks down at the table and sees no face: a body there is Tudor while
+  he's in the room, never an arrival.
+- **The hallway** (seen through the doorway) doesn't count: in the doorway box but shorter than
+  80% of it is someone further off.
+- **Furniture** is learned on top of setup while he's at the workbench or out: whatever stays in
+  the same spot for 10 s with no face in it.
+
+- **The laptop camera's light** is on while Appy runs.
+- **Without a camera that can see** (not set up, dark, another app using it), Tudor counts as in
+  the room, and Appy says no hello or bye.
+- **Switches:** `APPY_PRESENCE=0` turns the cameras off. `APPY_PRESENCE_CAMERAS=laptop` leaves
+  the workbench camera to Dummy. `APPY_CAMERA_LAPTOP` / `APPY_CAMERA_BENCH` pick a device by
+  hand.
+- **Checks:** `dev/watch_presence.py` prints live what Appy sees (walk around and watch it).
+  `APPY_PRESENCE_DEBUG=1 appy` prints it every second while Appy runs.
+  `dev/check_presence.py` checks what the model says.
+
 ## Long-term memory
 
 Durable facts live on the Mac mini, in a git repo at `~/appy-data` (`memory/core.md` plus one

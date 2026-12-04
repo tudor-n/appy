@@ -1055,3 +1055,20 @@ class ModelClientTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordSaidTests(unittest.TestCase):
+    def test_a_line_said_without_the_model_joins_the_history(self):
+        # presence's bye is a ready-made line, said at once (the model took 1-11 s and Tudor
+        # was out of earshot); Appy still needs to know it said it
+        log = RecordingLogger()
+        agent, client, speaker, ui = make_agent([], log=log)
+        agent.record_said("[presence] Tudor just walked out of the room.", "Later, boss.",
+                          "neutral", stamp="[03:20 PM · BANTER]")
+        self.assertEqual(agent.messages[1:], [
+            {"role": "user", "content": "[03:20 PM · BANTER] [presence] Tudor just walked out of the room."},
+            {"role": "assistant", "content": "Later, boss."}])
+        self.assertEqual(ui.events, [("response", "Later, boss.", "neutral")])
+        self.assertIn(("assistant", {"text": "Later, boss.", "expression": "neutral"}), log.events)
+        self.assertEqual(speaker.spoken, [])   # the caller plays the ready-made audio
+        self.assertEqual(client.calls, [])

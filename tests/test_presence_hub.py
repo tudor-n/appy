@@ -1,0 +1,201 @@
+import unittest
+from datetime import datetime
+
+from presence import Hub, bye_turn, hello_turn
+
+
+class FakePlaces:
+    def __init__(self, place="desk", since=datetime(2026, 12, 4, 10, 20)):
+        self._place, self._since = place, since
+        self.resumed, self.heard_n = [], 0
+
+    def place(self):
+        return self._place
+
+    def is_present(self):
+        return self._place != "out"
+
+    def here_for(self):
+        return 42.0
+
+    def since(self):
+        return self._since
+
+    def place_line(self):
+        return f"Tudor is somewhere ({self._place})."
+
+    def heard(self):
+        self.heard_n += 1
+
+    def resume(self, present):
+        self.resumed.append(present)
+
+    def pause(self):
+        self.resumed.append("pause")
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+class TurnTests(unittest.TestCase):
+    def test_hello_rules(self):
+        first = hello_turn(None, True, "desk", "banter", 9)
+        self.assertIn("[presence]", first)
+        self.assertIn("coding desk", first)
+        self.assertIn("morning", first)
+        self.assertIn("first", first.lower())
+        back = hello_turn(600, False, "workbench", "banter", 15)
+        self.assertIn("10 min", back)
+        self.assertIn("workbench", back)
+        # every return, however short (Tudor, 2026-12-04: "we can tune it later")
+        quick = hello_turn(40, False, "desk", "banter", 15)
+        self.assertIn("quick trip", quick)
+        self.assertNotIn("0 min", quick)
+        self.assertIn("3 min", hello_turn(170, False, "desk", "banter", 15))
+        self.assertIsNone(hello_turn(None, False, "desk", "banter", 9))  # a restart, same day
+        for args in ((None, True, "desk"), (600, False, "desk"), (3600, True, "corner")):
+            self.assertIsNone(hello_turn(*args, "focus", 9))
+
+    def test_a_long_trip_on_a_new_day_is_still_one_hello(self):
+        text = hello_turn(9 * 3600, True, "doorway", "banter", 8)
+        self.assertIn("9 h", text)
+        self.assertIn("door", text)
+
+    def test_bye_rules(self):
+        # every time he leaves, even right after talking (Tudor, 2026-12-04); never in focus
+        bye = bye_turn("banter")
+        self.assertIn("room", bye)
+        self.assertIn("[presence]", bye)
+        self.assertIsNone(bye_turn("focus"))
+
+
+class HubTests(unittest.TestCase):
+    def setUp(self):
+        self.places = FakePlaces()
+        self.clock = Clock()
+        self.hub = Hub(self.places, clock=self.clock)
+
+    def test_the_hub_follows_places_while_the_camera_sees(self):
+        self.places._place = "out"
+        self.assertFalse(self.hub.is_present())
+        self.assertEqual(self.hub.here_for(), 42.0)
+
+    def test_a_blind_camera_means_in_the_room_and_silent(self):
+        self.places._place = "out"
+        self.hub.camera_ok(False)
+        self.assertTrue(self.hub.is_present())
+        self.assertEqual(self.hub.place_words(), "")
+        self.assertIsNone(self.hub.place_line())
+        self.hub.heard()
+        self.assertEqual(self.places.heard_n, 0)  # it can't see: places isn't told stale news
+
+    def test_seeing_again_resumes_silently(self):
+        self.hub.camera_ok(False)
+        self.hub.camera_ok(False)
+        self.hub.camera_ok(True)
+        self.hub.camera_ok(True)
+        self.assertEqual(self.places.resumed, ["pause", True])
+
+    def test_the_camera_starting_healthy_resumes_nothing(self):
+        self.hub.camera_ok(True)
+        self.assertEqual(self.places.resumed, [])
+
+    def test_without_cameras_he_is_always_here(self):
+        hub = Hub(None, clock=self.clock)
+        self.clock.t += 30
+        self.assertTrue(hub.is_present())
+        self.assertIsNone(hub.place_line())
+        self.assertEqual(hub.place_words(), "")
+        self.assertEqual(hub.here_for(), 30)
+        hub.heard()
+        hub.camera_ok(True)
+
+    def test_place_words(self):
+        self.places._place = "workbench"
+        hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 52))
+        self.assertEqual(hub.place_words(), "at the workbench for 32 min")
+        self.places._place = "unknown"
+        self.assertEqual(self.hub.place_words(), "")
+        self.places._place = "doorway"
+        self.assertEqual(self.hub.place_words(), "coming in the door")
+
+    def test_a_place_just_reached_has_no_since(self):
+        # live 2026-12-04: "at the coding desk since 10:20" at 10:20 became "you've been at
+        # the desk for twenty minutes"
+        self.places._place = "desk"
+        hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 21))
+        self.assertEqual(hub.place_words(), "at the coding desk")
+        hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 22))
+        self.assertEqual(hub.place_words(), "at the coding desk for 2 min")
+
+    def test_how_long_not_since_when(self):
+        # live 2026-12-04: "02:31 PM" in the stamp and "since 14:28" in the place, and the model
+        # made it "nearly an hour": it can't subtract a 24-hour time from a 12-hour one
+        self.places._place = "desk"
+        for now, words in ((datetime(2026, 12, 4, 11, 20), "for 1 h"),
+                           (datetime(2026, 12, 4, 12, 35), "for 2 h 15 min")):
+            hub = Hub(self.places, clock=self.clock, wall=lambda now=now: now)
+            self.assertEqual(hub.place_words(), f"at the coding desk {words}")
+
+    def test_heard_reaches_places(self):
+        self.hub.heard()
+        self.assertEqual(self.places.heard_n, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class BlindWithRealPlacesTests(unittest.TestCase):
+    """The hub and the real place machine together (review: a blind camera only hid the
+    place from questions; the place machine still said bye and hello)."""
+
+    def setUp(self):
+        import tempfile
+        from datetime import date
+        from pathlib import Path
+
+        from presence.places import Places
+        self._tmp = tempfile.TemporaryDirectory()
+        self.t = [1000.0]
+        self.events = []
+        self.places = Places((0.8, 0.0, 1.0, 1.0),
+                             on_arrive=lambda *a: self.events.append(("arrive",) + a),
+                             on_leave=lambda: self.events.append("leave"),
+                             state_file=Path(self._tmp.name) / "s.json", clock=lambda: self.t[0],
+                             today=lambda: date(2026, 12, 4))
+        self.hub = Hub(self.places, clock=lambda: self.t[0])
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_lights_off_by_the_door_is_no_bye(self):
+        self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
+        self.t[0] += 1
+        self.places.observe("laptop", (0.82, 0.1, 0.98, 1.0))  # at the light switch
+        self.t[0] += 1
+        self.hub.camera_ok(False)                               # lights off: blind
+        for _ in range(60):
+            self.t[0] += 0.5
+            self.places.tick()
+        self.assertNotIn("leave", self.events)
+        self.assertTrue(self.hub.is_present())
+
+    def test_a_bench_sighting_while_blind_is_no_hello(self):
+        self.hub.camera_ok(False)  # a dark room at startup
+        self.places.observe("bench", (0.4, 0.3, 0.7, 1.0))
+        self.assertEqual(self.events, [])
+
+    def test_seeing_again_starts_from_in_the_room(self):
+        self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
+        self.hub.camera_ok(False)
+        self.t[0] += 600
+        self.hub.camera_ok(True)
+        self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
+        self.assertEqual(len(self.events), 1)  # only the first hello: no second arrival
+        self.assertEqual(self.places.place(), "desk")

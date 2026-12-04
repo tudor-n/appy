@@ -599,10 +599,11 @@ def pinned_expression() -> str | None:
     return "focused" if _mode["value"] == "focus" else None
 
 
-def turn_stamp(now: str, day: str = "") -> str:
+def turn_stamp(now: str, day: str = "", place: str = "") -> str:
     """The tag that starts every user message: `[10:32 PM · FOCUS]`, or with the day
-    `[10:32 PM · Thu 3 Dec 2026 · FOCUS]` so "Friday at 10" can be worked out."""
-    parts = [now, day, current_mode().upper()] if day else [now, current_mode().upper()]
+    `[10:32 PM · Thu 3 Dec 2026 · FOCUS]` so "Friday at 10" can be worked out, and with where
+    Tudor is when the cameras know (`... · BANTER · at the workbench for 12 min]`)."""
+    parts = [p for p in (now, day, current_mode().upper(), place) if p]
     return f"[{' \u00b7 '.join(parts)}]"
 
 

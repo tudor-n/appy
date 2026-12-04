@@ -210,6 +210,15 @@ class Agent:
         # note_attach.NoteAttacher: puts the memory notes a message names in front of it
         self.note_attacher = note_attacher
 
+    def record_said(self, user_text: str, reply: str, expression: str, stamp: str = "") -> None:
+        """A line Appy said without asking the model (presence's ready-made bye): into the
+        history, the overlay and the log, so Appy knows it said it. The caller plays it."""
+        content = f"{stamp} {user_text}" if stamp else user_text
+        self.messages.append({"role": "user", "content": content})
+        self.messages.append({"role": "assistant", "content": reply})
+        self.ui.response(reply, expression)
+        self.log.assistant(text=reply, expression=expression)
+
     def note_memory_change(self, line: str) -> None:
         """Tell Appy about a memory change on his next turn (any thread)."""
         with self._memory_lock:

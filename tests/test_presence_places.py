@@ -1,0 +1,289 @@
+import json
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from presence.places import Places
+
+DOOR = (0.80, 0.00, 1.00, 1.00)
+DESK = (0.30, 0.20, 0.60, 1.00)
+IN_DOOR = (0.82, 0.10, 0.98, 1.00)   # 90% of the doorway's height: standing in it
+THROUGH = (0.85, 0.20, 0.95, 0.95)   # 75%: past it, a step into the hallway
+BENCH = (0.40, 0.30, 0.70, 1.00)
+
+
+class World:
+    def __init__(self):
+        self.t = 1000.0
+        self.day = date(2026, 12, 4)
+        self.start = datetime(2026, 12, 4, 10, 0)
+
+    def clock(self):
+        return self.t
+
+    def today(self):
+        return self.day
+
+    def wall(self):
+        return self.start + timedelta(seconds=self.t - 1000.0)
+
+
+class PlacesTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.state = Path(self._tmp.name) / "presence_state.json"
+        self.w = World()
+        self.events = []
+        self.logged = []
+        self.p = self.make()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def make(self):
+        return Places(DOOR, on_arrive=lambda away, first, place: self.events.append(
+                          ("arrive", None if away is None else round(away), first, place)),
+                      on_leave=lambda: self.events.append("leave"), state_file=self.state,
+                      clock=self.w.clock, today=self.w.today, wall=self.w.wall,
+                      log=self.logged.append)
+
+    def run_for(self, seconds, camera=None, box=None, step=0.5):
+        end = self.w.t + seconds
+        while self.w.t < end - 1e-9:
+            self.w.t += step
+            if camera:
+                self.p.observe(camera, box)
+            self.p.tick()
+
+    def walk_out(self):
+        self.p.observe("laptop", DESK)
+        self.run_for(1, "laptop", IN_DOOR)
+        self.run_for(16)
+
+    def test_from_the_corner_out_through_the_door(self):
+        # walk test 4, 2026-12-04: lost for a few seconds between the desk and the door, so he
+        # was already "corner" when the doorway saw him, and the bye never came
+        self.p.observe("laptop", DESK)
+        self.run_for(6)
+        self.assertEqual(self.p.place(), "corner")
+        self.run_for(1, "laptop", IN_DOOR)
+        self.assertEqual(self.p.place(), "corner")
+        self.run_for(16)
+        self.assertEqual(self.p.place(), "out")
+        self.assertIn("leave", self.events)
+
+    def test_a_corner_without_the_door_stays_the_corner(self):
+        self.p.observe("laptop", DESK)
+        self.run_for(60)
+        self.assertEqual(self.p.place(), "corner")
+        self.assertNotIn("leave", self.events)
+
+    def test_every_move_is_logged(self):
+        # live retest 2026-12-04: the stamp isn't logged, so a wrong "at your desk" couldn't
+        # be traced; each move now prints a line in Appy's terminal
+        self.p.observe("laptop", DESK)
+        self.run_for(6)
+        self.assertEqual(self.logged, ["[presence] unknown -> desk", "[presence] desk -> corner"])
+
+    def test_the_bye_comes_as_he_steps_through_the_door(self):
+        # debug run 2026-12-04: he stayed in view "in the doorway" a few steps into the hallway
+        # (80-85% of its height), so the bye came 6-7 s after he left, out of earshot
+        self.p.observe("laptop", DESK)
+        self.p.observe("laptop", IN_DOOR)                     # 90%: in the doorway
+        self.assertNotIn("leave", self.events)
+        self.w.t += 0.2
+        self.p.observe("laptop", THROUGH)                     # 75%: past it, walking away
+        self.assertEqual(self.p.place(), "out")
+        self.assertEqual(self.events.count("leave"), 1)
+
+    def test_seen_down_the_hallway_after_the_bye_is_not_coming_back(self):
+        self.p.observe("laptop", DESK)
+        self.p.observe("laptop", THROUGH)
+        for _ in range(10):
+            self.w.t += 0.2
+            self.p.observe("laptop", THROUGH)
+            self.p.tick()
+        self.assertEqual(self.p.place(), "out")
+        self.assertEqual(self.events.count("leave"), 1)
+        self.assertFalse([e for e in self.events if e[0] == "arrive" and e[1] is not None])
+        self.w.t += 30
+        self.p.observe("laptop", IN_DOOR)                     # back in the doorway: back
+        self.assertEqual(self.p.place(), "doorway")
+
+    def test_first_sighting_is_an_arrival_and_first_of_the_day(self):
+        self.p.observe("laptop", DESK)
+        self.assertEqual(self.events, [("arrive", None, True, "desk")])
+        self.assertEqual(json.loads(self.state.read_text())["last_hello"], "2026-12-04")
+        self.assertEqual(self.p.place(), "desk")
+
+    def test_a_restart_the_same_day_is_not_first_of_the_day(self):
+        self.p.observe("laptop", DESK)
+        again = self.make()
+        again.observe("laptop", DESK)
+        self.assertEqual(self.events[-1], ("arrive", None, False, "desk"))
+
+    def test_a_corrupt_state_file_is_not_today_and_is_rewritten(self):
+        self.state.write_text("{nope")
+        self.p.observe("laptop", DESK)
+        self.assertTrue(self.events[0][2])
+        self.assertEqual(json.loads(self.state.read_text())["last_hello"], "2026-12-04")
+
+    def test_walking_out_the_door_is_leaving_after_2_s(self):
+        # the bye comes as he leaves, while he can still hear it (Tudor, live test 2026-12-04)
+        self.p.observe("laptop", DESK)
+        self.run_for(1, "laptop", IN_DOOR)
+        self.run_for(1.5)
+        self.assertNotEqual(self.p.place(), "out")
+        self.run_for(1)
+        self.assertEqual(self.p.place(), "out")
+        self.assertFalse(self.p.is_present())
+        self.assertEqual(self.events.count("leave"), 1)
+
+    def test_vanishing_away_from_the_door_is_the_corner_never_out(self):
+        self.p.observe("laptop", DESK)
+        self.run_for(3600, step=5)
+        self.assertEqual(self.p.place(), "corner")
+        self.assertTrue(self.p.is_present())
+        self.assertNotIn("leave", self.events)
+
+    def test_a_moment_unseen_is_not_the_corner(self):
+        self.p.observe("laptop", DESK)
+        self.run_for(4)
+        self.assertEqual(self.p.place(), "desk")
+        self.run_for(1.5)
+        self.assertEqual(self.p.place(), "corner")
+
+    def test_back_after_leaving_reports_the_time_away(self):
+        self.walk_out()
+        self.run_for(12 * 60, step=5)
+        self.p.observe("laptop", DESK)
+        self.assertEqual(self.events[-1][0], "arrive")
+        self.assertAlmostEqual(self.events[-1][1], 12 * 60 + 15, delta=3)
+        self.assertEqual(self.events[-1][2:], (False, "desk"))
+        self.assertTrue(self.p.is_present())
+
+    def test_back_on_a_new_day_is_first_of_the_day(self):
+        self.walk_out()
+        self.w.day = date(2026, 12, 5)
+        self.run_for(60, step=5)
+        self.p.observe("laptop", IN_DOOR)
+        self.assertEqual(self.events[-1][2:], (True, "doorway"))
+
+    def test_working_past_midnight_is_no_new_hello(self):
+        self.p.observe("laptop", DESK)
+        self.w.day = date(2026, 12, 5)
+        self.run_for(60, "laptop", DESK)
+        self.run_for(60)  # to the corner
+        self.run_for(60, "bench", BENCH)
+        self.run_for(60, "laptop", DESK)
+        self.assertEqual(len([e for e in self.events if e[0] == "arrive"]), 1)
+
+    def test_a_friend_alone_changes_nothing(self):
+        self.walk_out()
+        before = list(self.events)
+        self.run_for(600, "laptop", None, step=1)  # only a friend in view: no Tudor box
+        self.assertEqual(self.p.place(), "out")
+        self.assertEqual(self.events, before)
+
+    def test_starting_unseen_says_nothing(self):
+        self.run_for(3600, step=5)
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.p.place(), "unknown")
+        self.assertTrue(self.p.is_present())
+        self.assertIsNone(self.p.place_line())
+
+    def test_his_voice_brings_him_back_without_a_hello(self):
+        self.walk_out()
+        before = list(self.events)
+        self.p.heard()
+        self.assertEqual(self.p.place(), "corner")
+        self.assertEqual(self.events, before)
+        self.p.observe("laptop", DESK)
+        self.assertEqual(self.events, before)  # no hello after it either: he's been here
+
+    def test_his_voice_before_any_sighting_counts_as_todays_hello(self):
+        self.p.heard()
+        self.assertEqual(json.loads(self.state.read_text())["last_hello"], "2026-12-04")
+        self.p.observe("laptop", DESK)
+        self.assertEqual(self.events, [])
+
+    def test_the_workbench_camera_puts_him_at_the_workbench(self):
+        self.p.observe("laptop", DESK)
+        self.run_for(2, "bench", BENCH)
+        self.assertEqual(self.p.place(), "workbench")
+
+    def test_a_body_at_the_bench_is_no_arrival(self):
+        # the bench camera sees no face: a body there is him only while he's in the room
+        self.walk_out()
+        before = list(self.events)
+        self.run_for(120, "bench", BENCH, step=1)   # a friend at the bench while he's out
+        self.assertEqual(self.p.place(), "out")
+        self.assertEqual(self.events, before)
+        fresh = self.make()
+        fresh.observe("bench", BENCH)               # not seen yet since the start
+        self.assertEqual(fresh.place(), "unknown")
+
+    def test_his_voice_then_the_bench(self):
+        self.p.heard()
+        self.p.observe("bench", BENCH)
+        self.assertEqual(self.p.place(), "workbench")
+
+    def test_the_laptop_wins_when_both_see_him(self):
+        self.p.observe("bench", BENCH)
+        self.p.observe("laptop", DESK)
+        self.p.observe("bench", BENCH)
+        self.assertEqual(self.p.place(), "desk")
+
+    def test_place_line_and_since(self):
+        self.p.observe("laptop", DESK)
+        self.w.t += 20 * 60
+        self.p.observe("bench", BENCH)
+        self.assertEqual(self.p.place_line(), "Tudor is at the workbench (since 10:20).")
+        self.assertEqual(self.p.since(), datetime(2026, 12, 4, 10, 20))
+
+    def test_here_for_counts_from_his_return(self):
+        self.walk_out()
+        self.run_for(60, step=5)
+        self.p.observe("laptop", DESK)
+        self.run_for(30, "laptop", DESK)
+        self.assertAlmostEqual(self.p.here_for(), 30, delta=1)
+
+    def test_walking_in_the_door_is_the_arrival(self):
+        self.walk_out()
+        self.run_for(11 * 60, step=5)
+        self.p.observe("laptop", IN_DOOR)
+        self.assertEqual(self.events[-1][0], "arrive")
+        self.assertEqual(self.events[-1][3], "doorway")
+        self.assertEqual(self.p.place_line(), "Tudor is coming in the door.")
+        self.run_for(2, "laptop", DESK)
+        self.assertEqual(self.p.place(), "desk")
+        self.assertEqual(len([e for e in self.events if e[0] == "arrive"]), 2)
+
+    def test_passing_the_doorway_inside_the_room_is_not_leaving_if_he_is_seen_again(self):
+        self.p.observe("laptop", DESK)
+        self.run_for(1, "laptop", IN_DOOR)
+        self.run_for(1.5)   # under LEAVE_AFTER_S: a longer gap counts as leaving (the quick bye)
+        self.run_for(1, "bench", BENCH)  # went to the bench instead
+        self.run_for(30, step=1)
+        self.assertNotEqual(self.p.place(), "out")
+        self.assertNotIn("leave", self.events)
+
+    def test_resume_is_silent(self):
+        self.p.resume(False)
+        self.assertEqual(self.p.place(), "out")
+        self.p.resume(True)
+        self.assertEqual(self.p.place(), "corner")
+        self.assertEqual(self.events, [])
+
+    def test_without_a_door_he_can_never_leave(self):
+        p = Places(None, on_arrive=lambda *a: None, on_leave=lambda: self.events.append("leave"),
+                   state_file=self.state, clock=self.w.clock, today=self.w.today, wall=self.w.wall)
+        p.observe("laptop", IN_DOOR)
+        self.w.t += 60
+        p.tick()
+        self.assertEqual(p.place(), "corner")
+
+
+if __name__ == "__main__":
+    unittest.main()

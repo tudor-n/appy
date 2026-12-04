@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
+import presence as presence_pkg
+from presence.byes import Byes
 import tools
 from agent import Agent, model_client
 from dj import DJ, Ducker
@@ -50,6 +52,18 @@ MUSIC_HOTWORDS = 40
 # Keep the mic shut this long after Appy's last sound: speaker latency + room echo
 ECHO_GRACE_S = 0.3
 QUIT_WORDS = {"quit", "exit", "shutdown"}
+
+
+# Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
+SELF_STARTED = ("presence", "alarm", "proactive")
+# A self-started turn waiting longer than this is old news ("welcome back" a minute later)
+SELF_STARTED_FRESH_S = 30.0
+
+
+def self_started_is_stale(queued_at: float, last_user_turn: float, now: float) -> bool:
+    """Drop a self-started turn if Tudor spoke after it was queued (his turn answered for
+    it: a greeting after he's already talking is odd) or it waited too long."""
+    return last_user_turn >= queued_at or now - queued_at > SELF_STARTED_FRESH_S
 
 
 def load_system_prompt() -> str:
@@ -255,6 +269,16 @@ def main():
         status.speech_discarded()
         ducker.release("user")
 
+    # Presence (4.2): where Tudor is in the room (see presence/).
+    turn_times = {"user": 0.0}
+
+    def queue_self_started(source: str, text: str | None):
+        if text:
+            turn_queue.put((source, text, time.monotonic()))
+
+    # APPY_PRESENCE=0 turns it off; without the cameras he's always "in the room"
+    presence = presence_pkg.build(queue_self_started, tools.current_mode)
+
     ear = Ear(on_speech_start=on_speech_start, on_speech_discarded=on_speech_discarded,
               # HEARING-WORKAROUND(respeaker): cap turns while the mic hears music
               utterance_cap=lambda: hearing_workaround.utterance_cap(music))
@@ -383,6 +407,11 @@ def main():
         pinned_expression=tools.pinned_expression,
     )
 
+    # Presence's bye: ready-made lines, their audio made now, so it plays the moment Tudor
+    # steps through the door (the model was 1-11 s late, he was out of earshot)
+    byes = Byes(speaker.render)
+    threading.Thread(target=byes.warm, daemon=True).start()
+
     def on_memory_change(line: str):
         agent.note_memory_change(line)
         if attacher:
@@ -425,6 +454,52 @@ def main():
                 agent.maybe_compact(force=True)
                 agent.report_context()  # also when there was nothing to fold
                 continue
+            if source == "bye":  # presence: he just walked out; said at once, no model
+                queued_at = heard_meta[0] if heard_meta else time.monotonic()
+                if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
+                    continue
+                line, expression = byes.next()
+                samples = byes.audio(line)
+                log.user(text=user_input, source="presence")
+                ear.pause()
+                try:
+                    print(f"Appy [{expression}]: {line}\n", flush=True)
+                    if samples is not None:
+                        speaker.play(samples)
+                    else:  # its audio isn't made yet (just started): make it now
+                        speaker.speak(line)
+                    now = datetime.now()
+                    agent.record_said(user_input, line, expression,
+                                      stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
+                                                             now.strftime("%a %-d %b %Y"),
+                                                             presence.place_words()))
+                    speaker.wait()
+                finally:
+                    ear.resume(grace=ECHO_GRACE_S)
+                continue
+            if source in SELF_STARTED:
+                queued_at = heard_meta[0] if heard_meta else time.monotonic()
+                if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
+                    print(f"[{source}] dropped: Tudor spoke meanwhile, or it waited too long")
+                    continue
+                tools.new_turn("")
+                log.user(text=user_input, source=source)
+                if memory:
+                    threading.Thread(target=memory.activity, daemon=True).start()
+                ear.pause()
+                status.begin_turn(queued=False)
+                try:
+                    now = datetime.now()
+                    agent.run_turn(user_input,
+                                   stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
+                                                          now.strftime("%a %-d %b %Y"),
+                                                          presence.place_words()),
+                                   effort=effort_state["value"], force=None)
+                    speaker.wait()
+                finally:
+                    ear.resume(grace=ECHO_GRACE_S)
+                agent.maybe_compact()
+                continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
             # Before the quit words, so a lyric can't quit Appy either.
             began, count = heard_meta if heard_meta else (None, None)
@@ -447,6 +522,9 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
+            turn_times["user"] = time.monotonic()
+            # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
+            presence.heard()
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
             now = datetime.now().strftime("%I:%M %p")
             day = datetime.now().strftime("%a %-d %b %Y")
@@ -458,7 +536,7 @@ def main():
             try:
                 agent.run_turn(
                     user_input,
-                    stamp=tools.turn_stamp(now, day),
+                    stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(
                         user_input, agent.recent_tools,
@@ -483,6 +561,7 @@ def main():
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
         log.end(reason=reason)
+        presence.stop()  # after the log: stopping waits on the camera threads
         if review_box["review"]:
             review_box["review"].stop()
         if desk_view:
