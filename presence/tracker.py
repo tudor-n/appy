@@ -18,7 +18,8 @@ FACE_RECHECK_S = 10.0 # a known track's face is checked again this often (a wron
 FACE_RECHECK_OTHER_S = 2.0  # ...and "someone else" sooner: a misread far face must not stick
 NESTED_SHARE = 0.8    # a box this much inside a bigger one is the same person (standing up)
 OVERLAP_IOU = 0.1     # two people coming this close: both names are dropped until faces are seen
-REACQUIRE_S = 3.0     # a new person where he was lost, this soon after, is him turning back
+REACQUIRE_S = 6.0     # a new person where he was lost, this soon after (or alone), is him: walk
+                      # test 4 lost him 5 s between the desk and the door
 
 
 def _area(b: Box) -> float:

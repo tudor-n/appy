@@ -55,7 +55,7 @@ class TrackerTests(unittest.TestCase):
     def test_too_late_to_pick_him_up_again(self):
         self.tr.update([Person(DESK, True)], 0.0)
         self.tr.update([], 2.1)  # lost
-        tracks = self.tr.update([Person(moved(DESK, 0.03), None)], 2.0 + 3.1)
+        tracks = self.tr.update([Person(moved(DESK, 0.03), None)], 2.0 + 6.1)
         self.assertEqual(tracks[0].identity, "unknown")
 
     def test_a_new_person_while_he_is_in_view_is_not_him(self):
@@ -79,6 +79,19 @@ class TrackerTests(unittest.TestCase):
         door = (0.82, 0.30, 0.95, 0.75)   # nowhere near where he was lost
         tracks = self.tr.update([Person(door, None)], 3.0)
         self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_lost_on_the_way_to_the_door_he_is_still_him_there(self):
+        # walk test 4: last seen 14:07:48 by the desk, a lone person in the doorway 14:07:53
+        self.tr.update([Person(DESK, True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person((0.82, 0.30, 0.95, 0.75), None)], 5.5)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_long_after_losing_him_a_lone_person_is_not_him(self):
+        self.tr.update([Person(DESK, True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person((0.82, 0.30, 0.95, 0.75), None)], 9.0)
+        self.assertEqual(tracks[0].identity, "unknown")
 
     def test_two_new_people_after_losing_him_are_not_named(self):
         self.tr.update([Person(DESK, True)], 0.0)

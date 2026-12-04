@@ -91,7 +91,11 @@ class Places:
     def tick(self) -> None:
         """Time-based moves: to the corner, or out of the room."""
         with self._lock:
-            if self._paused or self._place not in SEEN_PLACES or self._last_seen is None:
+            # from the corner too: lost on the way, he was "corner" by the time the doorway saw
+            # him (walk test 4, 2026-12-04)
+            leaving = self._place == "corner" and self._last_in_door
+            if self._paused or (self._place not in SEEN_PLACES and not leaving) \
+                    or self._last_seen is None:
                 return
             unseen = self._clock() - self._last_seen
             if self._last_in_door:

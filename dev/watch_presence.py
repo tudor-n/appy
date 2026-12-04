@@ -64,6 +64,7 @@ def main() -> int:
             bench = frames.get("bench")
             extra = f" | bench via {bench.mode}" if bench else ""
             blind = "" if frames["laptop"].ok() else " | LAPTOP CAMERA BLIND"
+            blind += " | last seen in the doorway" if places._last_in_door else ""
             print(f"{datetime.now():%H:%M:%S} {watcher.summary()} | place: "
                   f"{places.place_line() or 'unknown'}{extra}{blind}", flush=True)
     except KeyboardInterrupt:

@@ -58,6 +58,24 @@ class PlacesTests(unittest.TestCase):
         self.run_for(1, "laptop", IN_DOOR)
         self.run_for(16)
 
+    def test_from_the_corner_out_through_the_door(self):
+        # walk test 4, 2026-12-04: lost for a few seconds between the desk and the door, so he
+        # was already "corner" when the doorway saw him, and the bye never came
+        self.p.observe("laptop", DESK)
+        self.run_for(6)
+        self.assertEqual(self.p.place(), "corner")
+        self.run_for(1, "laptop", IN_DOOR)
+        self.assertEqual(self.p.place(), "corner")
+        self.run_for(16)
+        self.assertEqual(self.p.place(), "out")
+        self.assertIn("leave", self.events)
+
+    def test_a_corner_without_the_door_stays_the_corner(self):
+        self.p.observe("laptop", DESK)
+        self.run_for(60)
+        self.assertEqual(self.p.place(), "corner")
+        self.assertNotIn("leave", self.events)
+
     def test_first_sighting_is_an_arrival_and_first_of_the_day(self):
         self.p.observe("laptop", DESK)
         self.assertEqual(self.events, [("arrive", None, True, "desk")])
