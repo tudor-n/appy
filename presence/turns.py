@@ -5,7 +5,6 @@ from __future__ import annotations
 # hello; the bye on the way out still comes)
 GREET_AFTER_S = 10 * 60
 # Walking out this soon after a turn is him leaving mid-conversation: no bye on top of the answer
-BYE_QUIET_S = 60
 
 
 def _duration(seconds: float) -> str:
@@ -51,10 +50,10 @@ def hello_turn(away_s: float | None, first_today: bool, place: str, mode: str,
             f"something is due soon. No tool calls.")
 
 
-def bye_turn(mode: str, quiet_for: float) -> str | None:
-    """What Appy is told when Tudor walks out of the room, or None: banter mode only, and not
-    right after a turn (BYE_QUIET_S)."""
-    if mode != "banter" or quiet_for < BYE_QUIET_S:
+def bye_turn(mode: str) -> str | None:
+    """What Appy is told when Tudor walks out of the room, or None: banter mode only. Every time
+    he leaves, even right after a turn (Tudor, 2026-12-04)."""
+    if mode != "banter":
         return None
     return ("[presence] Tudor just walked out of the room. Say one short, casual bye (a few "
             "words), no question. No tool calls.")

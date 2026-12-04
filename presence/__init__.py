@@ -14,13 +14,13 @@ from presence import config
 from presence.cameras import SYSFS
 from presence.hub import Hub
 from presence.models import FILES, MODELS_DIR
-from presence.turns import BYE_QUIET_S, GREET_AFTER_S, bye_turn, hello_turn
+from presence.turns import GREET_AFTER_S, bye_turn, hello_turn
 
-__all__ = ["Hub", "build", "hello_turn", "bye_turn", "GREET_AFTER_S", "BYE_QUIET_S"]
+__all__ = ["Hub", "build", "hello_turn", "bye_turn", "GREET_AFTER_S"]
 
 
 def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],
-          quiet_for: Callable[[], float], env=os.environ, data: Path = config.DATA,
+          env=os.environ, data: Path = config.DATA,
           models_dir: Path = MODELS_DIR, sysfs: Path = SYSFS) -> Hub:
     """The hub Appy asks, with the cameras running when they can. Without them (off, not set
     up, no models, no laptop camera) Tudor is always in the room and nothing is said."""
@@ -35,12 +35,12 @@ def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],
     if not all((models_dir / name).exists() for name in FILES.values()):
         return without("the models are missing (run: appy --setup-presence)")
     try:
-        return _start(queue, mode, quiet_for, env, data, models_dir, sysfs, without)
+        return _start(queue, mode, env, data, models_dir, sysfs, without)
     except Exception as exc:  # a broken model or camera must never stop Appy from starting
         return without(f"{type(exc).__name__}: {exc}")
 
 
-def _start(queue, mode, quiet_for, env, data, models_dir, sysfs, without) -> Hub:
+def _start(queue, mode, env, data, models_dir, sysfs, without) -> Hub:
     from presence.cameras import BenchCamera, LaptopCamera, find_cameras
     cams = find_cameras(sysfs, env)
     if "laptop" not in cams:
@@ -54,7 +54,7 @@ def _start(queue, mode, quiet_for, env, data, models_dir, sysfs, without) -> Hub
         door,
         on_arrive=lambda away, first, place: queue("presence", hello_turn(
             away, first, place, mode(), datetime.now().hour)),
-        on_leave=lambda: queue("presence", bye_turn(mode(), quiet_for())),
+        on_leave=lambda: queue("presence", bye_turn(mode())),
         state_file=data / "presence_state.json")
     frames = {"laptop": LaptopCamera(cams["laptop"])}
     if "bench" in cams and env.get("APPY_PRESENCE_CAMERAS", "").strip() != "laptop":

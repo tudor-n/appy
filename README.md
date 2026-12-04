@@ -264,8 +264,8 @@ whether one is Tudor, and a tracker keeps that name while his back is turned. St
 ignored.
 
 **Hello and bye:** in banter mode Appy says hello the first time it sees him each day, and
-when he comes back after 10 minutes or more out of the room. It says a short bye when he walks
-out (unless they were just talking). Focus mode tracks but says nothing. Every turn's stamp
+when he comes back after 10 minutes or more out of the room. It says a short bye every time he
+walks out. Focus mode tracks but says nothing. Every turn's stamp
 says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).
 
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into

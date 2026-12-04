@@ -42,7 +42,7 @@ def main() -> int:
               f"{'Appy would say hello' if said else 'no hello'}")
 
     def leave():
-        print(f"\n>>> LEFT the room: {'Appy would say bye' if bye_turn('banter', 600) else 'no bye'}")
+        print(f"\n>>> LEFT the room: {'Appy would say bye' if bye_turn('banter') else 'no bye'}")
 
     places = Places(config.load_door(), on_arrive=arrive, on_leave=leave,
                     # a fresh file: every run counts as the first of the day

@@ -48,7 +48,7 @@ class BuildTests(unittest.TestCase):
     def build(self, env, **kw):
         with redirect_stdout(io.StringIO()) as out:
             hub = presence.build(lambda s, t: self.queued.append((s, t)), lambda: "banter",
-                                 lambda: 600.0, env=env, data=self.data,
+                                 env=env, data=self.data,
                                  models_dir=self.data / "models", **kw)
         return hub, out.getvalue()
 

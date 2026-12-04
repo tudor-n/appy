@@ -269,15 +269,14 @@ def main():
         ducker.release("user")
 
     # Presence (4.2): where Tudor is in the room (see presence/).
-    turn_times = {"end": time.monotonic(), "user": 0.0}
+    turn_times = {"user": 0.0}
 
     def queue_self_started(source: str, text: str | None):
         if text:
             turn_queue.put((source, text, time.monotonic()))
 
     # APPY_PRESENCE=0 turns it off; without the cameras he's always "in the room"
-    presence = presence_pkg.build(queue_self_started, tools.current_mode,
-                                  lambda: time.monotonic() - turn_times["end"])
+    presence = presence_pkg.build(queue_self_started, tools.current_mode)
 
     ear = Ear(on_speech_start=on_speech_start, on_speech_discarded=on_speech_discarded,
               # HEARING-WORKAROUND(respeaker): cap turns while the mic hears music
@@ -470,7 +469,6 @@ def main():
                     speaker.wait()
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
-                    turn_times["end"] = time.monotonic()
                 agent.maybe_compact()
                 continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
@@ -522,7 +520,6 @@ def main():
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
-                turn_times["end"] = time.monotonic()
             # Between turns, once Appy has finished speaking; anything said meanwhile is
             # queued in turn_queue, not lost
             agent.maybe_compact()

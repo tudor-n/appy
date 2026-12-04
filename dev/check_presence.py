@@ -27,7 +27,7 @@ SAMPLE = {"core": "- Tudor lives in Sibiu.", "index": "appy | Appy | Tudor's voi
 PROJECTS = [{"slug": s, "title": s.title()} for s in ("dummy", "appy", "fifi", "workbench")]
 CASES = [
     ("bye, evening", "[09:41 PM · Thu 3 Dec 2026 · BANTER · at the coding desk since 18:02]",
-     bye_turn("banter", 600)),
+     bye_turn("banter")),
     ("back after 25 min, afternoon, workbench",
      "[03:12 PM · Thu 3 Dec 2026 · BANTER · at the workbench]",
      hello_turn(25 * 60, False, "workbench", "banter", 15)),

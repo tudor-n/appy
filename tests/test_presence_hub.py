@@ -63,11 +63,11 @@ class TurnTests(unittest.TestCase):
         self.assertIn("door", text)
 
     def test_bye_rules(self):
-        bye = bye_turn("banter", 61)
+        # every time he leaves, even right after talking (Tudor, 2026-12-04); never in focus
+        bye = bye_turn("banter")
         self.assertIn("room", bye)
         self.assertIn("[presence]", bye)
-        self.assertIsNone(bye_turn("banter", 30))
-        self.assertIsNone(bye_turn("focus", 600))
+        self.assertIsNone(bye_turn("focus"))
 
 
 class HubTests(unittest.TestCase):
