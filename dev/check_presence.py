@@ -4,7 +4,7 @@ ready-made (presence/byes.py), not the model's.
 Sends each presence prompt with the real system prompt (prompt.txt + docs/desk-prompt.md +
 a sample memory block + projects block) and the full tool set to the LLM in .env (BASE_URL /
 MODEL), like main.py does, and checks the reply: no tool call, short, Appy's [expression]
-tag first, no "[presence]" echoed, no question in the bye. Nothing is run or written.
+tag first, no "[presence]" echoed. Nothing is run or written.
 
     .venv/bin/python dev/check_presence.py [runs, default 1]
 """
@@ -60,8 +60,7 @@ def main():
             problems = [p for p, bad in (
                 ("tool call", bool(msg.tool_calls)), ("no [tag]", not re.match(r"^\[\w+\]", reply)),
                 ("echoes [presence]", "presence" in reply.lower()),
-                (f"{words} words", words > MAX_WORDS),
-                ("question", False)) if bad]
+                (f"{words} words", words > MAX_WORDS)) if bad]
             total += 1
             passed += not problems
             print(f"{'PASS' if not problems else 'FAIL'} {name}: {reply!r}"
