@@ -296,8 +296,10 @@ class RouteRewriteTests(unittest.TestCase):
                   '[21:02] A called desk({"query": "wrist servo: nothing"})\n'
                   '[21:03] A called desk_add({"kind": "task", "text": "Say \\"hi\\" to Dummy", "due": "20')
         self.assertEqual(desk_texts(window), ["Wrist servo: MG996R", "Say \"hi\" to Dummy"])
-        cut = '[21:03] A called desk_add({"kind": "task", "text": "Print the clamp'
-        self.assertEqual(desk_texts(cut), [])  # cut before the closing quote
+        # cut before the closing quote (a transcript before desk_add calls were kept whole):
+        # what's there still counts
+        cut = '[21:03] A called desk_add({"kind": "task", "text": "Print the clamp\\nand the arm…)'
+        self.assertEqual(desk_texts(cut), ["Print the clamp\nand the arm"])
         self.assertEqual(desk_texts("U: hi"), [])
 
     def test_route_drops_facts_the_live_model_filed_in_the_desk(self):
@@ -312,6 +314,29 @@ class RouteRewriteTests(unittest.TestCase):
         llm = FakeLLM(["dummy-tech: Dummy's wrist servo is an MG996R."])
         with redirect_stdout(io.StringIO()):
             self.assertEqual(route(llm, "", "", [], window, existing={"dummy-tech"})[0], [])
+
+    def test_route_drops_a_spec_list_the_live_model_filed(self):
+        # 2026-12-04: Tudor filed Fifi's 8 spec lines in one desk_add; the transcript cut the
+        # call at 200 characters, desk_texts skipped it, and all 7 facts went to a proposal
+        spec = ("Motors: 2x N20 motors\\nChassis: 2 casters on flexible arms for suspension\\n"
+                "Microcontroller: Raspberry Pi Pico\\nSensors: 4x optical sensors (2 per encoder "
+                "disc)\\nPower: 2S 18650 batteries with USB-C charging and BMS module\\nDriver: "
+                "Motor driver module on powerboard\\nVoltage Regulation: Buck converter (8.4V to "
+                "5.1V)\\nIMU: For position data")
+        window = ('U: write down some specs\n'
+                  '[10:12] A called desk_add({"kind":"spec","project":"fifi","text":"' + spec + '"})')
+        facts = ["Fifi's chassis uses 2 casters on flexible arms for suspension.",
+                 "Fifi uses 2 N20 motors.", "Fifi's microcontroller is a Raspberry Pi Pico.",
+                 "Fifi uses 4 optical sensors, with 2 for each of the 2 encoder discs.",
+                 "Fifi is powered by 2S 18650 batteries with USB-C charging and a BMS module.",
+                 "Fifi's power setup includes a motor driver module on the powerboard and a buck "
+                 "converter to step down from 8.4V to approximately 5.1V.",
+                 "Fifi uses an IMU to read position data.",
+                 "Tudor wants Fifi to map his room one day."]
+        llm = FakeLLM(["".join(f"fifi: {f}\n" for f in facts)])
+        with redirect_stdout(io.StringIO()):
+            notes, _ = route(llm, "", "", [], window, existing={"fifi"})
+        self.assertEqual([n["facts"] for n in notes], [["Tudor wants Fifi to map his room one day."]])
 
     def test_route_passes_specs_on_for_the_rewrite_to_leave_out(self):
         # dropping a whole fact for its value lost the idea with it ("the HUD will run on a

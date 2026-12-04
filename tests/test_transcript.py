@@ -43,6 +43,14 @@ class RenderTests(unittest.TestCase):
         self.assertIn("A called t(" + "a" * 199 + "…)", turn)
         self.assertIn("  -> " + "r" * 199 + "…", turn)
 
+    def test_a_desk_add_call_is_kept_whole(self):
+        # the consolidator checks its facts against desk_add texts: a cut spec list let
+        # them through (2026-12-04)
+        spec = "Motors: 2x N20 motors\\n" * 20
+        events = [ev("user", text="q", source="text"),
+                  ev("tool_call", call_id="c", name="desk_add", args='{"text":"' + spec + '"}')]
+        self.assertIn('{"text":"' + spec + '"})', render_turns(events)[0])
+
     def test_turn_error_marks_no_reply(self):
         events = [ev("user", text="remember my bike is red", source="voice"),
                   ev("tool_call", call_id="c", name="memory_remember", args="{}"),

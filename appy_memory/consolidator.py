@@ -201,7 +201,8 @@ def _dump(path: Path | None, prompt: str, outputs: list[str]) -> None:
 # desk_add calls in a window: `A called desk_add({"kind": ..., "text": "..."` (the args may be cut
 # short, so the text is pulled out with a regex, not json.loads)
 _DESK_ADD = re.compile(r'A called desk_add\((.*)')
-_DESK_TEXT = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)"')
+# (no closing quote needed: a call the transcript cut short still counts, up to the cut)
+_DESK_TEXT = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)')
 
 
 def desk_texts(window: str) -> list[str]:
@@ -211,7 +212,8 @@ def desk_texts(window: str) -> list[str]:
         m = _DESK_ADD.search(line)
         t = _DESK_TEXT.search(m.group(1)) if m else None
         if t:
-            out.append(t.group(1).replace('\\"', '"').replace("\\\\", "\\"))
+            text = re.sub(r"…\)?$", "", t.group(1))
+            out.append(re.sub(r'\\(["\\n])', lambda e: "\n" if e[1] == "n" else e[1], text))
     return out
 
 
