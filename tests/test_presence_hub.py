@@ -107,6 +107,26 @@ class TurnTests(unittest.TestCase):
         self.assertIsNone(bye_turn("focus"))
 
 
+class FakeRemarks:
+    def __init__(self):
+        self.ticks, self.resets, self.turns, self.breaks, self.results = [], 0, 0, [], []
+
+    def tick(self, place):
+        self.ticks.append(place)
+
+    def reset(self):
+        self.resets += 1
+
+    def turn_done(self):
+        self.turns += 1
+
+    def take_break(self, on):
+        self.breaks.append(on)
+
+    def result(self, said):
+        self.results.append(said)
+
+
 class HubTests(unittest.TestCase):
     def setUp(self):
         self.places = FakePlaces()
@@ -174,6 +194,34 @@ class HubTests(unittest.TestCase):
                            (datetime(2026, 12, 4, 12, 35), "for 2 h 15 min")):
             hub = Hub(self.places, clock=self.clock, wall=lambda now=now: now)
             self.assertEqual(hub.place_words(), f"at the coding desk {words}")
+
+    def test_remarks_follow_the_place_while_seeing(self):
+        fake = self.hub.remarks = FakeRemarks()
+        self.places._place = "workbench"
+        self.hub.tick()
+        self.assertEqual(fake.ticks, ["workbench"])
+        self.hub.camera_ok(False)
+        self.hub.tick()
+        self.assertEqual(fake.ticks, ["workbench"])
+
+    def test_blind_then_seeing_again_starts_over(self):
+        fake = self.hub.remarks = FakeRemarks()
+        self.hub.camera_ok(False)
+        self.assertEqual(fake.resets, 0)
+        self.hub.camera_ok(True)
+        self.assertEqual(fake.resets, 1)
+
+    def test_passthroughs_and_no_remarks(self):
+        fake = self.hub.remarks = FakeRemarks()
+        self.hub.turn_done()
+        self.hub.take_break(True)
+        self.hub.remark_result(False)
+        self.assertEqual((fake.turns, fake.breaks, fake.results), (1, [True], [False]))
+        bare = Hub(None, clock=self.clock)
+        for call in (bare.tick, bare.turn_done, lambda: bare.take_break(True),
+                     lambda: bare.remark_result(True)):
+            call()
+        self.assertIsNone(bare.remarks)
 
     def test_heard_reaches_places(self):
         self.hub.heard()

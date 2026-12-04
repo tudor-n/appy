@@ -6,6 +6,7 @@ Appy treats him as in the room and says no hello or bye.
 """
 
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -14,12 +15,16 @@ from presence import config
 from presence.cameras import SYSFS
 from presence.hub import Hub
 from presence.models import FILES, MODELS_DIR
+from presence.remarks import FAST, Remarks, Timings
+from presence.state import read_state
 from presence.turns import break_turn, bye_turn, hello_turn, remark_turn
 
-__all__ = ["Hub", "build", "hello_turn", "bye_turn", "remark_turn", "break_turn"]
+__all__ = ["Hub", "build", "hello_turn", "bye_turn", "remark_turn", "break_turn",
+           "remarks_for"]
 
 
 def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],
+          state: Callable[[str], dict] | None = None,
           env=os.environ, data: Path = config.DATA,
           models_dir: Path = MODELS_DIR, sysfs: Path = SYSFS) -> Hub:
     """The hub Appy asks, with the cameras running when they can. Without them (off, not set
@@ -35,12 +40,38 @@ def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],
     if not all((models_dir / name).exists() for name in FILES.values()):
         return without("the models are missing (run: appy --setup-presence)")
     try:
-        return _start(queue, mode, env, data, models_dir, sysfs, without)
+        return _start(queue, mode, state, env, data, models_dir, sysfs, without)
     except Exception as exc:  # a broken model or camera must never stop Appy from starting
         return without(f"{type(exc).__name__}: {exc}")
 
 
-def _start(queue, mode, env, data, models_dir, sysfs, without) -> Hub:
+def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str],
+                state: Callable[[str], dict] | None, env) -> Remarks:
+    """The remark rules (PR 2b), wired to say what's due: what's on is read in a background
+    thread (state(place) gives the readers, see presence/state.py), then the turn is queued as
+    "remark" for main.py, which reports back whether it was said."""
+    fast = env.get("APPY_PRESENCE_FAST", "").strip() == "1"
+    if fast:
+        print("[presence] fast timings (APPY_PRESENCE_FAST)")
+
+    def say(kind: str, place: str, minutes: int) -> None:
+        try:
+            hour = datetime.now().hour
+            if kind == "break":
+                text = break_turn(place, minutes, hour)
+            else:
+                text = remark_turn(place, hour, read_state(state(place) if state else {}))
+            queue("remark", text)
+        except Exception as exc:  # never a crash; it's still due, and comes back later
+            print(f"[presence] remark: {type(exc).__name__}: {exc}")
+            remarks.result(False)
+
+    remarks = Remarks(lambda *due: threading.Thread(target=say, args=due, daemon=True).start(),
+                      mode, FAST if fast else Timings())
+    return remarks
+
+
+def _start(queue, mode, state, env, data, models_dir, sysfs, without) -> Hub:
     from presence.cameras import BenchCamera, LaptopCamera, find_cameras
     cams = find_cameras(sysfs, env)
     if "laptop" not in cams:
@@ -50,10 +81,15 @@ def _start(queue, mode, env, data, models_dir, sysfs, without) -> Hub:
     from presence.watcher import Watcher
 
     door = config.load_door(data / "presence.json")
+    remarks = remarks_for(queue, mode, state, env)
+
+    def on_arrive(away, first, place):
+        remarks.arrived()  # no remark where he arrives: the hello is the line (Tudor)
+        queue("presence", hello_turn(away, first, place, mode(), datetime.now().hour))
+
     places = Places(
         door,
-        on_arrive=lambda away, first, place: queue("presence", hello_turn(
-            away, first, place, mode(), datetime.now().hour)),
+        on_arrive=on_arrive,
         # the bye is ready-made and said at once (presence/byes.py, main.py "bye")
         on_leave=lambda: queue("bye", bye_turn(mode())),
         state_file=data / "presence_state.json")
@@ -64,6 +100,7 @@ def _start(queue, mode, env, data, models_dir, sysfs, without) -> Hub:
     faces = FaceId(models_dir / FILES["yunet"], models_dir / FILES["sface"],
                    config.load_face(data / "face.npy"))
     hub = Hub(places)
+    hub.remarks = remarks
     hub.watcher = Watcher(frames, detector, faces, places, hub, door=door,
                           furniture=config.furniture(data / "presence.json"),
                           debug=env.get("APPY_PRESENCE_DEBUG", "").strip() == "1")

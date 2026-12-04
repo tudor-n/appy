@@ -129,15 +129,20 @@ class Watcher:
     def _housekeeping(self) -> None:
         while not self._stop.wait(HOUSEKEEPING_S):
             try:
-                bench = self._cams.get("bench")
-                if bench is not None and hasattr(bench, "poll"):
-                    bench.poll()
-                self._places.tick()
-                if self._debug and time.monotonic() - self._debug_at >= 1.0:
-                    self._debug_at = time.monotonic()
-                    print(f"[presence:debug] {self.detail()} | {self._places.place()}", flush=True)
+                self.housekeep()
             except Exception as exc:
                 print(f"[presence] housekeeping: {type(exc).__name__}: {exc}")
+
+    def housekeep(self) -> None:
+        """One round: the bench camera's hand-back, time-based moves, then the remark rules."""
+        bench = self._cams.get("bench")
+        if bench is not None and hasattr(bench, "poll"):
+            bench.poll()
+        self._places.tick()
+        self._hub.tick()
+        if self._debug and time.monotonic() - self._debug_at >= 1.0:
+            self._debug_at = time.monotonic()
+            print(f"[presence:debug] {self.detail()} | {self._places.place()}", flush=True)
 
     def stop(self) -> None:
         self._stop.set()

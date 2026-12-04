@@ -91,5 +91,61 @@ class BuildTests(unittest.TestCase):
         hub.stop()
 
 
+class RemarksWiringTests(unittest.TestCase):
+    def setUp(self):
+        self.queued = []
+        self.arrived = []
+
+    def remarks(self, env=None, state=None):
+        return presence.remarks_for(lambda s, t: self.queued.append((s, t)), lambda: "banter",
+                                    state, env or {})
+
+    def wait_for_queue(self):
+        import time
+        deadline = time.monotonic() + 2
+        while not self.queued and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    def test_a_due_remark_is_queued_with_the_state(self):
+        r = self.remarks(state=lambda place: {"lamp": lambda: False})
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "workbench", 0)
+            self.wait_for_queue()
+        self.assertEqual(len(self.queued), 1)
+        source, text = self.queued[0]
+        self.assertEqual(source, "remark")
+        self.assertIn("workbench", text)
+        self.assertIn("lamp is off", text)
+
+    def test_a_due_break_is_queued(self):
+        r = self.remarks()
+        with redirect_stdout(io.StringIO()):
+            r._on_due("break", "desk", 61)
+            self.wait_for_queue()
+        self.assertEqual(self.queued[0][0], "remark")
+        self.assertIn("1 h 1 min", self.queued[0][1])
+
+    def test_a_broken_state_reader_reports_dropped(self):
+        def state(place):
+            raise RuntimeError("no strip")
+        r = self.remarks(state=state)
+        dropped = []
+        r.result = dropped.append
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "desk", 0)
+            import time
+            deadline = time.monotonic() + 2
+            while not dropped and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(dropped, [False])
+        self.assertEqual(self.queued, [])
+
+    def test_fast_mode(self):
+        from presence.remarks import FAST, Timings
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.remarks({"APPY_PRESENCE_FAST": "1"})._t, FAST)
+            self.assertEqual(self.remarks({})._t, Timings())
+
+
 if __name__ == "__main__":
     unittest.main()

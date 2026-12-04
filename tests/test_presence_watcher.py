@@ -75,6 +75,10 @@ class FakePlaces:
 class FakeHub:
     def __init__(self):
         self.health = []
+        self.ticks = 0
+
+    def tick(self):
+        self.ticks += 1
 
     def camera_ok(self, ok):
         self.health.append(ok)
@@ -281,6 +285,15 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual((w.fps("laptop"), w.fps("bench")), (5.0, 2.0))
         self.detector.on_gpu = False
         self.assertEqual((w.fps("laptop"), w.fps("bench")), (2.0, 2.0))
+
+
+class HousekeepTests(unittest.TestCase):
+    def test_housekeeping_ticks_places_then_the_hub(self):
+        from presence.watcher import Watcher
+        places, hub = FakePlaces(), FakeHub()
+        w = Watcher({}, None, None, places, hub)
+        w.housekeep()
+        self.assertEqual((places.ticks, hub.ticks), (1, 1))
 
 
 if __name__ == "__main__":
