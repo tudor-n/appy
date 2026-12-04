@@ -9,6 +9,10 @@ answers the review panel's buttons and the pill's auto-approve toggle.
 `--demo` replays a short made-up conversation on connect (bubbles, status pills, a
 weather card, a now-playing card, a memory pill and a part-filled compact ring), for
 looking at the UI. MOCK_MUSIC=paused shows the now-playing card paused.
+`--desk` plays the desk card on connect: the to-do list (with a weather card beside it),
+the projects, a project's spec and tasks, a few desk pills, then closes it and opens the to-do list again to click
+around in. It answers the card's clicks (tick, un-tick, open a project or tab, a pill's
+Undo) and prints every desk_* event the overlay sends.
 MOCK_PORT picks the port (default 8001); pair it with the overlay's APPY_WS_URL.
 """
 import asyncio
@@ -167,6 +171,169 @@ async def memory_demo(ws: WebSocket, data: dict, items: list) -> None:
     await ws.send_json({"type": "memory_proposals", "items": items})
 
 
+# --desk: a made-up desk, answered like desk_view.py would
+DESK_DEMO = "--desk" in sys.argv
+DESK_ITEMS = [
+    {"id": "r-1a2b", "text": "Call the dentist", "kind": "reminder", "label": "10:00", "prio": "normal", "overdue": False, "project": None},
+    {"id": "t-3c4d", "text": "Order 2 servos", "kind": "task", "label": "Fri", "prio": "high", "overdue": False, "project": "dummy"},
+    {"id": "t-5e6f", "text": "Reprint wrist sleeve", "kind": "task", "label": "", "prio": "normal", "overdue": False, "project": "dummy"},
+    {"id": "t-7a8b", "text": "Networks homework", "kind": "task", "label": "Mon", "prio": "normal", "overdue": True, "project": None},
+    {"id": "t-9c0d", "text": "Try bigger wheels on the rover chassis", "kind": "task", "label": "", "prio": "low", "overdue": False, "project": "fifi"},
+    {"id": "t-1e2f", "text": "Flash the new ESP32 firmware", "kind": "task", "label": "Dec 9", "prio": "normal", "overdue": False, "project": "dummy"},
+    {"id": "t-3a4b", "text": "Buy kapton tape", "kind": "task", "label": "", "prio": "normal", "overdue": False, "project": None},
+    {"id": "t-5c6d", "text": "Back up the NAS", "kind": "task", "label": "", "prio": "low", "overdue": False, "project": "workbench"},
+]
+DESK_TITLES = {"dummy": "Dummy", "fifi": "Fifi", "workbench": "Workbench", "appy": "Appy"}
+DESK_SPEC = [
+    {"name": "Hardware", "lines": [{"key": "Wrist servo", "value": "MG996R"},
+                                   {"key": "Controller", "value": "ESP32-S3"},
+                                   {"key": "Power", "value": "6 V 5 A buck from a 3S pack, with a "
+                                                            "separate 5 V rail for the logic"},
+                                   {"key": "", "value": "Gripper printed in PETG"}]},
+    {"name": "Software", "lines": [{"key": "Version", "value": "v0.9"},
+                                   {"key": "Wake word", "value": "Dummy"}]},
+]
+DESK_JOURNAL = [{"date": "2026-12-03", "entries": ["Wired the wrist servo; it jitters under load.",
+                                                   "Tried a 470 uF cap on the servo rail: better."]},
+                {"date": "2026-12-01", "entries": ["Printed the new gripper fingers."]}]
+DESK_NOTES = [{"date": "2026-12-02", "text": "The MG996R stalls at about 2.5 A."},
+              {"date": "2026-11-28", "text": "Order spare horns with the next servos."}]
+
+
+class MockDesk:
+    def __init__(self):
+        self.open = {i["id"]: dict(i) for i in DESK_ITEMS}
+        self.done: dict = {}
+        self.commits = 0
+        self.view: dict = {}
+
+    def _commit(self) -> str:
+        self.commits += 1
+        return f"d{self.commits:03d}"
+
+    def _items(self, project=None) -> list:
+        items = [i for i in self.open.values() if project is None or i["project"] == project]
+        mixed = len({i["project"] for i in items}) > 1
+        return [{**i, "project": DESK_TITLES.get(i["project"]) if mixed and i["project"] else None}
+                for i in items]
+
+    def added(self, id: str, text: str, slug: str) -> dict:
+        self.open[id] = {"id": id, "text": text, "kind": "task", "label": "", "prio": "normal",
+                         "overdue": False, "project": slug}
+        return self.project(slug, "tasks")
+
+    def removed(self, id: str, slug: str) -> dict:
+        self.open.pop(id, None)
+        return self.project(slug, "tasks")
+
+    def agenda(self) -> dict:
+        items = self._items()
+        return {"type": "widget", "widget": "desk", "view": "agenda", "title": "TO DO",
+                "items": items[:6], "more": max(0, len(items) - 6)}
+
+    def projects(self) -> dict:
+        today = ["2026-12-03", "2026-12-01", "2026-11-26", "2026-11-12"]
+        return {"type": "widget", "widget": "desk", "view": "projects", "projects": [
+            {"slug": slug, "title": title, "open": len(self._items(slug)), "changed": day}
+            for (slug, title), day in zip(DESK_TITLES.items(), today)]}
+
+    def project(self, slug: str, part: str = "spec") -> dict:
+        card = {"type": "widget", "widget": "desk", "view": "project", "slug": slug,
+                "title": DESK_TITLES.get(slug, slug), "part": part}
+        if part == "tasks":
+            card.update(items=self._items(slug), more=0)
+        elif part == "journal":
+            card["days"] = DESK_JOURNAL if slug == "dummy" else []
+        elif part == "notes":
+            card["lines"] = DESK_NOTES if slug == "dummy" else []
+        else:
+            card["sections"] = DESK_SPEC if slug == "dummy" else []
+        return card
+
+    async def show(self, ws: WebSocket, card: dict) -> None:
+        self.view = card
+        await ws.send_json(card)
+
+    async def resend(self, ws: WebSocket) -> None:
+        if not self.view:
+            return
+        if self.view["view"] == "agenda":
+            await self.show(ws, self.agenda())
+        elif self.view["view"] == "project":
+            await self.show(ws, self.project(self.view["slug"], self.view["part"]))
+
+    async def clicked(self, ws: WebSocket, data: dict) -> None:
+        kind = data["type"]
+        if kind == "desk_open":
+            await self.show(ws, self.project(data["slug"], data.get("part") or "spec"))
+            return
+        if kind == "desk_undo":
+            await ws.send_json({"type": "desk_committed", "kind": "undo",
+                                "summary": "Undid: the last change", "commit": self._commit()})
+            return
+        id = data.get("id", "")
+        if kind == "desk_done" and id in self.open:
+            item = self.open.pop(id)
+            self.done[id] = item
+            summary = f"Done: {item['text']}"
+        elif kind == "desk_undone" and id in self.done:
+            item = self.done.pop(id)
+            self.open[id] = item
+            summary = f"Not done: {item['text']}"
+        else:
+            await ws.send_json({"type": "desk_error", "text": f"No item {id}"})
+            return
+        await ws.send_json({"type": "desk_committed", "kind": kind.removeprefix("desk_"),
+                            "summary": summary, "commit": self._commit(), "what": "task",
+                            "detail": item["text"]})
+        # like the real backend, which re-sends the card after the Mac answers (in the
+        # background, so clicks in the meantime still arrive)
+        asyncio.create_task(self.resend_later(ws))
+
+    async def resend_later(self, ws: WebSocket) -> None:
+        await asyncio.sleep(float(os.getenv("MOCK_DESK_DELAY", "0.4")))
+        await self.resend(ws)
+
+
+async def play_desk(ws: WebSocket, desk: MockDesk) -> None:
+    await asyncio.sleep(0.8)
+    steps = [
+        (desk.agenda(), 1.5),
+        # a weather card beside it: the desk card moves a column further out
+        ({"type": "widget", "widget": "weather", "city": "Sibiu", "temp_c": 4.0,
+          "condition": "cloudy", "icon": "cloudy"}, 2.5),
+        (desk.projects(), 3.5),
+        (desk.project("dummy"), 3.5),
+        (desk.project("dummy", "tasks"), 3.0),
+        # refreshes of the same view: a task filed (it unfolds in), one gone (folds away)
+        (lambda: desk.added("t-9e9e", "Order more PETG", "dummy"), 2.0),
+        (lambda: desk.removed("t-5e6f", "dummy"), 2.5),
+        ({"type": "desk_committed", "kind": "add", "summary": "Filed under General",
+          "commit": desk._commit(), "what": "task", "detail": "buy kapton tape"}, 1.0),
+        ({"type": "desk_committed", "kind": "change", "summary": "Changed: order 2 servos (due Fri)",
+          "commit": desk._commit(), "what": "task", "detail": "order 2 servos · due Fri"}, 5.0),
+        # past the burst window: a pill of its own, that made a project
+        ({"type": "desk_committed", "kind": "add", "summary": "Noted in Lumen",
+          "commit": desk._commit(), "what": "note", "detail": "Lumen: try a warmer LED",
+          "new_project": "Lumen"}, 2.5),
+        ({"type": "desk_card_close"}, 2.0),
+        (desk.agenda(), 0.0),
+    ]
+    if os.getenv("MOCK_DESK_SCENARIO") == "rows":  # just rows coming and going
+        steps = [(desk.project("dummy", "tasks"), 4.0),
+                 (lambda: desk.added("t-9e9e", "Order more PETG", "dummy"), 4.0),
+                 (lambda: desk.removed("t-5e6f", "dummy"), 4.0)]
+    for event, pause in steps:
+        if callable(event):
+            event = event()
+        print(f"[desk] -> {event.get('view') or event.get('widget') or event['type']}")
+        if event.get("widget") == "desk":
+            await desk.show(ws, event)
+        else:
+            await ws.send_json(event)
+        await asyncio.sleep(pause)
+
+
 # The compact ring: a made-up context size that grows with the history, against the
 # real backend's default auto-compact point
 MOCK_COMPACT_AT = 9500
@@ -231,6 +398,9 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.send_json(context_event(history))
     if "--demo" in sys.argv:
         await play_demo(ws, history)
+    desk = MockDesk()
+    if DESK_DEMO:
+        asyncio.create_task(play_desk(ws, desk))
     proposals = [dict(p) for p in SAMPLE_PROPOSALS] if MEMORY_DEMO else []
     if "--busy" in sys.argv:
         await ws.send_json({"type": "status", "state": "thinking", "label": "thinking"})
@@ -245,6 +415,12 @@ async def websocket_endpoint(ws: WebSocket):
         while True:
             raw_msg = await ws.receive_text()
             data = json.loads(raw_msg)
+
+            if str(data.get("type", "")).startswith("desk_"):
+                print(f"[desk] <- {raw_msg}")
+                if DESK_DEMO:
+                    await desk.clicked(ws, data)
+                continue
 
             if MEMORY_DEMO and data.get("type") in ("memory_decision", "memory_undo",
                                                     "memory_auto_approve"):

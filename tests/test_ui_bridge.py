@@ -122,6 +122,60 @@ class UiBridgeTests(unittest.TestCase):
             ws.send_json({"type": "user_text", "text": "  "})
         self.assertEqual(calls, [None, ["c3", "c2"]])
 
+    def test_desk_clicks_reach_callbacks(self):
+        calls = []
+        bridge = UiBridge(on_desk_done=lambda i: calls.append(("done", i)),
+                          on_desk_undone=lambda i: calls.append(("undone", i)),
+                          on_desk_open=lambda s, p: calls.append(("open", s, p)),
+                          on_desk_undo=lambda c: calls.append(("undo", c)))
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            ws.send_json({"type": "desk_done", "id": "t-aaaa"})
+            ws.send_json({"type": "desk_undone", "id": "t-aaaa"})
+            ws.send_json({"type": "desk_done"})  # malformed: ignored
+            ws.send_json({"type": "desk_open", "slug": "dummy", "part": "journal"})
+            ws.send_json({"type": "desk_open", "slug": "dummy"})
+            ws.send_json({"type": "desk_undo"})
+            ws.send_json({"type": "desk_undo", "commits": ["c2", "c1"]})
+            ws.send_json({"type": "desk_undo", "commits": [3]})
+            ws.send_json({"type": "user_text", "text": "  "})
+        self.assertEqual(calls, [("done", "t-aaaa"), ("undone", "t-aaaa"),
+                                 ("open", "dummy", "journal"), ("open", "dummy", "spec"),
+                                 ("undo", None), ("undo", ["c2", "c1"])])
+
+    def test_desk_card_is_replayed_until_closed(self):
+        bridge = UiBridge()
+        bridge.desk_card({"view": "agenda", "title": "TO DO", "items": [], "more": 0})
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            self.assertEqual(receive(ws), {"type": "widget", "widget": "desk",
+                                           "view": "agenda", "title": "TO DO",
+                                           "items": [], "more": 0})
+        sent = []
+        bridge.emit = sent.append
+        bridge.desk_card_close()
+        self.assertEqual(sent, [{"type": "desk_card_close"}])
+        self.assertIsNone(bridge.last_desk)
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:  # the closed state is
+            self.assertEqual(receive(ws), {"type": "desk_card_close"})
+
+    def test_a_new_brain_closes_a_desk_card_left_by_the_last_run(self):
+        # the overlay outlives the brain: a card it still shows must not linger
+        bridge = UiBridge(get_mode=lambda: "banter")
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            self.assertEqual(receive(ws), {"type": "mode", "value": "banter"})
+            self.assertEqual(receive(ws), {"type": "desk_card_close"})
+
+    def test_desk_pill_and_error_events(self):
+        bridge = UiBridge()
+        sent = []
+        bridge.emit = sent.append
+        bridge.desk_committed("add", "Added: x", "abc", what="task", detail="Fifi: x",
+                              new_project="Fifi")
+        bridge.desk_error("nope")
+        self.assertEqual(sent, [{"type": "desk_committed", "kind": "add",
+                                 "summary": "Added: x", "commit": "abc", "what": "task",
+                                 "detail": "Fifi: x", "new_project": "Fifi"},
+                                {"type": "desk_error", "text": "nope"}])
+
     def test_memory_error_event(self):
         bridge = UiBridge()
         sent = []

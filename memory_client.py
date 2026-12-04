@@ -171,12 +171,16 @@ class MemoryClient:
     # -- session logs ---------------------------------------------------------------
 
     def upload_log(self, path: Path) -> bool:
-        """Send a finished log to the Mac and delete it here once it's stored there."""
+        """Send a finished log to the Mac and delete it here once it's stored there. The
+        Mac hears "activity" first: an upload sets the consolidator off on the model, and
+        Appy is often starting right then (a leftover log at startup, or a quick restart
+        after an exit upload). Seen 2026-12-04: the first "hi" waited 28 s behind it."""
         path = Path(path)
         try:
             data = path.read_bytes()
         except OSError:
             return False
+        self.activity()
         try:
             r = self.http.post(f"/logs/{path.stem}", content=data, timeout=UPLOAD_TIMEOUT)
         except Exception as exc:

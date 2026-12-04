@@ -15,6 +15,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from appy_memory import server
+from appy_memory.desk import Desk
 from appy_memory.server import create_app
 from appy_memory.vault import Vault
 
@@ -338,6 +339,103 @@ class DecisionTests(unittest.TestCase):
         anon = TestClient(self.app)
         for path in ("/docs", "/redoc", "/openapi.json"):
             self.assertEqual(anon.get(path).status_code, 404, path)
+
+class DeskRouteTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.desk = Desk(root / "desk").open()
+        self.app = create_app(Vault(root / "vault").open(), TOKEN, desk=self.desk)
+        self.http = TestClient(self.app, headers=AUTH)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def add(self, **over):
+        body = {"kind": "task", "text": "buy solder", "project": "dummy", "session": SID}
+        body.update(over)
+        return self.http.post("/desk/add", json=body)
+
+    def test_requires_token(self):
+        anon = TestClient(self.app)
+        self.assertEqual(anon.post("/desk/add", json={"kind": "task", "text": "x"}).status_code, 401)
+        self.assertEqual(anon.get("/desk/agenda").status_code, 401)
+        self.assertEqual(anon.post("/desk/undo", json={}).status_code, 401)
+
+    def test_rename(self):
+        self.add(project="dummy-v1")
+        r = self.http.post("/desk/rename", json={"project": "dummy-v1", "to": "Dummy", "session": SID})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.json()["project"], r.json()["was"]), ("dummy", "dummy-v1"))
+        self.add(project="fifi")
+        taken = self.http.post("/desk/rename", json={"project": "fifi", "to": "Dummy"})
+        self.assertEqual(taken.status_code, 409)
+        self.assertIn("error", taken.json())
+
+    def test_add_then_agenda_and_projects(self):
+        r = self.add()
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["project"], "dummy")
+        items = self.http.get("/desk/agenda", params={"project": "dummy"}).json()["items"]
+        self.assertEqual([i["text"] for i in items], ["buy solder"])
+        projects = self.http.get("/desk/projects").json()["projects"]
+        self.assertIn("dummy", [p["slug"] for p in projects])
+        self.assertEqual(self.http.get("/desk/search", params={"q": "solder"}).status_code, 200)
+        self.assertEqual(self.http.get("/desk/read", params={"project": "dummy", "part": "tasks"})
+                         .status_code, 200)
+        self.assertEqual(self.http.get("/desk/view", params={"project": "dummy"}).status_code, 200)
+
+    def test_bad_date_is_400_with_message(self):
+        r = self.add(due="tomorrow")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()["error"], "due/remind must be YYYY-MM-DD or YYYY-MM-DD HH:MM")
+
+    def test_unknown_id_is_404(self):
+        r = self.http.post("/desk/item/t-zzzz", json={"action": "done"})
+        self.assertEqual(r.status_code, 404)
+
+    def test_item_done_and_commit_names_session(self):
+        item_id = self.add().json()["id"]
+        r = self.http.post(f"/desk/item/{item_id}", json={"action": "done", "session": SID})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["item"]["id"], item_id)
+        self.assertIn(f"session={SID}", self.desk.git._git("log", "-1", "--format=%b"))
+        r = self.http.post(f"/desk/item/{item_id}",
+                           json={"action": "change", "prio": "high", "session": SID})
+        self.assertEqual(r.json()["item"]["prio"], "high")
+
+    def test_undo_names_session_and_stale_expect_is_409(self):
+        first = self.add().json()["commit"]
+        self.add(text="second")
+        self.assertEqual(self.http.post("/desk/undo", json={"expect": first}).status_code, 409)
+        r = self.http.post("/desk/undo", json={"session": SID})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["undone"], "desk: task dummy: second")
+        self.assertIn(f"session={SID}", self.desk.git._git("log", "-1", "--format=%b"))
+        self.assertEqual(self.http.post("/desk/undo").status_code, 200)
+
+    def test_successive_undos_walk_back(self):
+        self.add(text="first")
+        self.add(text="second")
+        undone = []
+        for _ in range(2):
+            r = self.http.post("/desk/undo", json={"session": SID})
+            self.assertEqual(r.status_code, 200)
+            undone.append(r.json()["undone"])
+        self.assertEqual(undone, ["desk: task dummy: second", "desk: task dummy: first"])
+        self.assertEqual(self.http.get("/desk/agenda").json()["items"], [])
+        # the session-bearing reverts aren't themselves undoable desk commits
+        r = self.http.post("/desk/undo", json={})
+        self.assertNotIn("desk: task dummy", r.json()["undone"] or "")
+
+    def test_no_desk_is_404(self):
+        http = TestClient(create_app(Vault(Path(self._tmp.name) / "v2").open(), TOKEN),
+                          headers=AUTH)
+        r = http.get("/desk/agenda")
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(r.json()["error"], "the desk isn't set up")
+        self.assertEqual(http.post("/desk/add", json={"kind": "task", "text": "x"}).status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

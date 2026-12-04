@@ -8,9 +8,10 @@ use gtk4::prelude::*;
 
 use crate::app::App;
 use crate::chat::format_live_dots;
+use crate::desk::DeskChange;
 use crate::protocol::{AppyState, BackendEvent, ClientEvent, Widget};
 use crate::state::{ActiveStatus, Card, SharedState};
-use crate::card::{CardKind, CARD_SIZE};
+use crate::card::CardKind;
 
 /// Lets the card render scaled-down for a couple of frames so its CSS pop-in runs.
 const CARD_POP_DELAY: Duration = Duration::from_millis(30);
@@ -100,25 +101,58 @@ impl App {
             }
             BackendEvent::MemoryError { text } => self.ui.chat.push_notice(&text),
             BackendEvent::MemorySettings { auto_approve } => s.auto_approve = Some(auto_approve),
+            // Opens on the first card; later ones replace its content in place
+            BackendEvent::Widget(Widget::Desk(card)) => {
+                self.ui.desk.set(&card);
+                self.show_card(&mut s, CardKind::Desk, now);
+            }
+            BackendEvent::DeskCardClose => {
+                if let Some(card) = s.cards[CardKind::Desk.index()].as_mut() {
+                    card.dismiss(now);
+                }
+            }
+            BackendEvent::DeskCommitted {
+                kind,
+                summary,
+                commit,
+                what,
+                detail,
+                new_project,
+            } => {
+                let tx = self.sender();
+                let undo: Rc<dyn Fn(Vec<String>)> = Rc::new(move |commits| {
+                    let _ = tx.send(ClientEvent::DeskUndo { commits });
+                });
+                let change = DeskChange { kind, what, detail, new_project, summary, commit };
+                self.ui.chat.push_desk(&change, undo);
+            }
+            BackendEvent::DeskError { text } => {
+                // A failed tick comes back un-struck when the backend re-sends the card
+                self.ui.desk.forget_ticks();
+                self.ui.chat.push_notice(&text);
+            }
         }
 
         self.sync_pill(&s);
         self.ui.mascot.queue_draw();
     }
 
-    /// Pop a card out of Appy (or keep the current one up longer).
+    /// Pop a card out of Appy (or keep the current one up longer, or bring it back if
+    /// it's on its way back in).
     fn show_card(&self, s: &mut SharedState, kind: CardKind, now: Instant) {
         let shell = self.ui.card_shell(kind);
         if let Some(card) = s.cards[kind.index()].as_mut() {
             card.refresh(now);
         } else {
-            // Start inside the mascot and fly out to its slot (see tick.rs)
+            // Start inside the mascot and fly out to its slot (see tick.rs). Visible
+            // first: a hidden card measures 0 x 0
+            shell.appear();
             let body = self.body_on_screen(s);
             let (cx, cy) = body.center();
-            let start = (cx - CARD_SIZE * 0.5, cy - CARD_SIZE * 0.5);
+            let (w, h) = self.ui.card_size(kind);
+            let start = (cx - w * 0.5, cy - h * 0.5);
             s.cards[kind.index()] = Some(Card::new(start, now));
             self.ui.move_card(kind, start);
-            shell.appear();
 
             // A little recoil, as if Appy tossed it
             let toward_left = self.card_slot(s, kind).0 < body.x;

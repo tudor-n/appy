@@ -1,3 +1,4 @@
+import ast
 import datetime
 import json
 import os
@@ -314,7 +315,7 @@ MEMORY_TOOL_SCHEMAS = [
                 "Save a fact to long-term memory. Only call this when the user explicitly "
                 "asks you to remember something. Leave out slug for facts about the user "
                 "themselves (core memory); give a slug to file it under a note (a new slug "
-                "creates the note)."
+                "creates the note). Not for tasks, reminders or project specs: use desk_add."
             ),
             "parameters": {
                 "type": "object",
@@ -378,6 +379,128 @@ def memory_remember(text: str, slug: str | None = None) -> str:
 
 def memory_forget(slug: str, text: str) -> str:
     return _memory.forget(slug, text) if _memory else _NO_MEMORY
+
+
+# The desk (desk_view.DeskView): tasks, reminders, notes, specs and journals per project.
+# Sent to the model only when MEMORY_URL is set (see MEMORY_TOOL_SCHEMAS).
+DESK_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "desk_add",
+            "description": (
+                "File something on the desk; call it before saying it is filed. Never use it to tick off or change items (use desk). kind: reminder "
+                "(remind me...; put the time in remind, not due), task (something to do), spec (any statement of a fact, part, number or version of a "
+                "project, even without a verb like note), journal (what happened on a project), note (a loose idea, or a new "
+                "project). project is a slug from [Projects] (or a new one); omit for general. "
+                "due/remind: YYYY-MM-DD or YYYY-MM-DD HH:MM."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string",
+                             "enum": ["task", "reminder", "note", "spec", "journal"]},
+                    "text": {"type": "string", "description": (
+                        "One short sentence. For spec: Key: value, one fact per line, several "
+                        "facts on several lines (e.g. \"Wrist servo: MG996R, 180°\\nFrame: "
+                        "aluminium\"); the same key later replaces the old value.")},
+                    "project": {"type": "string"},
+                    "due": {"type": "string"},
+                    "remind": {"type": "string"},
+                    "prio": {"type": "string", "enum": ["high", "normal", "low"],
+                             "description": "high for urgent, low for no rush."},
+                },
+                "required": ["kind", "text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "desk",
+            "description": (
+                "Show or change things on the desk. agenda: what is due, open or to do (project optional). "
+                "projects: list them. open: put a project's spec/tasks/journal/notes on the "
+                "card (project + part; show my fifi tasks is open fifi tasks); close: close the card. read/search: get text for "
+                "yourself to answer a question. done: tick an item off (mark X as done). change/delete: an existing item. "
+                "done/change/delete take its id or query words (never search first to move, tick or change something); change sets due, remind (a new "
+                "date; push/reschedule a reminder = remind), prio, or move_to (to move an item to another project). rename: give a project "
+                "a new name (project + text, the new name). project is a slug from [Projects]."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string",
+                               "enum": ["agenda", "projects", "open", "close", "search", "read",
+                                        "done", "change", "delete", "rename"]},
+                    "project": {"type": "string"},
+                    "query": {"type": "string"},
+                    "part": {"type": "string", "enum": ["spec", "tasks", "journal", "notes"]},
+                    "id": {"type": "string", "description": "Item id, e.g. t-1a2b."},
+                    "due": {"type": "string"},
+                    "remind": {"type": "string", "description": "New reminder date: push the dentist to Tuesday sets remind."},
+                    "prio": {"type": "string", "enum": ["high", "normal", "low"]},
+                    "text": {"type": "string"},
+                    "move_to": {"type": "string", "description": "Move an item here: move the filament task to fifi is action change, query filament, move_to fifi, no search first."},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+]
+
+_desk = None  # a desk_view.DeskView, set by main() when memory is on
+_NO_DESK = json.dumps({"error": "the desk isn't set up"})
+_desk_slugs: set[str] = set()  # every project slug, even ones with no keywords (appy)
+_desk_matcher: dict[str, set[str]] = {}  # project slug -> keywords that name it
+
+
+def set_desk(view) -> None:
+    global _desk
+    _desk = view
+
+
+def set_desk_projects(projects: list[dict]) -> None:
+    """Rebuild what known_project matches against (DeskView calls this when projects change)."""
+    from note_attach import _keywords
+    global _desk_matcher, _desk_slugs
+    slugs = {str(p.get("slug") or "") for p in projects if p.get("slug")}
+    matcher = {}
+    for p in projects:
+        slug = str(p.get("slug") or "")
+        if slug and (words := _keywords(slug, str(p.get("title") or ""))):
+            matcher[slug] = words
+    # New objects, swapped in: forced_call may be reading the old ones on another thread
+    _desk_matcher, _desk_slugs = matcher, slugs
+
+
+def known_project(words: str) -> str | None:
+    """The slug of the project `words` names (whole words), the one matching most keywords."""
+    said = set(re.findall(r"[a-z0-9]+", words.lower()))
+    best, best_n = None, 0
+    for slug, keywords in _desk_matcher.items():
+        if (n := len(keywords & said)) > best_n:
+            best, best_n = slug, n
+    return best
+
+
+def desk_add(kind: str, text: str, project: str | None = None, due: str | None = None,
+             remind: str | None = None, prio: str | None = None,
+             section: str | None = None) -> str:
+    """`section` is no longer offered (a spec is one list); one sent anyway is dropped."""
+    if not _desk:
+        return _NO_DESK
+    fields = {"kind": kind, "text": text, "project": project, "due": due, "remind": remind,
+              "prio": prio}
+    return _desk.add(said=turn_text(), **{k: v for k, v in fields.items() if v is not None})
+
+
+def desk(action: str, project=None, query=None, part=None, id=None, due=None, remind=None,
+         prio=None, text=None, move_to=None) -> str:
+    if not _desk:
+        return _NO_DESK
+    return _desk.run(action, project=project, query=query, part=part, id=id, due=due,
+                     remind=remind, prio=prio, text=text, move_to=move_to)
 
 
 _dj = None  # a dj.DJ, set by main()
@@ -476,9 +599,11 @@ def pinned_expression() -> str | None:
     return "focused" if _mode["value"] == "focus" else None
 
 
-def turn_stamp(now: str) -> str:
-    """The tag that starts every user message: `[10:32 PM · FOCUS]`."""
-    return f"[{now} \u00b7 {current_mode().upper()}]"
+def turn_stamp(now: str, day: str = "") -> str:
+    """The tag that starts every user message: `[10:32 PM · FOCUS]`, or with the day
+    `[10:32 PM · Thu 3 Dec 2026 · FOCUS]` so "Friday at 10" can be worked out."""
+    parts = [now, day, current_mode().upper()] if day else [now, current_mode().upper()]
+    return f"[{' \u00b7 '.join(parts)}]"
 
 
 TOOL_MAP = {
@@ -486,6 +611,8 @@ TOOL_MAP = {
     "memory_read": memory_read,
     "memory_remember": memory_remember,
     "memory_forget": memory_forget,
+    "desk_add": desk_add,
+    "desk": desk,
     "set_mode": set_mode,
     "play_music": play_music,
     "music_control": music_control,
@@ -533,7 +660,7 @@ _FORGET_TRAILER = re.compile(r"(\s+(anymore|any more|please))?[\s.!?]*$", re.IGN
 
 # The lead-in of a request addressed to Appy: fillers, "Appy," (Whisper often writes
 # "Happy"), "please" / "can you" / "let's".
-_LEAD = (r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo|nope|nah|no|btw)[,.!]?\s+)*"
+_LEAD = (r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo|nope|nah|no|btw|bud(?:dy)?)[,.!]?\s+)*"
          r"(?:h?appy[,.:!]?\s+)?"
          r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?|let'?s\s+)?")
 # Clear requests to remember something. In focus mode Gemma answered "I've saved the UI
@@ -567,7 +694,7 @@ _REMEMBER_FACT = re.compile(
 # not a name ("Remember Footloose", "remember the Kenny Loggins song")
 _FACT_VERB = re.compile(
     r"\b(?:is|are|was|were|has|have|had|uses?|likes?|loves?|hates?|lives?|works?|needs?"
-    r"|wants?|prefers?|owns?|drives?)\b|'(?:s|re|ve)\b",
+    r"|wants?|prefers?|owns?|drives?|runs?|weighs?)\b|'(?:s|re|ve)\b",
     re.IGNORECASE,
 )
 # Clear requests to switch modes. In focus mode "chillax" got "Mode switched to banter." and
@@ -871,6 +998,445 @@ class ForcedCall:
             return True
         return plain_playlist_name(str(theirs)) == plain_playlist_name(str(said))
 
+def parse_written_call(text: str, name: str, params: dict | None = None) -> dict | None:
+    """The arguments of a call to `name` the model wrote out as text instead of making it
+    ("desk_add(kind='spec', project='dummy', text='wrist servo: MG996R')", or one dict of
+    arguments, JSON's true/false/null too), wherever it is in `text`. None if there's no such
+    call, it isn't a plain call with literal, named arguments (a quote broken by an
+    apostrophe, a cut-off call), or the arguments don't fit `params` (the tool's JSON
+    schema: only its properties, all its required ones). Nothing in `text` is ever run."""
+    found = re.search(rf"(?<![\w.]){re.escape(name)}\(", text)
+    end = found and _closing_bracket(text, found.end() - 1)
+    if not end:
+        return _parse_loose_call(text, name, params)
+    args = _call_args(text[found.start():end + 1])
+    return args if args is not None and _fits(args, params) else None
+
+
+def _call_args(call_text: str) -> dict | None:
+    """The literal, named arguments of `call_text` (one call, nothing else), else None."""
+    try:
+        try:
+            tree = ast.parse(call_text, mode="eval")
+        except SyntaxError:  # a real line break inside a string ("a: 1⏎b: 2")
+            tree = ast.parse(_escape_string_newlines(call_text), mode="eval")
+        call = _JsonNames().visit(tree.body)
+        if not isinstance(call, ast.Call):
+            return None
+        if call.args:
+            args = ast.literal_eval(call.args[0]) if len(call.args) == 1 and not call.keywords else None
+        elif any(k.arg is None for k in call.keywords):
+            return None
+        else:
+            args = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return None
+    if not isinstance(args, dict) or not args or not all(isinstance(k, str) for k in args):
+        return None
+    try:
+        json.dumps(args)  # no sets, bytes or ... (the call is sent on as JSON)
+    except (TypeError, ValueError):
+        return None
+    return args
+
+
+def _fits(args: dict, params: dict | None) -> bool:
+    """Only the schema's properties, all its required ones, and enum values from the enum."""
+    if not params:
+        return True
+    props = params.get("properties", {})
+    if not set(args) <= set(props) or not set(params.get("required", ())) <= set(args):
+        return False
+    return all("enum" not in props[k] or v in props[k]["enum"] for k, v in args.items())
+
+
+def _actions(params: dict | None) -> list:
+    return ((params or {}).get("properties", {}).get("action") or {}).get("enum") or []
+
+
+def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
+    """A call to `name` written loosely (seen live from Gemma): `desk_done(query='x')` (the
+    action in the name), or a line like `desk agenda`, `desk search project:dummy query:x`,
+    `desk call: action:done, query: servo order`. Only for a tool with an action enum, and
+    the arguments must fit `params`; None otherwise."""
+    actions = _actions(params)
+    if not actions:
+        return None
+    named = re.search(rf"(?<![\w.]){re.escape(name)}_(\w+)\(", text)
+    if named:
+        end = _closing_bracket(text, named.end() - 1)
+        if named[1] not in actions or not end:
+            return None
+        args = _call_args(name + text[named.end() - 1:end + 1])
+        if args is None or args.get("action", named[1]) != named[1]:
+            return None
+        args = {"action": named[1], **args}
+        return args if _fits(args, params) else None
+    line = text.strip().split("\n", 1)[0]
+    loose = re.match(rf"{re.escape(name)}(?:\s+call\b)?\s*(?::\s*|\s+)(.*)$", line)
+    if not loose:
+        return None
+    body, props = loose[1], list(params.get("properties", {}))
+    keys = list(re.finditer(r"\b(" + "|".join(map(re.escape, props)) + r")\s*[:=]\s*", body))
+    lead = (body[:keys[0].start()] if keys else body).strip(" ,;")
+    args: dict = {}
+    if lead:
+        if lead not in actions:
+            return None
+        args["action"] = lead
+    for i, key in enumerate(keys):
+        value = body[key.end():keys[i + 1].start() if i + 1 < len(keys) else len(body)]
+        value = value.strip(" ,;").strip("'\"")
+        if not value or (params["properties"][key[1]].get("type", "string") != "string"):
+            return None
+        args[key[1]] = value
+    return args if args and _fits(args, params) else None
+
+
+def written_call_start(head: str, schemas: list[dict]):
+    """Whether a reply starting with `head` is a tool call written out as text: the tool's
+    name, False for a plain reply, None while it can't tell yet. `name(` always is; for a tool
+    with an action enum also `name_<action>(`, `name:`, and `name <action>` / `name call` /
+    `name <param>:` (the loose forms `_parse_loose_call` reads)."""
+    names = {t["function"]["name"]: t["function"].get("parameters") for t in schemas}
+    if hit := next((n for n in names if head.startswith(n + "(")), None):
+        return hit
+    if any((n + "(").startswith(head) for n in names):
+        return None
+    word = re.match(r"[a-z][a-z0-9_]*", head)
+    if not word:
+        return False
+    word = word[0]
+    if len(word) == len(head):  # the first word is still coming
+        return None if any(n.startswith(word) or word.startswith(n + "_") for n in names) else False
+    rest = head[len(word):]
+    if word in names and _actions(names[word]):
+        if rest[0] != ":" and not rest[0].isspace():
+            return False
+        token = re.match(r"\s*([^\s,]+)([\s,])?", rest[1:] if rest[0] == ":" else rest)
+        if not token or not token[2]:
+            return None  # the next word is still coming
+        params = names[word]
+        key = r"(?:" + "|".join(map(re.escape, params.get("properties", {}))) + r")\s*[:=]"
+        if re.match(key, token[1]):  # "desk action:done, ...", "desk: project=dummy, ..."
+            return word
+        if token[1].rstrip(":") not in ("call", *_actions(params)):
+            return False
+        if token[2] != ",":
+            return word
+        # "desk done, query: x" is a call, "desk done, nothing left" is prose
+        after = (rest[1:] if rest[0] == ":" else rest)[token.end():]
+        nxt = re.match(r"\s*([\w-]+)(\s*[:=]|[^\w:=-])", after)
+        if not nxt:
+            return None if re.fullmatch(r"\s*[\w-]*\s*", after) else False
+        return word if re.match(key, nxt[1] + nxt[2].strip()) else False
+    for n, params in names.items():
+        if word.startswith(n + "_") and rest.startswith("("):
+            return n if word[len(n) + 1:] in _actions(params) else False
+    return False
+
+
+def _escape_string_newlines(text: str) -> str:
+    """`text` with line breaks inside quoted strings written as \\n."""
+    out, quote, i = [], None, 0
+    while i < len(text):
+        c = text[i]
+        if quote and c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            quote = None if quote == c else (quote or c)
+        out.append({"\n": "\\n", "\r": "\\r"}.get(c, c) if quote else c)
+        i += 1
+    return "".join(out)
+
+
+class _JsonNames(ast.NodeTransformer):
+    """true / false / null, written JSON-style inside a Python-looking call."""
+    _VALUES = {"true": True, "false": False, "null": None}
+
+    def visit_Name(self, node):
+        if node.id in self._VALUES:
+            return ast.copy_location(ast.Constant(self._VALUES[node.id]), node)
+        return node
+
+
+def _closing_bracket(text: str, start: int) -> int | None:
+    """Where the bracket opened at `start` closes (brackets inside quotes don't count)."""
+    depth, quote, i = 0, None, start
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+# Clear desk requests (tasks, reminders, projects). Gemma says "added!" / "skipped it!"
+# without calling the tool, so these force it. Never matched: questions ("remind me what my
+# PSU is?"), "I can't remember to eat" (not a request to Appy), "bring up the weather"
+# (names no project), "close it" while the card is closed.
+_NOT_ASKING = r"(?!(?:what|when|how|who|which|where|why|if|whether)\b)"
+# "add this song to my list" / "remind me of that song" are music, not desk items
+_MUSIC_WORD = r"(?!.*\b(?:songs?|tracks?|playlists?|albums?|artists?)\b)"
+_DESK_ADD = re.compile(
+    _LEAD + _MUSIC_WORD + r"(?:remind\s+me\s+(?:to|about|of|that)\s+" + _NOT_ASKING + r"\w"
+    r"|remember\s+to\s+" + _NOT_ASKING + r"\w"
+    r"|(?:don'?t|do\s+not)\s+let\s+me\s+forget\s+\w"
+    r"|(?:add|put)\s+(?:a\s+|an\s+|another\s+)?(?:task|to-?do|reminder)\b"
+    r"|(?:add|put)\s+\S.*\s(?:to|on)\s+(?:my|the)\s+(?:to-?do\s+)?(?:list|to-?dos?|tasks)\b)",
+    re.IGNORECASE,
+)
+_SHOW = r"(?:show|bring\s+up|open|pull\s+up|display)\s+(?:me\s+)?"
+# "what do I need to do" ends there (bar a filler): "...to do to flash the ESP32" isn't the
+# agenda, and neither is "the list of songs"
+_AGENDA_END = (r"(?:[\s,]+(?:then|now|next|today|tomorrow|this\s+week|please|pls|right\s+now"
+               r"|bud|appy))*\s*\??[\s.!]*$")
+_DESK_AGENDA = re.compile(
+    _LEAD + r"(?:" + _SHOW + r"(?:my|the)\s+(?:to-?do\s+list|to-?dos?|tasks|list|agenda)\b(?!\s+of\b)"
+    r"|what(?:'s|\s+is)\s+on\s+my\s+(?:plate|list|agenda|to-?do\s+list)"
+    r"|what\s+(?:do\s+i|should\s+i)\s+(?:need|have)\s+to\s+(?:look\s+into|do)" + _AGENDA_END + ")",
+    re.IGNORECASE,
+)
+_DESK_PROJECTS = re.compile(_LEAD + _SHOW + r"(?:my|the)\s+projects\b", re.IGNORECASE)
+_DESK_OPEN = re.compile(_LEAD + _SHOW + r"(?P<what>\w.*)", re.IGNORECASE)
+_DESK_CLOSE = re.compile(
+    _LEAD + r"(?:(?:close|hide|dismiss)\s+(?:it|this|that|the\s+(?:list|card|desk|tasks|project))"
+    r"|put\s+(?:it|that)\s+away)(?:\s+(?:please|pls|bud|appy))?[.!]*\s*$",
+    re.IGNORECASE,
+)
+_DESK_PARTS = (("spec", re.compile(r"\bspecs?\b", re.IGNORECASE)),
+               ("tasks", re.compile(r"\b(?:tasks|to-?dos)\b", re.IGNORECASE)),
+               ("journal", re.compile(r"\bjournal\b", re.IGNORECASE)),
+               ("notes", re.compile(r"\bnotes\b", re.IGNORECASE)))
+
+
+_DESK_FILLER_END = re.compile(r"(?:[\s.!?,]+(?:please|pls|bud|buddy|appy))*[\s.!?]*$", re.IGNORECASE)
+
+
+def _open_call(what: str) -> ForcedCall | None:
+    """"dummy", "Dummy's journal", "the fifi project": the remainder must be only a project
+    reference (its name words, an optional part), or it isn't an open request."""
+    what = _DESK_FILLER_END.sub("", what)
+    part = None
+    for name, rx in _DESK_PARTS:
+        if (m := re.search(r"(?:'s|s')?\s+" + rx.pattern + r"$", what, re.IGNORECASE)):
+            part, what = name, what[:m.start()]
+            break
+    words = [w for w in re.findall(r"[a-z0-9]+", what.lower()) if w not in ("s", "the", "my", "project")]
+    slug = known_project(" ".join(words))
+    if not words or slug is None or not set(words) <= _desk_matcher.get(slug, set()):
+        return None
+    return ForcedCall("desk", {"action": "open", "project": slug, **({"part": part} if part else {})})
+
+
+# "note for fifi: ..." is a desk note, even for a project the desk doesn't have yet (it's
+# made then): seen live with an empty desk, it went to memory as a fact
+_DESK_NOTE = re.compile(
+    _LEAD + r"(?:(?:make|take|add|write)\s+(?:a\s+)?)?note\s+(?P<prep>for|on|about)\s+"
+    r"(?:the\s+)?(?P<name>\w[\w' -]{0,40}?)\s*:\s*(?P<body>\S.*?)\s*$", re.IGNORECASE | re.DOTALL)
+# Not a project's name: "note for the record:", "note on my health:", "note about Tudor:"
+# are facts for memory (review, 4 Dec)
+_NOT_A_PROJECT = frozenset((
+    "my", "his", "her", "their", "our", "your", "a", "an", "record", "future", "reference",
+    "later", "now", "today", "tomorrow", "tonight", "me", "myself", "self", "tudor", "mom",
+    "mum", "dad", "sister", "brother", "girlfriend", "boyfriend", "friend", "work", "school",
+    "you", "yourself", "appy", "real", "this", "that", "it", "us", "everyone", "myself"))
+# "note for Mia: she likes jazz": a note about a person, not a project
+_ABOUT_SOMEONE = re.compile(r"(?:she|he|they|her|his|their|i|i'm|i've|my)\b", re.IGNORECASE)
+
+
+def _project_named(words: str) -> str | None:
+    """The desk project all of `words` name (its slug or keywords), else None."""
+    said = [w for w in re.findall(r"[a-z0-9]+", words.lower()) if w not in ("the", "project", "s")]
+    slug = known_project(" ".join(said))
+    if not said or slug is None or not set(said) <= _desk_matcher.get(slug, set()) | {slug}:
+        return None
+    return slug
+
+
+def _note_for_desk(prep: str, name: str, body: str = "") -> bool:
+    """"note for X:" is a desk note when X is a project, or could be a new one: one or two
+    words, "for"/"on" (not "about": "note about Mia" is about a person), not a word like
+    "record" or "my"."""
+    if _project_named(name):
+        return True
+    words = name.lower().split()
+    return (prep.lower() in ("for", "on") and 1 <= len(words) <= 2
+            and words[0].strip("'") not in _NOT_A_PROJECT and not _ABOUT_SOMEONE.match(body))
+# "rename dummy tech to dummy", "change dummy tech's name to dummy"
+_DESK_RENAME = re.compile(
+    _LEAD + r"(?:rename\s+(?:the\s+)?(?P<old>.+?)(?:\s+project)?\s+(?:to|as|into)\s+(?P<new>.+?)"
+    r"|change\s+(?:the\s+)?(?P<old2>.+?)(?:\s+project)?'s\s+name\s+to\s+(?P<new2>.+?))"
+    r"\s*[?.!]*\s*$", re.IGNORECASE)
+
+
+# "mark the servo order as done", "tick off the dentist", "cross the filament task off":
+# seen live, Gemma filed "Servo order: done" as a new task instead
+# The item: no comma, no verb or "when" ("check if the lamp is off", "Mark is done with his
+# exam", "set a timer for when the pasta is done" all matched once: review, 4 Dec)
+_DONE_ITEM = (r"(?!(?:if|whether|out|my\s+words)\b)"
+              r"(?:(?!\b(?:is|are|was|were|has|have|had|just|i'm|it's|when|while"
+              r"|and\s+(?:turn|switch|shut|call|put|set|then|see|tell|let|make))\b)[^,;?])+?")
+_DESK_DONE = re.compile(
+    _LEAD + r"(?:mark\s+(?P<a>" + _DONE_ITEM + r")\s+(?:as\s+)?(?:done|complete[d]?|finished)"
+    r"|(?:tick|cross|check)\s+(?:off\s+(?P<b>" + _DONE_ITEM + r")|(?P<c>" + _DONE_ITEM
+    + r")\s+off))"
+    r"(?:\s+(?:on|from|off)?\s*(?:the|my)\s+(?:list|desk|to-?do(?: list)?))?"
+    r"(?:[\s,]+(?:please|pls|thanks|thank\s+you|bud|buddy|appy))*\s*[.!]*\s*$",
+    re.IGNORECASE)
+
+
+def _done_query(what: str) -> str:
+    """The item named in a done request, for desk search: no "the"/"my", no "task"."""
+    what = re.sub(r"^(?:the|my)\s+", "", what.strip(), flags=re.IGNORECASE)
+    return re.sub(r"\s+(?:task|reminder|item|one)$", "", what, flags=re.IGNORECASE).strip()
+
+
+# (a bare "appy" stays: "Dummy Appy" may be the name; ", appy" is him talking to Appy)
+_NAME_FILLER_END = re.compile(
+    r"(?:[\s,]+(?:please|pls|thanks|thank\s+you|bud|buddy|now|instead|then|okay|ok)"
+    r"|,\s*appy)*[\s.!?,]*$", re.IGNORECASE)
+
+
+def _new_name(new: str) -> str | None:
+    """The name in "...to dummy please" / "to just dummy" / "to Dummy for me"; None when it
+    doesn't look like just a name ("dummy and add a task ...": the model reads that one)."""
+    name = new.strip()
+    for _ in range(3):  # "dummy for me please", "dummy now, thanks"
+        name = _NAME_FILLER_END.sub("", name)
+        name = re.sub(r"\s+for\s+me$", "", name, flags=re.IGNORECASE)
+    name = re.sub(r"^(?:just|simply)\s+", "", name, flags=re.IGNORECASE).strip(" \"'")
+    if not name or "," in name or re.search(r"\band\b", name, re.IGNORECASE) or len(name.split()) > 4:
+        return None
+    return name
+
+
+def _rename_call(old: str, new: str) -> ForcedCall | None:
+    """The rename for a desk project named by all of `old`'s words, else None."""
+    slug, name = _project_named(old), _new_name(new)
+    if slug is None or name is None:
+        return None
+    return ForcedCall("desk", {"action": "rename", "project": slug, "text": name})
+
+
+def desk_call(text: str) -> ForcedCall | None:
+    """The forced desk call for a clear desk request (only while the desk is set up)."""
+    if _desk is None:
+        return None
+    asking = text.rstrip().endswith("?")
+    if _DESK_AGENDA.match(text):
+        return ForcedCall("desk", {"action": "agenda"})
+    if _DESK_PROJECTS.match(text):
+        return ForcedCall("desk", {"action": "projects"})
+    note = _DESK_NOTE.match(text)
+    if note and not asking and _note_for_desk(note["prep"], note["name"], note["body"]):
+        # the args are plain: the fallback if the model only says "added" (seen live)
+        # (only for a known project: "note for Monday: ..." mustn't make a project "Monday")
+        slug = _project_named(note["name"])
+        body = re.sub(r"(?:[\s,]+(?:please|pls|thanks|thank\s+you|bud|buddy))*[\s,]*$", "",
+                      note["body"], flags=re.IGNORECASE)
+        return ForcedCall("desk_add", {"kind": "note", "project": slug, "text": body}
+                          if slug and body else None)
+    if _DESK_ADD.match(text) and not asking:
+        return ForcedCall("desk_add", None)
+    if not asking and (done := _DESK_DONE.match(text)):
+        what = _done_query(done.group("a") or done.group("b") or done.group("c") or "")
+        if re.fullmatch(r"#?[a-z]-[0-9a-f]{3,}", what, re.IGNORECASE):
+            return ForcedCall("desk", {"action": "done", "id": what.lstrip("#")})
+        # (a short query matches inside other items: "is" in "dentist"; "the first one",
+        # "both": the model knows which)
+        if len(what) >= 3 and not re.fullmatch(
+                r"(?:it|that|this|them|those|both|all(?: of them)?|everything|"
+                r"(?:the\s+)?(?:first|second|third|last|other|top)(?:\s+one)?)", what, re.IGNORECASE):
+            return ForcedCall("desk", {"action": "done", "query": what})
+        return ForcedCall("desk", None)  # "mark it done": the model knows which
+    if (renamed := _DESK_RENAME.match(text)) and (call := _rename_call(
+            renamed.group("old") or renamed.group("old2"), renamed.group("new") or renamed.group("new2"))):
+        return call
+    if (opened := _DESK_OPEN.match(text)) and (call := _open_call(opened.group("what"))):
+        return call
+    if _DESK_CLOSE.match(text) and _desk.is_open():
+        return ForcedCall("desk", {"action": "close"})
+    if (not asking and (fact := _REMEMBER_FACT.match(text))
+            and (fact.group("that") or _FACT_VERB.search(fact.group("what")))
+            and _names_project(fact.group("that") or fact.group("what"))):
+        return ForcedCall("desk_add", None)
+    return None
+
+
+# Exact-looking values in a statement about a project are specs: they live in the desk. Bare
+# small numbers ("3 times", "2 exams", "the 12th") don't count: a model number, a version, a
+# dotted number, or a number with a unit does
+_UNITS = (r"(?:V|A|mA|mAh|W|mm|cm|m|kg|g|GB|MB|TB|Hz|rpm|%|\u00b0|volts?|amps?)")
+_EXACT_VALUE = re.compile(
+    r"[A-Z]{2,}\d|\bv\d|\d+\.\d+|\b\d+(?:\.\d+)?\s?" + _UNITS + r"(?![A-Za-z])")
+# A material or a part-style acronym is a spec value too ("the workbench clamp is printed in
+# PETG": seen live, Gemma said "noted" and called nothing)
+_MATERIAL = re.compile(
+    r"\b(?:petg|pla\+?|abs|tpu|asa|nylon|polycarbonate|alumin(?:i)?um|steel|brass|copper"
+    r"|carbon fib(?:er|re)|acrylic|plywood|mdf)\b", re.IGNORECASE)
+# Capitals alone are emphasis ("fifi is HUGE now"): only a part's acronym counts
+_ACRONYM = re.compile(r"\b(?:ESP|PCA|PSU|PCB|USB|LED|CNC|MCU|IMU|BMS|TFT|OLED|LCD|GPIO|UART|SPI"
+                      r"|PWM|BLDC|ESC|RGB|SBC|SSD|HDD|RAM|CPU|GPU)\b")
+
+
+def _spec_value(text: str) -> bool:
+    return bool(_EXACT_VALUE.search(text) or _MATERIAL.search(text) or _ACRONYM.search(text))
+
+
+_VOCATIVE = re.compile(r"^\s*(?:(?:hey|ok|okay|yo)\s+)?appy\b[,!.:]?\s*", re.IGNORECASE)
+_APPY_SUBJECT = re.compile(r"^appy(?:'s)?\s+(?:is|runs|uses|has)\b|^appy's\b", re.IGNORECASE)
+# A question with its "?" lost in speech-to-text ("what do I have to do to flash the ESP32 on
+# dummy") is not a spec to file
+_QUESTION_START = re.compile(
+    r"^(?:what|how|why|when|where|which|who|whose|do|does|did|can|could|should|would|will"
+    r"|is|are|was|were|has|have|isn't|aren't|wasn't|doesn't|didn't|can't|won't|hasn't"
+    r"|tell me|explain|any idea|i wonder)\b", re.IGNORECASE)
+# Filler in front of the question ("So what do I...", "Um, what's...")
+_LEAD_FILLER = re.compile(
+    r"^(?:(?:so|and|but|also|well|um+|uh+|hmm+|okay|ok|right|alright)\b[,.]?\s*)+",
+    re.IGNORECASE)
+
+
+def desk_spec_call(text: str) -> ForcedCall | None:
+    """"Dummy's wrist servo is an MG996R now": a statement (not a question) that names a known
+    project and holds an exact-looking value. The model picks the kind and the project."""
+    if _desk is None or text.rstrip().endswith("?"):
+        return None
+    # A leading "Hey Appy," is Tudor talking to Appy, not naming the appy project
+    said = _VOCATIVE.sub("", text, count=1)
+    # ("Appy is on 4.2" loses its "Appy" to the vocative strip, and is still a statement)
+    asked = _LEAD_FILLER.sub("", said.lstrip(), count=1)
+    if _QUESTION_START.match(asked) and not _APPY_SUBJECT.match(text.strip()):
+        return None
+    if not _FACT_VERB.search(said) or not _spec_value(said) or not _names_project(text):
+        return None
+    return ForcedCall("desk_add", None)
+
+
+def _names_project(text: str) -> bool:
+    """Whether a statement is about a known project. A leading "Hey Appy," is Tudor talking
+    to Appy, not naming the appy project; and "appy" has no keywords (it's Appy's own name),
+    so it counts only as the sentence's subject ("Appy is on 4.2", "Appy's overlay is
+    40 MB") and "appy" is never read anywhere else."""
+    said = _VOCATIVE.sub("", text, count=1)
+    if known_project(said) is not None:
+        return True
+    return "appy" in _desk_slugs and any(_APPY_SUBJECT.match(t.strip()) for t in (text, said))
+
 
 def forced_call(user_text: str, recent_tools: frozenset[str],
                 strict_music: bool = False) -> ForcedCall | None:
@@ -888,6 +1454,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     "thanks!" in between doesn't break the follow-up.
     """
     text = user_text.replace("\u2019", "'")
+    if desk := desk_call(text):
+        return desk
     if _memory is not None and (forget := _FORGET.match(text)):
         what = _FORGET_TRAILER.sub("", forget.group("what")).strip()
         return ForcedCall("memory_forget", {"slug": "core", "text": what})
@@ -917,9 +1485,9 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     weather = bool(_WEATHER_WORDS.search(user_text)) or (
         "get_weather" in recent_tools and bool(_TIME_FOLLOW_UP.search(user_text))
     )
-    if not weather:
-        return None
-    return ForcedCall("get_weather", {"day": weather_day(user_text)})
+    if weather:
+        return ForcedCall("get_weather", {"day": weather_day(user_text)})
+    return desk_spec_call(text)
 
 
 # Tools whose results go stale: the agent drops them from the history after each turn,
@@ -928,10 +1496,19 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
 STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "led_strip_status"})
 
 
-def new_turn() -> None:
+_turn = {"text": ""}  # Tudor's words for the current turn
+
+
+def new_turn(user_text: str = "") -> None:
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message."""
+    _turn["text"] = user_text
     if new := getattr(_dj, "new_turn", None):
         new()
+
+
+def turn_text() -> str:
+    """Tudor's exact words for the current turn, "" before any turn."""
+    return _turn["text"]
 
 
 def run_tool(name: str, arguments: str) -> str:

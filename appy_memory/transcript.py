@@ -13,6 +13,9 @@ from datetime import datetime
 from pathlib import Path
 
 TOOL_CHARS = 200
+# A desk_add call is kept whole: the consolidator checks its facts against these texts (a
+# spec list cut at 200 characters let all its facts into memory, 2026-12-04)
+DESK_ADD_CHARS = 2000
 NO_REPLY = "(Appy failed to answer this; it never got a reply)"
 
 
@@ -60,7 +63,8 @@ def render_turns(events: list[dict]) -> list[str]:
         elif kind == "assistant":
             turns[-1].append(f"{at} A: {_flat(event.get('text'))}")
         elif kind == "tool_call":
-            turns[-1].append(f"{at} A called {event.get('name')}({_flat(event.get('args'), TOOL_CHARS)})")
+            limit = DESK_ADD_CHARS if event.get("name") == "desk_add" else TOOL_CHARS
+            turns[-1].append(f"{at} A called {event.get('name')}({_flat(event.get('args'), limit)})")
         elif kind == "tool_result":
             turns[-1].append(f"  -> {_flat(event.get('result'), TOOL_CHARS)}")
         elif kind == "turn_error":

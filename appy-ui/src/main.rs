@@ -20,6 +20,7 @@ mod app;
 mod card;
 mod chat;
 mod controls;
+mod desk;
 mod events;
 mod input;
 mod layout;

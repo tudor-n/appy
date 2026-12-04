@@ -7,6 +7,7 @@ import httpx
 import openai
 
 import agent as agent_mod
+import tools
 import compaction
 from agent import Agent, prune_old_tool_outputs
 from status import SpeechActivity, StatusTracker
@@ -335,6 +336,169 @@ class AgentTurnTests(unittest.TestCase):
         # The second round saw a well-formed call/result pair
         sent = client.calls[1]["messages"]
         self.assertEqual(sent[-2]["tool_calls"][0]["id"], sent[-1]["tool_call_id"])
+
+    def _desk_agent(self, scripts, ran):
+        agent, client, speaker, ui = make_agent(
+            scripts, run_tool=lambda n, a: ran.append((n, a)) or '{"ok":true}')
+        agent.tools = [{"type": "function", "function": {"name": "desk_add"}},
+                       {"type": "function", "function": {"name": "desk"}}]
+        return agent, client, speaker, ui
+
+    def test_a_call_written_as_text_is_never_spoken_and_is_made_with_its_arguments(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("[neutral] desk_add(kind='spec', project='dummy', text='MG996R')")],
+            [text_chunk("[happy] Filed.")],
+        ], ran)
+        run_quietly(agent, "Dummy's wrist servo is an MG996R now")
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"kind": "spec", "project": "dummy", "text": "MG996R"})])
+        self.assertEqual(speaker.spoken, ["Filed."])
+        self.assertNotIn("desk_add(", " ".join(speaker.spoken))
+        self.assertEqual(len(client.calls), 2)
+
+    def test_a_loose_written_call_is_never_spoken_and_is_made(self):
+        # seen live: "desk agenda" as the whole reply; before, that was spoken aloud
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("[neutral] desk "), text_chunk("agenda")],
+            [text_chunk("[happy] Two things today.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "anything due this week?")
+        self.assertEqual([(n, json.loads(a)) for n, a in ran], [("desk", {"action": "agenda"})])
+        self.assertEqual(speaker.spoken, ["Two things today."])
+
+    def test_a_reply_starting_with_desk_is_still_spoken(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([[text_chunk("desk is clear, go play")]], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "anything due?")
+        self.assertEqual(ran, [])
+        self.assertEqual(speaker.spoken, ["desk is clear, go play"])
+
+    def test_a_written_call_it_cant_read_is_retried_forced(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("[neutral] desk_add(kind='spec', text='Dummy's servo is an MG996R')")],
+            [tool_chunk(0, "c1", "desk_add", '{"kind":"spec","text":"MG996R"}')],
+            [text_chunk("[happy] Filed.")],
+        ], ran)
+        run_quietly(agent, "Dummy's wrist servo is an MG996R now")
+
+        self.assertEqual(ran, [("desk_add", '{"kind":"spec","text":"MG996R"}')])
+        self.assertEqual(speaker.spoken, ["Filed."])
+        self.assertEqual(client.calls[1]["tool_choice"], "required")
+        self.assertEqual([t["function"]["name"] for t in client.calls[1]["tools"]], ["desk_add"])
+
+    def test_a_forced_round_written_as_text_is_made_with_its_arguments(self):
+        # Seen live 3/3: even forced (only desk_add offered, tool_choice required) Gemma
+        # writes the call out as text
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("[neutral] desk_add(kind='spec', project='dummy', text='wrist servo: MG996R')")],
+            [text_chunk("[happy] Filed.")],
+        ], ran)
+        run_quietly(agent, "Dummy's wrist servo is an MG996R now",
+                    force=ForcedCall("desk_add", None))
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"kind": "spec", "project": "dummy",
+                                        "text": "wrist servo: MG996R"})])
+        self.assertEqual(speaker.spoken, ["Filed."])
+        self.assertEqual(len(client.calls), 2)
+
+    def test_a_forced_written_call_keeps_the_pinned_arguments(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk(action='open', project='fifi')")],
+            [text_chunk("Here.")],
+        ], ran)
+        run_quietly(agent, "bring up dummy", force=ForcedCall(
+            "desk", {"action": "open", "project": "dummy"}, pinned=("project",)))
+        self.assertEqual(json.loads(ran[0][1])["project"], "dummy")
+
+    def test_a_written_call_repeated_every_round_is_made_once(self):
+        # review: Gemma can stay in "write calls as text" mode round after round
+        ran = []
+        written = "[neutral] desk_add(kind='spec', project='dummy', text='wrist servo: MG996R')"
+        agent, client, speaker, ui = self._desk_agent(
+            [[text_chunk(written)] for _ in range(agent_mod.MAX_TOOL_ROUNDS + 1)], ran)
+        run_quietly(agent, "Dummy's wrist servo is an MG996R now",
+                    force=ForcedCall("desk_add", None))
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(speaker.spoken, [agent_mod.WRITTEN_AGAIN_REPLY])
+        self.assertEqual(len(client.calls), 2)
+
+    def test_a_written_call_that_doesnt_fit_the_schema_uses_the_fallback(self):
+        ran = []
+        agent, client, speaker, ui = make_agent([
+            [text_chunk("get_weather(location='Sibiu', date='saturday')")],
+            [text_chunk("Sunny.")],
+        ], run_tool=lambda n, a: ran.append((n, a)) or '{"ok":true}')
+        agent.tools = [{"type": "function", "function": {
+            "name": "get_weather",
+            "parameters": {"type": "object", "properties": {"day": {"type": "integer"}}}}}]
+        run_quietly(agent, "and saturday?", force=ForcedCall("get_weather", {"day": 2}))
+        self.assertEqual(ran, [("get_weather", '{"day": 2}')])
+
+    def test_a_call_written_as_text_twice_says_it_wasnt_done(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add(kind='spec', text=")],
+            [text_chunk("desk_add(kind='spec', text=")],
+        ], ran)
+        run_quietly(agent, "Appy is on 4.2")
+
+        self.assertEqual(ran, [])
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(" ".join(speaker.spoken), agent_mod.SKIPPED_FORCED_REPLY["desk_add"])
+
+    def test_a_call_written_in_pieces_is_held_back_too(self):
+        ran = []
+        agent, client, speaker, _ = self._desk_agent([
+            [text_chunk("[neutral] des"), text_chunk("k"), text_chunk("_add(kind='spec', text='x')")],
+            [text_chunk("Filed.")],
+        ], ran)
+        run_quietly(agent, "Appy is on 4.2")
+        self.assertEqual(speaker.spoken, ["Filed."])
+        self.assertEqual(len(ran), 1)
+
+    def test_a_written_call_next_to_a_real_one_is_never_shown(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add(kind='spec', text='x') "),
+             tool_chunk(0, "c1", "desk_add", '{"kind":"spec","text":"x"}')],
+            [text_chunk("Filed.")],
+        ], ran)
+        run_quietly(agent, "Appy is on 4.2")
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(speaker.spoken, ["Filed."])
+        self.assertFalse([e for e in ui.events if e[0] == "response" and "desk_add(" in e[1]])
+
+    def test_a_written_call_is_logged_with_what_happened(self):
+        log = RecordingLogger()
+        agent, _, _, _ = make_agent([
+            [text_chunk("desk_add(kind=")], [text_chunk("desk_add(kind='spec')")], [text_chunk("Ok.")],
+        ], log=log, run_tool=lambda n, a: '{"ok":true}')
+        agent.tools = [{"type": "function", "function": {"name": "desk_add"}}]
+        run_quietly(agent, "Appy is on 4.2")
+        self.assertEqual([(kw["retried"], kw["ran"]) for n, kw in log.events if n == "written_call"],
+                         [(True, False), (False, True)])
+
+    def test_a_lowercase_reply_that_starts_like_a_tool_name_is_spoken(self):
+        ran = []
+        agent, client, speaker, _ = self._desk_agent([[text_chunk("desk work is dull")]], ran)
+        run_quietly(agent, "hi")
+        self.assertEqual(" ".join(speaker.spoken), "desk work is dull")
+
+    def test_a_reply_that_merely_starts_like_a_tool_name_is_spoken(self):
+        ran = []
+        agent, client, speaker, _ = self._desk_agent([[text_chunk("Desk work is dull, sir.")]], ran)
+        run_quietly(agent, "hi")
+        self.assertEqual(speaker.spoken, ["Desk work is dull, sir."])
+        self.assertEqual(len(client.calls), 1)
 
     def test_skipped_forced_call_without_fallback_says_it_wasnt_done(self):
         # "remember it": only the model knows what to save. If it skips the call anyway,

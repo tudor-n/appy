@@ -10,6 +10,7 @@ use gtk4::{
     Revealer, RevealerTransitionType, ScrolledWindow, glib,
 };
 
+use crate::desk::{DeskBurst, DeskChange};
 use crate::memory::MemoryBurst;
 use crate::protocol::MemoryKind;
 use crate::state::{FRAME_SECS, per_frame};
@@ -29,13 +30,23 @@ const SCROLL_EASE: f64 = 0.22;
 const FLING_FRICTION: f64 = 0.94;
 const FLING_STOP: f64 = 0.15;
 
-/// The newest memory pill, while changes can still join it.
-struct MemoryPill {
-    burst: MemoryBurst,
+/// The newest memory (or desk) pill, while changes can still join it.
+struct OpenPill<B> {
+    burst: B,
     title: Label,
     list: GtkBox,
-    /// The `memory_undo`s the pill's Undo sends (grows with the burst).
+    /// The `memory_undo`s (`desk_undo`s) the pill's Undo sends (grows with the burst).
     undo_what: Rc<RefCell<Vec<Vec<String>>>>,
+}
+
+/// A pill's Undo button: its label (None: no button), the undos it sends (kept up to
+/// date as changes join the pill), the flag that stops the pill taking more, and where
+/// the undos go.
+struct PillUndo {
+    label: Option<&'static str>,
+    what: Rc<RefCell<Vec<Vec<String>>>>,
+    closed: Rc<Cell<bool>>,
+    send: Rc<dyn Fn(Vec<String>)>,
 }
 
 pub struct ChatLog {
@@ -57,7 +68,11 @@ pub struct ChatLog {
     /// Undo buttons on memory pills; only the newest one stays enabled.
     undo_buttons: RefCell<Vec<Button>>,
     /// The pill the next memory change may join (any other entry ends it).
-    memory: RefCell<Option<MemoryPill>>,
+    memory: RefCell<Option<OpenPill<MemoryBurst>>>,
+    /// The same for desk pills: their own Undo buttons and burst, so a memory Undo and
+    /// a desk Undo never take each other's changes.
+    desk_undo_buttons: RefCell<Vec<Button>>,
+    desk: RefCell<Option<OpenPill<DeskBurst>>>,
 }
 
 impl ChatLog {
@@ -87,6 +102,8 @@ impl ChatLog {
             pinned: Cell::new(true),
             undo_buttons: RefCell::new(Vec::new()),
             memory: RefCell::new(None),
+            desk_undo_buttons: RefCell::new(Vec::new()),
+            desk: RefCell::new(None),
         }
     }
 
@@ -157,46 +174,116 @@ impl ChatLog {
             if let Some(pill) = current.as_mut().filter(|p| p.burst.accepts(kind, now)) {
                 pill.burst.add(kind, summary, facts, dropped, commit, now);
                 pill.title.set_label(&pill.burst.title());
-                fill_facts(&pill.list, &pill.burst);
+                fill_facts(&pill.list, &pill.burst.lines());
                 *pill.undo_what.borrow_mut() = undo_what(&pill.burst);
                 return;
             }
         }
-        for old in self.undo_buttons.take() {
+        let burst = MemoryBurst::new(kind, summary, facts, dropped, commit, now);
+        let what = Rc::new(RefCell::new(undo_what(&burst)));
+        let (title, list) = self.push_pill(
+            &burst.title(),
+            &burst.lines(),
+            PillUndo {
+                label: burst.undo_label(),
+                what: what.clone(),
+                closed: burst.close_handle(),
+                send: undo,
+            },
+            &self.undo_buttons,
+        );
+        *self.memory.borrow_mut() = Some(OpenPill {
+            burst,
+            title,
+            list,
+            undo_what: what,
+        });
+    }
+
+    /// A desk change (task added, ticked, changed, undone): a pill like the memory
+    /// pills, grouped the same way ("Filed 2 tasks"), with its own burst and Undo.
+    pub fn push_desk(&self, change: &DeskChange, undo: Rc<dyn Fn(Vec<String>)>) {
+        let now = Instant::now();
+        {
+            let mut current = self.desk.borrow_mut();
+            if let Some(pill) = current.as_mut().filter(|p| p.burst.accepts(change.kind, now)) {
+                pill.burst.add(change, now);
+                pill.title.set_label(&pill.burst.title());
+                fill_facts(&pill.list, &pill.burst.lines());
+                *pill.undo_what.borrow_mut() = pill.burst.undo_what();
+                return;
+            }
+        }
+        let burst = DeskBurst::new(change, now);
+        let what = Rc::new(RefCell::new(burst.undo_what()));
+        let (title, list) = self.push_pill(
+            &burst.title(),
+            &burst.lines(),
+            PillUndo {
+                label: burst.undo_label(),
+                what: what.clone(),
+                closed: burst.close_handle(),
+                send: undo,
+            },
+            &self.desk_undo_buttons,
+        );
+        *self.desk.borrow_mut() = Some(OpenPill {
+            burst,
+            title,
+            list,
+            undo_what: what,
+        });
+    }
+
+    /// A centred pill that unfolds into `lines` on hover, with an Undo button (when
+    /// `undo.label` is set) that sends what `undo.what` holds by then and closes the
+    /// pill. Only the newest pill in `buttons` keeps a live Undo. Returns the title and
+    /// the list, for changes that join the pill later.
+    fn push_pill(
+        &self,
+        title_text: &str,
+        lines: &[(String, bool)],
+        undo: PillUndo,
+        buttons: &RefCell<Vec<Button>>,
+    ) -> (Label, GtkBox) {
+        for old in buttons.take() {
             old.set_sensitive(false);
         }
-        let burst = MemoryBurst::new(kind, summary, facts, dropped, commit, now);
 
         let pill = GtkBox::new(Orientation::Vertical, 0);
         pill.add_css_class("status-pill");
         pill.add_css_class("memory-pill");
         pill.set_halign(Align::Center);
-        let title = Label::new(Some(&burst.title()));
+        // One line, cut short: a desk pill's title is a whole summary ("Spec: Dummy · ...")
+        // and unwrapped it stretched the overlay (the full text is in the unfolded list)
+        let title = Label::builder()
+            .label(title_text)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .max_width_chars(34)
+            .build();
         title.add_css_class("status-pill-text");
         pill.append(&title);
 
         let body = GtkBox::new(Orientation::Vertical, 3);
         body.add_css_class("memory-facts");
         let list = GtkBox::new(Orientation::Vertical, 3);
-        fill_facts(&list, &burst);
+        fill_facts(&list, lines);
         body.append(&list);
-        let undo_what_now = Rc::new(RefCell::new(undo_what(&burst)));
-        if let Some(label) = burst.undo_label() {
+        let PillUndo { label, what, closed, send } = undo;
+        if let Some(label) = label {
             let button = Button::with_label(label);
             button.add_css_class("memory-undo");
             button.set_focus_on_click(false);
             button.set_halign(Align::End);
-            let what = undo_what_now.clone();
-            let closed = burst.close_handle();
             button.connect_clicked(move |b| {
                 b.set_sensitive(false);
                 closed.set(true); // what happens next (the undo itself) gets its own pill
                 for commits in what.borrow().iter() {
-                    undo(commits.clone());
+                    send(commits.clone());
                 }
             });
             body.append(&button);
-            self.undo_buttons.borrow_mut().push(button);
+            buttons.borrow_mut().push(button);
         }
         let revealer = Revealer::builder()
             .transition_type(RevealerTransitionType::SlideDown)
@@ -213,12 +300,7 @@ impl ChatLog {
         pill.add_controller(motion);
 
         self.push(&pill);
-        *self.memory.borrow_mut() = Some(MemoryPill {
-            burst,
-            title,
-            list,
-            undo_what: undo_what_now,
-        });
+        (title, list)
     }
 
     /// A one-line notice in the chat (e.g. an undo that didn't happen).
@@ -239,7 +321,9 @@ impl ChatLog {
     }
 
     fn push(&self, entry: &GtkBox) {
-        self.memory.replace(None); // anything new in the chat ends a memory burst
+        // anything new in the chat ends a memory or desk burst
+        self.memory.replace(None);
+        self.desk.replace(None);
         self.trim();
         self.entries.append(entry);
 
@@ -455,21 +539,21 @@ mod tests {
     }
 }
 
-/// One wrapped line per fact; removed ones struck through.
-fn fill_facts(list: &GtkBox, burst: &MemoryBurst) {
+/// One wrapped line per fact (or desk change); removed ones struck through.
+fn fill_facts(list: &GtkBox, lines: &[(String, bool)]) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
-    for (text, removed) in burst.lines() {
+    for (text, removed) in lines {
         let label = Label::builder()
-            .label(&text)
+            .label(text)
             .xalign(0.0)
             .wrap(true)
             .wrap_mode(gtk4::pango::WrapMode::WordChar)
             .max_width_chars(34)
             .build();
         label.add_css_class("memory-fact");
-        if removed {
+        if *removed {
             label.add_css_class("dropped");
         }
         list.append(&label);

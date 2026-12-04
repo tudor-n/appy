@@ -113,6 +113,94 @@ class ProtocolDriftTests(unittest.TestCase):
 
         self.assertEqual(rust_struct_fields("Proposal"), set(memory_client.PROPOSAL_FIELDS) | {"error"})
 
+    def test_desk_kinds_match(self):
+        import desk_view
+
+        kinds = set(rust_enum("DeskKind").values()) - {"other"}
+        self.assertEqual(kinds, set(desk_view.DESK_KINDS))
+
+    def test_desk_card_fields_match(self):
+        import datetime
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from appy_memory.desk import Desk
+        from desk_view import DeskView
+
+        class Ui:
+            def __init__(self):
+                self.cards = []
+
+            def desk_card(self, payload):
+                self.cards.append(payload)
+
+            def desk_card_close(self):
+                pass
+
+            def desk_committed(self, *args):
+                pass
+
+            def desk_error(self, text):
+                pass
+
+        class Client:
+            """DeskView's client, answered by a real Desk."""
+
+            def __init__(self, desk):
+                self.desk = desk
+
+            def agenda(self, project=None):
+                return self.desk.agenda(project)
+
+            def projects(self):
+                return self.desk.projects()
+
+            def view(self, project, part):
+                return self.desk.view(project, part)
+
+        now = datetime.datetime(2026, 12, 3, 9, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            desk = Desk(Path(tmp)).open()
+            desk.add("task", "order servos", project="dummy", due="2026-12-01", prio="high", now=now)
+            desk.add("task", "buy tape", now=now)
+            desk.add("reminder", "call the dentist", project="dummy", remind="2026-12-03 10:00", now=now)
+            desk.add("spec", "servos: 6", project="dummy", section="Servos", now=now)
+            desk.add("journal", "flashed it", project="dummy", now=now)
+            desk.add("note", "ask about gears", project="dummy", now=now)
+            ui = Ui()
+            view = DeskView(Client(desk), ui)
+            for action, args in (("agenda", {}), ("agenda", {"project": "dummy"}), ("projects", {}),
+                                 *(("open", {"project": "dummy", "part": p})
+                                   for p in ("spec", "tasks", "journal", "notes"))):
+                self.assertNotIn("error", json.loads(view.run(action, **args)), (action, args))
+        self.assertEqual(len(ui.cards), 7)
+
+        def check(obj, struct):
+            self.assertLessEqual(set(obj), rust_struct_fields(struct), (struct, obj))
+
+        keys_seen = set()
+        for card in ui.cards:
+            keys_seen |= set(card)
+            check(card, "DeskCard")
+            for item in card.get("items", []):
+                check(item, "DeskItem")
+            for project in card.get("projects", []):
+                check(project, "DeskProject")
+            for section in card.get("sections", []):
+                check(section, "SpecSection")
+                for line in section["lines"]:
+                    check(line, "SpecLine")
+            for day in card.get("days", []):
+                check(day, "JournalDay")
+            for line in card.get("lines", []):
+                check(line, "NoteLine")
+        # the fixtures really exercised every view's fields
+        self.assertEqual(keys_seen, rust_struct_fields("DeskCard"))
+        self.assertEqual(set(rust_enum("DeskView").values()) - {"unknown"},
+                         {"agenda", "projects", "project"})
+        self.assertEqual(set(rust_enum("DeskPart").values()), {"spec", "tasks", "journal", "notes"})
+
 
 if __name__ == "__main__":
     unittest.main()

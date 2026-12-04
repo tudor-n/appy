@@ -217,6 +217,33 @@ A plain "turn the LEDs on" gives pure white at full brightness (`default_white` 
 config.toml); a colour, tint or brightness on its own keeps the rest.
 `dev/check_led_strip_tools.py` checks live that the model picks the right settings.
 
+## Desk
+
+The desk is where Tudor's tasks, reminders and project notes live (each project has a spec, tasks,
+a journal and notes), apart from long-term memory, which keeps facts about him and the ideas
+behind his projects. It sits on the Mac next to memory, served by the same service, in its own git
+repo at `DESK_DIR` (default `~/appy-desk`; set it in the Mac's `~/appy-memory/.env`). Every
+change is a commit starting with `desk: ` that names the session. Appy gets two tools, `desk_add`
+and `desk`, and the project list in its system prompt; a project's spec is attached to your
+message when you name the project. It needs `MEMORY_URL`.
+
+The card is a panel on the overlay. Ask "show me Dummy's journal" or click a project row or tab
+to open it, and say "close it" to close it. It stays open until asked (no timeout, and a click
+outside doesn't close it). "Bring up the projects" shows the projects view. A project's spec is one list of
+`Key: value` lines ("Dummy's wrist servo is an MG996R now" replaces the old wrist servo line
+and notes the change in the journal). "Rename dummy tech to dummy" renames a
+project (folder and titles, one commit, undoable; a name another project has is refused).
+A new project's name drops a trailing "tech" or "project" ("Dummy tech" files under `dummy`,
+"Green Tech" under `green`: rename it if that's wrong). Paste the lines in
+`docs/desk-prompt.md` into your `prompt.txt` (they draw the memory-versus-desk line in Appy's
+voice).
+
+```sh
+.venv/bin/python dev/migrate_specs.py --draft   # read the drafts it writes to ~/.cache/appy/migrate/
+.venv/bin/python dev/migrate_specs.py --apply   # move specs out of memory notes into the desk
+.venv/bin/python dev/check_desk.py 3            # live check that the model picks the right desk tool
+```
+
 ## Long-term memory
 
 Durable facts live on the Mac mini, in a git repo at `~/appy-data` (`memory/core.md` plus one

@@ -107,6 +107,18 @@ class MemoryClientTests(unittest.TestCase):
                          [dump.name, current.name])
         self.assertTrue((self.vault_dir / "logs" / "2026-11-24_090000.jsonl").exists())
 
+    def test_an_upload_marks_activity_first(self):
+        # seen live 2026-12-04: a log uploaded as Appy started set the consolidator off at
+        # once (no turn yet), and the first "hi" waited 28 s behind its route call. Both
+        # a leftover at startup and the exit upload before a quick restart do that.
+        self.log_file("2026-11-24_090000.jsonl")
+        self.app.state.last_activity = 0.0
+        self.memory.upload_leftovers(self.logs, skip=self.logs / "x")
+        self.assertGreater(self.app.state.last_activity, 0)
+        self.app.state.last_activity = 0.0
+        self.assertTrue(self.memory.upload_log(self.log_file(f"{SID}.jsonl")))
+        self.assertGreater(self.app.state.last_activity, 0)
+
     def test_refused_leftover_does_not_block_the_rest(self):
         self.memory.upload_log(self.log_file("2026-11-24_090000.jsonl"))
         refused = self.log_file("2026-11-24_090000.jsonl", b'{"type":"other"}\n')  # 409

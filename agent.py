@@ -13,7 +13,8 @@ from compaction import (
 )
 from session_log import NullLogger
 from streaming import ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_repeats
-from tools import TOOL_SCHEMAS, run_tool as default_run_tool
+from tools import (TOOL_SCHEMAS, ForcedCall, parse_written_call, run_tool as default_run_tool,
+                   written_call_start)
 
 KEEP_RECENT_TOOL_OUTPUTS = 6
 # A model that keeps calling tools would otherwise loop forever. After this many tool
@@ -26,9 +27,13 @@ TOOL_LOOP_FALLBACK = "I got stuck going back and forth with my tools. Could you 
 # Said when a round ends with nothing to say and no tool call (e.g. all of it was Gemma's
 # hidden channel): a turn must end on an assistant message, or the next one puts two user
 # messages in a row, which Gemma's chat template rejects
+# The model wrote out, as text, a call already made this turn (Gemma can stay in that mode
+# round after round): it isn't made again
+WRITTEN_AGAIN_REPLY = "Done."
 EMPTY_REPLY_FALLBACK = "Sorry, I lost my train of thought there. Say that again?"
 SKIPPED_FORCED_REPLY = {
     "memory_remember": "That didn't get saved. Tell me again what to remember.",
+    "desk_add": "That didn't get filed. Tell me again?",
 }
 # Reply caps (max_tokens). Without them nothing stopped a runaway generation: seen live
 # 2026-12-02, a forced play_music round generated for 10 minutes and, since LM Studio holds
@@ -341,7 +346,9 @@ class Agent:
         return True
 
     def _run_rounds(self, effort: str, speak_aloud: bool, force=None):
+        retried = False  # a call written out as text is retried once, forced
         said = ""  # what Appy already said this turn, before tool calls: never said again
+        made: set[tuple[str, str]] = set()  # calls written as text and made this turn
         for round_no in range(MAX_TOOL_ROUNDS + 1):
             allow_tools = round_no < MAX_TOOL_ROUNDS
             forced = force if round_no == 0 else None
@@ -352,6 +359,31 @@ class Agent:
                 effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced),
                 said=said,
             )
+            again = False  # a written call it already made this turn
+            written = self.last_written_call and not tool_calls and not forced
+            args = self._written_args(self.last_written_call, reply) if written else None
+            if args is not None and _written_key(self.last_written_call, args) in made:
+                again = True
+            elif args is not None and allow_tools:
+                # Its arguments are readable: make the call it meant to make
+                tool_calls = self._run_written(self.last_written_call, args, reply, made)
+                reply = ""
+            elif written:
+                name = self.last_written_call
+                gave_up = retried or not allow_tools
+                print(f"[model wrote {name}(...) as text; "
+                      f"{'giving up' if gave_up else 'retrying it as a call'}] ", end="", flush=True)
+                self.log.written_call(name=name, retried=not gave_up, ran=False, output=reply)
+                if gave_up and any(n == name for n, _ in made):
+                    again = True  # it did make that call this turn
+                elif gave_up:
+                    reply, expression = SKIPPED_FORCED_REPLY.get(name, TOOL_LOOP_FALLBACK), "skeptical"
+                    self._deliver(reply, expression, speak_aloud)
+                else:
+                    retried = True
+                    forced = ForcedCall(name, None)
+                    reply, expression, tool_calls, finish = self._stream_round(
+                        effort, speak_aloud, allow_tools, name, hold=True, said=said)
             if forced and finish in ("length", "timeout"):
                 # Stopped before it finished: whatever it wrote is no call to run. Treated
                 # as a skipped call, and what it wrote is logged to find out why it ran away
@@ -359,13 +391,26 @@ class Agent:
                 print(f"[{forced.name} round cut off: {finish}] ", end="", flush=True)
                 self.log.forced_cut_off(name=forced.name, reason=finish, output=output)
                 reply, tool_calls = "", []
+            if (forced and not tool_calls and reply
+                    and (args := self._written_args(forced.name, reply)) is not None):
+                # Even forced, Gemma sometimes writes the call out as text (seen live 3/3 on
+                # "Dummy's wrist servo is an MG996R now"): make it with what it wrote
+                if _written_key(forced.name, args) in made:
+                    again = True
+                else:
+                    tool_calls, reply = self._run_written(forced.name, args, reply, made), ""
+            if again:
+                print("[model wrote a call it already made as text; not made again] ",
+                      end="", flush=True)
+                reply, expression, tool_calls, forced = WRITTEN_AGAIN_REPLY, "neutral", [], None
+                self._deliver(reply, expression, speak_aloud)
             if forced and not tool_calls and forced.fallback_args is None:
                 print(f"[model skipped {forced.name}; nothing to fall back on] ", end="", flush=True)
                 reply = SKIPPED_FORCED_REPLY.get(forced.name, TOOL_LOOP_FALLBACK)
                 expression = "skeptical"
             elif forced and not tool_calls:
                 print(f"[model skipped {forced.name}; calling it directly] ", end="", flush=True)
-                reply, tool_calls = "", [self._synthetic_call(forced)]
+                reply, tool_calls = "", [self._synthetic_call(forced.name, forced.fallback_args)]
             pinned_from: dict[str, dict] = {}  # call id -> what the model had sent instead
             if forced and tool_calls and forced.pinned:
                 tool_calls, pinned_from = self._pin(tool_calls, forced)
@@ -413,13 +458,28 @@ class Agent:
                 self.messages.append({"role": "assistant", "content": said})
             return
 
-    def _synthetic_call(self, forced) -> dict:
+    def _synthetic_call(self, name: str, args: dict) -> dict:
         self._synthetic_calls += 1
         return {
             "id": f"appy-{self._synthetic_calls}",
             "type": "function",
-            "function": {"name": forced.name, "arguments": json.dumps(forced.fallback_args)},
+            "function": {"name": name, "arguments": json.dumps(args)},
         }
+
+    def _written_args(self, name: str, text: str) -> dict | None:
+        """The arguments of a call to `name` written out as text in `text`, if they're
+        readable and fit the tool's schema (else the old fallback, retry or skip applies)."""
+        params = next((t["function"].get("parameters") for t in self.tools
+                       if t["function"]["name"] == name), None)
+        return parse_written_call(text, name, params)
+
+    def _run_written(self, name: str, args: dict, written: str,
+                     made: set[tuple[str, str]]) -> list[dict]:
+        """The call the model wrote out as text (`written`), as a call to make."""
+        print(f"[model wrote {name}(...) as text; making the call] ", end="", flush=True)
+        self.log.written_call(name=name, retried=False, ran=True, output=written)
+        made.add(_written_key(name, args))
+        return [self._synthetic_call(name, args)]
 
     @staticmethod
     def _pin(tool_calls: list, forced) -> tuple[list, dict]:
@@ -513,6 +573,29 @@ class Agent:
         chunker = SpeechChunker()
         tool_calls: dict[int, dict] = {}
         reply = ""
+        self.last_written_call = None
+        probe, started = "", hold  # the start of an unheld reply, until it's clear it isn't a call
+
+        def gate(text: str):
+            """A reply that starts like a call (`desk_add(`, or loosely: `desk agenda`, see
+            tools.written_call_start) is a call written out as text (the model sometimes does
+            that): it's collected, never printed or spoken."""
+            nonlocal reply, probe, started
+            if self.last_written_call:
+                reply += text
+                return
+            if started:
+                return on_text(text)
+            probe += text
+            head = probe.lstrip()
+            if not head:
+                return
+            hit = written_call_start(head, tools)
+            if hit:
+                self.last_written_call, reply = hit, head
+            elif hit is False:
+                started = True
+                on_text(probe)
 
         def on_text(text: str):
             nonlocal reply
@@ -550,7 +633,7 @@ class Agent:
                 if delta.content:
                     text = tags.feed(hidden.feed(delta.content))
                     if text:
-                        on_text(text)
+                        gate(text)
         except openai.APITimeoutError:
             if not force_tool:
                 raise
@@ -559,7 +642,15 @@ class Agent:
         # A very short reply may still be held back waiting for a closing "]"
         leftover = tags.feed(hidden.flush()) + tags.flush()
         if leftover:
-            on_text(leftover)
+            gate(leftover)
+        if not started and not self.last_written_call and probe.strip():
+            # a short reply that was only waiting to see if it was a call: the end of the
+            # reply ends its last word ("desk agenda" is a whole call)
+            if hit := written_call_start(probe.lstrip() + "\n", tools):
+                self.last_written_call, reply = hit, probe.lstrip()
+            else:
+                started = True
+                on_text(probe)
 
         tail = drop_repeats(chunker.flush(), said)
         if speak_aloud and tail:
@@ -567,4 +658,11 @@ class Agent:
 
         expression = self.pinned_expression() or tags.expression
         calls = [tool_calls[i] for i in sorted(tool_calls)]
+        if self.last_written_call and calls:
+            reply = ""  # a real call came too: the written one is never shown
         return drop_repeats(reply.strip(), said), expression, calls, finish
+
+
+def _written_key(name: str, args: dict) -> tuple[str, str]:
+    """A written call, for telling whether it was already made this turn."""
+    return name, json.dumps(args, sort_keys=True)

@@ -39,9 +39,11 @@ each with the note it belongs in.
 Only durable facts count:
 - who Tudor is, his life, and the people and things around him
 - his standing preferences and routines
-- his projects: their design, parts, numbers, names, ideas, plans, decisions and status. \
-This includes projects that are hypothetical, planned or not built yet.
-- facts about Appy itself that Tudor tells it (its versions, its name, how it is built)
+- his projects: ideas, plans, decisions and the reasons for them, what a project is and is for, \
+and how Tudor feels about it. This includes projects that are hypothetical, planned or not \
+built yet. Specs, part numbers, measurements, versions, tasks, reminders and dates are NOT \
+memory facts: they live in Tudor's desk, not in these notes.
+- facts about Appy itself that Tudor tells it (its name, what it is for)
 A fact counts if Tudor said it, even in passing ("one more idea: ..."), or answered \
 Appy's question with it. When the conversation shows a memory_remember call, only the \
 text inside that call was saved: other facts Tudor mentioned, even in the same message, \
@@ -55,7 +57,7 @@ Write one line per fact, exactly like this:
 The slug is "core" for a fact about Tudor himself, an existing note's slug for a fact about \
 its topic, or, for a new project or topic no note covers, a new short slug (lowercase \
 letters, digits and dashes) followed by its title in brackets: \
-"bench-psu (Bench PSU): Tudor's bench PSU is a Korad KA3005P."
+"bench-psu (Bench PSU): Tudor's bench PSU is a Korad."
 A note can have several facts, one line each. You only see each note's one-line gist, not \
 its full text: when you can't tell whether the memory already has a fact, list it anyway, \
 the next step drops anything already there.
@@ -165,6 +167,13 @@ def _adds_nothing(new: str, old: str) -> bool:
 SHORTER = ("That note is too long. Write a shorter version, under {words} words: merge related facts and "
            "drop the least important ones. Same format, ending with the SUMMARY line.")
 
+# The rewrite sees the whole window, so it can put back a spec route left out (seen live:
+# "a helmet HUD using a Raspberry Pi Zero 2 W and a 1.3 inch OLED")
+SPECS_OUT = ("These lines hold part numbers, measurements or versions ({values}):\n{lines}\n"
+             "Those live in Tudor's desk, not in memory. Write the note again with them left "
+             "out: keep the idea or plan each line is about, said without the exact values, and "
+             "drop a line that is only a spec. Same format, ending with the SUMMARY line.")
+
 
 class Rejected(Exception):
     """The model's output failed a check; nothing is saved."""
@@ -189,6 +198,36 @@ def _dump(path: Path | None, prompt: str, outputs: list[str]) -> None:
         print(f"[consolidator] couldn't write dump {path}: {exc}", flush=True)
 
 
+# desk_add calls in a window: `A called desk_add({"kind": ..., "text": "..."` (the args may be cut
+# short, so the text is pulled out with a regex, not json.loads)
+_DESK_ADD = re.compile(r'A called desk_add\((.*)')
+# (no closing quote needed: a call the transcript cut short still counts, up to the cut)
+_DESK_TEXT = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)')
+
+
+def desk_texts(window: str) -> list[str]:
+    """The text of every desk_add call the live model made in this window."""
+    out = []
+    for line in window.splitlines():
+        m = _DESK_ADD.search(line)
+        t = _DESK_TEXT.search(m.group(1)) if m else None
+        if t:
+            text = re.sub(r"…\)?$", "", t.group(1))
+            out.append(re.sub(r'\\(["\\n])', lambda e: "\n" if e[1] == "n" else e[1], text))
+    return out
+
+
+# A part number (MG996R, KA3005P), a version (v4), a dotted number (4.2, 1.3) or a number
+# with a unit (20 kg, 6 V): a project fact holding one is a spec, and specs live in the desk.
+# Bare numbers ("3 times", "2 exams") don't count. (tools.py has the same rule for live turns)
+_UNITS = r"(?:V|A|mA|mAh|W|mm|cm|m|kg|g|GB|MB|TB|Hz|rpm|%|\u00b0|volts?|amps?)"
+_EXACT_VALUE = re.compile(
+    r"[A-Z]{2,}\d|\bv\d|\d+\.\d+|\b\d+(?:\.\d+)?\s?" + _UNITS + r"(?![A-Za-z])")
+# ...unless the fact gives a reason or an idea: memory keeps those, numbers and all ("Tudor
+# wants the suit under 5 kg so he can wear it all day")
+_REASON = re.compile(r"\b(?:because|so that|so (?:he|she|it|they|tudor)|since|ideas?|inspired"
+                     r"|hopes?|dreams?|reasons?|why)\b", re.IGNORECASE)
+
 # "- `slug` (Title): fact", the dash, backticks and title optional
 _ROUTE_LINE = re.compile(r"^\s*(?:[-*]\s+)?`?([^`:()]+?)`?\s*(?:\(([^()]*)\))?\s*:\s*(.+?)\s*$")
 
@@ -208,6 +247,7 @@ def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
     _dump(dump, prompt, [out])
     notes: dict[str, dict] = {}
     parsed = False
+    filed = [_words(t) for t in desk_texts(window)]
     for line in out.splitlines():
         if line.strip().strip(".").upper() == "NONE":
             parsed = True
@@ -221,6 +261,10 @@ def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
         parsed = True
         fact = _one_line(fact.strip("\"'` "))
         if not fact:
+            continue
+        fw = _words(fact)
+        if any(len(fw & dw) >= max(1, len(fw) / 2) for dw in filed):
+            print(f"[consolidator] route: already in the desk, dropped {slug}: {fact}", flush=True)
             continue
         if slug not in notes:
             if len(notes) == MAX_ROUTED:  # bounds the rewrites one window can cost
@@ -307,6 +351,58 @@ def _put_back(lines: list[str], current: str | None) -> list[str]:
     return out
 
 
+def _spec_line(line: str, old: set[str]) -> bool:
+    """Whether a gist or bullet line the rewrite wrote (not one the note had, word for word)
+    holds an exact value: a spec, unless it gives a reason or an idea. A value the note
+    already had counts too: once a line is rewritten, its spec goes to the desk."""
+    return (line.startswith(("- ", "> ")) and _match_key(line) not in old
+            and not _REASON.search(line) and bool(_EXACT_VALUE.search(line)))
+
+
+def _new_specs(lines: list[str], current: str | None) -> list[str]:
+    """The exact values (part numbers, measurements, versions) in the lines the rewrite
+    wrote, each with the name it is part of ("2 W" -> "Raspberry Pi Zero 2 W")."""
+    old = {_match_key(l) for l in (current or "").splitlines()}
+    out: list[str] = []
+    for line in lines:
+        if _spec_line(line, old):
+            out += [v for v in (_named(line, m) for m in _EXACT_VALUE.finditer(line))
+                    if v not in out]
+    return out
+
+
+def _named(line: str, m) -> str:
+    """The value `m` found in `line`, as the whole name it is part of: the words around it
+    up to the first that is neither capitalised nor holds a digit ("2 W" -> "Raspberry Pi
+    Zero 2 W"), never "The"/"A"/"An" or a possessive ("Dummy's"), nor past a comma."""
+    def part(w: str) -> bool:
+        return ((bool(re.search(r"\d", w)) or w[:1].isupper()) and w not in ("The", "A", "An")
+                and not w.endswith(("'s", "\u2019s")) and w[-1:] not in ",.;:")
+
+    words = [(w.start(), w.end(), w.group()) for w in re.finditer(r"\S+", line)]
+    i = next(k for k, (a, b, _) in enumerate(words) if a <= m.start() < b)
+    j = next(k for k, (a, b, _) in enumerate(words) if a < m.end() <= b)
+    while i > 0 and part(words[i - 1][2]):
+        i -= 1
+    while j + 1 < len(words) and words[j][2][-1:] not in ",.;:" and re.search(r"\d", words[j + 1][2]):
+        j += 1
+    return line[words[i][0]:words[j][1]].strip(",.;:")
+
+
+def _without_specs(lines: list[str], current: str | None) -> list[str]:
+    """`lines` without the bullets that hold specs; a gist that does goes back to the old
+    gist (a new note's stays: a note needs one)."""
+    old = {_match_key(l) for l in (current or "").splitlines()}
+    old_gist = next((l for l in (current or "").splitlines() if l.startswith("> ")), None)
+    out = []
+    for line in lines:
+        if not _spec_line(line, old):
+            out.append(line)
+        elif line.startswith("> "):
+            out.append(old_gist or line)
+    return out
+
+
 def _only_rewording(lines: list[str], current: str | None) -> bool:
     """Whether every bullet the rewrite added is an old bullet in other words."""
     if not current:
@@ -340,8 +436,9 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
     messages = [{"role": "user", "content": prompt}]
     outputs: list[str] = []
     tokens = 0
+    asked_specs = asked_shorter = False  # each follow-up is asked at most once
     try:
-        for attempt in range(2):
+        while True:
             try:
                 out, used = llm.chat(messages, temperature=0.1, max_tokens=1200)
             except (EmptyOutput, BadRequest) as exc:
@@ -353,18 +450,33 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
                 checked = check_lines(slug, lines, current)
             except NoteFormatError as exc:
                 raise Rejected(exc.reason)
-            if facts and attempt == 0:  # a "shorter" retry may merge facts on purpose
+            if facts and not asked_shorter:  # a "shorter" retry may merge facts on purpose
                 checked = _put_back(checked, current)
             if _only_rewording(checked, current):
                 raise Rejected("only rewording: no new fact")
             checked = _filtered(checked, current, list(elsewhere))
+            specs = _new_specs(checked, current) if slug != CORE else []
+            if specs and not asked_specs:
+                asked_specs = True
+                old = {_match_key(l) for l in (current or "").splitlines()}
+                spec_lines = "\n".join(l for l in checked if _spec_line(l, old))
+                messages = messages + [
+                    {"role": "assistant", "content": out},
+                    {"role": "user", "content": SPECS_OUT.format(values=", ".join(specs),
+                                                                 lines=spec_lines)}]
+                continue
+            if specs:  # still there: those lines go (and an old spec they replaced stays out)
+                print(f"[consolidator] rewrite {slug}: specs left to the desk, dropped "
+                      f"{', '.join(specs)}", flush=True)
+                checked = _without_specs(checked, current)
             if not any(l.startswith("- ") for l in checked):
                 raise Rejected("no change: every fact is in another note")
             text = "\n".join(checked) + "\n"
             if estimate_tokens(text) <= cap:
                 break
-            if attempt == 1:
+            if asked_shorter:
                 raise Rejected(f"over cap ({estimate_tokens(text)} > {cap} tokens)")
+            asked_shorter = True
             messages = messages + [{"role": "assistant", "content": out},
                                    {"role": "user", "content": SHORTER.format(words=words)}]
     finally:

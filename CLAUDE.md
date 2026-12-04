@@ -25,3 +25,7 @@ tagged `HEARING-WORKAROUND(respeaker)`.
 `playlists.py` and `radio.py` (playlists, Appy Radio), `autodj.py` (keeps songs lined up),
 `note.py` (the `music` memory note, Dislike lines), `discovery.py` (new songs), `history.py`.
 `dj.py` wires them into the music tools.
+
+## Desk
+
+The desk (tasks, reminders, project notes): `desk_client.py` (HTTP client, `DESK_RULES`, the projects block), `desk_view.py` (the overlay card and pills), `desk_attach.py` (attaches a named project's spec to a message), `appy_memory/desk.py` and `appy_memory/desk_files.py` (the Mac-side store and file format).

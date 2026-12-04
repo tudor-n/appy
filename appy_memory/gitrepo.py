@@ -21,8 +21,10 @@ class GitError(Exception):
 
 
 class GitRepo:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, prefix: str = MEMORY_PREFIX, init_subject: str = INIT_SUBJECT):
         self.root = Path(root)
+        self.prefix = prefix
+        self.init_subject = init_subject
 
     def _git(self, *args: str) -> str:
         proc = subprocess.run([*GIT, *args], cwd=self.root, capture_output=True, text=True)
@@ -59,10 +61,23 @@ class GitRepo:
             if match:
                 reverted.add(match.group(1))
                 continue
-            if full in reverted or not subject.startswith(MEMORY_PREFIX) or subject == INIT_SUBJECT:
+            if full in reverted or not subject.startswith(self.prefix) or subject == self.init_subject:
                 continue
             return short, subject
         return None
+
+    def recent_touches(self, limit: int = 2000) -> list[tuple[str, list[str]]]:
+        """The last `limit` commits as (date, changed files), newest first."""
+        try:
+            out = self._git("log", f"-{limit}", "--name-only", "--format=%x1e%cs")
+        except GitError:
+            return []
+        found = []
+        for record in out.split("\x1e"):
+            lines = [l for l in record.splitlines() if l.strip()]
+            if lines:
+                found.append((lines[0], lines[1:]))
+        return found
 
     def head(self) -> str:
         """The current commit's short sha ("" before the first commit)."""
@@ -103,12 +118,20 @@ class GitRepo:
         body, _, files = out.partition("\x1e")
         return body.strip(), [f for f in files.split() if f]
 
-    def revert(self, sha: str) -> str:
+    def revert(self, sha: str, body: str = "") -> str:
+        """Revert `sha`; `body` (e.g. a session line) is added to the revert's message."""
         try:
-            self._git("revert", "--no-edit", sha)
+            if body:
+                full = self._git("rev-parse", sha).strip()
+                subject = self._git("log", "-1", "--format=%s", full).strip()
+                self._git("revert", "--no-commit", full)
+                self._git("commit", "-q", "-m",
+                          f'Revert "{subject}"\n\nThis reverts commit {full}.\n\n{body}')
+            else:
+                self._git("revert", "--no-edit", sha)
         except GitError:
             try:
-                self._git("revert", "--abort")
+                self._git("revert", "--abort")  # never reset --hard: it'd eat hand edits
             except GitError:
                 pass
             raise

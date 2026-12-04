@@ -74,6 +74,14 @@ class GitRepoTests(unittest.TestCase):
         self.repo.revert(c3)
         self.assertIsNone(self.repo.undo_target())
 
+    def test_memory_undo_target_ignores_desk_prefix(self):
+        self.write_and_commit("", "memory: init")
+        c1 = self.write_and_commit("- a\n", "memory: remember core: a")
+        self.write_and_commit("- a\n- b\n", "desk: task general: b")
+        self.assertEqual(self.repo.undo_target(), (c1, "memory: remember core: a"))
+        desk = GitRepo(self.root, prefix="desk: ", init_subject="desk: init")
+        self.assertEqual(desk.undo_target()[1], "desk: task general: b")
+
     def test_undo_target_on_empty_repo(self):
         self.assertIsNone(self.repo.undo_target())
 

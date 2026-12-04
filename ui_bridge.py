@@ -23,6 +23,10 @@ class UiBridge:
         on_memory_decision: Optional[Callable[[str, str, Optional[str], Optional[str]], None]] = None,
         on_memory_undo: Optional[Callable[[Optional[list]], None]] = None,
         on_memory_auto_approve: Optional[Callable[[bool], None]] = None,
+        on_desk_done: Optional[Callable[[str], None]] = None,
+        on_desk_undone: Optional[Callable[[str], None]] = None,
+        on_desk_open: Optional[Callable[[str, str], None]] = None,
+        on_desk_undo: Optional[Callable[[Optional[list]], None]] = None,
     ):
         self.app = FastAPI()
         self.clients: set[WebSocket] = set()
@@ -35,10 +39,16 @@ class UiBridge:
         self.on_memory_decision = on_memory_decision
         self.on_memory_undo = on_memory_undo
         self.on_memory_auto_approve = on_memory_auto_approve
+        self.on_desk_done = on_desk_done
+        self.on_desk_undone = on_desk_undone
+        self.on_desk_open = on_desk_open
+        self.on_desk_undo = on_desk_undo
         # The auto-approve setting, replayed too (the panel pill's menu shows it)
         self.last_settings: Optional[dict] = None
         # The review card's list, replayed (like the status) to clients that connect later
         self.last_proposals: Optional[dict] = None
+        # The desk card, replayed too (cleared when it's closed)
+        self.last_desk: Optional[dict] = None
         # The last status sent, replayed to clients that connect later. The overlay is
         # usually still reconnecting when "booting" goes out, and would otherwise sit
         # looking idle through the whole model load.
@@ -63,6 +73,9 @@ class UiBridge:
                     await ws.send_json(self.last_proposals)
                 if self.last_settings:
                     await ws.send_json(self.last_settings)
+                # The desk card, or that it's closed: the overlay outlives the brain, so a
+                # card left up by an earlier run would otherwise linger
+                await ws.send_json(self.last_desk or {"type": "desk_card_close"})
                 if self.last_context:
                     await ws.send_json(self.last_context)
                 while True:
@@ -104,6 +117,23 @@ class UiBridge:
                     elif kind == "memory_auto_approve" and self.on_memory_auto_approve:
                         if isinstance(data.get("on"), bool):
                             self.on_memory_auto_approve(data["on"])
+                    elif kind in ("desk_done", "desk_undone"):
+                        cb = self.on_desk_done if kind == "desk_done" else self.on_desk_undone
+                        item_id = data.get("id")
+                        if cb and isinstance(item_id, str) and item_id:
+                            cb(item_id)
+                    elif kind == "desk_open" and self.on_desk_open:
+                        slug, part = data.get("slug"), data.get("part")
+                        if isinstance(slug, str) and slug:
+                            self.on_desk_open(slug, part if isinstance(part, str) and part
+                                              else "spec")
+                    elif kind == "desk_undo" and self.on_desk_undo:
+                        commits = data.get("commits")
+                        if commits is None:
+                            self.on_desk_undo(None)
+                        elif (isinstance(commits, list) and commits
+                              and all(isinstance(c, str) and c for c in commits)):
+                            self.on_desk_undo(commits)
                     elif kind == "set_effort" and self.on_set_effort:
                         value = data.get("effort")
                         if value in VALID_EFFORTS:
@@ -184,6 +214,28 @@ class UiBridge:
     def memory_error(self, text: str):
         """A memory action failed (e.g. an undo): shown in the chat."""
         self.emit({"type": "memory_error", "text": text})
+
+    def desk_card(self, payload: dict):
+        """Show (or refresh) the desk card; replayed to clients that connect later."""
+        self.last_desk = {"type": "widget", "widget": "desk", **payload}
+        self.emit(self.last_desk)
+
+    def desk_card_close(self):
+        self.last_desk = None
+        self.emit({"type": "desk_card_close"})
+
+    def desk_committed(self, kind: str, summary: str, commit: str = "", what: str = "",
+                       detail: str = "", new_project: str = ""):
+        """A desk change, shown as a pill in the chat; `commit`: so its Undo can name it.
+        `what` changed ("task", "spec", "project", ...) and `detail` (its line when the pill
+        unfolds) let the pill count changes ("Filed 2 tasks"); `new_project`: one it made."""
+        self.emit({"type": "desk_committed", "kind": kind, "summary": summary,
+                   "commit": commit, "what": what, "detail": detail,
+                   "new_project": new_project})
+
+    def desk_error(self, text: str):
+        """A desk action failed: shown in the chat."""
+        self.emit({"type": "desk_error", "text": text})
 
     def widget(self, card: dict):
         """Show a card next to Appy; `card` carries its own "widget" kind (see PROTOCOL.md)."""
