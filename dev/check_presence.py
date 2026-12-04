@@ -1,4 +1,4 @@
-"""Live check: what Appy says when Tudor leaves or comes back (presence.py's turns).
+"""Live check: what Appy says when Tudor walks into or out of the room (presence/turns.py).
 
 Sends each presence prompt with the real system prompt (prompt.txt + docs/desk-prompt.md +
 a sample memory block + projects block) and the full tool set to the LLM in .env (BASE_URL /
@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 from openai import OpenAI
 
-import presence
+from presence import bye_turn, hello_turn
 import tools
 from desk_client import projects_block
 from memory_client import system_prompt
@@ -26,11 +26,15 @@ from memory_client import system_prompt
 SAMPLE = {"core": "- Tudor lives in Sibiu.", "index": "appy | Appy | Tudor's voice assistant project | 2026-11-26"}
 PROJECTS = [{"slug": s, "title": s.title()} for s in ("dummy", "appy", "fifi", "workbench")]
 CASES = [
-    ("bye, evening", "[09:41 PM · Thu 3 Dec 2026 · BANTER]", presence.leave_turn("banter", 600)),
-    ("back after 25 min, afternoon", "[03:12 PM · Thu 3 Dec 2026 · BANTER]",
-     presence.arrive_turn(25 * 60, "banter", 15)),
-    ("back after 9 h, morning", "[08:05 AM · Fri 4 Dec 2026 · BANTER]",
-     presence.arrive_turn(9 * 3600, "banter", 8)),
+    ("bye, evening", "[09:41 PM · Thu 3 Dec 2026 · BANTER · at the coding desk since 18:02]",
+     bye_turn("banter", 600)),
+    ("back after 25 min, afternoon, workbench",
+     "[03:12 PM · Thu 3 Dec 2026 · BANTER · at the workbench]",
+     hello_turn(25 * 60, False, "workbench", "banter", 15)),
+    ("first today, morning, in the door", "[08:05 AM · Fri 4 Dec 2026 · BANTER · coming in the door]",
+     hello_turn(9 * 3600, True, "doorway", "banter", 8)),
+    ("first today, at the desk", "[10:20 AM · Fri 4 Dec 2026 · BANTER · at the coding desk]",
+     hello_turn(None, True, "desk", "banter", 10)),
 ]
 MAX_WORDS = 25
 

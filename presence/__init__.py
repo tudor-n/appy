@@ -5,7 +5,57 @@ The screen lock this used to follow is gone (Tudor, 2026-12-04). Without a camer
 Appy treats him as in the room and says no hello or bye.
 """
 
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from presence import config
+from presence.cameras import SYSFS
 from presence.hub import Hub
+from presence.models import FILES, MODELS_DIR
 from presence.turns import BYE_QUIET_S, GREET_AFTER_S, bye_turn, hello_turn
 
-__all__ = ["Hub", "hello_turn", "bye_turn", "GREET_AFTER_S", "BYE_QUIET_S"]
+__all__ = ["Hub", "build", "hello_turn", "bye_turn", "GREET_AFTER_S", "BYE_QUIET_S"]
+
+
+def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],
+          quiet_for: Callable[[], float], env=os.environ, data: Path = config.DATA,
+          models_dir: Path = MODELS_DIR, sysfs: Path = SYSFS) -> Hub:
+    """The hub Appy asks, with the cameras running when they can. Without them (off, not set
+    up, no models, no laptop camera) Tudor is always in the room and nothing is said."""
+    def without(reason: str) -> Hub:
+        print(f"[presence] cameras off: {reason}")
+        return Hub(None)
+
+    if env.get("APPY_PRESENCE", "1").strip() == "0":
+        return without("APPY_PRESENCE=0")
+    if not config.ready(data):
+        return without("no doorway or face learned yet (run: appy --setup-presence)")
+    if not all((models_dir / name).exists() for name in FILES.values()):
+        return without("the models are missing (run: appy --setup-presence)")
+    from presence.cameras import BenchCamera, LaptopCamera, find_cameras
+    cams = find_cameras(sysfs, env)
+    if "laptop" not in cams:
+        return without("no laptop camera found")
+    from presence.models import FaceId, PersonDetector
+    from presence.places import Places
+    from presence.watcher import Watcher
+
+    places = Places(
+        config.load_door(data / "presence.json"),
+        on_arrive=lambda away, first, place: queue("presence", hello_turn(
+            away, first, place, mode(), datetime.now().hour)),
+        on_leave=lambda: queue("presence", bye_turn(mode(), quiet_for())),
+        state_file=data / "presence_state.json")
+    frames = {"laptop": LaptopCamera(cams["laptop"])}
+    if "bench" in cams and env.get("APPY_PRESENCE_CAMERAS", "").strip() != "laptop":
+        frames["bench"] = BenchCamera(cams["bench"])
+    detector = PersonDetector(models_dir / FILES["yolo"])
+    faces = FaceId(models_dir / FILES["yunet"], models_dir / FILES["sface"],
+                   config.load_face(data / "face.npy"))
+    hub = Hub(places)
+    hub.watcher = Watcher(frames, detector, faces, places, hub)
+    hub.watcher.start()
+    print(f"[presence] watching {' + '.join(frames)} ({'GPU' if detector.on_gpu else 'CPU'})")
+    return hub

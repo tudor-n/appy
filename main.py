@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
+import presence as presence_pkg
 import tools
 from agent import Agent, model_client
 from dj import DJ, Ducker
@@ -275,16 +276,9 @@ def main():
         if text:
             turn_queue.put((source, text, time.monotonic()))
 
-    class _Here:  # Task 9 wires the camera hub here; until then he's always in the room
-        @staticmethod
-        def is_present() -> bool:
-            return True
-
-        @staticmethod
-        def heard() -> None:
-            pass
-
-    presence = _Here()
+    # APPY_PRESENCE=0 turns it off; without the cameras he's always "in the room"
+    presence = presence_pkg.build(queue_self_started, tools.current_mode,
+                                  lambda: time.monotonic() - turn_times["end"])
 
     ear = Ear(on_speech_start=on_speech_start, on_speech_discarded=on_speech_discarded,
               # HEARING-WORKAROUND(respeaker): cap turns while the mic hears music
@@ -471,7 +465,8 @@ def main():
                     now = datetime.now()
                     agent.run_turn(user_input,
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
-                                                          now.strftime("%a %-d %b %Y")),
+                                                          now.strftime("%a %-d %b %Y"),
+                                                          presence.place_words()),
                                    effort=effort_state["value"], force=None)
                     speaker.wait()
                 finally:
@@ -513,7 +508,7 @@ def main():
             try:
                 agent.run_turn(
                     user_input,
-                    stamp=tools.turn_stamp(now, day),
+                    stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(
                         user_input, agent.recent_tools,
@@ -538,6 +533,7 @@ def main():
     finally:
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
+        presence.stop()  # the cameras' light goes off with Appy
         log.end(reason=reason)
         if review_box["review"]:
             review_box["review"].stop()

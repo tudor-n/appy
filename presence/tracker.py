@@ -122,6 +122,14 @@ class Tracker:
         """How many tracks are alive (seen in the last LOST_S)."""
         return sum(1 for t in self._tracks if now - t.last_seen <= LOST_S)
 
+    def identities(self, now: float) -> dict[str, int]:
+        """How many visible tracks have each identity ("tudor", "other", "unknown")."""
+        out: dict[str, int] = {}
+        for t in self._tracks:
+            if now - t.last_seen <= LOST_S:
+                out[t.identity] = out.get(t.identity, 0) + 1
+        return out
+
     def tudor(self) -> Track | None:
         """His track, while it's alive (seen in the last LOST_S)."""
         return next((t for t in self._tracks if t.identity == "tudor"), None)

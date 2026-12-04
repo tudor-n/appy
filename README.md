@@ -246,11 +246,38 @@ voice).
 
 ## Presence
 
-Appy knows whether Tudor is at the desk from the screen lock (`presence.py`): locked is away,
-unlocked is back (KDE locks the screen after a few idle minutes), and hearing him means he's
-here. In banter mode Appy says a short bye when he locks the screen (unless they were just
-talking) and welcomes him back after 10 minutes or more away; in focus mode it stays quiet.
-`APPY_PRESENCE=0` turns it off. `dev/check_presence.py` checks what the model says.
+Appy knows where Tudor is in the room (`presence/`, design in
+`docs/superpowers/specs/2026-12-04-presence-design.md`):
+
+- **The coding desk and the doorway:** the laptop's built-in camera.
+- **The workbench:** the USB webcam Dummy also uses. While Dummy's server sends frames, Appy
+  reads them from it (`/frame.jpg?raw=1`); otherwise Appy opens the camera itself.
+- **The printer/whiteboard corner:** deduced, since he's unseen but didn't go out the door.
+- **Out of the room:** last seen in the doorway, then unseen for 15 s.
+
+A person detector (YOLO11n) finds bodies, even from behind. A face check (YuNet + SFace) tells
+whether one is Tudor, and a tracker keeps that name while his back is turned. Strangers are
+ignored.
+
+**Hello and bye:** in banter mode Appy says hello the first time it sees him each day, and
+when he comes back after 10 minutes or more out of the room. It says a short bye when he walks
+out (unless they were just talking). Focus mode tracks but says nothing. Every turn's stamp
+says where he is (`[10:32 PM · BANTER · at the workbench since 10:20]`).
+
+**Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
+`~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
+from about 5 s at the laptop (and the workbench camera, if it's reachable). `--door` or `--face`
+redoes one part. Only face embeddings (numbers, no pictures) and the doorway box are kept, in
+`~/.local/share/appy/`. No frame is saved or sent anywhere.
+
+- **The laptop camera's light** is on while Appy runs.
+- **Without a camera that can see** (not set up, dark, another app using it), Tudor counts as in
+  the room, and Appy says no hello or bye.
+- **Switches:** `APPY_PRESENCE=0` turns the cameras off. `APPY_PRESENCE_CAMERAS=laptop` leaves
+  the workbench camera to Dummy. `APPY_CAMERA_LAPTOP` / `APPY_CAMERA_BENCH` pick a device by
+  hand.
+- **Checks:** `dev/watch_presence.py` prints live what Appy sees (walk around and watch it).
+  `dev/check_presence.py` checks what the model says.
 
 ## Long-term memory
 

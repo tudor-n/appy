@@ -103,7 +103,8 @@ def decode_yolo(output: np.ndarray, frame_w: int, frame_h: int, scale: float,
 class PersonDetector:
     def __init__(self, path: Path, providers: list[str] | None = None):
         import onnxruntime as ort
-        ort.set_default_logger_severity(3)  # a CUDA that can't start falls back to the CPU quietly
+        ort.set_default_logger_severity(4)  # a CUDA that can't load falls back to the CPU quietly
+        # (build() prints GPU or CPU once)
         wanted = providers or ["CUDAExecutionProvider", "CPUExecutionProvider"]
         available = ort.get_available_providers()
         self._session = ort.InferenceSession(str(path), providers=[p for p in wanted if p in available])
@@ -122,6 +123,10 @@ class FaceId:
     def __init__(self, yunet: Path, sface: Path, enrolled: np.ndarray | None):
         import cv2
         self._cv2 = cv2
+        try:  # OpenCV 5's DNN warns about every face model it loads
+            cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
+        except AttributeError:
+            pass
         self._detector = cv2.FaceDetectorYN.create(str(yunet), "", (320, 320), FACE_SCORE)
         self._recognizer = cv2.FaceRecognizerSF.create(str(sface), "")
         self._enrolled = None if enrolled is None or not len(enrolled) else _unit(enrolled)

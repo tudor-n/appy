@@ -58,6 +58,16 @@ class Watcher:
         tudor = tracker.tudor()
         self._places.observe(camera, tudor.box if tudor and tudor.last_seen == now else None)
 
+    def summary(self) -> str:
+        """One line per camera for dev/watch_presence.py: who it sees right now."""
+        now = self._clock()
+        parts = []
+        for name, tracker in self._trackers.items():
+            ids = tracker.identities(now)
+            seen = ", ".join(f"{n} {who}" for who, n in sorted(ids.items())) or "nobody"
+            parts.append(f"{name}: {seen}")
+        return " | ".join(parts)
+
     def start(self) -> None:
         for name in self._cams:
             self._spawn(self._camera_loop, name)

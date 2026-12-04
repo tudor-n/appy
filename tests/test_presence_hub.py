@@ -116,6 +116,15 @@ class HubTests(unittest.TestCase):
         self.places._place = "doorway"
         self.assertEqual(self.hub.place_words(), "coming in the door")
 
+    def test_a_place_just_reached_has_no_since(self):
+        # live 2026-12-04: "at the coding desk since 10:20" at 10:20 became "you've been at
+        # the desk for twenty minutes"
+        self.places._place = "desk"
+        hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 21))
+        self.assertEqual(hub.place_words(), "at the coding desk")
+        hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 22))
+        self.assertEqual(hub.place_words(), "at the coding desk since 10:20")
+
     def test_heard_reaches_places(self):
         self.hub.heard()
         self.assertEqual(self.places.heard_n, 1)

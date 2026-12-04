@@ -137,6 +137,11 @@ class WatcherTests(unittest.TestCase):
         w.step("laptop")
         self.assertEqual(self.places.seen, [("laptop", HIM)])
 
+    def test_summary_says_who_each_camera_sees(self):
+        w = self.make(cameras={"laptop": FakeFrames(), "bench": FakeFrames()})
+        w.step("laptop")
+        self.assertEqual(w.summary(), "laptop: 1 tudor | bench: nobody")
+
     def test_rates(self):
         w = self.make(cameras={"laptop": FakeFrames(), "bench": FakeFrames()})
         self.assertEqual((w.fps("laptop"), w.fps("bench")), (5.0, 2.0))

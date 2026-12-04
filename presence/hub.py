@@ -3,16 +3,27 @@ see, "in the room" (and silent) while it can't or when there are no cameras at a
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from typing import Callable
 
 from presence.places import PLACE_WORDS, Places
 
+# A place reached this recently is just "at the desk": "since 10:20" said at 10:20 was read
+# as "you've been here twenty minutes" (live, 2026-12-04)
+SINCE_AFTER_S = 120
+
 
 class Hub:
-    def __init__(self, places: Places | None, clock: Callable[[], float] = time.monotonic):
-        self._places, self._clock = places, clock
+    def __init__(self, places: Places | None, clock: Callable[[], float] = time.monotonic,
+                 wall: Callable[[], datetime] = datetime.now):
+        self._places, self._clock, self._wall = places, clock, wall
         self._seeing = places is not None
         self._started = clock()
+        self.watcher = None  # the camera loop, when there is one (stopped with the hub)
+
+    def stop(self) -> None:
+        if self.watcher is not None:
+            self.watcher.stop()
 
     def camera_ok(self, ok: bool) -> None:
         """The laptop camera's health, from the watcher. Blind: in the room, silent. Seeing
@@ -49,4 +60,6 @@ class Hub:
             return ""
         if p.place() == "doorway":
             return PLACE_WORDS["doorway"]
+        if (self._wall() - p.since()).total_seconds() < SINCE_AFTER_S:
+            return PLACE_WORDS[p.place()]
         return f"{PLACE_WORDS[p.place()]} since {p.since():%H:%M}"
