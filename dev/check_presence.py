@@ -5,8 +5,7 @@ model's.
 Sends each presence prompt with the real system prompt (prompt.txt + docs/desk-prompt.md +
 a sample memory block + projects block) and the full tool set to the LLM in .env (BASE_URL /
 MODEL), like main.py does, and checks the reply: no tool call, short, Appy's [expression]
-tag first, no "[presence]" echoed, at most one offer (Tudor's own examples ask two questions:
-"Time for some hardware, sir? Want me to put on some rock?"), no offer of something that's
+tag first, no "[presence]" echoed, no offer of something that's
 already on, and a break nudge that does suggest a break. Nothing is run or written.
 
     .venv/bin/python dev/check_presence.py [runs, default 1]
@@ -50,7 +49,7 @@ CASES = [
      remark_turn("desk", 10, {"tasks": ["Fix the arm"], "led": True, "music": True, "lamp": True})),
     ("remark, corner, lamp on",
      "[09:10 PM · Fri 4 Dec 2026 · BANTER · probably by the printer/whiteboard (out of the cameras' view)]",
-     remark_turn("corner", 21, {"lamp": True})),
+     remark_turn("corner", 21, {"lamp": True, "music": False})),
     ("break, desk", "[04:05 PM · Fri 4 Dec 2026 · BANTER · at the coding desk for 1 h 4 min]",
      break_turn("desk", 64, 16)),
 ]
@@ -84,11 +83,9 @@ def main():
             problems = [p for p, bad in (
                 ("tool call", bool(msg.tool_calls)),
                 ("mentions tools", "tool" in reply.lower()), ("no [tag]", not re.match(r"^\[\w+\]", reply)),
-                ("echoes [presence]", "presence" in reply.lower()),
+                ("echoes [presence]", "[presence" in reply.lower()),
                 (f"{words} words", words > MAX_WORDS),
-                ("more than one offer", len(OFFER.findall(reply)) > 1),
-                ("offers music and Dummy", name.startswith("remark, workbench")
-                 and "music" in reply.lower() and ("dummy" in reply.lower() or "usb" in reply.lower())),
+                ("mentions the whiteboard", name.startswith("remark") and "whiteboard" in reply.lower()),
                 ("no break suggested", name.startswith("break")
                  and not BREAK.search(reply)),
                 ("offers what's on", any(name.startswith(k) and OFFER.search(reply)

@@ -82,7 +82,8 @@ class TurnTests(unittest.TestCase):
                   for p in ("desk", "workbench", "corner")}
         self.assertIn("LED strip", offers["desk"])
         self.assertIn("today's tasks", offers["desk"])
-        self.assertNotIn("music", offers["desk"])
+        for place in ("desk", "workbench", "corner"):   # Tudor: music anywhere in the lab
+            self.assertIn("music", offers[place])
         self.assertIn("music", offers["workbench"])
         self.assertIn("Dummy", offers["workbench"])
         self.assertNotIn("LED", offers["workbench"])
@@ -90,17 +91,21 @@ class TurnTests(unittest.TestCase):
         self.assertIn("lamp", offers["corner"])
         self.assertNotIn("LED", offers["corner"])
         self.assertIn("Make no offer", remark_turn("workbench", 15, {"led": False, "lamp": False}))
-        # model check: told the lamp and music were on at the desk, it talked about them
+        # model check: told the lamp was on at the desk, it talked about it
         desk = remark_turn("desk", 10, {"lamp": True, "music": True, "led": False})
         self.assertNotIn("lamp", desk)
-        self.assertNotIn("music", desk)
-        # model check: "power up Dummy, or should we start with some music?" was two offers
-        self.assertIn("never both", offers["workbench"])
+        self.assertIn("music is playing", desk)
+        self.assertNotIn("music", desk.split("only of")[1])
+        # Tudor (live test): "it can ask for more than 1 thing"
+        whole = remark_turn("workbench", 15, everything_off)
+        self.assertIn("one or more", whole)
+        self.assertNotIn("at most one", whole)
+        self.assertNotIn("never both", whole)
 
     def test_remark_turn(self):
         text = remark_turn("workbench", 15, {"music": False, "dummy": True})
         self.assertTrue(text.startswith("[presence]"))
-        for words in ("workbench", "afternoon", "Dummy is on", "no music", "at most one",
+        for words in ("workbench", "afternoon", "Dummy is on", "no music", "one or more",
                       "rock"):
             self.assertIn(words, text)
 
@@ -108,14 +113,13 @@ class TurnTests(unittest.TestCase):
         off = remark_turn("workbench", 15, {"dummy": False, "usb": False})
         self.assertIn("Dummy is off", off)
         self.assertIn("USB ports are off", off)
-        self.assertIn("one offer", off)
         self.assertIn("Dummy is on", remark_turn("workbench", 15, {"dummy": True, "usb": True}))
 
     def test_only_what_is_known_to_be_off_is_offered(self):
         # final review: a part that couldn't be read (or is on) must not be offered
         on = remark_turn("corner", 15, {"lamp": True})
         self.assertIn("Make no offer", on)
-        self.assertNotIn("at most one", on)
+        self.assertNotIn("one or more", on)
         self.assertIn("Make no offer", remark_turn("desk", 10, {"tasks": []}))
         off = remark_turn("workbench", 15, {"music": False, "dummy": True, "usb": True})
         self.assertIn("music", off.split("only of")[1])
@@ -127,6 +131,9 @@ class TurnTests(unittest.TestCase):
         self.assertIn("probably", text)
         self.assertIn("printer", text)
         self.assertNotIn("lamp is", text)
+        # Tudor (live test): printer remarks only, no whiteboard
+        self.assertNotIn("whiteboard", text.lower())
+        self.assertNotIn("brainstorm", text.lower())
 
     def test_remark_turn_desk_tasks(self):
         text = remark_turn("desk", 10, {"tasks": ["Fix the arm", "Order PLA"]})

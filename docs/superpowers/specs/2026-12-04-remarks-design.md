@@ -171,3 +171,18 @@ Tudor's examples set the tone:
 - The wording of the turns, within the rules above.
 - Feeding `remarks.py`: from the watcher's housekeeping tick (every 0.5 s), through the hub so a
   blind camera freezes it. The mode comes from `tools.current_mode()` ("banter" or "focus").
+
+## Changes after the first live test (2026-12-04, Tudor)
+
+- **Tools:** remark, break and hello turns run with tools off (`tool_choice="none"`), not with
+  "No tool calls." in their text. That line stayed in the history, and the model skipped the
+  tool on his "sure" to the offer next turn (replay: 2/4, and 4/4 once the line was gone).
+- **"I'm taking a break" / "I'm back"** force the `take_break` call (the model never made it on
+  its own: 0/4).
+- **What each spot offers (Tudor):** the LED strip "has no relevance" at the workbench; music
+  anywhere in the lab. Desk: the LED strip, music, today's tasks. Workbench: music, Dummy and the
+  USB ports. Corner: the lamp, music. Only those are read and mentioned there.
+- **More than one offer is fine (Tudor):** "it can ask for more than 1 thing". Replaces "at most
+  one offer".
+- **The corner remark is about the printer only (Tudor):** "no whiteboard remarks, just printer
+  ones". The turn stamp still says printer/whiteboard (he could be at either).
