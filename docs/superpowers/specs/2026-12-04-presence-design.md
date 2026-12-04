@@ -170,6 +170,10 @@ decides he left because it can't see him. When the camera works again it picks u
   chair got his name and kept it). Video calls: Tudor quits Appy for those, so the camera
   hand-over stays as it is (Discord never retried after its first try failed).
 - **A bye every time he leaves (Tudor, 2026-12-04):** no "not right after talking" rule.
+  The bye comes as he steps through the door: in the doorway box and under 88% of its height
+  he's past the threshold walking away (standing in it is 93%). Before, the camera kept seeing
+  him a few steps into the hallway (80-85%), and with the 2 s wait and the reply the bye came
+  6-7 s after he left, out of earshot. Out, he's back only at 90% or more.
 - **How long, not since when (2026-12-04):** the stamp said "02:31 PM" and the place "since
   14:28", and the model made it "nearly an hour". The place now says "for 3 min" / "for 2 h 15
   min" (nothing under 2 min), and the blind spot reads "probably by the printer/whiteboard (out of

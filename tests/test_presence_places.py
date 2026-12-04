@@ -8,7 +8,8 @@ from presence.places import Places
 
 DOOR = (0.80, 0.00, 1.00, 1.00)
 DESK = (0.30, 0.20, 0.60, 1.00)
-IN_DOOR = (0.82, 0.10, 0.98, 1.00)
+IN_DOOR = (0.82, 0.10, 0.98, 1.00)   # 90% of the doorway's height: standing in it
+THROUGH = (0.85, 0.20, 0.95, 0.95)   # 75%: past it, a step into the hallway
 BENCH = (0.40, 0.30, 0.70, 1.00)
 
 
@@ -84,6 +85,31 @@ class PlacesTests(unittest.TestCase):
         self.p.observe("laptop", DESK)
         self.run_for(6)
         self.assertEqual(self.logged, ["[presence] unknown -> desk", "[presence] desk -> corner"])
+
+    def test_the_bye_comes_as_he_steps_through_the_door(self):
+        # debug run 2026-12-04: he stayed in view "in the doorway" a few steps into the hallway
+        # (80-85% of its height), so the bye came 6-7 s after he left, out of earshot
+        self.p.observe("laptop", DESK)
+        self.p.observe("laptop", IN_DOOR)                     # 90%: in the doorway
+        self.assertNotIn("leave", self.events)
+        self.w.t += 0.2
+        self.p.observe("laptop", THROUGH)                     # 75%: past it, walking away
+        self.assertEqual(self.p.place(), "out")
+        self.assertEqual(self.events.count("leave"), 1)
+
+    def test_seen_down_the_hallway_after_the_bye_is_not_coming_back(self):
+        self.p.observe("laptop", DESK)
+        self.p.observe("laptop", THROUGH)
+        for _ in range(10):
+            self.w.t += 0.2
+            self.p.observe("laptop", THROUGH)
+            self.p.tick()
+        self.assertEqual(self.p.place(), "out")
+        self.assertEqual(self.events.count("leave"), 1)
+        self.assertFalse([e for e in self.events if e[0] == "arrive" and e[1] is not None])
+        self.w.t += 30
+        self.p.observe("laptop", IN_DOOR)                     # back in the doorway: back
+        self.assertEqual(self.p.place(), "doorway")
 
     def test_first_sighting_is_an_arrival_and_first_of_the_day(self):
         self.p.observe("laptop", DESK)

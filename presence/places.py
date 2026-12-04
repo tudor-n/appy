@@ -27,6 +27,11 @@ LEAVE_AFTER_S = 2.0    # unseen this long after a doorway sighting: he's out of 
                        # 2026-12-04: 15 s was useless, 4 s plus the reply still "a bit late")
 CORNER_AFTER_S = 5.0   # unseen this long elsewhere: he's in the blind spot
 DOOR_SHARE = 0.5       # a box at least this much inside the doorway box is "in the doorway"
+# Heights against the doorway's (debug run 2026-12-04): standing in it 93%, a few steps into the
+# hallway 80-85%. Shorter than THROUGH_SHARE he's past the threshold walking away: out now, so
+# the bye comes while he can hear it. Out, he's back only at BACK_SHARE or more.
+THROUGH_SHARE = 0.88
+BACK_SHARE = 0.9
 LAPTOP_WINS_S = 1.0    # both cameras see him (the bench in the laptop's view): the laptop's place
 
 PLACE_WORDS = {"desk": "at the coding desk", "workbench": "at the workbench",
@@ -67,6 +72,13 @@ class Places:
                 self._laptop_at = now
                 in_door = self._door is not None and inside(tudor_box, self._door) >= DOOR_SHARE
                 seen_at = "doorway" if in_door else "desk"
+                height = (tudor_box[3] - tudor_box[1]) / (self._door[3] - self._door[1]) \
+                    if in_door else 1.0
+                if in_door and self._place == "out" and height < BACK_SHARE:
+                    return  # still out there, down the hallway
+                if in_door and self._place not in ("out", "unknown") and height < THROUGH_SHARE:
+                    self._leave(now)
+                    return
             else:
                 # the bench camera looks down at the table and sees no face: a body there is
                 # him only while he's already in the room, never an arrival
@@ -105,9 +117,7 @@ class Places:
             unseen = self._clock() - self._last_seen
             if self._last_in_door:
                 if unseen >= LEAVE_AFTER_S:
-                    self._set("out")
-                    self._left_at = self._last_seen
-                    self._notify(self._on_leave)
+                    self._leave(self._last_seen)
             elif unseen >= CORNER_AFTER_S and self._place != "corner":
                 self._set("corner")
 
@@ -158,6 +168,11 @@ class Places:
         return f"Tudor is {PLACE_WORDS[self._place]} (since {self._since:%H:%M})."
 
     # inside
+
+    def _leave(self, at: float) -> None:
+        self._set("out")
+        self._left_at, self._last_in_door = at, False
+        self._notify(self._on_leave)
 
     def _set(self, place: str) -> None:
         if place != self._place:
