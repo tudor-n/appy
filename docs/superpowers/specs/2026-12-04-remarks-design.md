@@ -153,9 +153,11 @@ Tudor's examples set the tone:
   nudge beats remark; blind camera; the state reader leaving out a part that fails.
 - `dev/check_presence.py`: remark and break cases against the real model (tone, length, one
   offer at most, no offer of what's on, no tool calls).
-- **Live test:** a dev setting (`APPY_PRESENCE_FAST=1`, my call) shortens every timing (settle
-  10 s, corner 20 s, the once-per-place hour 3 min, the break hour 2 min, the quiet window 10 s), so Tudor can walk desk → workbench → corner and see a break nudge in one
-  short session.
+- **Live test:** a dev setting (`APPY_PRESENCE_FAST=1`, my call) makes it near-immediate (Tudor:
+  "i'd make it immediate just so we don't have to wait a lot"): settle 3 s (corner too, on top of
+  the 5 s it takes to become "corner"), the once-per-place hour 1 min, the break hour 1 min, the
+  quiet window 5 s. Not zero: a remark still needs a few seconds of quiet, or it would talk over
+  the hello's own speech.
 
 ## Left to the builder
 
