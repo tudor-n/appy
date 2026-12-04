@@ -17,7 +17,7 @@ LOST_S = 2.0          # a track unseen this long is gone
 FACE_RECHECK_S = 10.0 # a known track's face is checked again this often (a wrong name can't stick)
 FACE_RECHECK_OTHER_S = 2.0  # ...and "someone else" sooner: a misread far face must not stick
 NESTED_SHARE = 0.8    # a box this much inside a bigger one is the same person (standing up)
-OVERLAP_IOU = 0.1     # two people this close: both names are dropped until faces are seen again
+OVERLAP_IOU = 0.1     # two people coming this close: both names are dropped until faces are seen
 REACQUIRE_S = 3.0     # a new person where he was lost, this soon after, is him turning back
 
 
@@ -79,6 +79,7 @@ class Tracker:
 
     def update(self, people: list[Person], now: float) -> list[Track]:
         """One frame's people; returns the tracks seen in it."""
+        before = {id(t): t.box for t in self._tracks}   # new tracks have no "before"
         seen = self._match(people, now)
         self._drop_lost(now, {id(t) for t, _ in seen})
         for track, person in seen:
@@ -86,8 +87,13 @@ class Tracker:
             if person.face is not None:
                 track.identity = "tudor" if person.face else "other"
                 track.face_checked_at = now
+        # two people who were apart walking into each other: the names could swap, so both go.
+        # Something that turns up already overlapping him (the chair he pushed out standing up,
+        # walk test 3) is the new one: it stays unknown and he keeps his name.
         for (a, _), (b, _) in ((x, y) for i, x in enumerate(seen) for y in seen[i + 1:]):
-            if iou(a.box, b.box) >= OVERLAP_IOU:
+            was_a, was_b = before.get(id(a)), before.get(id(b))
+            if iou(a.box, b.box) >= OVERLAP_IOU and was_a is not None and was_b is not None \
+                    and iou(was_a, was_b) < OVERLAP_IOU:
                 for t in (a, b):
                     t.identity, t.face_checked_at = "unknown", None
         tudor = self.tudor()

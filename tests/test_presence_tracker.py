@@ -38,9 +38,10 @@ class TrackerTests(unittest.TestCase):
 
     def test_two_overlapping_people_both_lose_their_names(self):
         self.tr.update([Person(DESK, True), Person(LEFT, False)], 0.0)
-        near = (0.22, 0.20, 0.47, 1.00)  # the stranger walks into him
+        near = (0.12, 0.20, 0.37, 1.00)  # the stranger walks into him
         tracks = self.tr.update([Person(DESK, None), Person(near, None)], 0.2)
         self.assertGreaterEqual(iou(DESK, near), 0.1)
+        self.assertGreaterEqual(iou(LEFT, near), 0.3)   # the same stranger, a step closer
         self.assertEqual({t.identity for t in tracks}, {"unknown"})
         self.assertIsNone(self.tr.tudor())
         self.assertTrue(self.tr.needs_faces(0.2))
@@ -98,6 +99,16 @@ class TrackerTests(unittest.TestCase):
         body, torso = (0.3, 0.1, 0.6, 1.0), (0.32, 0.15, 0.58, 0.6)
         self.assertEqual(merge_nested([torso, body]), [body])
         self.assertEqual(merge_nested([DESK, LEFT]), [DESK, LEFT])
+
+    def test_something_popping_up_beside_him_does_not_cost_him_his_name(self):
+        # walk test 3, 2026-12-04: standing up gave a second box (the pushed-out chair) that
+        # overlapped him, both names were dropped, and he walked out "unknown": no bye
+        self.tr.update([Person(DESK, True)], 0.0)
+        chair = (0.45, 0.55, 0.75, 0.99)
+        for t in (0.5, 1.0):
+            tracks = self.tr.update([Person(DESK, None), Person(chair, None)], t)
+            self.assertEqual({tr.box: tr.identity for tr in tracks},
+                             {DESK: "tudor", chair: "unknown"})
 
     def test_nobody_needs_no_faces(self):
         self.assertFalse(self.tr.needs_faces(0.0))
