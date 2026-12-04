@@ -1,0 +1,191 @@
+import unittest
+
+from presence.remarks import FAST, Remarks, Timings
+
+
+class RemarksTests(unittest.TestCase):
+    def setUp(self):
+        self.t = 1000.0
+        self.due = []
+        self.mode = "banter"
+        self.answer = True      # what main.py reports back: said (True), dropped (False), nothing (None)
+        self.r = self.make()
+
+    def make(self, timings=Timings()):
+        def on_due(kind, place, minutes):
+            self.due.append((kind, place, minutes))
+            if self.answer is not None:
+                self.r.result(self.answer)
+        return Remarks(on_due, lambda: self.mode, timings, clock=lambda: self.t, log=lambda line: None)
+
+    def stay(self, place, seconds, step=1.0):
+        end = self.t + seconds
+        while self.t < end - 1e-9:
+            self.t += step
+            self.r.tick(place)
+
+    def breaks(self):
+        return [d for d in self.due if d[0] == "break"]
+
+    def test_no_remark_at_the_arrival_place(self):
+        self.stay("desk", 600)
+        self.assertEqual(self.due, [])
+
+    def test_doorway_then_desk_then_bench(self):
+        # walking in, sitting at the desk for 20 s, then the bench for good: the bench is where he
+        # arrived (the desk was never settled)
+        self.r.arrived()
+        self.stay("doorway", 5)
+        self.stay("desk", 20)
+        self.stay("workbench", 600)
+        self.assertEqual(self.due, [])
+        self.stay("desk", 61)
+        self.assertEqual(self.due, [("remark", "desk", 0)])
+
+    def test_moving_gets_one_remark_after_settling(self):
+        self.stay("desk", 61)
+        self.stay("workbench", 59)
+        self.assertEqual(self.due, [])
+        self.stay("workbench", 2)
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+        self.stay("workbench", 1800)
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+
+    def test_corner_waits_two_minutes(self):
+        self.stay("desk", 61)
+        self.stay("corner", 119)
+        self.assertEqual(self.due, [])
+        self.stay("corner", 2)
+        self.assertEqual(self.due, [("remark", "corner", 0)])
+
+    def test_once_per_place_per_hour(self):
+        self.stay("desk", 61)
+        self.stay("workbench", 61)                  # remark, ~122 s in
+        self.stay("out", 1800)
+        self.r.arrived()
+        self.stay("desk", 61)
+        self.stay("workbench", 61)                  # half an hour later: nothing
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+        self.stay("out", 1500)
+        self.r.arrived()
+        self.stay("desk", 61)
+        self.stay("workbench", 130)                 # an hour after its remark: one more
+        self.assertEqual(self.due, [("remark", "workbench", 0)] * 2)
+
+    def test_flicker_restarts_the_settle_clock(self):
+        self.stay("desk", 61)
+        self.stay("workbench", 40)
+        self.stay("corner", 5)
+        self.stay("workbench", 40)
+        self.assertEqual(self.due, [])
+        self.stay("workbench", 21)
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+
+    def test_quiet_window(self):
+        self.stay("desk", 61)
+        self.r.turn_done()
+        self.stay("workbench", 30)
+        self.r.turn_done()
+        self.stay("workbench", 59)
+        self.assertEqual(self.due, [])
+        self.stay("workbench", 1)
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+
+    def test_moved_on_before_quiet_is_dropped(self):
+        self.stay("desk", 61)
+        self.stay("workbench", 30)
+        self.r.turn_done()
+        self.stay("workbench", 40)                  # settled, but they're still talking
+        self.stay("desk", 600)
+        self.assertEqual(self.due, [])
+
+    def test_focus_says_nothing_and_saves_nothing(self):
+        self.mode = "focus"
+        self.stay("desk", 61)
+        self.stay("workbench", 61)
+        self.assertEqual(self.due, [])
+        self.mode = "banter"
+        self.stay("workbench", 60)
+        self.assertEqual(self.due, [])
+
+    def test_break_after_an_hour_across_places(self):
+        self.stay("desk", 40 * 60)
+        self.stay("workbench", 25 * 60)
+        self.assertEqual(self.breaks(), [("break", "workbench", 60)])
+        self.stay("workbench", 3300)
+        self.assertEqual(len(self.breaks()), 1)
+        self.stay("workbench", 1)
+        self.assertEqual(len(self.breaks()), 2)
+
+    def test_leaving_resets_the_hour(self):
+        self.stay("desk", 50 * 60)
+        self.stay("out", 60)
+        self.r.arrived()
+        self.stay("desk", 50 * 60)
+        self.assertEqual(self.breaks(), [])
+
+    def test_announced_break_silences_everything(self):
+        # in bed, the laptop camera may still see him "at the desk"
+        self.stay("desk", 50 * 60)
+        self.r.take_break(True)
+        self.stay("workbench", 30 * 60)
+        self.assertEqual(self.due, [])
+        self.r.take_break(False)                    # "I'm back": a fresh hour, no remark for where he is
+        self.stay("workbench", 3599)
+        self.assertEqual(self.due, [])
+        self.stay("workbench", 1)
+        self.assertEqual(self.due, [("break", "workbench", 60)])
+
+    def test_going_out_ends_an_announced_break(self):
+        self.r.take_break(True)
+        self.stay("desk", 60)
+        self.stay("out", 60)
+        self.r.arrived()
+        self.stay("desk", 3601)
+        self.assertEqual(len(self.breaks()), 1)
+
+    def test_break_beats_remark(self):
+        self.stay("desk", 3540)
+        self.stay("workbench", 61)                  # the hour and the bench's minute, same tick
+        self.assertEqual(self.due, [("break", "workbench", 60)])
+        self.stay("workbench", 120)
+        self.assertEqual(self.due, [("break", "workbench", 60)])
+
+    def test_dropped_is_still_due(self):
+        self.answer = False                         # Tudor spoke: main.py dropped it
+        self.stay("desk", 61)
+        self.stay("workbench", 61)
+        self.assertEqual(len(self.due), 1)
+        self.r.turn_done()
+        self.stay("workbench", 59)
+        self.assertEqual(len(self.due), 1)
+        self.stay("workbench", 1)
+        self.assertEqual(self.due, [("remark", "workbench", 0)] * 2)
+
+    def test_a_lost_result_times_out(self):
+        self.answer = None
+        self.stay("desk", 61)
+        self.stay("workbench", 61)
+        self.assertEqual(len(self.due), 1)
+        self.stay("workbench", 119)
+        self.assertEqual(len(self.due), 1)
+        self.stay("workbench", 1)
+        self.assertEqual(len(self.due), 2)
+
+    def test_reset_keeps_an_announced_break(self):
+        self.r.take_break(True)
+        self.r.reset()
+        self.stay("desk", 7200)
+        self.assertEqual(self.due, [])
+
+    def test_fast_timings(self):
+        self.r = self.make(FAST)
+        self.stay("desk", 4)
+        self.stay("workbench", 4)
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+        self.stay("workbench", 60)
+        self.assertEqual(self.due, [("remark", "workbench", 0), ("break", "workbench", 1)])
+
+
+if __name__ == "__main__":
+    unittest.main()

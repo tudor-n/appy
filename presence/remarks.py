@@ -1,0 +1,126 @@
+"""When Appy says something on its own about where Tudor is (Appy 4.2, PR 2b): one remark when
+he settles at a new place inside the room, and a break nudge after an hour in the room. Pure
+rules with a clock; presence/__init__.py turns what's due into a turn. See
+docs/superpowers/specs/2026-12-04-remarks-design.md.
+
+- No remark where he arrives (Tudor): the first place to settle after a hello, a start, the
+  camera seeing again or "I'm back" is only marked as done.
+- Settle first (60 s, the corner 120 s: it's a guess), then once per place per hour.
+- The break hour is for the whole room (Tudor): only leaving or an announced break resets it.
+- Never within the quiet window after a turn; banter only, and focus saves nothing up.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+ROOM = ("desk", "workbench", "corner", "doorway")
+SPOTS = ("desk", "workbench", "corner")  # the places a remark can be about
+
+
+@dataclass(frozen=True)
+class Timings:
+    settle_s: float = 60.0
+    corner_settle_s: float = 120.0
+    repeat_s: float = 3600.0   # a place says nothing again for this long
+    break_s: float = 3600.0
+    quiet_s: float = 60.0      # after any turn
+    pending_s: float = 120.0   # a due line never reported back counts as dropped after this
+
+
+# APPY_PRESENCE_FAST=1, for the live test (Tudor: "make it immediate")
+FAST = Timings(3.0, 3.0, 60.0, 60.0, 5.0, 30.0)
+
+
+class Remarks:
+    def __init__(self, on_due: Callable[[str, str, int], None], mode: Callable[[], str],
+                 timings: Timings = Timings(), clock: Callable[[], float] = time.monotonic,
+                 log: Callable[[str], None] = print):
+        self._on_due, self._mode, self._t, self._clock, self._log = on_due, mode, timings, clock, log
+        self._lock = threading.Lock()
+        self._place: str | None = None
+        self._since = 0.0
+        self._arriving = True                  # the next place to settle is where he arrived
+        self._remarked: dict[str, float] = {}
+        self._room_since: float | None = None  # the break hour
+        self._on_break = False
+        self._quiet_from = clock()
+        self._pending: tuple[str, str, float] | None = None
+
+    def tick(self, place: str) -> None:
+        with self._lock:
+            now = self._clock()
+            if place != self._place:
+                self._place, self._since = place, now
+            if place not in ROOM:  # out of the room (a break) or not seen yet
+                self._room_since, self._on_break = None, False
+            elif self._room_since is None and not self._on_break:
+                self._room_since = now
+            if self._pending is not None and now - self._pending[2] >= self._t.pending_s:
+                self._pending = None
+            due = self._check(now)
+            if due is not None and self._mode() != "banter":
+                self._mark(due[0], due[1], now)  # focus: nothing said, nothing saved up
+                due = None
+            if due is not None:
+                self._pending = (due[0], due[1], now)
+        if due is not None:
+            self._log(f"[presence] remark due: {due[1]}" if due[0] == "remark"
+                      else f"[presence] break due: {due[2]} min")
+            self._on_due(*due)
+
+    def _check(self, now: float) -> tuple[str, str, int] | None:
+        place = self._place
+        if place not in SPOTS:
+            return None
+        settle = self._t.corner_settle_s if place == "corner" else self._t.settle_s
+        settled = now - self._since >= settle
+        if self._arriving:
+            if settled:
+                self._remarked[place], self._arriving = now, False
+            return None
+        if self._on_break or self._pending is not None or now - self._quiet_from < self._t.quiet_s:
+            return None
+        if self._room_since is not None and now - self._room_since >= self._t.break_s:
+            return ("break", place, int((now - self._room_since) // 60))
+        last = self._remarked.get(place)
+        if settled and (last is None or now - last >= self._t.repeat_s):
+            return ("remark", place, 0)
+        return None
+
+    def _mark(self, kind: str, place: str, now: float) -> None:
+        if kind == "break":
+            self._room_since = now
+        self._remarked[place] = now  # a break line stands in for the place's remark too
+
+    def result(self, said: bool) -> None:
+        """What main.py did with the last due line: said, or dropped (he spoke meanwhile)."""
+        with self._lock:
+            if self._pending is not None and said:
+                self._mark(self._pending[0], self._pending[1], self._clock())
+            self._pending = None
+
+    def arrived(self) -> None:
+        with self._lock:
+            self._arriving = True
+
+    def reset(self) -> None:
+        """The camera sees again after a blind stretch: a fresh start (an announced break
+        stays on: lying in the dark is still the break)."""
+        with self._lock:
+            self._arriving, self._room_since = True, None
+
+    def turn_done(self) -> None:
+        with self._lock:
+            self._quiet_from = self._clock()
+
+    def take_break(self, on: bool) -> None:
+        """He said he's taking a break, or that he's back. Back: a fresh hour, and where he is
+        counts as where he arrived (Appy just answered him; no remark on top)."""
+        with self._lock:
+            self._on_break = bool(on)
+            self._room_since = None if on else self._clock()
+            if not on:
+                self._arriving = True
