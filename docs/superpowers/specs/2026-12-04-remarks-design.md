@@ -196,3 +196,6 @@ Tudor's examples set the tone:
   in a row rename it); a face darker than 60 (mean grey) that doesn't match is "can't tell";
   `--face-dark` adds evening samples. In the test his face read 136 at the desk (lit by the
   monitors) and matched every time (189 readings).
+- **Projects at the desk (Tudor: "no offers for projects"):** the desk also offers to open one of
+  his projects on the desk, naming up to 5 from the desk's project list (read like the tasks,
+  left out when the Mac is unreachable). A trip under a minute (fast mode) reads "under a minute".

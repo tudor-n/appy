@@ -67,12 +67,14 @@ def bye_turn(mode: str) -> str | None:
 OFFERS = {
     # music anywhere in the lab (Tudor, live test)
     "desk": (("led", "the LED strip (the lights)"), ("music", "music"),
-             ("tasks", "going over today's tasks")),
+             ("tasks", "going over today's tasks"),
+             # Tudor (live test 2026-12-04): "no offers for projects"
+             ("projects", "opening one of his projects on the desk")),
     "workbench": (("music", "music"),
                   ("power", "powering up Dummy and the USB ports")),
     "corner": (("lamp", "the lamp"), ("music", "music")),
 }
-READS = {"desk": ("led", "music", "tasks"), "workbench": ("music", "dummy", "usb"),
+READS = {"desk": ("led", "music", "tasks", "projects"), "workbench": ("music", "dummy", "usb"),
          "corner": ("lamp", "music")}
 CORNER_WORDS = "probably at the 3D printer (out of the cameras' view)"
 
@@ -113,7 +115,8 @@ def remark_turn(place: str, hour: int, state: dict,
     if back:
         spot, minutes = back
         gone = CORNER_WORDS if spot == "corner" else _where(spot)
-        where = f"back {where} after {_duration(minutes * 60)} {gone}"
+        away = _duration(minutes * 60) if minutes else "under a minute"  # fast mode
+        where = f"back {where} after {away} {gone}"
     what = (f"Tudor just settled {where}; it's {_part_of_day(hour)}."
             + (f" Right now: {', '.join(facts)}." if facts else ""))
     # only this place's things (OFFERS), and only what's known to be off (final review: a part
@@ -122,6 +125,8 @@ def remark_turn(place: str, hour: int, state: dict,
     for key, words in OFFERS.get(place, ()):
         if key == "tasks" and state.get("tasks"):
             offers.append(words)
+        elif key == "projects" and state.get("projects"):
+            offers.append(f"{words} ({', '.join(state['projects'])})")
         elif key == "power" and (state.get("dummy") is False or state.get("usb") is False):
             offers.append(words)
         elif state.get(key) is False:

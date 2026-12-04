@@ -54,6 +54,10 @@ CASES = [
      "[09:40 PM · Fri 4 Dec 2026 · BANTER · at the coding desk]",
      remark_turn("desk", 21, {"tasks": ["Fix the arm"], "led": True, "music": True},
                  back=("workbench", 25))),
+    ("back at the desk, all on, nothing due",
+     "[09:40 PM · Fri 4 Dec 2026 · BANTER · at the coding desk]",
+     remark_turn("desk", 21, {"tasks": [], "led": True, "music": True,
+                              "projects": ["Appy", "Fifi", "DUMMY"]}, back=("corner", 14))),
     ("break, desk", "[04:05 PM · Fri 4 Dec 2026 · BANTER · at the coding desk for 1 h 4 min]",
      break_turn("desk", 64, 16)),
 ]

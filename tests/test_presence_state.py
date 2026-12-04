@@ -2,7 +2,7 @@ import time
 import unittest
 from datetime import date
 
-from presence.state import led_on, outlet_on, read_state, today_tasks
+from presence.state import led_on, outlet_on, project_names, read_state, today_tasks
 
 TODAY = date(2026, 12, 4)
 
@@ -44,6 +44,13 @@ class StateTests(unittest.TestCase):
         self.assertIs(led_on('{"on":true}'), True)
         self.assertIsNone(led_on('{"error":"x"}'))
         self.assertIsNone(led_on("not json"))
+
+    def test_project_names(self):
+        projects = [{"slug": "fifi", "title": "Fifi"}, {"slug": "appy"}, {"title": "no slug"}]
+        self.assertEqual(project_names(projects), ["Fifi", "appy", "no slug"])
+        self.assertEqual(project_names([{"slug": str(i)} for i in range(9)]), ["0", "1", "2", "3", "4"])
+        self.assertIsNone(project_names(None))          # the Mac unreachable: left out
+        self.assertEqual(project_names([]), [])
 
     def test_today_tasks(self):
         agenda = {"items": [item("Tomorrow thing", due="2026-12-05"),

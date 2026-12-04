@@ -60,6 +60,14 @@ def led_on(status_json: str) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def project_names(projects: list | None, n: int = 5) -> list[str] | None:
+    """Up to n project names from DeskClient.projects() (None when the Mac is unreachable)."""
+    if projects is None:
+        return None
+    names = [str(p.get("title") or p.get("slug") or "") for p in projects if isinstance(p, dict)]
+    return [name for name in names if name][:n]
+
+
 def today_tasks(agenda: dict | None, today: date, n: int = 3) -> list[str] | None:
     """Up to n of today's tasks from DeskClient.agenda() (already ranked): overdue first, then
     the ones due or reminding today."""

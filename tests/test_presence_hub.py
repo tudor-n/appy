@@ -157,6 +157,22 @@ class TurnTests(unittest.TestCase):
         self.assertIn("1 h 10 min", corner)
         self.assertIn("printer", corner)
 
+    def test_the_desk_offers_his_projects(self):
+        # Tudor (live test 2026-12-04): "no offers for projects"
+        state = {"led": True, "music": True, "tasks": [], "projects": ["Appy", "Fifi"]}
+        for text in (remark_turn("desk", 21, state), remark_turn("desk", 21, state, back=("workbench", 12))):
+            offers = text.split("only of")[1]
+            self.assertIn("Appy, Fifi", offers)
+            self.assertIn("project", offers)
+        self.assertNotIn("Appy, Fifi", remark_turn("workbench", 21, state))
+        self.assertIn("Make no offer", remark_turn("desk", 21, {**state, "projects": []}))
+
+    def test_a_trip_under_a_minute(self):
+        # fast mode: "after 0 min" read oddly
+        text = remark_turn("desk", 21, {}, back=("workbench", 0))
+        self.assertIn("after under a minute at the workbench", text)
+        self.assertNotIn("0 min", text)
+
     def test_bye_rules(self):
         # every time he leaves, even right after talking (Tudor, 2026-12-04); never in focus
         bye = bye_turn("banter")

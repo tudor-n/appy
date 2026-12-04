@@ -14,7 +14,7 @@ load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 from presence.byes import Byes
-from presence.state import led_on, outlet_on, today_tasks
+from presence.state import led_on, outlet_on, project_names, today_tasks
 from presence.turns import READS
 import tools
 from agent import Agent, model_client
@@ -305,6 +305,8 @@ def main():
             readers["led"] = lambda: led_on(led_strip.status())
         if "tasks" in wanted and desk_box["client"]:
             readers["tasks"] = lambda: today_tasks(desk_box["client"].agenda(), date.today())
+        if "projects" in wanted and desk_box["client"]:
+            readers["projects"] = lambda: project_names(desk_box["client"].projects())
         return readers
 
     # APPY_PRESENCE=0 turns it off; without the cameras he's always "in the room"
