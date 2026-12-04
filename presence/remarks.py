@@ -30,8 +30,10 @@ class Timings:
     pending_s: float = 120.0   # a due line never reported back counts as dropped after this
 
 
-# APPY_PRESENCE_FAST=1, for the live test (Tudor: "make it immediate")
-FAST = Timings(3.0, 3.0, 60.0, 60.0, 5.0, 30.0)
+# APPY_PRESENCE_FAST=1, for the live test (Tudor: "make it immediate"): settling and the quiet
+# window are short. The break hour and the once-per-place hour stay an hour: a nudge every
+# minute nagged him through the whole test (and a remark a minute at one place would too)
+FAST = Timings(3.0, 3.0, 3600.0, 3600.0, 5.0, 30.0)
 
 
 class Remarks:

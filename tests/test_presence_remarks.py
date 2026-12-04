@@ -185,8 +185,10 @@ class RemarksTests(RemarksBase):
         self.stay("desk", 4)
         self.stay("workbench", 4)
         self.assertEqual(self.due, [("remark", "workbench", 0)])
-        self.stay("workbench", 60)
-        self.assertEqual(self.due, [("remark", "workbench", 0), ("break", "workbench", 1)])
+        # the break hour stays an hour in fast mode (Tudor, live test: a nudge every minute nagged)
+        self.stay("workbench", 600)
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+        self.assertEqual(FAST.break_s, 3600.0)
 
 
 class TurnInProgressTests(RemarksBase):

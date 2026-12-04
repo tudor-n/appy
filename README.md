@@ -277,7 +277,7 @@ limit per part). Not where he arrives (the hello is that line), once per place p
 never within a minute of a turn. After an hour in the room without a break, it tells him to take
 one; leaving the room or saying so ("I'm taking a break", then "I'm back": the `take_break`
 tool) resets the hour, and nothing is said while he's on a break. `APPY_PRESENCE_FAST=1` makes
-it all near-immediate for a live test (settle 3 s, the hour 1 min).
+the remarks near-immediate for a live test (settle 3 s); the break nudge stays at an hour.
 
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
