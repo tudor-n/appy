@@ -63,6 +63,10 @@ class Places:
                 in_door = self._door is not None and inside(tudor_box, self._door) >= DOOR_SHARE
                 seen_at = "doorway" if in_door else "desk"
             else:
+                # the bench camera looks down at the table and sees no face: a body there is
+                # him only while he's already in the room, never an arrival
+                if self._place in ("out", "unknown"):
+                    return
                 in_door = False
                 seen_at = "workbench"
                 if self._laptop_at is not None and now - self._laptop_at < LAPTOP_WINS_S:

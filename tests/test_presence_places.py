@@ -113,8 +113,8 @@ class PlacesTests(unittest.TestCase):
         self.walk_out()
         self.w.day = date(2026, 12, 5)
         self.run_for(60, step=5)
-        self.p.observe("bench", BENCH)
-        self.assertEqual(self.events[-1][2:], (True, "workbench"))
+        self.p.observe("laptop", IN_DOOR)
+        self.assertEqual(self.events[-1][2:], (True, "doorway"))
 
     def test_working_past_midnight_is_no_new_hello(self):
         self.p.observe("laptop", DESK)
@@ -159,6 +159,22 @@ class PlacesTests(unittest.TestCase):
         self.run_for(2, "bench", BENCH)
         self.assertEqual(self.p.place(), "workbench")
 
+    def test_a_body_at_the_bench_is_no_arrival(self):
+        # the bench camera sees no face: a body there is him only while he's in the room
+        self.walk_out()
+        before = list(self.events)
+        self.run_for(120, "bench", BENCH, step=1)   # a friend at the bench while he's out
+        self.assertEqual(self.p.place(), "out")
+        self.assertEqual(self.events, before)
+        fresh = self.make()
+        fresh.observe("bench", BENCH)               # not seen yet since the start
+        self.assertEqual(fresh.place(), "unknown")
+
+    def test_his_voice_then_the_bench(self):
+        self.p.heard()
+        self.p.observe("bench", BENCH)
+        self.assertEqual(self.p.place(), "workbench")
+
     def test_the_laptop_wins_when_both_see_him(self):
         self.p.observe("bench", BENCH)
         self.p.observe("laptop", DESK)
@@ -166,6 +182,7 @@ class PlacesTests(unittest.TestCase):
         self.assertEqual(self.p.place(), "desk")
 
     def test_place_line_and_since(self):
+        self.p.observe("laptop", DESK)
         self.w.t += 20 * 60
         self.p.observe("bench", BENCH)
         self.assertEqual(self.p.place_line(), "Tudor is at the workbench (since 10:20).")

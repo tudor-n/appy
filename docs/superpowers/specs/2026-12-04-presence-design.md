@@ -129,13 +129,11 @@ opens it while it runs.
 
 ### Learning his face (my call)
 
-- It's done once, in the setup command. He looks at the laptop camera for about 5 s while
-  turning his head slightly. Appy keeps about 20 face embeddings (numbers that describe a face,
-  not pictures), in `~/.local/share/appy/face.npy` on the laptop.
-- The workbench camera sees him from further away and at an angle, so setup also takes about 5 s
-  of samples from it if it's reachable.
-- `bin/appy --setup-presence --face` redoes only the face; `--door` redoes only the doorway.
-- Until setup is done, Appy treats him as always in the room (below).
+- **The workbench camera sees no face** (Tudor, 2026-12-04): it looks down at the table and
+  only sees part of his body. So setup learns his face at the laptop only. At the bench a body
+  counts as him while he's already in the room, with a lower detection bar there (0.20, from a
+  live test: working at the bench scored 0.07–0.76, the empty bench 0.01). A body at the bench
+  while he's out, or before he's been seen, changes nothing and never triggers a hello.
 
 ### Fallbacks
 

@@ -11,6 +11,9 @@ from presence.models import attach_faces
 from presence.tracker import Tracker
 
 FPS = {"laptop": 5.0, "bench": 2.0}
+# The bench camera looks down at the table: from above, Tudor working there scored 0.07-0.76
+# and the empty bench 0.01 (live, 2026-12-04), so it takes a lower bar and no face check
+CONF = {"laptop": 0.45, "bench": 0.20}
 CPU_FPS = 2.0       # without CUDA, both cameras at this rate
 HOUSEKEEPING_S = 0.5
 JOIN_S = 1.0        # how long stop() waits for each thread
@@ -47,18 +50,22 @@ class Watcher:
         tracker = self._trackers[camera]
         try:
             with self._model_lock:
-                boxes = self._detector.detect(frame)
+                boxes = self._detector.detect(frame, CONF.get(camera, 0.45))
                 faces = []
-                if boxes and (tracker.needs_faces(now) or len(boxes) > tracker.visible(now)):
+                if camera != "bench" and boxes and (
+                        tracker.needs_faces(now) or len(boxes) > tracker.visible(now)):
                     faces = self._faces.faces(frame)
         except Exception as exc:
             if camera not in self._warned:  # once per camera: a broken model would flood
                 self._warned.add(camera)
                 print(f"[presence] {camera} frame skipped: {type(exc).__name__}: {exc}")
             return
-        tracker.update(attach_faces(boxes, faces), now)
+        seen = tracker.update(attach_faces(boxes, faces), now)
         tudor = tracker.tudor()
-        self._places.observe(camera, tudor.box if tudor and tudor.last_seen == now else None)
+        box = tudor.box if tudor and tudor.last_seen == now else None
+        if camera == "bench" and box is None:  # no faces there: anyone not known as someone else
+            box = next((t.box for t in seen if t.identity != "other"), None)
+        self._places.observe(camera, box)
 
     def summary(self) -> str:
         """One line per camera for dev/watch_presence.py: who it sees right now."""

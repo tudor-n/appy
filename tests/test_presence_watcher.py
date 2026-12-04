@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 
 import numpy as np
 
+from presence.tracker import Person
 from presence.watcher import Watcher
 
 FRAME = np.zeros((480, 640, 3), np.uint8)
@@ -37,9 +38,10 @@ class FakeDetector:
     on_gpu = True
 
     def __init__(self, boxes):
-        self.boxes, self.fail = boxes, 0
+        self.boxes, self.fail, self.confs = boxes, 0, []
 
-    def detect(self, frame):
+    def detect(self, frame, conf=0.45):
+        self.confs.append(conf)
         if self.fail:
             self.fail -= 1
             raise RuntimeError("CUDA hiccup")
@@ -123,6 +125,25 @@ class WatcherTests(unittest.TestCase):
         w.step("bench")
         self.assertEqual(self.places.seen, [("bench", HIM)])
         self.assertEqual(self.hub.health, [])
+
+    def test_the_bench_looks_down_at_the_table_so_no_faces_and_a_lower_bar(self):
+        # live 2026-12-04: from above, Tudor at the bench scored 0.07-0.76 (empty: 0.01)
+        w = self.make(faces=(), cameras={"laptop": FakeFrames(), "bench": FakeFrames()})
+        for t in (0.0, 0.5, 11.0):
+            self.clock.t = t
+            w.step("bench")
+        self.assertEqual(self.faces.calls, 0)
+        self.assertEqual(self.places.seen[-1], ("bench", HIM))   # a body there counts
+        self.assertEqual(self.detector.confs, [0.2, 0.2, 0.2])
+        w.step("laptop")
+        self.assertEqual(self.detector.confs[-1], 0.45)
+
+    def test_a_stranger_known_from_before_is_never_him_at_the_bench(self):
+        w = self.make(cameras={"laptop": FakeFrames(), "bench": FakeFrames()})
+        w._trackers["bench"].update([Person(HIM, False)], 0.0)   # named "other" earlier
+        self.clock.t = 0.5
+        w.step("bench")
+        self.assertEqual(self.places.seen[-1], ("bench", None))
 
     def test_a_missing_bench_camera_is_fine(self):
         w = self.make()

@@ -111,12 +111,12 @@ class PersonDetector:
         self._input = self._session.get_inputs()[0].name
         self.on_gpu = "CUDAExecutionProvider" in self._session.get_providers()
 
-    def detect(self, frame: np.ndarray) -> list[Box]:
+    def detect(self, frame: np.ndarray, conf: float = PERSON_CONF) -> list[Box]:
         img, scale, pad = letterbox(frame)
         blob = img[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
         output = self._session.run(None, {self._input: np.ascontiguousarray(blob)})[0]
         h, w = frame.shape[:2]
-        return decode_yolo(output, w, h, scale, pad)
+        return decode_yolo(output, w, h, scale, pad, conf)
 
 
 class FaceId:
