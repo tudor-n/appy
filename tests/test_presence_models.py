@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from presence.models import MODELS_DIR, FILES, PersonDetector, attach_faces, decode_yolo, \
-    ensure_models, letterbox
+    ensure_models, face_verdict, letterbox
 from presence.tracker import Person
 
 
@@ -52,6 +52,15 @@ class DecodeTests(unittest.TestCase):
         img, scale, pad = letterbox(np.zeros((1080, 1920, 3), np.uint8))
         self.assertAlmostEqual(scale, 1 / 3)
         self.assertEqual(pad, (0.0, 140.0))
+
+
+class VerdictTests(unittest.TestCase):
+    def test_a_face_too_small_to_judge_is_no_verdict(self):
+        # at the door his face is ~20 px and was read as someone else (walk test 2026-12-04)
+        self.assertIsNone(face_verdict(22, 0.1))
+        self.assertIsNone(face_verdict(22, 0.9))
+        self.assertTrue(face_verdict(80, 0.5))
+        self.assertFalse(face_verdict(80, 0.2))
 
 
 class AttachTests(unittest.TestCase):

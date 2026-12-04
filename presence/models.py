@@ -29,6 +29,8 @@ PERSON_CONF = 0.45
 NMS_IOU = 0.5
 FACE_SCORE = 0.8
 MATCH_COSINE = 0.363  # SFace's own threshold for "the same person" (cosine similarity)
+MIN_FACE_PX = 40      # a face shorter than this can't be judged (his ~20 px face at the door
+                      # was read as someone else, walk test 2026-12-04)
 
 
 def _download(url: str, path: Path) -> None:
@@ -141,17 +143,17 @@ class FaceId:
         crop = self._recognizer.alignCrop(frame, face)
         return self._recognizer.feature(crop).reshape(-1)
 
-    def faces(self, frame: np.ndarray) -> list[tuple[Box, bool]]:
-        """Every face in the frame, and whether it's Tudor's."""
+    def faces(self, frame: np.ndarray) -> list[tuple[Box, bool | None]]:
+        """Every face in the frame, and whether it's Tudor's (None: too small to tell)."""
         h, w = frame.shape[:2]
         out = []
         for face in self._detect(frame):
             x, y, fw, fh = (float(v) for v in face[:4])
             box = (max(0.0, x / w), max(0.0, y / h), min(1.0, (x + fw) / w), min(1.0, (y + fh) / h))
-            mine = False
-            if self._enrolled is not None:
-                mine = float((self._enrolled @ _unit(self._feature(frame, face))).max()) >= MATCH_COSINE
-            out.append((box, mine))
+            cosine = -1.0
+            if self._enrolled is not None and fh >= MIN_FACE_PX:
+                cosine = float((self._enrolled @ _unit(self._feature(frame, face))).max())
+            out.append((box, face_verdict(fh, cosine)))
         return out
 
     def embed(self, frame: np.ndarray) -> np.ndarray | None:
@@ -163,6 +165,13 @@ class FaceId:
 def _unit(v: np.ndarray) -> np.ndarray:
     v = np.asarray(v, np.float32)
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
+
+
+def face_verdict(height_px: float, cosine: float) -> bool | None:
+    """Tudor's face, someone else's, or None: too small to tell."""
+    if height_px < MIN_FACE_PX:
+        return None
+    return cosine >= MATCH_COSINE
 
 
 def attach_faces(people: list[Box], faces: list[tuple[Box, bool]]) -> list[Person]:

@@ -15,6 +15,8 @@ Box = tuple[float, float, float, float]
 MATCH_IOU = 0.3       # a box this close to a track's last box is the same person
 LOST_S = 2.0          # a track unseen this long is gone
 FACE_RECHECK_S = 10.0 # a known track's face is checked again this often (a wrong name can't stick)
+FACE_RECHECK_OTHER_S = 2.0  # ...and "someone else" sooner: a misread far face must not stick
+NESTED_SHARE = 0.8    # a box this much inside a bigger one is the same person (standing up)
 OVERLAP_IOU = 0.1     # two people this close: both names are dropped until faces are seen again
 REACQUIRE_S = 3.0     # a new person where he was lost, this soon after, is him turning back
 
@@ -31,6 +33,14 @@ def iou(a: Box, b: Box) -> float:
     inter = _overlap(a, b)
     union = _area(a) + _area(b) - inter
     return inter / union if union > 0 else 0.0
+
+
+def merge_nested(boxes: list[Box], share: float = NESTED_SHARE) -> list[Box]:
+    """One person often comes out as a body box plus a smaller one inside it (standing up,
+    walk test 2026-12-04): keep the bigger."""
+    return [b for i, b in enumerate(boxes)
+            if not any(j != i and _area(o) > _area(b) and inside(b, o) >= share
+                       for j, o in enumerate(boxes))]
 
 
 def inside(a: Box, area: Box) -> float:
@@ -96,14 +106,17 @@ class Tracker:
             seen.append((self._tracks[ti], people[pi]))
         for pi, person in enumerate(people):
             if pi not in used_p:
-                track = Track(next(self._ids), person.box, self._reacquire(person.box, now), now)
+                name = self._reacquire(person.box, now, alone=len(people) == 1)
+                track = Track(next(self._ids), person.box, name, now)
                 self._tracks.append(track)
                 seen.append((track, person))
         return seen
 
-    def _reacquire(self, box: Box, now: float) -> str:
+    def _reacquire(self, box: Box, now: float, alone: bool) -> str:
+        """A new person right after he was lost is him: where he was lost, or anywhere if
+        they're the only one in view (walking off with his back turned, walk test)."""
         lost = self._lost_tudor
-        if lost and now - lost.at <= REACQUIRE_S and iou(lost.box, box) >= MATCH_IOU \
+        if lost and now - lost.at <= REACQUIRE_S and (alone or iou(lost.box, box) >= MATCH_IOU) \
                 and self.tudor() is None:
             self._lost_tudor = None
             return "tudor"
@@ -141,4 +154,5 @@ class Tracker:
     def needs_faces(self, now: float) -> bool:
         return any(t.identity == "unknown" or t.face_checked_at is None
                    or now - t.face_checked_at > FACE_RECHECK_S
+                   or (t.identity == "other" and now - t.face_checked_at > FACE_RECHECK_OTHER_S)
                    for t in self._tracks if now - t.last_seen <= LOST_S)

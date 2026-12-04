@@ -1,6 +1,6 @@
 import unittest
 
-from presence.tracker import Person, Tracker, inside, iou
+from presence.tracker import Person, Tracker, inside, iou, merge_nested
 
 DESK = (0.30, 0.20, 0.60, 1.00)
 LEFT = (0.05, 0.20, 0.30, 1.00)
@@ -57,11 +57,10 @@ class TrackerTests(unittest.TestCase):
         tracks = self.tr.update([Person(moved(DESK, 0.03), None)], 2.0 + 3.1)
         self.assertEqual(tracks[0].identity, "unknown")
 
-    def test_a_new_person_elsewhere_is_not_him(self):
+    def test_a_new_person_while_he_is_in_view_is_not_him(self):
         self.tr.update([Person(DESK, True)], 0.0)
-        self.tr.update([], 2.1)
-        tracks = self.tr.update([Person(LEFT, None)], 2.5)
-        self.assertEqual(tracks[0].identity, "unknown")
+        tracks = self.tr.update([Person(DESK, None), Person(LEFT, None)], 0.2)
+        self.assertEqual([t.identity for t in tracks], ["tudor", "unknown"])
 
     def test_a_name_is_rechecked_every_10_s(self):
         self.tr.update([Person(DESK, True)], 0.0)
@@ -71,6 +70,34 @@ class TrackerTests(unittest.TestCase):
         self.assertTrue(self.tr.needs_faces(10.1))
         tracks = self.tr.update([Person(DESK, False)], 10.1)
         self.assertEqual(tracks[0].identity, "other")
+
+    def test_walking_off_with_his_back_turned_alone_is_still_him(self):
+        # walk test 2026-12-04: lost at the desk, then a lone back-turned person in the doorway
+        self.tr.update([Person(DESK, True)], 0.0)
+        self.tr.update([], 2.1)
+        door = (0.82, 0.30, 0.95, 0.75)   # nowhere near where he was lost
+        tracks = self.tr.update([Person(door, None)], 3.0)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_two_new_people_after_losing_him_are_not_named(self):
+        self.tr.update([Person(DESK, True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person((0.82, 0.3, 0.95, 0.75), None), Person(LEFT, None)], 3.0)
+        self.assertEqual({t.identity for t in tracks}, {"unknown"})
+
+    def test_someone_else_is_rechecked_after_2_s(self):
+        # a far-away face misread as someone else must not stick for 10 s (walk test)
+        self.tr.update([Person(DESK, False)], 0.0)
+        self.tr.update([Person(DESK, None)], 1.5)
+        self.assertFalse(self.tr.needs_faces(1.5))
+        self.tr.update([Person(DESK, None)], 2.1)
+        self.assertTrue(self.tr.needs_faces(2.1))
+
+    def test_a_box_inside_another_is_the_same_person(self):
+        # standing up gave 2-3 overlapping boxes for one person (walk test)
+        body, torso = (0.3, 0.1, 0.6, 1.0), (0.32, 0.15, 0.58, 0.6)
+        self.assertEqual(merge_nested([torso, body]), [body])
+        self.assertEqual(merge_nested([DESK, LEFT]), [DESK, LEFT])
 
     def test_nobody_needs_no_faces(self):
         self.assertFalse(self.tr.needs_faces(0.0))

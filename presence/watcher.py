@@ -8,7 +8,7 @@ import time
 from typing import Callable
 
 from presence.models import attach_faces
-from presence.tracker import Tracker
+from presence.tracker import Tracker, merge_nested
 
 FPS = {"laptop": 5.0, "bench": 2.0}
 # The bench camera looks down at the table: from above, Tudor working there scored 0.07-0.76
@@ -50,7 +50,7 @@ class Watcher:
         tracker = self._trackers[camera]
         try:
             with self._model_lock:
-                boxes = self._detector.detect(frame, CONF.get(camera, 0.45))
+                boxes = merge_nested(self._detector.detect(frame, CONF.get(camera, 0.45)))
                 faces = []
                 if camera != "bench" and boxes and (
                         tracker.needs_faces(now) or len(boxes) > tracker.visible(now)):

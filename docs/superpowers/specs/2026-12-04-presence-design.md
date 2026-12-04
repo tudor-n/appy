@@ -154,6 +154,10 @@ decides he left because it can't see him. When the camera works again it picks u
   greet him again the same day (my call: with restarts during development, "first after
   Appy starts" would repeat). It's a short model turn that knows
   the time of day, how long he was gone (if he left), and where he is.
+- **The hello comes once Appy recognises him (Tudor, 2026-12-04):** at the door his face is too
+  small to recognise (about 20 px), so the hello comes a few seconds after he walks in, as he
+  gets near the desk. Greeting anyone who walks in the door was rejected: a friend or family
+  member coming in while he's out would get his welcome back.
 - **Short trips (Tudor):** bye always comes on the way out, but the hello on his return
   comes only if he was out for 10 minutes or more. A shorter trip still counts as a break for
   the break nudge.
