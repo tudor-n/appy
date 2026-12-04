@@ -186,3 +186,13 @@ Tudor's examples set the tone:
   one offer".
 - **The corner remark is about the printer only (Tudor):** "no whiteboard remarks, just printer
   ones". The turn stamp still says printer/whiteboard (he could be at either).
+- **Back at the desk (Tudor, option B, second live test):** coming back to the desk and settling
+  there after 10+ min away (measured from leaving the desk, once he settled at the workbench or
+  the corner) gets its own line, even if the desk was the arrival place or had its remark within
+  the hour. A shorter trip, or one where he only passed through, is quiet; coming back in from
+  out is the hello's. One per trip: a dropped line comes again, a said one (or a break nudge at
+  the desk) ends the trip. Fast mode: 10 s away.
+- **Dark mode (second live test):** one "someone else" reading on his track is only a doubt (two
+  in a row rename it); a face darker than 60 (mean grey) that doesn't match is "can't tell";
+  `--face-dark` adds evening samples. In the test his face read 136 at the desk (lit by the
+  monitors) and matched every time (189 readings).

@@ -167,6 +167,16 @@ class RemarksWiringTests(unittest.TestCase):
         self.assertIn("printer", text)
         self.assertIn("lamp is off", text)
 
+    def test_a_due_back_is_queued_as_a_desk_remark(self):
+        r = self.remarks(state=lambda place: {"led": lambda: False})
+        with redirect_stdout(io.StringIO()):
+            r._on_due("back", "desk", 25, "workbench")
+            self.wait_for_queue()
+        source, text = self.queued[0]
+        self.assertEqual(source, "remark")
+        self.assertIn("25 min at the workbench", text)
+        self.assertIn("LED strip is off", text)
+
     def test_a_due_break_is_queued(self):
         r = self.remarks()
         with redirect_stdout(io.StringIO()):

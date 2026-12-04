@@ -50,11 +50,16 @@ CASES = [
     ("remark, corner, lamp on",
      "[09:10 PM · Fri 4 Dec 2026 · BANTER · probably by the printer/whiteboard (out of the cameras' view)]",
      remark_turn("corner", 21, {"lamp": True, "music": False})),
+    ("back at the desk, from the workbench",
+     "[09:40 PM · Fri 4 Dec 2026 · BANTER · at the coding desk]",
+     remark_turn("desk", 21, {"tasks": ["Fix the arm"], "led": True, "music": True},
+                 back=("workbench", 25))),
     ("break, desk", "[04:05 PM · Fri 4 Dec 2026 · BANTER · at the coding desk for 1 h 4 min]",
      break_turn("desk", 64, 16)),
 ]
 # what a case must not offer, because it's already on: (case name start, words)
-ALREADY_ON = {"remark, desk": ("light", "music", "lamp", "led"), "remark, corner": ("lamp",)}
+ALREADY_ON = {"remark, desk": ("light", "music", "lamp", "led"), "remark, corner": ("lamp",),
+               "back at the desk": ("light", "music", "led")}
 BREAK = re.compile(r"\b(break|stretch|breather|rest|walk|step away|get up|coffee|grab)\b", re.I)
 OFFER = re.compile(r"\b(want|shall|should|how about|turn (it|them|the \w+) on|put on)\b", re.I)
 MAX_WORDS = 25

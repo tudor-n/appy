@@ -54,13 +54,14 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
     if fast:
         print("[presence] fast timings (APPY_PRESENCE_FAST)")
 
-    def say(kind: str, place: str, minutes: int) -> None:
+    def say(kind: str, place: str, minutes: int, came_from: str | None = None) -> None:
         try:
             hour = datetime.now().hour
             if kind == "break":
                 text = break_turn(place, minutes, hour)
             else:
-                text = remark_turn(place, hour, read_state(state(place) if state else {}))
+                back = (came_from, minutes) if kind == "back" else None  # back at the desk
+                text = remark_turn(place, hour, read_state(state(place) if state else {}), back)
             queue("remark", text)
         except Exception as exc:  # never a crash; it's still due, and comes back later
             print(f"[presence] remark: {type(exc).__name__}: {exc}")

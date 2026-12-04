@@ -82,6 +82,7 @@ _TONE = {
     "desk": "Ah, you're on the clean side. Want me to turn on the lights?",
     "corner": "Checking on the printer, sir? Want me to turn on the lamp?",
 }
+_BACK_TONE = "Back to the code, sir? Want me to pull up today's tasks?"
 
 
 def _on_off(state: dict, key: str, on: str, off: str) -> str | None:
@@ -90,9 +91,11 @@ def _on_off(state: dict, key: str, on: str, off: str) -> str | None:
     return on if state[key] else off
 
 
-def remark_turn(place: str, hour: int, state: dict) -> str:
+def remark_turn(place: str, hour: int, state: dict,
+                back: tuple[str, int] | None = None) -> str:
     """What Appy is told when Tudor has settled at a new place in the room (presence/remarks.py
-    decides when). `state` is what's on right now; a key that couldn't be read is missing."""
+    decides when). `state` is what's on right now; a key that couldn't be read is missing.
+    `back` = (the spot, minutes away): he's back at the desk after a while there (Tudor, B)."""
     state = {k: v for k, v in state.items() if k in READS.get(place, ())}  # this place's things
     facts = [f for f in (
         _on_off(state, "lamp", "the lamp is on", "the lamp is off"),
@@ -107,6 +110,10 @@ def remark_turn(place: str, hour: int, state: dict) -> str:
     # the corner remark is about the printer only (Tudor: "no whiteboard remarks, just printer
     # ones"); the turn stamp still says printer/whiteboard, since he could be at either
     where = CORNER_WORDS if place == "corner" else _where(place)
+    if back:
+        spot, minutes = back
+        gone = CORNER_WORDS if spot == "corner" else _where(spot)
+        where = f"back {where} after {_duration(minutes * 60)} {gone}"
     what = (f"Tudor just settled {where}; it's {_part_of_day(hour)}."
             + (f" Right now: {', '.join(facts)}." if facts else ""))
     # only this place's things (OFFERS), and only what's known to be off (final review: a part
@@ -123,7 +130,8 @@ def remark_turn(place: str, hour: int, state: dict) -> str:
     offer = (f"You can offer one or more things, only of: {', '.join(offers)}; no other question."
              if offers else "Make no offer.")
     return (f"[presence] {what} Say one short, casual line about where he is, like: "
-            f"\"{_TONE.get(place, _TONE['desk'])}\" (the tone, don't repeat it). {offer}")
+            f"\"{_BACK_TONE if back else _TONE.get(place, _TONE['desk'])}\" (the tone, don't "
+            f"repeat it). {offer}")
 
 
 def break_turn(place: str, minutes: int, hour: int) -> str:

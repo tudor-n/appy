@@ -12,8 +12,8 @@ class RemarksBase(unittest.TestCase):
         self.r = self.make()
 
     def make(self, timings=Timings()):
-        def on_due(kind, place, minutes):
-            self.due.append((kind, place, minutes))
+        def on_due(kind, place, minutes, *came_from):
+            self.due.append((kind, place, minutes, *came_from))
             if self.answer is not None:
                 self.r.result(self.answer)
         return Remarks(on_due, lambda: self.mode, timings, clock=lambda: self.t, log=lambda line: None)
@@ -26,6 +26,80 @@ class RemarksBase(unittest.TestCase):
 
     def breaks(self):
         return [d for d in self.due if d[0] == "break"]
+
+
+class BackAtTheDeskTests(RemarksBase):
+    """Tudor (live test 2026-12-04, option B): coming back to the desk after a while at the
+    workbench or the corner gets a line; a short trip stays quiet."""
+
+    def backs(self):
+        return [d for d in self.due if d[0] == "back"]
+
+    def test_back_at_the_desk_after_a_while_at_the_bench(self):
+        self.stay("desk", 120)                          # where he arrived: nothing
+        self.stay("workbench", 700)
+        self.stay("desk", 120)
+        self.assertEqual(self.backs(), [("back", "desk", 11, "workbench")])
+
+    def test_a_short_trip_is_quiet(self):
+        self.stay("desk", 120)
+        self.stay("corner", 300)
+        self.stay("desk", 300)
+        self.assertEqual(self.backs(), [])
+
+    def test_it_waits_for_him_to_settle_at_the_desk(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("desk", 30)
+        self.assertEqual(self.backs(), [])
+        self.stay("desk", 60)
+        self.assertEqual(len(self.backs()), 1)
+
+    def test_only_after_settling_somewhere(self):
+        self.stay("desk", 120)
+        for _ in range(35):                             # 10+ min of flicker, never settled
+            self.stay("doorway", 10)
+            self.stay("workbench", 10)
+        self.stay("desk", 120)
+        self.assertEqual(self.backs(), [])
+
+    def test_coming_in_from_out_is_the_hello_not_a_back(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("out", 60)
+        self.stay("doorway", 5)
+        self.stay("desk", 120)
+        self.assertEqual(self.backs(), [])
+
+    def test_a_desk_flicker_on_the_way_doesnt_restart_the_trip(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 400)
+        self.stay("desk", 3)                            # passing by, not settled
+        self.stay("workbench", 300)
+        self.stay("desk", 120)
+        self.assertEqual(self.backs(), [("back", "desk", 11, "workbench")])
+
+    def test_every_long_trip_gets_one(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("desk", 600)
+        self.stay("corner", 900)
+        self.stay("desk", 600)
+        self.assertEqual([d[3] for d in self.backs()], ["workbench", "corner"])
+
+    def test_a_dropped_back_line_comes_again(self):
+        self.answer = False
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("desk", 61)
+        self.answer = True
+        self.stay("desk", 120)
+        self.assertEqual(len(self.backs()), 2)          # dropped once, then said
+        self.stay("desk", 300)
+        self.assertEqual(len(self.backs()), 2)
+
+    def test_fast_mode_needs_only_seconds_away(self):
+        self.assertLess(FAST.away_s, 30)
 
 
 class RemarksTests(RemarksBase):

@@ -7,6 +7,8 @@ docs/superpowers/specs/2026-12-04-remarks-design.md.
   camera seeing again or "I'm back" is only marked as done.
 - Settle first (60 s, the corner 120 s: it's a guess), then once per place per hour.
 - The break hour is for the whole room (Tudor): only leaving or an announced break resets it.
+- Back at the desk (Tudor, option B): settling at the desk again after 10+ min away at the
+  workbench or the corner gets its own line, whatever the desk's hour says. Short trips are quiet.
 - Never within the quiet window after a turn; banter only, and focus saves nothing up.
 """
 from __future__ import annotations
@@ -28,16 +30,17 @@ class Timings:
     break_s: float = 3600.0
     quiet_s: float = 60.0      # after any turn
     pending_s: float = 120.0   # a due line never reported back counts as dropped after this
+    away_s: float = 600.0      # away from the desk this long for a "back at the desk" line
 
 
 # APPY_PRESENCE_FAST=1, for the live test (Tudor: "make it immediate"): settling and the quiet
 # window are short. The break hour and the once-per-place hour stay an hour: a nudge every
 # minute nagged him through the whole test (and a remark a minute at one place would too)
-FAST = Timings(3.0, 3.0, 3600.0, 3600.0, 5.0, 30.0)
+FAST = Timings(3.0, 3.0, 3600.0, 3600.0, 5.0, 30.0, 10.0)
 
 
 class Remarks:
-    def __init__(self, on_due: Callable[[str, str, int], None], mode: Callable[[], str],
+    def __init__(self, on_due: Callable[..., None], mode: Callable[[], str],
                  timings: Timings = Timings(), clock: Callable[[], float] = time.monotonic,
                  log: Callable[[str], None] = print):
         self._on_due, self._mode, self._t, self._clock, self._log = on_due, mode, timings, clock, log
@@ -51,16 +54,23 @@ class Remarks:
         self._quiet_from = clock()
         self._busy_since: float | None = None  # a turn is under way (see turn_started)
         self._pending: tuple[str, str, float] | None = None
+        # the trip away from the desk: when he left it (settled there), the last spot he settled
+        # at since, and how long he was gone when he came back to it
+        self._left_desk: float | None = None
+        self._away_spot: str | None = None
+        self._back_after: float | None = None
 
     def tick(self, place: str) -> None:
         with self._lock:
             now = self._clock()
             if place != self._place:
+                self._trip(place, now)
                 self._place, self._since = place, now
             if place not in ROOM:  # out of the room (a break) or not seen yet
                 self._room_since, self._on_break = None, False
                 # back by voice, Places goes out -> corner with no on_arrive (final review)
                 self._arriving = True
+                self._forget_trip()  # coming back in is the hello's, not a "back at the desk"
             elif self._room_since is None and not self._on_break:
                 self._room_since = now
             if self._pending is not None and now - self._pending[2] >= self._t.pending_s:
@@ -72,11 +82,22 @@ class Remarks:
             if due is not None:
                 self._pending = (due[0], due[1], now)
         if due is not None:
-            self._log(f"[presence] remark due: {due[1]}" if due[0] == "remark"
-                      else f"[presence] break due: {due[2]} min")
+            self._log(f"[presence] break due: {due[2]} min" if due[0] == "break" else
+                      f"[presence] back at the desk due: {due[2]} min at the {due[3]}"
+                      if due[0] == "back" else f"[presence] remark due: {due[1]}")
             self._on_due(*due)
 
-    def _check(self, now: float) -> tuple[str, str, int] | None:
+    def _trip(self, place: str, now: float) -> None:
+        """He moved: keep track of the trip away from the desk."""
+        if self._place == "desk" and now - self._since >= self._t.settle_s:
+            self._left_desk, self._away_spot, self._back_after = now, None, None
+        if place == "desk" and self._left_desk is not None and self._away_spot is not None:
+            self._back_after = now - self._left_desk
+
+    def _forget_trip(self) -> None:
+        self._left_desk = self._away_spot = self._back_after = None
+
+    def _check(self, now: float) -> tuple | None:
         place = self._place
         if place not in SPOTS:
             return None
@@ -84,6 +105,10 @@ class Remarks:
         settled = now - self._since >= settle
         if self._arriving and settled:
             self._remarked[place], self._arriving = now, False
+            if place == "desk":  # the trip starts when he leaves where he arrived
+                self._away_spot = self._back_after = None
+        if settled and place != "desk" and self._left_desk is not None:
+            self._away_spot = place
         if self._on_break or self._pending is not None or self._busy(now) \
                 or now - self._quiet_from < self._t.quiet_s:
             return None
@@ -92,6 +117,9 @@ class Remarks:
             return ("break", place, int((now - self._room_since) // 60))
         if self._arriving:
             return None
+        if place == "desk" and settled and self._back_after is not None \
+                and self._back_after >= self._t.away_s:
+            return ("back", place, int(self._back_after // 60), self._away_spot)
         last = self._remarked.get(place)
         if settled and (last is None or now - last >= self._t.repeat_s):
             return ("remark", place, 0)
@@ -104,6 +132,8 @@ class Remarks:
     def _mark(self, kind: str, place: str, now: float) -> None:
         if kind == "break":
             self._room_since = now
+        if kind in ("back", "break") and self._place == "desk":
+            self._forget_trip()  # one line per trip (a nudge at the desk stands in for it)
         self._remarked[place] = now  # a break line stands in for the place's remark too
 
     def result(self, said: bool) -> None:
@@ -116,12 +146,14 @@ class Remarks:
     def arrived(self) -> None:
         with self._lock:
             self._arriving = True
+            self._forget_trip()
 
     def reset(self) -> None:
         """The camera sees again after a blind stretch: a fresh start (an announced break
         stays on: lying in the dark is still the break)."""
         with self._lock:
             self._arriving, self._room_since = True, None
+            self._forget_trip()
 
     def turn_started(self) -> None:
         """He started talking, or a turn was taken off the queue: nothing comes due until it's
@@ -150,3 +182,4 @@ class Remarks:
             self._room_since = None if on else self._clock()
             if not on:
                 self._arriving = True
+                self._forget_trip()

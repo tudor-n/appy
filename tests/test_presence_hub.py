@@ -148,6 +148,15 @@ class TurnTests(unittest.TestCase):
             self.assertIn(words, text)
         self.assertNotIn("lamp", text)
 
+    def test_back_at_the_desk(self):
+        text = remark_turn("desk", 15, {"led": False}, back=("workbench", 25))
+        self.assertIn("back at the coding desk", text)
+        self.assertIn("25 min at the workbench", text)
+        self.assertIn("the LED strip", text.split("only of")[1])    # the desk's offers
+        corner = remark_turn("desk", 15, {}, back=("corner", 70))
+        self.assertIn("1 h 10 min", corner)
+        self.assertIn("printer", corner)
+
     def test_bye_rules(self):
         # every time he leaves, even right after talking (Tudor, 2026-12-04); never in focus
         bye = bye_turn("banter")
