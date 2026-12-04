@@ -93,6 +93,37 @@ class TrackerTests(unittest.TestCase):
         tracks = self.tr.update([Person((0.82, 0.30, 0.95, 0.75), None)], 9.0)
         self.assertEqual(tracks[0].identity, "unknown")
 
+    def lose_him(self):
+        self.tr.update([Person(DESK, True)], 0.0)
+        self.tr.update([], 2.1)
+
+    def test_the_pushed_out_chair_never_keeps_his_name(self):
+        # live test, 2026-12-04: he walked to the corner, the chair he'd pushed out turned up
+        # alone, got his name, and with no face to correct it he was "at the desk" all along
+        self.lose_him()
+        chair = (0.34, 0.49, 0.64, 0.99)
+        self.assertEqual(self.tr.update([Person(chair, None)], 3.0)[0].identity, "tudor")
+        self.tr.update([Person(chair, None)], 5.0)
+        self.assertEqual(self.tr.update([Person(chair, None)], 6.1)[0].identity, "unknown")
+        self.assertIsNone(self.tr.tudor())
+
+    def test_walking_off_with_no_face_keeps_the_name_for_10_s(self):
+        self.lose_him()
+        for i in range(21):   # walking, back turned
+            t = 3.0 + i * 0.5
+            tracks = self.tr.update([Person(moved(DESK, 0.02 * (i % 2)), None)], t)
+            if t < 12.9:
+                self.assertEqual(tracks[0].identity, "tudor", t)
+        self.assertEqual(tracks[0].identity, "unknown")
+
+    def test_his_face_makes_a_picked_up_name_stick(self):
+        self.lose_him()
+        self.tr.update([Person(DESK, None)], 3.0)
+        self.tr.update([Person(DESK, True)], 4.0)
+        for t in (8.0, 12.0, 16.0, 20.0):
+            tracks = self.tr.update([Person(DESK, None)], t)
+        self.assertEqual(tracks[0].identity, "tudor")
+
     def test_two_new_people_after_losing_him_are_not_named(self):
         self.tr.update([Person(DESK, True)], 0.0)
         self.tr.update([], 2.1)

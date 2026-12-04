@@ -252,8 +252,12 @@ Appy knows where Tudor is in the room (`presence/`, design in
 - **The coding desk and the doorway:** the laptop's built-in camera.
 - **The workbench:** the USB webcam Dummy also uses. While Dummy's server sends frames, Appy
   reads them from it (`/frame.jpg?raw=1`); otherwise Appy opens the camera itself.
-- **The printer/whiteboard corner:** deduced, since he's unseen but didn't go out the door.
-- **Out of the room:** last seen in the doorway, then unseen for 15 s.
+- **Out of view (probably the printer/whiteboard corner):** deduced, since he's unseen but didn't
+  go out the door. Appy says it that way, since anywhere the cameras can't see counts.
+- **Out of the room:** last seen in the doorway, then unseen for 4 s (so the bye comes while he
+  can still hear it).
+- **Video calls:** quit Appy first. It lets go of the camera when another app opens it, but a
+  call app that tried while Appy had it (Discord) doesn't try again.
 
 A person detector (YOLO11n) finds bodies, even from behind. A face check (YuNet + SFace) tells
 whether one is Tudor, and a tracker keeps that name while his back is turned. Strangers are

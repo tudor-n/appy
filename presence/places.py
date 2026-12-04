@@ -1,8 +1,8 @@
 """Where Tudor is in the room, from what each camera sees of him.
 
 Places: "desk" (the laptop camera sees him, outside the doorway), "workbench" (the workbench
-camera sees him), "doorway" (just walking in), "corner" (the printer/whiteboard blind spot:
-deduced, since he's unseen but didn't go out the door), "out" (last seen in the doorway, then
+camera sees him), "doorway" (just walking in), "corner" (out of view, most likely the
+printer/whiteboard blind spot: deduced, since he's unseen but didn't go out the door), "out" (last seen in the doorway, then
 unseen everywhere for LEAVE_AFTER_S), and "unknown" (Appy just started and hasn't seen him).
 
 Only two things are events: on_arrive(away_s, first_today, place) when he's first seen after
@@ -21,13 +21,14 @@ from typing import Callable
 
 from presence.tracker import Box, inside
 
-LEAVE_AFTER_S = 15.0   # unseen this long after a doorway sighting: he's out of the room
+LEAVE_AFTER_S = 4.0    # unseen this long after a doorway sighting: he's out of the room. Short,
+                       # so the bye comes while he can still hear it (Tudor, live test 2026-12-04)
 CORNER_AFTER_S = 5.0   # unseen this long elsewhere: he's in the blind spot
 DOOR_SHARE = 0.5       # a box at least this much inside the doorway box is "in the doorway"
 LAPTOP_WINS_S = 1.0    # both cameras see him (the bench in the laptop's view): the laptop's place
 
 PLACE_WORDS = {"desk": "at the coding desk", "workbench": "at the workbench",
-               "corner": "by the printer/whiteboard", "out": "out of the room",
+               "corner": "somewhere the cameras can't see (probably by the printer/whiteboard)", "out": "out of the room",
                "doorway": "coming in the door"}
 SEEN_PLACES = ("desk", "workbench", "doorway")
 

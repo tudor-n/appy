@@ -18,6 +18,9 @@ FACE_RECHECK_S = 10.0 # a known track's face is checked again this often (a wron
 FACE_RECHECK_OTHER_S = 2.0  # ...and "someone else" sooner: a misread far face must not stick
 NESTED_SHARE = 0.8    # a box this much inside a bigger one is the same person (standing up)
 OVERLAP_IOU = 0.1     # two people coming this close: both names are dropped until faces are seen
+PICKED_UP_S = 10.0    # a name picked up without his face lasts this long unless a face confirms it
+STILL_S = 3.0         # ...and goes sooner if the box doesn't move at all: a chair doesn't walk
+STILL_IOU = 0.9       # (live test 2026-12-04: the pushed-out chair got his name and kept it)
 REACQUIRE_S = 6.0     # a new person where he was lost, this soon after (or alone), is him: walk
                       # test 4 lost him 5 s between the desk and the door
 
@@ -63,6 +66,9 @@ class Track:
     identity: str  # "tudor" | "other" | "unknown"
     last_seen: float
     face_checked_at: float | None = None
+    picked_up_at: float | None = None   # named "tudor" without his face (see PICKED_UP_S)
+    picked_up_box: Box | None = None
+    moved: bool = False
 
 
 @dataclass
@@ -88,6 +94,12 @@ class Tracker:
             if person.face is not None:
                 track.identity = "tudor" if person.face else "other"
                 track.face_checked_at = now
+                track.picked_up_at = None
+            elif track.identity == "tudor" and track.picked_up_at is not None:
+                held = now - track.picked_up_at
+                track.moved = track.moved or iou(track.box, track.picked_up_box) < STILL_IOU
+                if held >= PICKED_UP_S or (held >= STILL_S and not track.moved):
+                    track.identity, track.picked_up_at = "unknown", None
         # two people who were apart walking into each other: the names could swap, so both go.
         # Something that turns up already overlapping him (the chair he pushed out standing up,
         # walk test 3) is the new one: it stays unknown and he keeps his name.
@@ -115,6 +127,8 @@ class Tracker:
             if pi not in used_p:
                 name = self._reacquire(person.box, now, alone=len(people) == 1)
                 track = Track(next(self._ids), person.box, name, now)
+                if name == "tudor" and person.face is None:
+                    track.picked_up_at, track.picked_up_box = now, person.box
                 self._tracks.append(track)
                 seen.append((track, person))
         return seen
