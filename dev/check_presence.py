@@ -1,10 +1,13 @@
-"""Live check: what Appy says when Tudor walks into the room (presence/turns.py). The bye is
-ready-made (presence/byes.py), not the model's.
+"""Live check: what Appy says when Tudor walks into the room, settles at a new place, or has
+been at it for an hour (presence/turns.py). The bye is ready-made (presence/byes.py), not the
+model's.
 
 Sends each presence prompt with the real system prompt (prompt.txt + docs/desk-prompt.md +
 a sample memory block + projects block) and the full tool set to the LLM in .env (BASE_URL /
 MODEL), like main.py does, and checks the reply: no tool call, short, Appy's [expression]
-tag first, no "[presence]" echoed. Nothing is run or written.
+tag first, no "[presence]" echoed, at most one offer (Tudor's own examples ask two questions:
+"Time for some hardware, sir? Want me to put on some rock?"), no offer of something that's
+already on, and a break nudge that does suggest a break. Nothing is run or written.
 
     .venv/bin/python dev/check_presence.py [runs, default 1]
 """
@@ -19,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 from openai import OpenAI
 
-from presence import hello_turn
+from presence import break_turn, hello_turn, remark_turn
 import tools
 from desk_client import projects_block
 from memory_client import system_prompt
@@ -40,7 +43,21 @@ CASES = [
      hello_turn(9 * 3600, True, "doorway", "banter", 8)),
     ("first today, at the desk", "[10:20 AM · Fri 4 Dec 2026 · BANTER · at the coding desk]",
      hello_turn(None, True, "desk", "banter", 10)),
+    ("remark, workbench, all off", "[03:40 PM · Fri 4 Dec 2026 · BANTER · at the workbench]",
+     remark_turn("workbench", 15, {"lamp": False, "led": False, "music": False,
+                                   "dummy": False, "usb": False})),
+    ("remark, desk, everything on", "[10:40 AM · Fri 4 Dec 2026 · BANTER · at the coding desk]",
+     remark_turn("desk", 10, {"tasks": ["Fix the arm"], "led": True, "music": True, "lamp": True})),
+    ("remark, corner, lamp on",
+     "[09:10 PM · Fri 4 Dec 2026 · BANTER · probably by the printer/whiteboard (out of the cameras' view)]",
+     remark_turn("corner", 21, {"lamp": True})),
+    ("break, desk", "[04:05 PM · Fri 4 Dec 2026 · BANTER · at the coding desk for 1 h 4 min]",
+     break_turn("desk", 64, 16)),
 ]
+# what a case must not offer, because it's already on: (case name start, words)
+ALREADY_ON = {"remark, desk": ("light", "music", "lamp", "led"), "remark, corner": ("lamp",)}
+BREAK = re.compile(r"\b(break|stretch|breather|rest|walk|step away|get up)\b", re.I)
+OFFER = re.compile(r"\b(want|shall|should|how about|turn (it|them|the \w+) on|put on)\b", re.I)
 MAX_WORDS = 25
 
 
@@ -66,7 +83,13 @@ def main():
             problems = [p for p, bad in (
                 ("tool call", bool(msg.tool_calls)), ("no [tag]", not re.match(r"^\[\w+\]", reply)),
                 ("echoes [presence]", "presence" in reply.lower()),
-                (f"{words} words", words > MAX_WORDS)) if bad]
+                (f"{words} words", words > MAX_WORDS),
+                ("more than one offer", len(OFFER.findall(reply)) > 1),
+                ("no break suggested", name.startswith("break")
+                 and not BREAK.search(reply)),
+                ("offers what's on", any(name.startswith(k) and OFFER.search(reply)
+                                         and any(w in reply.lower() for w in on)
+                                         for k, on in ALREADY_ON.items()))) if bad]
             total += 1
             passed += not problems
             print(f"{'PASS' if not problems else 'FAIL'} {name}: {reply!r}"

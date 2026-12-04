@@ -95,7 +95,7 @@ class TurnTests(unittest.TestCase):
     def test_break_turn(self):
         text = break_turn("desk", 62, 16)
         self.assertTrue(text.startswith("[presence]"))
-        for words in ("1 h 2 min", "break", "No tool calls."):
+        for words in ("1 h 2 min", "break", "No tool calls.", "Tell him to take a break"):
             self.assertIn(words, text)
         self.assertNotIn("lamp", text)
 

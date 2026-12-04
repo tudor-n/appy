@@ -19,6 +19,7 @@ from presence.hub import Hub  # noqa: E402
 from presence.models import FILES, MODELS_DIR, FaceId, PersonDetector  # noqa: E402
 from presence.places import Places  # noqa: E402
 from presence.setup import appy_running  # noqa: E402
+from presence.remarks import FAST, Remarks  # noqa: E402
 from presence.turns import bye_turn, hello_turn  # noqa: E402
 from presence.watcher import Watcher  # noqa: E402
 
@@ -35,7 +36,15 @@ def main() -> int:
         print("No laptop camera found.")
         return 1
 
+    def due(kind, place, minutes):
+        what = f"a remark at {place}" if kind == "remark" else f"a break nudge ({minutes} min in)"
+        print(f"\n>>> Appy would say {what} (fast timings)")
+        remarks.result(True)
+
+    remarks = Remarks(due, lambda: "banter", FAST, log=lambda line: None)
+
     def arrive(away, first, place):
+        remarks.arrived()
         said = hello_turn(away, first, place, "banter", datetime.now().hour)
         away_txt = "start" if away is None else f"{away / 60:.1f} min out"
         print(f"\n>>> ARRIVED at {place} ({away_txt}, first today: {first}): "
@@ -53,6 +62,7 @@ def main() -> int:
     detector = PersonDetector(MODELS_DIR / FILES["yolo"])
     faces = FaceId(MODELS_DIR / FILES["yunet"], MODELS_DIR / FILES["sface"], config.load_face())
     hub = Hub(places)
+    hub.remarks = remarks
     watcher = Watcher(frames, detector, faces, places, hub, door=config.load_door(),
                       furniture=config.furniture())
     hub.watcher = watcher
