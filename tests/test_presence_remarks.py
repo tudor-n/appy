@@ -3,7 +3,7 @@ import unittest
 from presence.remarks import FAST, Remarks, Timings
 
 
-class RemarksTests(unittest.TestCase):
+class RemarksBase(unittest.TestCase):
     def setUp(self):
         self.t = 1000.0
         self.due = []
@@ -27,6 +27,8 @@ class RemarksTests(unittest.TestCase):
     def breaks(self):
         return [d for d in self.due if d[0] == "break"]
 
+
+class RemarksTests(RemarksBase):
     def test_no_remark_at_the_arrival_place(self):
         self.stay("desk", 600)
         self.assertEqual(self.due, [])
@@ -185,6 +187,67 @@ class RemarksTests(unittest.TestCase):
         self.assertEqual(self.due, [("remark", "workbench", 0)])
         self.stay("workbench", 60)
         self.assertEqual(self.due, [("remark", "workbench", 0), ("break", "workbench", 1)])
+
+
+class TurnInProgressTests(RemarksBase):
+    """Final review 2026-12-04: the rules only knew when a turn ended."""
+
+    def test_nothing_comes_due_during_a_turn(self):
+        self.stay("desk", 61)
+        self.stay("workbench", 30)
+        self.r.turn_started()                       # he starts talking
+        self.stay("workbench", 100)
+        self.assertEqual(self.due, [])
+        self.r.turn_done()
+        self.stay("workbench", 60)
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+
+    def test_a_turn_that_never_ends_stops_blocking(self):
+        self.stay("desk", 61)
+        self.r.turn_started()                       # a voice start whose turn was thrown away
+        self.stay("workbench", 121)
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+
+    def test_still_wanted(self):
+        self.answer = None                          # queued, main.py hasn't run it yet
+        self.stay("desk", 61)
+        self.stay("workbench", 61)
+        self.assertTrue(self.r.still_wanted())
+
+    def test_not_wanted_after_a_turn_started_or_ended(self):
+        self.answer = None
+        self.stay("desk", 61)
+        self.stay("workbench", 61)
+        self.r.turn_started()
+        self.assertFalse(self.r.still_wanted())
+        self.r.turn_done()
+        self.assertFalse(self.r.still_wanted())
+
+    def test_not_wanted_in_focus_on_a_break_or_moved_on(self):
+        for change in (lambda: setattr(self, "mode", "focus"), lambda: self.r.take_break(True),
+                       lambda: self.r.tick("desk")):
+            self.setUp()
+            self.answer = None
+            self.stay("desk", 61)
+            self.stay("workbench", 61)
+            change()
+            self.assertFalse(self.r.still_wanted())
+
+    def test_nothing_pending_is_not_wanted(self):
+        self.assertFalse(self.r.still_wanted())
+
+    def test_going_out_means_the_next_place_is_an_arrival(self):
+        # back by voice: Places goes out -> corner with no on_arrive
+        self.stay("desk", 61)
+        self.stay("out", 600)
+        self.stay("corner", 300)
+        self.assertEqual(self.due, [])
+
+    def test_the_nudge_comes_even_if_no_place_ever_settles(self):
+        for _ in range(80):                         # desk 50 s, a 6 s flicker to the corner, for ~75 min
+            self.stay("desk", 50)
+            self.stay("corner", 6)
+        self.assertEqual(len(self.breaks()), 1)
 
 
 if __name__ == "__main__":

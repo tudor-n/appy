@@ -91,15 +91,18 @@ def remark_turn(place: str, hour: int, state: dict) -> str:
         facts.append("today's tasks: " + "; ".join(tasks) if tasks else "nothing due today")
     what = (f"Tudor just settled {_where(place)}; it's {_part_of_day(hour)}."
             + (f" Right now: {', '.join(facts)}." if facts else ""))
-    offers = "the lamp or the LED strip, music"
-    if place == "workbench":
-        offers += ", powering up Dummy and the USB ports (both together are one offer)"
-    if place == "desk":
-        offers += ", or going over today's tasks"
+    # only what's known to be off (final review: a part that couldn't be read was still offered)
+    offers = [words for key, words in (("lamp", "the lamp"), ("led", "the LED strip"),
+                                       ("music", "music")) if state.get(key) is False]
+    if place == "workbench" and (state.get("dummy") is False or state.get("usb") is False):
+        offers.append("powering up Dummy and the USB ports (both together are one offer)")
+    if place == "desk" and state.get("tasks"):
+        offers.append("going over today's tasks")
+    offer = (f"Make at most one offer, only of {', '.join(offers)}; no other question."
+             if offers else "Make no offer.")
     return (f"[presence] {what} Say one short, casual line about where he is, like: "
-            f"\"{_TONE.get(place, _TONE['desk'])}\" (the tone, don't repeat it). Make at most one "
-            f"offer, and only of something that's off or not playing ({offers}); no other "
-            f"question. No tool calls.")
+            f"\"{_TONE.get(place, _TONE['desk'])}\" (the tone, don't repeat it). {offer} "
+            f"No tool calls.")
 
 
 def break_turn(place: str, minutes: int, hour: int) -> str:

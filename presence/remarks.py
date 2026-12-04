@@ -47,6 +47,7 @@ class Remarks:
         self._room_since: float | None = None  # the break hour
         self._on_break = False
         self._quiet_from = clock()
+        self._busy_since: float | None = None  # a turn is under way (see turn_started)
         self._pending: tuple[str, str, float] | None = None
 
     def tick(self, place: str) -> None:
@@ -56,6 +57,8 @@ class Remarks:
                 self._place, self._since = place, now
             if place not in ROOM:  # out of the room (a break) or not seen yet
                 self._room_since, self._on_break = None, False
+                # back by voice, Places goes out -> corner with no on_arrive (final review)
+                self._arriving = True
             elif self._room_since is None and not self._on_break:
                 self._room_since = now
             if self._pending is not None and now - self._pending[2] >= self._t.pending_s:
@@ -77,18 +80,24 @@ class Remarks:
             return None
         settle = self._t.corner_settle_s if place == "corner" else self._t.settle_s
         settled = now - self._since >= settle
-        if self._arriving:
-            if settled:
-                self._remarked[place], self._arriving = now, False
+        if self._arriving and settled:
+            self._remarked[place], self._arriving = now, False
+        if self._on_break or self._pending is not None or self._busy(now) \
+                or now - self._quiet_from < self._t.quiet_s:
             return None
-        if self._on_break or self._pending is not None or now - self._quiet_from < self._t.quiet_s:
-            return None
+        # the nudge doesn't wait for a place to settle (it can come anywhere in the room)
         if self._room_since is not None and now - self._room_since >= self._t.break_s:
             return ("break", place, int((now - self._room_since) // 60))
+        if self._arriving:
+            return None
         last = self._remarked.get(place)
         if settled and (last is None or now - last >= self._t.repeat_s):
             return ("remark", place, 0)
         return None
+
+    def _busy(self, now: float) -> bool:
+        # a voice start whose turn was thrown away never ends: it stops blocking after a while
+        return self._busy_since is not None and now - self._busy_since < self._t.pending_s
 
     def _mark(self, kind: str, place: str, now: float) -> None:
         if kind == "break":
@@ -112,9 +121,24 @@ class Remarks:
         with self._lock:
             self._arriving, self._room_since = True, None
 
+    def turn_started(self) -> None:
+        """He started talking, or a turn was taken off the queue: nothing comes due until it's
+        done (final review 2026-12-04: a remark landed right after his turn, or over him)."""
+        with self._lock:
+            self._busy_since = self._clock()
+
     def turn_done(self) -> None:
         with self._lock:
-            self._quiet_from = self._clock()
+            self._quiet_from, self._busy_since = self._clock(), None
+
+    def still_wanted(self) -> bool:
+        """Asked by main.py just before it runs a queued line: still pending, banter, no break,
+        nothing said or started since it was queued, and (for a remark) he's still there."""
+        with self._lock:
+            p = self._pending
+            return (p is not None and self._mode() == "banter" and not self._on_break
+                    and not self._busy(self._clock()) and self._quiet_from < p[2]
+                    and (p[0] == "break" or self._place == p[1]))
 
     def take_break(self, on: bool) -> None:
         """He said he's taking a break, or that he's back. Back: a fresh hour, and where he is

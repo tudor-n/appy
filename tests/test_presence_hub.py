@@ -80,6 +80,17 @@ class TurnTests(unittest.TestCase):
         self.assertIn("one offer", off)
         self.assertIn("Dummy is on", remark_turn("workbench", 15, {"dummy": True, "usb": True}))
 
+    def test_only_what_is_known_to_be_off_is_offered(self):
+        # final review: a part that couldn't be read (or is on) must not be offered
+        on = remark_turn("corner", 15, {"lamp": True})
+        self.assertIn("Make no offer", on)
+        self.assertNotIn("at most one", on)
+        self.assertIn("Make no offer", remark_turn("desk", 10, {"tasks": []}))
+        off = remark_turn("corner", 15, {"lamp": False, "music": True})
+        self.assertIn("the lamp", off.split("only of")[1])
+        self.assertNotIn("music", off.split("only of")[1])
+        self.assertIn("today's tasks", remark_turn("desk", 10, {"tasks": ["Fix the arm"]}).split("only of")[1])
+
     def test_remark_turn_corner_is_a_guess(self):
         text = remark_turn("corner", 15, {})
         self.assertIn("probably", text)
@@ -125,6 +136,15 @@ class FakeRemarks:
 
     def result(self, said):
         self.results.append(said)
+
+    started = 0
+    wanted = False
+
+    def turn_started(self):
+        self.started += 1
+
+    def still_wanted(self):
+        return self.wanted
 
 
 class HubTests(unittest.TestCase):
@@ -210,6 +230,14 @@ class HubTests(unittest.TestCase):
         self.assertEqual(fake.resets, 0)
         self.hub.camera_ok(True)
         self.assertEqual(fake.resets, 1)
+
+    def test_turn_started_and_still_wanted(self):
+        fake = self.hub.remarks = FakeRemarks()
+        fake.wanted = True
+        self.hub.turn_started()
+        self.assertEqual(fake.started, 1)
+        self.assertTrue(self.hub.remark_wanted())
+        self.assertFalse(Hub(None, clock=self.clock).remark_wanted())
 
     def test_passthroughs_and_no_remarks(self):
         fake = self.hub.remarks = FakeRemarks()

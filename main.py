@@ -262,11 +262,13 @@ def main():
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
     # re-send the real state so the mascot doesn't stay stuck listening.
     def on_speech_start():
+        presence.turn_started()  # no remark while he's talking
         status.heard_speech()
         ui.wake()
         ducker.hold("user")
 
     def on_speech_discarded():
+        presence.turn_done()
         status.speech_discarded()
         ducker.release("user")
 
@@ -283,12 +285,14 @@ def main():
         """What a remark may offer: each reader is run with a time limit (presence/state.py)."""
         readers = {"music": lambda: dj.riff_state() == "playing"}
         if power_strip:
-            status = {}
+            strip: dict = {}
+            strip_lock = threading.Lock()
 
             def outlet(name):
-                if "json" not in status:  # one strip call for all three outlets
-                    status["json"] = power_strip.status()
-                return outlet_on(status["json"], name)
+                with strip_lock:  # one strip call for all three outlets (they run in parallel)
+                    if "json" not in strip:
+                        strip["json"] = power_strip.status()
+                return outlet_on(strip["json"], name)
             readers["lamp"] = lambda: outlet("lamp")
             if place == "workbench":
                 readers["dummy"] = lambda: outlet("dummy")
@@ -484,6 +488,7 @@ def main():
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
                 if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
                     continue
+                presence.turn_started()
                 line, expression = byes.next()
                 samples = byes.audio(line)
                 log.user(text=user_input, source="presence")
@@ -511,8 +516,16 @@ def main():
                     if source == "remark":
                         presence.remark_result(False)  # still due: it comes in the next quiet minute
                     continue
+                if source == "remark" and not presence.remark_wanted():
+                    # he moved on, spoke, went into focus or on a break since it was queued
+                    print("[remark] dropped: no longer fits")
+                    presence.remark_result(False)
+                    continue
+                presence.turn_started()
                 tools.new_turn("")
-                log.user(text=user_input, source=source)
+                # logged as "presence": the memory side leaves those prompts out (it's Appy's own
+                # prompt, not something Tudor said)
+                log.user(text=user_input, source="presence" if source == "remark" else source)
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
@@ -557,6 +570,7 @@ def main():
                 print(f"You (UI): {user_input}")
 
             turn_times["user"] = time.monotonic()
+            presence.turn_started()
             # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
             presence.heard()
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
@@ -582,8 +596,8 @@ def main():
                     replied_at = time.monotonic()  # an answer to this needs no name
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
-                ducker.release("user")
-                presence.turn_done()  # Tudor's turn is over; Appy's voice holds its own
+                ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
+                presence.turn_done()
             # Between turns, once Appy has finished speaking; anything said meanwhile is
             # queued in turn_queue, not lost
             agent.maybe_compact()

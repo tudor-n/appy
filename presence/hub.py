@@ -56,6 +56,13 @@ class Hub:
         if self.remarks is not None and (p := self._live()):
             self.remarks.tick(p.place())
 
+    def turn_started(self) -> None:
+        if self.remarks is not None:
+            self.remarks.turn_started()
+
+    def remark_wanted(self) -> bool:
+        return self.remarks is not None and self.remarks.still_wanted()
+
     def turn_done(self) -> None:
         if self.remarks is not None:
             self.remarks.turn_done()
