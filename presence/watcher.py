@@ -24,7 +24,8 @@ LEARN_IN = ("workbench", "out")  # he's surely not at the desk: what the laptop 
 class Watcher:
     def __init__(self, cameras: dict, detector, faces, places, hub,
                  fps: dict[str, float] | None = None, clock: Callable[[], float] = time.monotonic,
-                 door: Box | None = None, furniture: Furniture | None = None):
+                 door: Box | None = None, furniture: Furniture | None = None, debug: bool = False):
+        self._debug, self._debug_at = debug, 0.0
         self._cams, self._detector, self._faces = cameras, detector, faces
         self._door, self._furniture = door, furniture
         self._places, self._hub, self._clock = places, hub, clock
@@ -93,6 +94,17 @@ class Watcher:
             parts.append(f"{name}: {seen}")
         return " | ".join(parts)
 
+    def detail(self) -> str:
+        """Every visible track with its name and box, per camera (APPY_PRESENCE_DEBUG=1)."""
+        now = self._clock()
+        parts = []
+        for name in ("laptop", "bench"):
+            tracker = self._trackers.get(name)
+            tracks = tracker.visible_tracks(now) if tracker else []
+            parts.append(f"{name}: " + (" ".join(
+                f"{t.identity}({','.join(f'{v:.2f}' for v in t.box)})" for t in tracks) or "-"))
+        return " | ".join(parts)
+
     def start(self) -> None:
         for name in self._cams:
             self._camera_threads[name] = self._spawn(self._camera_loop, name)
@@ -121,6 +133,9 @@ class Watcher:
                 if bench is not None and hasattr(bench, "poll"):
                     bench.poll()
                 self._places.tick()
+                if self._debug and time.monotonic() - self._debug_at >= 1.0:
+                    self._debug_at = time.monotonic()
+                    print(f"[presence:debug] {self.detail()} | {self._places.place()}", flush=True)
             except Exception as exc:
                 print(f"[presence] housekeeping: {type(exc).__name__}: {exc}")
 

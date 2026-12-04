@@ -289,6 +289,7 @@ kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
   the workbench camera to Dummy. `APPY_CAMERA_LAPTOP` / `APPY_CAMERA_BENCH` pick a device by
   hand.
 - **Checks:** `dev/watch_presence.py` prints live what Appy sees (walk around and watch it).
+  `APPY_PRESENCE_DEBUG=1 appy` prints it every second while Appy runs.
   `dev/check_presence.py` checks what the model says.
 
 ## Long-term memory

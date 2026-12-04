@@ -89,6 +89,12 @@ class WatcherTests(unittest.TestCase):
         return Watcher(self.cams, self.detector, self.faces, self.places, self.hub,
                        clock=self.clock, door=door, furniture=furniture)
 
+    def test_detail_lists_each_track_with_its_box(self):
+        # APPY_PRESENCE_DEBUG=1 prints this every second in Appy's terminal
+        w = self.make()
+        w.step("laptop")
+        self.assertEqual(w.detail(), "laptop: tudor(0.30,0.20,0.60,1.00) | bench: -")
+
     def test_the_hallway_is_not_the_room(self):
         door = (0.2844, 0.4208, 0.4328, 0.7854)
         w = self.make(boxes=[(0.34, 0.48, 0.40, 0.73)], faces=(), door=door)

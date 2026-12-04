@@ -64,7 +64,8 @@ def _start(queue, mode, env, data, models_dir, sysfs, without) -> Hub:
                    config.load_face(data / "face.npy"))
     hub = Hub(places)
     hub.watcher = Watcher(frames, detector, faces, places, hub, door=door,
-                          furniture=config.furniture(data / "presence.json"))
+                          furniture=config.furniture(data / "presence.json"),
+                          debug=env.get("APPY_PRESENCE_DEBUG", "").strip() == "1")
     hub.watcher.start()
     print(f"[presence] watching {' + '.join(frames)} ({'GPU' if detector.on_gpu else 'CPU'})")
     return hub
