@@ -27,6 +27,9 @@ queue like typed text, as `(source, prompt, time queued)`, with source `presence
 
 ## PR 2: Presence (`feat/presence`)
 
+> **Superseded** by `2026-12-04-presence-design.md` (cameras, places, face recognition), which
+> Tudor approved on 2026-12-04. The screen lock below stays as its fallback.
+
 **Signal (my call):** the screen lock. KDE locks the screen after a few idle minutes, and Tudor
 locks it himself when he leaves, so locked means away and unlocked means back.
 `presence.ScreenLockWatcher` follows `org.freedesktop.ScreenSaver.ActiveChanged` on the
