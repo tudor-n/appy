@@ -1,0 +1,125 @@
+import unittest
+from datetime import datetime
+
+from presence import Hub, bye_turn, hello_turn
+
+
+class FakePlaces:
+    def __init__(self, place="desk", since=datetime(2026, 12, 4, 10, 20)):
+        self._place, self._since = place, since
+        self.resumed, self.heard_n = [], 0
+
+    def place(self):
+        return self._place
+
+    def is_present(self):
+        return self._place != "out"
+
+    def here_for(self):
+        return 42.0
+
+    def since(self):
+        return self._since
+
+    def place_line(self):
+        return f"Tudor is somewhere ({self._place})."
+
+    def heard(self):
+        self.heard_n += 1
+
+    def resume(self, present):
+        self.resumed.append(present)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+class TurnTests(unittest.TestCase):
+    def test_hello_rules(self):
+        first = hello_turn(None, True, "desk", "banter", 9)
+        self.assertIn("[presence]", first)
+        self.assertIn("coding desk", first)
+        self.assertIn("morning", first)
+        self.assertIn("first", first.lower())
+        self.assertIsNone(hello_turn(599, False, "desk", "banter", 15))
+        back = hello_turn(600, False, "workbench", "banter", 15)
+        self.assertIn("10 min", back)
+        self.assertIn("workbench", back)
+        self.assertIsNone(hello_turn(None, False, "desk", "banter", 9))  # a restart, same day
+        for args in ((None, True, "desk"), (600, False, "desk"), (3600, True, "corner")):
+            self.assertIsNone(hello_turn(*args, "focus", 9))
+
+    def test_a_long_trip_on_a_new_day_is_still_one_hello(self):
+        text = hello_turn(9 * 3600, True, "doorway", "banter", 8)
+        self.assertIn("9 h", text)
+        self.assertIn("door", text)
+
+    def test_bye_rules(self):
+        bye = bye_turn("banter", 61)
+        self.assertIn("room", bye)
+        self.assertIn("[presence]", bye)
+        self.assertIsNone(bye_turn("banter", 30))
+        self.assertIsNone(bye_turn("focus", 600))
+
+
+class HubTests(unittest.TestCase):
+    def setUp(self):
+        self.places = FakePlaces()
+        self.clock = Clock()
+        self.hub = Hub(self.places, clock=self.clock)
+
+    def test_the_hub_follows_places_while_the_camera_sees(self):
+        self.places._place = "out"
+        self.assertFalse(self.hub.is_present())
+        self.assertEqual(self.hub.here_for(), 42.0)
+
+    def test_a_blind_camera_means_in_the_room_and_silent(self):
+        self.places._place = "out"
+        self.hub.camera_ok(False)
+        self.assertTrue(self.hub.is_present())
+        self.assertEqual(self.hub.place_words(), "")
+        self.assertIsNone(self.hub.place_line())
+        self.hub.heard()
+        self.assertEqual(self.places.heard_n, 0)  # it can't see: places isn't told stale news
+
+    def test_seeing_again_resumes_silently(self):
+        self.hub.camera_ok(False)
+        self.hub.camera_ok(False)
+        self.hub.camera_ok(True)
+        self.hub.camera_ok(True)
+        self.assertEqual(self.places.resumed, [True])
+
+    def test_the_camera_starting_healthy_resumes_nothing(self):
+        self.hub.camera_ok(True)
+        self.assertEqual(self.places.resumed, [])
+
+    def test_without_cameras_he_is_always_here(self):
+        hub = Hub(None, clock=self.clock)
+        self.clock.t += 30
+        self.assertTrue(hub.is_present())
+        self.assertIsNone(hub.place_line())
+        self.assertEqual(hub.place_words(), "")
+        self.assertEqual(hub.here_for(), 30)
+        hub.heard()
+        hub.camera_ok(True)
+
+    def test_place_words(self):
+        self.places._place = "workbench"
+        self.assertEqual(self.hub.place_words(), "at the workbench since 10:20")
+        self.places._place = "unknown"
+        self.assertEqual(self.hub.place_words(), "")
+        self.places._place = "doorway"
+        self.assertEqual(self.hub.place_words(), "coming in the door")
+
+    def test_heard_reaches_places(self):
+        self.hub.heard()
+        self.assertEqual(self.places.heard_n, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
