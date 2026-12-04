@@ -159,12 +159,12 @@ class RemarksWiringTests(unittest.TestCase):
     def test_a_due_remark_is_queued_with_the_state(self):
         r = self.remarks(state=lambda place: {"lamp": lambda: False})
         with redirect_stdout(io.StringIO()):
-            r._on_due("remark", "workbench", 0)
+            r._on_due("remark", "corner", 0)
             self.wait_for_queue()
         self.assertEqual(len(self.queued), 1)
         source, text = self.queued[0]
         self.assertEqual(source, "remark")
-        self.assertIn("workbench", text)
+        self.assertIn("printer", text)
         self.assertIn("lamp is off", text)
 
     def test_a_due_break_is_queued(self):
