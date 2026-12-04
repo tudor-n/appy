@@ -29,6 +29,10 @@ PERSON_CONF = 0.45
 NMS_IOU = 0.5
 FACE_SCORE = 0.8
 MATCH_COSINE = 0.363  # SFace's own threshold for "the same person" (cosine similarity)
+# Darker than this (mean grey of the face, 0-255) and a face that doesn't match is "can't tell",
+# not "someone else" (live test 2026-12-04: lit only by the LED strip, one check misread him and
+# the bye never came). A first guess: APPY_PRESENCE_DEBUG=1 shows each check's score and light
+DARK_LIGHT = 60.0
 MIN_FACE_PX = 40      # a face shorter than this can't be judged (his ~20 px face at the door
                       # was read as someone else, walk test 2026-12-04)
 
@@ -132,6 +136,7 @@ class FaceId:
         self._detector = cv2.FaceDetectorYN.create(str(yunet), "", (320, 320), FACE_SCORE)
         self._recognizer = cv2.FaceRecognizerSF.create(str(sface), "")
         self._enrolled = None if enrolled is None or not len(enrolled) else _unit(enrolled)
+        self.last: list[tuple[float, float]] = []  # (cosine, light) of the last frame's faces
 
     def _detect(self, frame: np.ndarray) -> np.ndarray:
         h, w = frame.shape[:2]
@@ -146,14 +151,16 @@ class FaceId:
     def faces(self, frame: np.ndarray) -> list[tuple[Box, bool | None]]:
         """Every face in the frame, and whether it's Tudor's (None: too small to tell)."""
         h, w = frame.shape[:2]
-        out = []
+        out, last = [], []
         for face in self._detect(frame):
             x, y, fw, fh = (float(v) for v in face[:4])
             box = (max(0.0, x / w), max(0.0, y / h), min(1.0, (x + fw) / w), min(1.0, (y + fh) / h))
-            cosine = -1.0
+            cosine, light = -1.0, face_light(frame, (x, y, fw, fh))
             if self._enrolled is not None and fh >= MIN_FACE_PX:
                 cosine = float((self._enrolled @ _unit(self._feature(frame, face))).max())
-            out.append((box, face_verdict(fh, cosine)))
+                last.append((cosine, light))
+            out.append((box, face_verdict(fh, cosine, light)))
+        self.last = last
         return out
 
     def embed(self, frame: np.ndarray) -> np.ndarray | None:
@@ -167,11 +174,21 @@ def _unit(v: np.ndarray) -> np.ndarray:
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
 
 
-def face_verdict(height_px: float, cosine: float) -> bool | None:
-    """Tudor's face, someone else's, or None: too small to tell."""
+def face_light(frame: np.ndarray, face_px: tuple[float, float, float, float]) -> float:
+    """How lit a face is: the mean grey (0-255) of its box (x, y, w, h in pixels)."""
+    x, y, w, h = face_px
+    crop = frame[max(0, int(y)):max(0, int(y + h)), max(0, int(x)):max(0, int(x + w))]
+    return float(crop.mean()) if crop.size else 0.0
+
+
+def face_verdict(height_px: float, cosine: float, light: float = 255.0) -> bool | None:
+    """Tudor's face, someone else's, or None: too small to tell, or too dark to say it isn't
+    him (a match still counts in the dark)."""
     if height_px < MIN_FACE_PX:
         return None
-    return cosine >= MATCH_COSINE
+    if cosine >= MATCH_COSINE:
+        return True
+    return None if light < DARK_LIGHT else False
 
 
 def attach_faces(people: list[Box], faces: list[tuple[Box, bool]]) -> list[Person]:

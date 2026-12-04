@@ -103,6 +103,10 @@ class Watcher:
             tracks = tracker.visible_tracks(now) if tracker else []
             parts.append(f"{name}: " + (" ".join(
                 f"{t.identity}({','.join(f'{v:.2f}' for v in t.box)})" for t in tracks) or "-"))
+        # the last face check's score and light (dark-mode calibration, see models.DARK_LIGHT)
+        reads = getattr(self._faces, "last", None) or []
+        if reads:
+            parts.append(" ".join(f"face {c:.2f} light {l:.0f}" for c, l in reads))
         return " | ".join(parts)
 
     def start(self) -> None:

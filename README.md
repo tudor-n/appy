@@ -283,7 +283,9 @@ the remarks near-immediate for a live test (settle 3 s); the break nudge stays a
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
 from about 5 s at the laptop, then you step out of view for 15 s so it learns what in the empty
 picture only looks like a person (the chair). `--door`, `--face` or `--furniture` redoes one
-part. Only face embeddings (numbers, no pictures), the doorway box and the furniture boxes are
+part. `--face-dark` (in the evening, lights off, just the LED strip) adds samples of your face in
+that light to the daytime ones; in a dark picture a face that doesn't match counts as "can't
+tell", never as someone else. Only face embeddings (numbers, no pictures), the doorway box and the furniture boxes are
 kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
 
 - **The workbench camera** looks down at the table and sees no face: a body there is Tudor while

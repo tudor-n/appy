@@ -74,6 +74,13 @@ def save_face(embeddings: np.ndarray, path: Path = DATA / "face.npy") -> None:
     os.replace(path.with_suffix(".tmp"), path)
 
 
+def add_face(embeddings: np.ndarray, path: Path = DATA / "face.npy") -> None:
+    """More samples of his face (`--face-dark`: in the evening light), kept with the others."""
+    old = load_face(path)
+    new = np.asarray(embeddings, np.float32)
+    save_face(new if old is None else np.concatenate([old, new]), path)
+
+
 def ready(data: Path = DATA) -> bool:
     """Setup is done: the doorway and the face are both saved."""
     return load_door(data / "presence.json") is not None and load_face(data / "face.npy") is not None
