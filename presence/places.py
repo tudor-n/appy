@@ -22,8 +22,9 @@ from typing import Callable
 
 from presence.tracker import Box, inside
 
-LEAVE_AFTER_S = 4.0    # unseen this long after a doorway sighting: he's out of the room. Short,
-                       # so the bye comes while he can still hear it (Tudor, live test 2026-12-04)
+LEAVE_AFTER_S = 2.0    # unseen this long after a doorway sighting: he's out of the room. Short,
+                       # so the bye comes while he can still hear it (Tudor, live tests
+                       # 2026-12-04: 15 s was useless, 4 s plus the reply still "a bit late")
 CORNER_AFTER_S = 5.0   # unseen this long elsewhere: he's in the blind spot
 DOOR_SHARE = 0.5       # a box at least this much inside the doorway box is "in the doorway"
 LAPTOP_WINS_S = 1.0    # both cameras see him (the bench in the laptop's view): the laptop's place

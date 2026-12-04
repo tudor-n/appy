@@ -254,7 +254,7 @@ Appy knows where Tudor is in the room (`presence/`, design in
   reads them from it (`/frame.jpg?raw=1`); otherwise Appy opens the camera itself.
 - **Out of view (probably the printer/whiteboard corner):** deduced, since he's unseen but didn't
   go out the door. Appy says it that way, since anywhere the cameras can't see counts.
-- **Out of the room:** last seen in the doorway, then unseen for 4 s (so the bye comes while he
+- **Out of the room:** last seen in the doorway, then unseen for 2 s (so the bye comes while he
   can still hear it).
 - **Video calls:** quit Appy first. It lets go of the camera when another app opens it, but a
   call app that tried while Appy had it (Discord) doesn't try again.

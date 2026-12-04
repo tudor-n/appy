@@ -163,7 +163,7 @@ decides he left because it can't see him. When the camera works again it picks u
   to them while he's at the workbench or out (same spot 10 s, no face). A box in one of them is
   nobody, so the chair can't inherit his name.
 - **Live test with Appy (2026-12-04):** hello, desk, workbench, bye, silent return all worked.
-  Changed after it: the bye comes 4 s after he's lost in the doorway, not 15 (Tudor: "you can't
+  Changed after it: the bye comes 2 s after he's lost in the doorway, not 15 (4 s was still "a bit late") (Tudor: "you can't
   hear him after you've left for that long"); the blind spot is worded "somewhere the cameras
   can't see (probably by the printer/whiteboard)" since anywhere unseen counts; a name picked up
   without his face lasts 10 s unless a face confirms it, 3 s if the box never moves (the pushed-out

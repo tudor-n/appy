@@ -103,11 +103,11 @@ class PlacesTests(unittest.TestCase):
         self.assertTrue(self.events[0][2])
         self.assertEqual(json.loads(self.state.read_text())["last_hello"], "2026-12-04")
 
-    def test_walking_out_the_door_is_leaving_after_4_s(self):
+    def test_walking_out_the_door_is_leaving_after_2_s(self):
         # the bye comes as he leaves, while he can still hear it (Tudor, live test 2026-12-04)
         self.p.observe("laptop", DESK)
         self.run_for(1, "laptop", IN_DOOR)
-        self.run_for(3.5)
+        self.run_for(1.5)
         self.assertNotEqual(self.p.place(), "out")
         self.run_for(1)
         self.assertEqual(self.p.place(), "out")
@@ -237,7 +237,7 @@ class PlacesTests(unittest.TestCase):
     def test_passing_the_doorway_inside_the_room_is_not_leaving_if_he_is_seen_again(self):
         self.p.observe("laptop", DESK)
         self.run_for(1, "laptop", IN_DOOR)
-        self.run_for(3)   # under LEAVE_AFTER_S: a longer gap counts as leaving (the quick bye)
+        self.run_for(1.5)   # under LEAVE_AFTER_S: a longer gap counts as leaving (the quick bye)
         self.run_for(1, "bench", BENCH)  # went to the bench instead
         self.run_for(30, step=1)
         self.assertNotEqual(self.p.place(), "out")
