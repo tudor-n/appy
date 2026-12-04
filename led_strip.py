@@ -87,7 +87,9 @@ class LedStrip:
                 "function": {
                     "name": "led_strip_set",
                     "description": (
-                        "Change the lab LED strip (the LEDs / LED strip / lights in the lab). "
+                        "Change the lab LED strip (the LEDs / LED strip / lights in the lab), "
+                        "not the lamp: the lamp is an outlet on the power strip "
+                        "(power_strip_switch). "
                         "Call it whenever the user wants the LEDs on, off, a colour, a white tint, "
                         "dimmer or brighter, however they say it. Just 'turn the LEDs on' with no "
                         "colour, white or brightness = on:true and nothing else (the LEDs pick "

@@ -104,6 +104,12 @@ class LedStripTest(unittest.TestCase):
         self.assertEqual(params["white"]["enum"], INFO["whites"])
         self.assertIn("default look", led.schemas()[1]["function"]["description"])
 
+    def test_the_leds_are_not_the_lamp(self):
+        # live test 2026-12-04: "turn on the lamp" went to the LED strip
+        desc = make()[0].schemas()[1]["function"]["description"]
+        self.assertIn("not the lamp", desc)
+        self.assertIn("power_strip_switch", desc)
+
 
 class ToolsWiringTest(unittest.TestCase):
     def setUp(self):
