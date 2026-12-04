@@ -113,7 +113,8 @@ class HubTests(unittest.TestCase):
 
     def test_place_words(self):
         self.places._place = "workbench"
-        self.assertEqual(self.hub.place_words(), "at the workbench since 10:20")
+        hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 52))
+        self.assertEqual(hub.place_words(), "at the workbench for 32 min")
         self.places._place = "unknown"
         self.assertEqual(self.hub.place_words(), "")
         self.places._place = "doorway"
@@ -126,7 +127,16 @@ class HubTests(unittest.TestCase):
         hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 21))
         self.assertEqual(hub.place_words(), "at the coding desk")
         hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 22))
-        self.assertEqual(hub.place_words(), "at the coding desk since 10:20")
+        self.assertEqual(hub.place_words(), "at the coding desk for 2 min")
+
+    def test_how_long_not_since_when(self):
+        # live 2026-12-04: "02:31 PM" in the stamp and "since 14:28" in the place, and the model
+        # made it "nearly an hour": it can't subtract a 24-hour time from a 12-hour one
+        self.places._place = "desk"
+        for now, words in ((datetime(2026, 12, 4, 11, 20), "for 1 h"),
+                           (datetime(2026, 12, 4, 12, 35), "for 2 h 15 min")):
+            hub = Hub(self.places, clock=self.clock, wall=lambda now=now: now)
+            self.assertEqual(hub.place_words(), f"at the coding desk {words}")
 
     def test_heard_reaches_places(self):
         self.hub.heard()

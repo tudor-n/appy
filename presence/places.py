@@ -29,7 +29,7 @@ DOOR_SHARE = 0.5       # a box at least this much inside the doorway box is "in 
 LAPTOP_WINS_S = 1.0    # both cameras see him (the bench in the laptop's view): the laptop's place
 
 PLACE_WORDS = {"desk": "at the coding desk", "workbench": "at the workbench",
-               "corner": "somewhere the cameras can't see (probably by the printer/whiteboard)", "out": "out of the room",
+               "corner": "probably by the printer/whiteboard (out of the cameras' view)", "out": "out of the room",
                "doorway": "coming in the door"}
 SEEN_PLACES = ("desk", "workbench", "doorway")
 

@@ -169,6 +169,10 @@ decides he left because it can't see him. When the camera works again it picks u
   without his face lasts 10 s unless a face confirms it, 3 s if the box never moves (the pushed-out
   chair got his name and kept it). Video calls: Tudor quits Appy for those, so the camera
   hand-over stays as it is (Discord never retried after its first try failed).
+- **How long, not since when (2026-12-04):** the stamp said "02:31 PM" and the place "since
+  14:28", and the model made it "nearly an hour". The place now says "for 3 min" / "for 2 h 15
+  min" (nothing under 2 min), and the blind spot reads "probably by the printer/whiteboard (out of
+  the cameras' view)": 15/15 "where am I?" answers right in a live check.
 - **The hello comes once Appy recognises him (Tudor, 2026-12-04):** at the door his face is too
   small to recognise (about 20 px), so the hello comes a few seconds after he walks in, as he
   gets near the desk. Greeting anyone who walks in the door was rejected: a friend or family
