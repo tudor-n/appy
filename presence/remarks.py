@@ -44,8 +44,10 @@ LIVELY = Timings(3.0, 3.0, 3600.0, 3600.0, 5.0, 30.0, 10.0)
 class Remarks:
     def __init__(self, on_due: Callable[..., None], mode: Callable[[], str],
                  timings: Timings = Timings(), clock: Callable[[], float] = time.monotonic,
-                 log: Callable[[str], None] = print):
+                 log: Callable[[str], None] = print,
+                 on_result: Callable[[bool], None] | None = None):
         self._on_due, self._mode, self._t, self._clock, self._log = on_due, mode, timings, clock, log
+        self._on_result = on_result  # told what became of each due line (the printer's marks)
         self._lock = threading.Lock()
         self._place: str | None = None
         self._since = 0.0
@@ -144,6 +146,8 @@ class Remarks:
             if self._pending is not None and said:
                 self._mark(self._pending[0], self._pending[1], self._clock())
             self._pending = None
+        if self._on_result is not None:
+            self._on_result(said)
 
     def arrived(self) -> None:
         with self._lock:

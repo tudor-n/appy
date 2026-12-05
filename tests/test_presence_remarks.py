@@ -102,6 +102,16 @@ class BackAtTheDeskTests(RemarksBase):
         self.assertLess(LIVELY.away_s, 30)
 
 
+class OnResultTests(RemarksBase):
+    def test_remarks_on_result(self):
+        got = []
+        r = Remarks(lambda *due: None, lambda: "banter", Timings(), clock=lambda: self.t,
+                    log=lambda line: None, on_result=got.append)
+        r.result(True)
+        r.result(False)
+        self.assertEqual(got, [True, False])
+
+
 class RemarksTests(RemarksBase):
     def test_no_remark_at_the_arrival_place(self):
         self.stay("desk", 600)

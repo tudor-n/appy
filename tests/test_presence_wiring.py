@@ -177,6 +177,53 @@ class RemarksWiringTests(unittest.TestCase):
         self.assertIn("25 min at the workbench", text)
         self.assertIn("LED strip is off", text)
 
+    def test_said_corner_news_is_marked(self):
+        said = []
+        p = {"state": "finished", "file": "gripper", "percent": 100, "minutes_left": 0,
+             "layer": 1, "layers": 1, "error": None, "light": False, "job": "J1", "news": True,
+             "asked": False}
+        r = presence.remarks_for(lambda s, t: self.queued.append((s, t)), lambda: "banter",
+                                 lambda place: {"printer": lambda: p}, {},
+                                 on_printer_said=lambda job, kind: said.append((job, kind)))
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "corner", 0)
+            self.wait_for_queue()
+        self.assertIn("finished gripper", self.queued[0][1])
+        self.assertEqual(said, [])                       # not before it's said
+        r.result(True)
+        self.assertEqual(said, [("J1", "finished")])        # a finish offers a note, asks nothing
+
+    def test_a_dropped_corner_remark_marks_nothing(self):
+        said = []
+        p = {"state": "printing", "file": "gripper", "percent": 5, "minutes_left": 9,
+             "layer": 1, "layers": 9, "error": None, "light": True, "job": "J1", "news": False,
+             "asked": False}
+        r = presence.remarks_for(lambda s, t: self.queued.append((s, t)), lambda: "banter",
+                                 lambda place: {"printer": lambda: p}, {},
+                                 on_printer_said=lambda job, kind: said.append((job, kind)))
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "corner", 0)
+            self.wait_for_queue()
+        r.result(False)
+        self.assertEqual(said, [])
+        r.result(True)                                   # a later, unrelated answer
+        self.assertEqual(said, [])
+
+    def test_a_said_printing_remark_marks_asked(self):
+        said = []
+        p = {"state": "printing", "file": "gripper", "percent": 5, "minutes_left": 9,
+             "layer": 1, "layers": 9, "error": None, "light": True, "job": "J1", "news": False,
+             "asked": False}
+        r = presence.remarks_for(lambda s, t: self.queued.append((s, t)), lambda: "banter",
+                                 lambda place: {"printer": lambda: p}, {},
+                                 on_printer_said=lambda job, kind: said.append((job, kind)))
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "corner", 0)
+            self.wait_for_queue()
+        self.assertIn("what it's for", self.queued[0][1])
+        r.result(True)
+        self.assertEqual(said, [("J1", "asked")])
+
     def test_a_due_break_is_queued(self):
         r = self.remarks()
         with redirect_stdout(io.StringIO()):

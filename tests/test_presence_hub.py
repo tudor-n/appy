@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime
 
 from presence import Hub, break_turn, bye_turn, hello_turn, remark_turn
-from presence.turns import kept_line, printer_turn
+from presence.turns import corner_words, hello_with_news, kept_line, printer_turn
 from printer import Event
 
 
@@ -208,6 +208,75 @@ class TurnTests(unittest.TestCase):
         for kind in ("started", "finished", "paused", "failed"):
             self.assertIn("dummy_gripper_v3", printer_turn(e(kind), 15, None, False))
 
+    def printer(self, state="printing", **kw):
+        base = {"state": state, "file": "dummy_gripper_v3", "percent": 64, "minutes_left": 40,
+                "layer": 30, "layers": 120, "error": None, "light": True, "job": "J1",
+                "news": False, "asked": True}
+        return {**base, **kw}
+
+    def test_corner_while_printing(self):
+        text = remark_turn("corner", 15, {"printer": self.printer(), "lamp": False})
+        for words in ("dummy_gripper_v3", "64%", "40 min", "at the 3D printer"):
+            self.assertIn(words, text)
+        self.assertNotIn("whiteboard", text)
+        self.assertNotIn("what it's for", text)                  # asked at the start
+        self.assertIn("what it's for", remark_turn("corner", 15, {"printer": self.printer(asked=False)}))
+        paused = remark_turn("corner", 15, {"printer": self.printer("paused", error="out of filament")})
+        self.assertIn("paused", paused)
+        self.assertIn("out of filament", paused)
+
+    def test_corner_idle_or_off_is_the_whiteboard(self):
+        for p in (self.printer("idle"), self.printer("off", light=None), self.printer("cancelled"),
+                  self.printer("finished", news=False), self.printer("failed", news=False)):
+            text = remark_turn("corner", 15, {"printer": p, "lamp": False})
+            self.assertIn("whiteboard", text)
+            self.assertNotIn("print", text.split("only of")[0].lower(), p["state"])
+
+    def test_corner_news_once(self):
+        done = remark_turn("corner", 15, {"printer": self.printer("finished", news=True)})
+        self.assertIn("finished dummy_gripper_v3", done)
+        self.assertIn("note it", done)
+        failed = remark_turn("corner", 15, {"printer": self.printer("failed", news=True,
+                                                                    error="out of filament")})
+        self.assertIn("failed", failed)
+        self.assertIn("out of filament", failed)
+
+    def test_printer_light_offer(self):
+        offers = lambda p: remark_turn("corner", 15, {"printer": p}).split("only of")[-1]
+        self.assertIn("lighting up the printer", offers(self.printer("idle", light=False)))
+        self.assertNotIn("lighting up", remark_turn("corner", 15, {"printer": self.printer("off", light=None)}))
+        self.assertNotIn("lighting up", remark_turn("corner", 15, {"printer": self.printer("idle", light=True)}))
+
+    def test_corner_words(self):
+        self.assertEqual(corner_words(True), "probably at the 3D printer (out of the cameras' view)")
+        self.assertEqual(corner_words(False), "probably at the whiteboard (out of the cameras' view)")
+        self.assertEqual(corner_words(None), "probably at the 3D printer (out of the cameras' view)")
+
+    def test_no_printer_is_todays_corner(self):
+        text = remark_turn("corner", 15, {"lamp": False})
+        self.assertIn("at the 3D printer", text)
+        self.assertIn("Checking on the printer", text)
+
+    def test_back_at_the_desk_names_the_whiteboard(self):
+        text = remark_turn("desk", 15, {"printer": self.printer("idle")}, back=("corner", 12))
+        self.assertIn("12 min probably at the whiteboard", text)
+        self.assertNotIn("3D printer is", text)                  # the desk says nothing else of it
+        busy = remark_turn("desk", 15, {"printer": self.printer()}, back=("corner", 12))
+        self.assertIn("12 min probably at the 3D printer", busy)
+
+    def test_hello_carries_printer_news(self):
+        news = "the 3D printer finished gripper while he was out"
+        self.assertIn(f"Also tell him: {news}.", hello_turn(600, False, "desk", "banter", 15, printer=news))
+        took = []
+        text = hello_with_news(600, False, "desk", "banter", 15, lambda: took.append(1) or news)
+        self.assertIn(news, text)
+        self.assertEqual(took, [1])
+        took.clear()
+        self.assertIsNone(hello_with_news(600, False, "desk", "focus", 15, lambda: took.append(1) or news))
+        self.assertEqual(took, [])                               # no hello: the news stays kept
+        self.assertNotIn("Also", hello_with_news(600, False, "desk", "banter", 15, lambda: None))
+        self.assertIn("Greet", hello_with_news(600, False, "desk", "banter", 15, None))
+
     def test_kept_lines(self):
         e = lambda kind, reason=None: Event(kind, "J1", "gripper", 0, reason)
         self.assertEqual(kept_line(e("finished")), "the 3D printer finished gripper while he was out")
@@ -355,6 +424,18 @@ class HubTests(unittest.TestCase):
                      lambda: bare.remark_result(True)):
             call()
         self.assertIsNone(bare.remarks)
+
+    def test_hub_corner_words(self):
+        self.places._place = "corner"
+        hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 21))
+        self.assertIn("printer/whiteboard", hub.place_words())   # no printer: as before
+        hub.corner_busy = lambda: False
+        self.assertEqual(hub.place_words(), "probably at the whiteboard (out of the cameras' view)")
+        hub.corner_busy = lambda: True
+        self.assertIn("at the 3D printer", hub.place_words())
+        hub = Hub(self.places, clock=self.clock, wall=lambda: datetime(2026, 12, 4, 10, 52))
+        hub.corner_busy = lambda: False
+        self.assertEqual(hub.place_words(), "probably at the whiteboard (out of the cameras' view) for 32 min")
 
     def test_heard_reaches_places(self):
         self.hub.heard()

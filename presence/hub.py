@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Callable
 
 from presence.places import PLACE_WORDS, Places
+from presence.turns import corner_words
 
 # A place reached this recently is just "at the desk" (no "for ..."): "since 10:20" said at 10:20 was read
 # as "you've been here twenty minutes" (live, 2026-12-04)
@@ -21,6 +22,8 @@ class Hub:
         self._started = clock()
         self.watcher = None  # the camera loop, when there is one (stopped with the hub)
         self.remarks = None  # presence.remarks.Remarks, when the cameras run (PR 2b)
+        # main.py: whether the printer is what the corner is about (printer.py); None: no printer
+        self.corner_busy: Callable[[], bool | None] | None = None
 
     def stop(self) -> None:
         if self.watcher is not None:
@@ -92,10 +95,16 @@ class Hub:
             return ""
         if p.place() == "doorway":
             return PLACE_WORDS["doorway"]
+        words = PLACE_WORDS[p.place()]
+        if p.place() == "corner" and self.corner_busy is not None:
+            try:
+                words = corner_words(self.corner_busy())
+            except Exception:
+                pass
         held = (self._wall() - p.since()).total_seconds()
         if held < SINCE_AFTER_S:
-            return PLACE_WORDS[p.place()]
+            return words
         hours, minutes = divmod(int(held // 60), 60)
         span = " ".join(part for part in (f"{hours} h" if hours else "",
                                           f"{minutes} min" if minutes else "") if part)
-        return f"{PLACE_WORDS[p.place()]} for {span}"
+        return f"{words} for {span}"

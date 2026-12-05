@@ -1,6 +1,8 @@
 """What Appy is told to say when Tudor walks into or out of the room (Appy 4.2, PR 2a)."""
 from __future__ import annotations
 
+from typing import Callable
+
 # Back in under this: "a quick trip" rather than "after 0 min". Every return gets a hello
 # (Tudor, 2026-12-04: the 10-minute rule went; "we can tune it later on if it gets annoying")
 QUICK_TRIP_S = 90
@@ -30,7 +32,7 @@ def _where(place: str) -> str:
 
 
 def hello_turn(away_s: float | None, first_today: bool, place: str, mode: str,
-               hour: int) -> str | None:
+               hour: int, printer: str | None = None) -> str | None:
     """What Appy is told when Tudor comes into the room, or None to say nothing: banter mode
     only, the first time today or whenever he comes back in (not after a restart: he never
     left)."""
@@ -48,9 +50,20 @@ def hello_turn(away_s: float | None, first_today: bool, place: str, mode: str,
                 f"{_where(place)}, and it's {when}.")
     else:
         what = f"You're seeing Tudor for the first time today; he's {_where(place)}, and it's {when}."
+    if printer:  # the printer news kept while he was out (printer_news.py)
+        what += f" Also tell him: {printer}."
     return (f"[presence] {what} Greet him in one short line, casual: something specific (what "
             f"you two were on, or the time of day), not a stock line. No question unless "
             f"something is due soon.")
+
+
+def hello_with_news(away_s: float | None, first_today: bool, place: str, mode: str, hour: int,
+                    kept_news: Callable[[], str | None] | None) -> str | None:
+    """The hello, also telling him the printer news kept while he was out. The news is taken
+    only when there is a hello: otherwise it stays kept, and printer_news says it on its own."""
+    if kept_news is None or hello_turn(away_s, first_today, place, mode, hour) is None:
+        return hello_turn(away_s, first_today, place, mode, hour)
+    return hello_turn(away_s, first_today, place, mode, hour, printer=kept_news())
 
 
 def bye_turn(mode: str) -> str | None:
@@ -75,11 +88,46 @@ OFFERS = {
                   # the outlet feeds the iron's power supply; the iron itself stays unplugged
                   # until he plugs it in (Tudor, 2026-12-05)
                   ("soldering_iron", "turning on the soldering iron's power supply")),
-    "corner": (("lamp", "the lamp"), ("music", "music")),
+    "corner": (("lamp", "the lamp"), ("music", "music"),
+               ("printer_light", "lighting up the printer")),  # its own light (Tudor, 2026-12-05)
 }
-READS = {"desk": ("led", "music", "tasks", "projects"), "workbench": ("music", "dummy", "usb", "soldering_iron"),
-         "corner": ("lamp", "music")}
+# "printer" (printer.summarize's dict): the corner remark, and at the desk only the words for
+# where he was (back at the desk)
+READS = {"desk": ("led", "music", "tasks", "projects", "printer"),
+         "workbench": ("music", "dummy", "usb", "soldering_iron"),
+         "corner": ("lamp", "music", "printer")}
 CORNER_WORDS = "probably at the 3D printer (out of the cameras' view)"
+WHITEBOARD_WORDS = "probably at the whiteboard (out of the cameras' view)"
+
+
+def corner_words(busy: bool | None) -> str:
+    """Where he probably is when the cameras lose him in the room: the printer while it's busy
+    (or has news), the whiteboard when it's idle or off (Tudor), the printer when Appy can't
+    tell (no printer set up)."""
+    return WHITEBOARD_WORDS if busy is False else CORNER_WORDS
+
+
+def printer_busy(printer: dict | None) -> bool | None:
+    """Whether the printer is what the corner is about: printing, paused, or news to tell."""
+    if not printer:
+        return None
+    return printer["state"] in ("preparing", "printing", "paused") or bool(printer.get("news"))
+
+
+def _printer_fact(p: dict) -> str | None:
+    name, error = p["file"] or "a print", f" ({p['error']})" if p.get("error") else ""
+    if p["state"] == "preparing":
+        return f"the 3D printer is getting ready to print {name}"
+    if p["state"] == "printing":
+        left = f", about {_duration(p['minutes_left'] * 60)} left" if p["minutes_left"] else ""
+        return f"the 3D printer is printing {name}: {p['percent']}%{left}"
+    if p["state"] == "paused":
+        return f"the 3D printer paused {name}{error}"
+    if p.get("news") and p["state"] == "finished":
+        return f"the 3D printer finished {name}; it's waiting on the bed"
+    if p.get("news") and p["state"] == "failed":
+        return f"the 3D printer's print of {name} failed{error}"
+    return None
 
 # Tudor's own examples (2026-12-04): the tone to aim for, not lines to repeat
 _TONE = {
@@ -87,6 +135,8 @@ _TONE = {
     "desk": "Ah, you're on the clean side. Want me to turn on the lights?",
     "corner": "Checking on the printer, sir? Want me to turn on the lamp?",
 }
+_PRINTING_TONE = "Checking on the gripper, sir? 64%, about 40 minutes to go."
+_WHITEBOARD_TONE = "Brainstorming, sir? Want me to turn on the lamp?"
 _BACK_TONE = "Back to the code, sir? Want me to pull up today's tasks?"
 
 
@@ -114,12 +164,22 @@ def remark_turn(place: str, hour: int, state: dict,
     if place == "desk" and "tasks" in state:
         tasks = state["tasks"]
         facts.append("today's tasks: " + "; ".join(tasks) if tasks else "nothing due today")
-    # the corner remark is about the printer only (Tudor: "no whiteboard remarks, just printer
-    # ones"); the turn stamp still says printer/whiteboard, since he could be at either
-    where = CORNER_WORDS if place == "corner" else _where(place)
+    # the corner follows the printer (Tudor, 2026-12-05): busy, it's about the print; idle or
+    # off, the whiteboard only. Without a printer it's the printer, as before
+    printer = state.get("printer")
+    busy = printer_busy(printer)
+    extra = ""
+    if place == "corner" and busy:
+        facts.append(_printer_fact(printer) or "")
+        facts = [f for f in facts if f]
+        if printer["state"] in ("preparing", "printing", "paused") and not printer.get("asked"):
+            extra = " You may ask what it's for."
+        elif printer.get("news") and printer["state"] == "finished":
+            extra = " You can offer to note it in its desk project."
+    where = corner_words(busy) if place == "corner" else _where(place)
     if back:
         spot, minutes = back
-        gone = CORNER_WORDS if spot == "corner" else _where(spot)
+        gone = corner_words(busy) if spot == "corner" else _where(spot)
         away = _duration(minutes * 60) if minutes else "under a minute"  # fast mode
         where = f"back {where} after {away} {gone}"
     what = (f"Tudor just settled {where}; it's {_part_of_day(hour)}."
@@ -134,14 +194,19 @@ def remark_turn(place: str, hour: int, state: dict,
             offers.append(f"{words} ({', '.join(state['projects'])})")
         elif key == "power" and (state.get("dummy") is False or state.get("usb") is False):
             offers.append(words)
+        elif key == "printer_light":
+            if printer and printer["state"] != "off" and printer.get("light") is False:
+                offers.append(words)
         elif state.get(key) is False:
             offers.append(words)
     # Tudor (live test 2026-12-04): "it can ask for more than 1 thing"
     offer = (f"You can offer one or more things, only of: {', '.join(offers)}; no other question."
              if offers else "Make no offer.")
+    tone = _BACK_TONE if back else _TONE.get(place, _TONE["desk"])
+    if place == "corner" and busy is not None:
+        tone = _PRINTING_TONE if busy else _WHITEBOARD_TONE
     return (f"[presence] {what} Say one short, casual line about where he is, like: "
-            f"\"{_BACK_TONE if back else _TONE.get(place, _TONE['desk'])}\" (the tone, don't "
-            f"repeat it). {offer}")
+            f"\"{tone}\" (the tone, don't repeat it).{extra} {offer}")
 
 
 def break_turn(place: str, minutes: int, hour: int) -> str:

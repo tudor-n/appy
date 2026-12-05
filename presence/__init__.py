@@ -17,7 +17,7 @@ from presence.hub import Hub
 from presence.models import FILES, MODELS_DIR
 from presence.remarks import LIVELY, Remarks, Timings
 from presence.state import read_state
-from presence.turns import break_turn, bye_turn, hello_turn, remark_turn
+from presence.turns import break_turn, bye_turn, hello_turn, hello_with_news, printer_busy, remark_turn
 
 __all__ = ["Hub", "build", "hello_turn", "bye_turn", "remark_turn", "break_turn",
            "remarks_for"]
@@ -26,7 +26,9 @@ __all__ = ["Hub", "build", "hello_turn", "bye_turn", "remark_turn", "break_turn"
 def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],
           state: Callable[[str], dict] | None = None,
           env=os.environ, data: Path = config.DATA,
-          models_dir: Path = MODELS_DIR, sysfs: Path = SYSFS) -> Hub:
+          models_dir: Path = MODELS_DIR, sysfs: Path = SYSFS,
+          kept_news: Callable[[], str | None] | None = None,
+          on_printer_said: Callable[[str, str], None] | None = None) -> Hub:
     """The hub Appy asks, with the cameras running when they can. Without them (off, not set
     up, no models, no laptop camera) Tudor is always in the room and nothing is said."""
     def without(reason: str) -> Hub:
@@ -40,13 +42,15 @@ def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],
     if not all((models_dir / name).exists() for name in FILES.values()):
         return without("the models are missing (run: appy --setup-presence)")
     try:
-        return _start(queue, mode, state, env, data, models_dir, sysfs, without)
+        return _start(queue, mode, state, env, data, models_dir, sysfs, without, kept_news,
+                      on_printer_said)
     except Exception as exc:  # a broken model or camera must never stop Appy from starting
         return without(f"{type(exc).__name__}: {exc}")
 
 
 def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str],
-                state: Callable[[str], dict] | None, env) -> Remarks:
+                state: Callable[[str], dict] | None, env,
+                on_printer_said: Callable[[str, str], None] | None = None) -> Remarks:
     """The remark rules (PR 2b), wired to say what's due: what's on is read in a background
     thread (state(place) gives the readers, see presence/state.py), then the turn is queued as
     "remark" for main.py, which reports back whether it was said."""
@@ -54,25 +58,46 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
     if calm:
         print("[presence] calm timings (APPY_PRESENCE_CALM)")
 
+    marks: list[tuple[str, str]] = []  # what the queued corner remark told about the printer
+
     def say(kind: str, place: str, minutes: int, came_from: str | None = None) -> None:
         try:
             hour = datetime.now().hour
+            marks.clear()
             if kind == "break":
                 text = break_turn(place, minutes, hour)
             else:
                 back = (came_from, minutes) if kind == "back" else None  # back at the desk
-                text = remark_turn(place, hour, read_state(state(place) if state else {}), back)
+                now = read_state(state(place) if state else {})
+                text = remark_turn(place, hour, now, back)
+                printer = now.get("printer")
+                if place == "corner" and not back and printer and printer_busy(printer):
+                    if printer.get("news") and printer["state"] in ("finished", "failed"):
+                        marks.append((printer["job"], printer["state"]))
+                    if printer["state"] in ("preparing", "printing", "paused") \
+                            and not printer.get("asked"):
+                        marks.append((printer["job"], "asked"))
             queue("remark", text)
         except Exception as exc:  # never a crash; it's still due, and comes back later
             print(f"[presence] remark: {type(exc).__name__}: {exc}")
             remarks.result(False)
 
+    def on_result(said: bool) -> None:  # a said corner remark told the printer's news
+        done, marks[:] = list(marks), []
+        if said and on_printer_said is not None:
+            for job, kind in done:
+                try:
+                    on_printer_said(job, kind)
+                except Exception as exc:
+                    print(f"[presence] printer said: {type(exc).__name__}: {exc}")
+
     remarks = Remarks(lambda *due: threading.Thread(target=say, args=due, daemon=True).start(),
-                      mode, Timings() if calm else LIVELY)
+                      mode, Timings() if calm else LIVELY, on_result=on_result)
     return remarks
 
 
-def _start(queue, mode, state, env, data, models_dir, sysfs, without) -> Hub:
+def _start(queue, mode, state, env, data, models_dir, sysfs, without, kept_news=None,
+           on_printer_said=None) -> Hub:
     from presence.cameras import BenchCamera, LaptopCamera, find_cameras
     cams = find_cameras(sysfs, env)
     if "laptop" not in cams:
@@ -82,11 +107,12 @@ def _start(queue, mode, state, env, data, models_dir, sysfs, without) -> Hub:
     from presence.watcher import Watcher
 
     door = config.load_door(data / "presence.json")
-    remarks = remarks_for(queue, mode, state, env)
+    remarks = remarks_for(queue, mode, state, env, on_printer_said)
 
     def on_arrive(away, first, place):
         remarks.arrived()  # no remark where he arrives: the hello is the line (Tudor)
-        queue("presence", hello_turn(away, first, place, mode(), datetime.now().hour))
+        queue("presence", hello_with_news(away, first, place, mode(), datetime.now().hour,
+                                          kept_news))
 
     places = Places(
         door,
