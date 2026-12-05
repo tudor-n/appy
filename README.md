@@ -272,7 +272,8 @@ says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).
 **Remarks and the break nudge** (`presence/remarks.py`, banter only): when he settles at a new
 place in the room (3 s), Appy says one line about it with offers that fit the spot, only of
 what's off: at the desk the LED strip, music, today's tasks and opening one of his projects (by
-name); at the workbench music, Dummy and the USB ports; at the corner (the printer) the lamp and
+name); at the workbench music, Dummy and the USB ports, the
+soldering iron's power supply; at the corner (the printer) the lamp and
 music (`presence/state.py` checks what's on, 3 s limit per part). Not where he arrives (the
 hello is that line), once per place per hour, and never within 5 s of a turn. Coming back to the
 desk after 10+ s at the workbench or the corner gets its own line ("Back to the code, sir?"),
