@@ -127,6 +127,45 @@ class WatcherTests(unittest.TestCase):
         w.step("laptop")
         self.assertEqual(self.places.seen[-1], ("laptop", None))
 
+    def test_coming_in_needs_his_face(self):
+        # live 2026-12-04 and 12-05, nobody in the room: the bye, then 1 s later "out -> desk"
+        # and a hello. Losing him on the way out, the lone pushed-out chair (not where the
+        # furniture was learned) was picked up as him; an arrival must show his face
+        moved_chair = (0.45, 0.50, 0.75, 0.99)
+        w = self.make()
+        w.step("laptop")
+        self.detector.boxes, self.faces.result = [], []
+        for t in (0.5, 1.0, 1.5, 2.1):
+            self.clock.t = t
+            w.step("laptop")
+        self.places.where = "out"                       # the bye went
+        self.detector.boxes = [moved_chair]
+        with redirect_stdout(io.StringIO()) as out:
+            for t in (2.5, 3.0):
+                self.clock.t = t
+                w.step("laptop")
+        self.assertEqual(self.places.seen[-1], ("laptop", None))
+        self.assertIn("without his face", out.getvalue())
+        self.assertEqual(out.getvalue().count("without his face"), 1)   # said once, not per frame
+        self.detector.boxes, self.faces.result = [HIM], [(FACE, True)]   # he really comes in
+        self.clock.t = 30.0
+        w.step("laptop")
+        self.assertEqual(self.places.seen[-1], ("laptop", HIM))
+
+    def test_inside_the_room_a_pickup_still_counts(self):
+        # walking off with his back turned (walk test 4): inside the room he's still followed
+        w = self.make()
+        w.step("laptop")
+        self.detector.boxes, self.faces.result = [], []
+        for t in (0.5, 1.0, 1.5, 2.1):
+            self.clock.t = t
+            w.step("laptop")
+        away = (0.70, 0.30, 0.85, 0.95)
+        self.detector.boxes = [away]
+        self.clock.t = 2.5
+        w.step("laptop")
+        self.assertEqual(self.places.seen[-1], ("laptop", away))
+
     def test_followed_into_the_hallway_he_is_lost_at_the_door(self):
         # walk test 2, 2026-12-04: his track followed him out into the hallway, every sighting
         # there counted as "passing the doorway", and the bye never came

@@ -28,6 +28,7 @@ class Watcher:
         self._debug, self._debug_at = debug, 0.0
         self._cams, self._detector, self._faces = cameras, detector, faces
         self._door, self._furniture = door, furniture
+        self._held_back: int | None = None  # the track last held back (printed once)
         self._places, self._hub, self._clock = places, hub, clock
         self._fps = fps or FPS
         self._trackers = {name: Tracker() for name in cameras}
@@ -80,6 +81,16 @@ class Watcher:
         seen = tracker.update(attach_faces(boxes, faces), now)
         tudor = tracker.tudor()
         box = tudor.box if tudor and tudor.last_seen == now else None
+        # Coming in needs his face: a name picked up without it (a lone box right after he was
+        # lost) is no arrival. Live 2026-12-04/05, nobody there: the bye, then 1 s later the
+        # pushed-out chair took his name and got a hello. Inside the room a pickup still counts
+        if box is not None and tudor.picked_up_at is not None \
+                and self._places.place() in ("out", "unknown"):
+            if self._held_back != tudor.id:
+                self._held_back = tudor.id
+                print(f"[presence] held back an arrival without his face (box "
+                      f"{','.join(f'{v:.2f}' for v in box)})", flush=True)
+            box = None
         if camera == "bench" and box is None:  # no faces there: anyone not known as someone else
             box = next((t.box for t in seen if t.identity != "other"), None)
         self._places.observe(camera, box)
