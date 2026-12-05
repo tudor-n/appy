@@ -194,6 +194,8 @@ class TurnTests(unittest.TestCase):
         self.assertIn("dummy_gripper_v3", started)
         self.assertIn("2 h 14 min", started)
         self.assertIn("[presence]", started)
+        self.assertIn("no greeting", started)                    # live check: "Good afternoon, sir."
+        self.assertIn("say what the printer did", started)
         failed = printer_turn(e("failed", reason="out of filament"), 15, None, False)
         self.assertIn("out of filament", failed)
         self.assertIn("failed", failed)

@@ -241,8 +241,10 @@ def printer_turn(event, hour: int, projects: list[str] | None, ask_for: bool) ->
     elif event.kind == "finished" and names:
         extra = (f" If the file name clearly fits one of his projects ({names}), you can offer to "
                  f"note it in that project.")
-    return (f"[presence] {what} It's {_part_of_day(hour)}. Tell him in one short, casual line."
-            f"{extra}")
+    # live check 2026-12-05: a start came out as "Good afternoon, sir. That's a decent chunk of
+    # time to grab a coffee", never saying a print had started
+    return (f"[presence] {what} It's {_part_of_day(hour)}. Tell him in one short, casual line: "
+            f"say what the printer did and name the print; no greeting.{extra}")
 
 
 def kept_line(event) -> str:

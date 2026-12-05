@@ -217,6 +217,31 @@ A plain "turn the LEDs on" gives pure white at full brightness (`default_white` 
 config.toml); a colour, tint or brightness on its own keeps the rest.
 `dev/check_led_strip_tools.py` checks live that the model picks the right settings.
 
+## 3D printer
+
+The Bambu Lab A1 in the lab corner, over the local network only (MQTT over TLS on port 8883,
+see `printer.py`; no Bambu cloud, and it works with the printer in cloud mode). Three `.env`
+settings, all needed, or the printer stays off: `PRINTER_IP`, `PRINTER_SERIAL` and
+`PRINTER_ACCESS_CODE` (the printer's LAN access code; Bambu Studio's saved config has it). The
+code is never printed or logged.
+
+- Two tools: `printer_status` (idle/printing/paused/finished/failed/off, the file, percent,
+  minutes left, layer, error, light) and `printer_light` (its own light, on the print head).
+  Read-only apart from that light.
+- Printer news (`printer_news.py`): a print starting, finishing, pausing or failing is said on
+  its own, anywhere in the lab, a few quiet seconds after any turn, never over him. A cancel he
+  made himself says nothing. Out of the room, the news waits for the hello ("Also tell him:
+  ..."); back with no hello, it's said on its own after 10 s. In focus, only a pause or a
+  failure is said.
+- The corner remark follows it: a busy print gets its file, percent and time left (and maybe
+  "what's it for?", once per print); idle or off, the corner is the whiteboard, with the light
+  offered when the printer is on and its light off.
+- What was said about each print is kept in `~/.local/share/appy/printer_told.json` (the last
+  30 prints), so a restart doesn't bring old news back.
+
+`dev/check_printer_tools.py` checks live that the model picks the right printer tool (and the
+lamp stays the power strip's); `dev/check_presence.py` has the printer's lines.
+
 ## Desk
 
 The desk is where Tudor's tasks, reminders and project notes live (each project has a spec, tasks,
