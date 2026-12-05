@@ -68,6 +68,25 @@ class SummaryTests(Base):
         self.assertEqual(summarize(f)["job"], "S9")
         self.assertEqual(summarize(merge({}, {"gcode_state": "RUNNING", "subtask_name": "x"}))["job"], "x")
 
+    def test_a_zero_task_id_is_no_job(self):            # final review I-2: local prints
+        f = merge({}, {"gcode_state": "RUNNING", "task_id": "0", "subtask_id": "0",
+                       "subtask_name": "plate", "gcode_start_time": "1764950000"})
+        self.assertEqual(summarize(f)["job"], "plate@1764950000")
+
+    def test_local_prints_of_one_file_are_two_prints(self):
+        ev = PrintEvents(self.told)
+        ev.update(s("IDLE"))
+        def local(state, start):
+            return summarize(merge({}, {**report(state, job="0"), "subtask_id": "0",
+                                        "gcode_start_time": start}), self.told)
+        kinds = []
+        for x in (local("RUNNING", "100"), local("FINISH", "100"),
+                  local("RUNNING", "900"), local("FINISH", "900")):
+            for e in ev.update(x):
+                kinds.append(e.kind)
+                self.told.add(e.job, e.kind)                   # said, as printer_news would
+        self.assertEqual(kinds, ["started", "finished", "started", "finished"])
+
     def test_failure_reason(self):
         self.assertEqual(s("FAILED", error=0x0C0003)["error"], "the printer reports an error")
         self.assertIsNone(s("RUNNING")["error"])

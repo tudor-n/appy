@@ -337,7 +337,7 @@ def main():
         def desk_projects():
             return project_names(desk_box["client"].projects()) if desk_box["client"] else None
         news = PrinterNews(queue_self_started, tools.current_mode, presence.is_present,
-                           printer.told, projects=desk_projects)
+                           printer.told, projects=desk_projects, current=printer.summary)
         printer.on_event = news.event
         presence.corner_busy = lambda: printer_busy(printer.summary())
         news.start()
@@ -555,6 +555,8 @@ def main():
                         presence.remark_result(False)  # still due: it comes in the next quiet minute
                     elif source == "printer" and news:
                         news.result(False)  # comes again once it's quiet
+                    elif source == "presence" and news:
+                        news.hello_result(False)  # the printer news it took is kept again
                     continue
                 if source == "remark" and not presence.remark_wanted():
                     # he moved on, spoke, went into focus or on a break since it was queued
@@ -590,6 +592,8 @@ def main():
                         presence.remark_result(said)
                     elif source == "printer" and news:
                         news.result(said)
+                    elif source == "presence" and news:
+                        news.hello_result(said)
                 agent.maybe_compact()
                 continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.

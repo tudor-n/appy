@@ -65,6 +65,17 @@ def _light(fields: dict) -> bool | None:
     return None
 
 
+def _job(fields: dict) -> str:
+    """The print's id. A print started on the printer itself (SD card, its screen) has task_id
+    "0" (final review): then its file and when it started, so two prints of one file are two."""
+    for key in ("task_id", "subtask_id"):
+        value = str(fields.get(key) or "").strip()
+        if value and value != "0":
+            return value
+    name, start = str(fields.get("subtask_name") or ""), str(fields.get("gcode_start_time") or "")
+    return f"{name}@{start}" if name and start.strip("0") else name
+
+
 def summarize(fields: dict | None, told: "Told | None" = None) -> dict:
     """What the rest of Appy reads: state, file, percent, minutes left, layers, error, light, the
     job id, and whether a finish/failure is still news or "what's it for?" was asked."""
@@ -76,7 +87,7 @@ def summarize(fields: dict | None, told: "Told | None" = None) -> dict:
     state = STATES.get(str(fields.get("gcode_state") or "").upper(), "idle")
     if state == "failed" and code in CANCEL_CODES:
         state = "cancelled"
-    job = str(fields.get("task_id") or fields.get("subtask_id") or fields.get("subtask_name") or "")
+    job = _job(fields)
     error = None if state == "cancelled" else error_words(code, fields.get("hms") or [])
     news = state in ("finished", "failed") and not (told and told.has(job, state))
     return {"state": state, "file": str(fields.get("subtask_name") or ""),

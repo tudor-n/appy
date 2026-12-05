@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from printer import Event, Told
-from printer_news import HELLO_WAIT_S, PrinterNews
+from printer_news import HELLO_WAIT_S, SETTLE_S, PrinterNews
 
 STARTED = Event("started", "J1", "dummy_gripper_v3", 134, None)
 FINISHED = Event("finished", "J1", "dummy_gripper_v3", 0, None)
@@ -16,10 +16,11 @@ class NewsTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.told = Told(Path(self._tmp.name) / "told.json")
         self.t, self.mode, self.here, self.queued = 1000.0, "banter", True, []
+        self.now = None  # the printer's summary right now (None: not checked)
         self.news = PrinterNews(lambda source, text: self.queued.append((source, text)),
                                 lambda: self.mode, lambda: self.here, self.told,
                                 projects=lambda: ["Appy", "DUMMY"], quiet_s=5.0,
-                                clock=lambda: self.t)
+                                clock=lambda: self.t, current=lambda: self.now)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -90,10 +91,57 @@ class NewsTests(unittest.TestCase):
         self.here = True
         kept = self.news.take_kept()
         self.assertIn("finished dummy_gripper_v3 while he was out", kept)
+        self.assertFalse(self.told.has("J1", "finished"))        # not before the hello is said
+        self.news.hello_result(True)
         self.assertTrue(self.told.has("J1", "finished"))
         self.run_for(30)
         self.assertEqual(self.queued, [])
         self.assertIsNone(self.news.take_kept())
+
+    def test_a_dropped_hello_keeps_the_news(self):    # final review I-1
+        self.here = False
+        self.news.event(FAILED)
+        self.run_for(5)
+        self.here = True
+        self.assertIn("out of filament", self.news.take_kept())
+        self.news.hello_result(False)                          # the hello went stale
+        self.assertFalse(self.told.has("J1", "failed"))
+        self.run_for(HELLO_WAIT_S + 1)
+        self.assertEqual(len(self.queued), 1)
+        self.assertIn("out of filament", self.queued[0][1])
+
+    def test_a_hello_never_reported_frees_the_news(self):
+        self.here = False
+        self.news.event(FINISHED)
+        self.run_for(1)
+        self.here = True
+        self.news.take_kept()
+        self.run_for(125)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_a_failure_that_turned_out_a_cancel_is_dropped(self):    # final review I-3
+        self.run_for(10)
+        self.news.event(FAILED)
+        self.now = {"state": "cancelled", "job": "J1"}           # the cancel code came next
+        self.run_for(10)
+        self.assertEqual(self.queued, [])
+
+    def test_a_pause_resumed_before_it_was_said_is_dropped(self):
+        self.news.turn_started()
+        self.news.event(PAUSED)
+        self.now = {"state": "printing", "job": "J1"}
+        self.news.turn_done()
+        self.run_for(10)
+        self.assertEqual(self.queued, [])
+
+    def test_a_failure_waits_a_moment_for_the_cancel_code(self):
+        self.run_for(10)
+        self.news.event(FAILED)
+        self.now = {"state": "failed", "job": "J1"}
+        self.run_for(SETTLE_S - 0.5)
+        self.assertEqual(self.queued, [])
+        self.run_for(1)
+        self.assertEqual(len(self.queued), 1)
 
     def test_back_without_a_hello_says_it_itself(self):
         self.here = False
@@ -113,7 +161,7 @@ class NewsTests(unittest.TestCase):
         self.run_for(30)
         self.assertEqual(self.queued, [])                # waits for banter
         self.news.event(Event("failed", "J2", "plate", 0, "out of filament"))
-        self.run_for(1)
+        self.run_for(SETTLE_S + 0.5)
         self.assertEqual(len(self.queued), 1)            # a failure is said in focus
         self.assertIn("plate", self.queued[0][1])
         self.news.result(True)
@@ -126,7 +174,7 @@ class NewsTests(unittest.TestCase):
         self.mode = "focus"
         self.run_for(10)
         self.news.event(PAUSED)
-        self.run_for(1)
+        self.run_for(SETTLE_S + 0.5)
         self.assertEqual(len(self.queued), 1)
 
     def test_told_elsewhere_drops_it(self):

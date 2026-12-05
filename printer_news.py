@@ -20,6 +20,9 @@ HELLO_WAIT_S = 10.0   # back in the room: the hello has this long to take the ke
 IN_FLIGHT_S = 120.0   # a queued line never reported back is free again after this
 BUSY_S = 120.0        # a turn that never ends (a thrown-away voice start) stops blocking
 TICK_S = 0.5
+# a failure or pause waits this long, then is checked against the printer once more: the cancel
+# code can come a report after FAILED, and a pause may be resumed (final review)
+SETTLE_S = 3.0
 TOLD_KINDS = ("started", "finished", "failed")
 FOCUS_KINDS = ("paused", "failed")
 
@@ -27,8 +30,13 @@ FOCUS_KINDS = ("paused", "failed")
 class PrinterNews:
     def __init__(self, queue: Callable[[str, str], None], mode: Callable[[], str],
                  present: Callable[[], bool], told, projects: Callable[[], list[str] | None] =
-                 lambda: None, quiet_s: float = 5.0, clock: Callable[[], float] = time.monotonic):
+                 lambda: None, quiet_s: float = 5.0, clock: Callable[[], float] = time.monotonic,
+                 current: Callable[[], dict | None] = lambda: None):
         self._queue, self._mode, self._present, self._told = queue, mode, present, told
+        self._current = current                  # the printer's summary now (Printer.summary)
+        self._seen: dict[str, float] = {}       # job -> when its latest event came
+        self._hello: list = []                   # taken by a hello not yet said (or dropped)
+        self._hello_at = 0.0
         self._projects, self._quiet_s, self._clock = projects, quiet_s, clock
         self._lock = threading.Lock()
         self._pending: dict[str, object] = {}   # job -> the latest event to say
@@ -58,6 +66,7 @@ class PrinterNews:
             self._kept.pop(event.job, None)
             self._pending.pop(event.job, None)
             self._pending[event.job] = event
+            self._seen[event.job] = self._clock()
 
     def tick(self) -> None:
         now = self._clock()
@@ -72,6 +81,10 @@ class PrinterNews:
             if self._kept and now - self._here_since >= HELLO_WAIT_S:  # no hello took it
                 self._pending.update(self._kept)
                 self._kept.clear()
+            if self._hello and now - self._hello_at >= IN_FLIGHT_S:  # never reported back
+                for e in self._hello:
+                    self._pending.setdefault(e.job, e)
+                self._hello = []
             if self._in_flight and now - self._in_flight[1] >= IN_FLIGHT_S:
                 self._pending.setdefault(self._in_flight[0].job, self._in_flight[0])
                 self._in_flight = None
@@ -79,8 +92,18 @@ class PrinterNews:
             if self._in_flight or busy or now - self._quiet_from < self._quiet_s:
                 return
             focus = self._mode() != "banter"
-            event = next((e for e in self._pending.values()
-                          if not focus or e.kind in FOCUS_KINDS), None)
+            event = None
+            for e in list(self._pending.values()):
+                if focus and e.kind not in FOCUS_KINDS:
+                    continue
+                if e.kind in ("paused", "failed"):
+                    if now - self._seen.get(e.job, now) < SETTLE_S:
+                        continue
+                    if self._outdated(e):
+                        del self._pending[e.job]
+                        continue
+                event = e
+                break
             if event is None:
                 return
             del self._pending[event.job]
@@ -91,6 +114,18 @@ class PrinterNews:
         except Exception:
             projects = None
         self._queue("printer", printer_turn(event, datetime.now().hour, projects, asked))
+
+    def _outdated(self, event) -> bool:
+        """A failure that turned out a cancel, or a pause already resumed or ended."""
+        try:
+            now = self._current()
+        except Exception:
+            return False
+        if not now or now.get("job") != event.job:
+            return False
+        if event.kind == "failed":
+            return now["state"] == "cancelled"
+        return now["state"] in ("preparing", "printing", "finished", "cancelled")
 
     def turn_started(self) -> None:
         with self._lock:
@@ -120,12 +155,23 @@ class PrinterNews:
         with self._lock:
             kept = list(self._kept.values())
             self._kept.clear()
-        if not kept:
-            return None
-        for event in kept:
-            if event.kind in TOLD_KINDS:
-                self._told.add(event.job, event.kind)
+            if not kept:
+                return None
+            self._hello, self._hello_at = self._hello + kept, self._clock()
         return "; ".join(kept_line(e) for e in kept)
+
+    def hello_result(self, said: bool) -> None:
+        """What main.py did with the hello that took the kept news: said (told), or dropped
+        (kept again: said on its own if no other hello takes it). Final review I-1."""
+        with self._lock:
+            taken, self._hello = self._hello, []
+            if not said:
+                for e in taken:
+                    self._kept.setdefault(e.job, e)
+                return
+        for e in taken:
+            if e.kind in TOLD_KINDS:
+                self._told.add(e.job, e.kind)
 
     def told(self, job: str, kind: str) -> None:
         """Said elsewhere (the corner remark): told, and not said again."""
