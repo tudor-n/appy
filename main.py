@@ -289,7 +289,7 @@ def main():
         readers = {}
         if "music" in wanted:
             readers["music"] = lambda: dj.riff_state() == "playing"
-        outlets = [name for name in ("lamp", "dummy", "usb") if name in wanted]
+        outlets = [name for name in ("lamp", "dummy", "usb", "soldering_iron") if name in wanted]
         if power_strip and outlets:
             strip: dict = {}
             strip_lock = threading.Lock()

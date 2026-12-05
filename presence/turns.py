@@ -71,10 +71,13 @@ OFFERS = {
              # Tudor (live test 2026-12-04): "no offers for projects"
              ("projects", "opening one of his projects on the desk")),
     "workbench": (("music", "music"),
-                  ("power", "powering up Dummy and the USB ports")),
+                  ("power", "powering up Dummy and the USB ports"),
+                  # the outlet feeds the iron's power supply; the iron itself stays unplugged
+                  # until he plugs it in (Tudor, 2026-12-05)
+                  ("soldering_iron", "turning on the soldering iron's power supply")),
     "corner": (("lamp", "the lamp"), ("music", "music")),
 }
-READS = {"desk": ("led", "music", "tasks", "projects"), "workbench": ("music", "dummy", "usb"),
+READS = {"desk": ("led", "music", "tasks", "projects"), "workbench": ("music", "dummy", "usb", "soldering_iron"),
          "corner": ("lamp", "music")}
 CORNER_WORDS = "probably at the 3D printer (out of the cameras' view)"
 
@@ -105,6 +108,8 @@ def remark_turn(place: str, hour: int, state: dict,
         _on_off(state, "music", "music is playing", "no music is playing"),
         _on_off(state, "dummy", "Dummy is on", "Dummy is off"),
         _on_off(state, "usb", "the USB ports are on", "the USB ports are off"),
+        _on_off(state, "soldering_iron", "the soldering iron's power supply is on",
+                "the soldering iron's power supply is off"),
     ) if f]
     if place == "desk" and "tasks" in state:
         tasks = state["tasks"]

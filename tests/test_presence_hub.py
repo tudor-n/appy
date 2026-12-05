@@ -109,6 +109,19 @@ class TurnTests(unittest.TestCase):
                       "rock"):
             self.assertIn(words, text)
 
+    def test_the_workbench_offers_the_soldering_iron(self):
+        # Tudor (2026-12-05): the outlet powers the iron's supply (the iron itself stays
+        # unplugged for safety), so it can be offered like Dummy and the USB ports
+        off = remark_turn("workbench", 15, {"soldering_iron": False, "dummy": True, "usb": True})
+        self.assertIn("soldering iron's power supply is off", off)
+        self.assertIn("soldering iron", off.split("only of")[1])
+        self.assertNotIn("Dummy", off.split("only of")[1])
+        on = remark_turn("workbench", 15, {"soldering_iron": True})
+        self.assertIn("soldering iron's power supply is on", on)
+        self.assertIn("Make no offer", on)
+        self.assertNotIn("soldering", remark_turn("desk", 15, {"soldering_iron": False}))
+        self.assertNotIn("soldering", remark_turn("corner", 15, {"soldering_iron": False}))
+
     def test_remark_turn_workbench_power(self):
         off = remark_turn("workbench", 15, {"dummy": False, "usb": False})
         self.assertIn("Dummy is off", off)
