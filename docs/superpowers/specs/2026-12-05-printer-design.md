@@ -23,7 +23,8 @@ starts, finishes or fails. It's part of making Appy "an inhabitant of the room".
 - "How's the print going?" gets a real answer anywhere (my call: a read-only status tool).
 
 **Non-goals**
-- Controlling the printer (pause, stop, start, lights, temperatures). Read-only, always.
+- Controlling the printer (pause, stop, start, temperatures, fans). The one exception is its
+  light (**Tudor**, below); everything else is read-only.
 - Bambu's cloud or the Bambu account. Local network only (**Tudor** picked the direct
   connection; the lab runs local on purpose).
 - The printer's camera.
@@ -167,11 +168,27 @@ starts, finishes or fails. It's part of making Appy "an inhabitant of the room".
   percent, minutes left, layer x of y, error text). "How's the print going?", "is the printer
   done?", "what's printing?". Not offered when the printer isn't set up.
 
+## The printer's light (Tudor, 2026-12-05)
+
+- Tudor asked for one tool to switch the printer's light (the A1's `chamber_light`, the light
+  on the print head) on and off. Tested live in cloud mode: the command
+  `{"system": {"command": "ledctrl", "led_node": "chamber_light", "led_mode": "on"|"off",
+  "led_on_time": 500, "led_off_time": 500, "loop_times": 0, "interval_time": 0,
+  "sequence_id": ...}}` on `device/<serial>/request` is answered `result: success`, and the next
+  report's `lights_report` shows the new mode.
+- `printer_light(on: bool)`: sends the command, waits (a few seconds at most) for a report with
+  the new mode, and returns the light's state, or an error if the printer is off or didn't
+  confirm. Like the power strip, nothing changes unless the tool is called; the description
+  says so, so the model never claims it switched the light without calling it.
+- The light's state is part of the summary (`printer_status` and the corner turn).
+- The corner remark can offer it when the printer is on and its light is off ("Want me to light
+  up the printer?"), alongside the lamp and music. Not when the printer is off.
+
 ## Code layout (my calls)
 
 - `printer.py` (top level, like `power_strip.py` and `led_strip.py`): the connection thread, the
   merged status, the summary, the events (pure, testable with fake messages: no network in
-  tests), `printer_status` schema. `from_env()` returns None when not set up.
+  tests), `printer_status` and `printer_light` schemas. `from_env()` returns None when not set up.
 - `presence/turns.py`: the corner remark, its tone and place words take the printer summary; a
   `printer_turn(event, ...)` like `break_turn`; `hello_turn` takes an optional printer line.
 - `presence/state.py` / `main.py room_state`: a `printer` reader for the corner (and the desk's
