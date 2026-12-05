@@ -1,0 +1,169 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from printer import Event, Told
+from printer_news import HELLO_WAIT_S, PrinterNews
+
+STARTED = Event("started", "J1", "dummy_gripper_v3", 134, None)
+FINISHED = Event("finished", "J1", "dummy_gripper_v3", 0, None)
+FAILED = Event("failed", "J1", "dummy_gripper_v3", 0, "out of filament")
+PAUSED = Event("paused", "J1", "dummy_gripper_v3", 40, "out of filament")
+
+
+class NewsTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.told = Told(Path(self._tmp.name) / "told.json")
+        self.t, self.mode, self.here, self.queued = 1000.0, "banter", True, []
+        self.news = PrinterNews(lambda source, text: self.queued.append((source, text)),
+                                lambda: self.mode, lambda: self.here, self.told,
+                                projects=lambda: ["Appy", "DUMMY"], quiet_s=5.0,
+                                clock=lambda: self.t)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_for(self, seconds, step=0.5):
+        end = self.t + seconds
+        while self.t < end - 1e-9:
+            self.t += step
+            self.news.tick()
+
+    def test_said_after_the_quiet_window(self):
+        self.news.turn_done()
+        self.news.event(FINISHED)
+        self.run_for(4.5)
+        self.assertEqual(self.queued, [])
+        self.run_for(0.5)
+        self.assertEqual(len(self.queued), 1)
+        source, text = self.queued[0]
+        self.assertEqual(source, "printer")
+        self.assertIn("dummy_gripper_v3", text)
+
+    def test_never_over_him(self):
+        self.run_for(10)
+        self.news.turn_started()
+        self.news.event(FINISHED)
+        self.run_for(60)
+        self.assertEqual(self.queued, [])
+        self.news.turn_done()
+        self.run_for(5)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_dropped_comes_again_said_is_done(self):
+        self.run_for(10)
+        self.news.event(FINISHED)
+        self.run_for(1)
+        self.assertEqual(len(self.queued), 1)
+        self.run_for(10)
+        self.assertEqual(len(self.queued), 1)            # one at a time: waits for the answer
+        self.news.result(False)                          # he spoke meanwhile
+        self.run_for(1)
+        self.assertEqual(len(self.queued), 2)
+        self.news.result(True)
+        self.assertTrue(self.told.has("J1", "finished"))
+        self.run_for(30)
+        self.assertEqual(len(self.queued), 2)
+
+    def test_an_answer_that_never_comes_frees_it(self):
+        self.run_for(10)
+        self.news.event(FINISHED)
+        self.run_for(1)
+        self.run_for(121)
+        self.assertEqual(len(self.queued), 2)
+
+    def test_one_at_a_time_latest_per_print(self):
+        self.news.turn_started()
+        self.news.event(STARTED)
+        self.news.event(FINISHED)
+        self.news.turn_done()
+        self.run_for(10)
+        self.assertEqual(len(self.queued), 1)
+        self.assertIn("finished", self.queued[0][1])
+
+    def test_out_of_the_room_it_waits_for_the_hello(self):
+        self.here = False
+        self.news.event(FINISHED)
+        self.run_for(30)
+        self.assertEqual(self.queued, [])
+        self.here = True
+        kept = self.news.take_kept()
+        self.assertIn("finished dummy_gripper_v3 while he was out", kept)
+        self.assertTrue(self.told.has("J1", "finished"))
+        self.run_for(30)
+        self.assertEqual(self.queued, [])
+        self.assertIsNone(self.news.take_kept())
+
+    def test_back_without_a_hello_says_it_itself(self):
+        self.here = False
+        self.news.event(FAILED)
+        self.run_for(5)
+        self.here = True
+        self.run_for(HELLO_WAIT_S - 1)
+        self.assertEqual(self.queued, [])
+        self.run_for(2)
+        self.assertEqual(len(self.queued), 1)
+        self.assertIn("out of filament", self.queued[0][1])
+
+    def test_focus(self):
+        self.mode = "focus"
+        self.run_for(10)
+        self.news.event(FINISHED)
+        self.run_for(30)
+        self.assertEqual(self.queued, [])                # waits for banter
+        self.news.event(Event("failed", "J2", "plate", 0, "out of filament"))
+        self.run_for(1)
+        self.assertEqual(len(self.queued), 1)            # a failure is said in focus
+        self.assertIn("plate", self.queued[0][1])
+        self.news.result(True)
+        self.mode = "banter"
+        self.run_for(1)
+        self.assertEqual(len(self.queued), 2)
+        self.assertIn("dummy_gripper_v3", self.queued[1][1])
+
+    def test_paused_in_focus(self):
+        self.mode = "focus"
+        self.run_for(10)
+        self.news.event(PAUSED)
+        self.run_for(1)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_told_elsewhere_drops_it(self):
+        self.news.turn_started()
+        self.news.event(FINISHED)
+        self.news.told("J1", "finished")                 # the corner remark said it
+        self.news.turn_done()
+        self.run_for(10)
+        self.assertEqual(self.queued, [])
+
+    def test_already_told_isnt_queued(self):
+        self.told.add("J1", "finished")
+        self.run_for(10)
+        self.news.event(FINISHED)
+        self.run_for(10)
+        self.assertEqual(self.queued, [])
+
+    def test_started_asks_once(self):
+        self.run_for(10)
+        self.news.event(STARTED)
+        self.run_for(1)
+        self.assertIn("Appy, DUMMY", self.queued[0][1])
+        self.news.result(True)
+        self.assertTrue(self.told.has("J1", "asked"))
+        self.assertTrue(self.told.has("J1", "started"))
+
+    def test_a_broken_projects_reader_is_no_crash(self):
+        def broken():
+            raise RuntimeError("desk down")
+        news = PrinterNews(lambda s, t: self.queued.append((s, t)), lambda: "banter",
+                           lambda: True, self.told, projects=broken, clock=lambda: self.t)
+        self.run_for(10)
+        news.event(STARTED)
+        self.t += 10
+        news.tick()
+        self.assertEqual(len(self.queued), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

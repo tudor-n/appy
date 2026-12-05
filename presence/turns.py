@@ -150,3 +150,42 @@ def break_turn(place: str, minutes: int, hour: int) -> str:
             f"{_where(place)}, and it's {_part_of_day(hour)}. Tell him to take a break, outright "
             f"(saying how long he's been at it isn't enough), in one short, casual line, like: \"How about a break, boss? You've been at it for an hour.\" "
             f"(the tone, don't repeat it). No offer.")
+
+
+# The 3D printer (docs/superpowers/specs/2026-12-05-printer-design.md): what Appy says on its own
+# when a print starts, finishes, pauses or fails, anywhere in the lab (Tudor)
+def printer_turn(event, hour: int, projects: list[str] | None, ask_for: bool) -> str:
+    """What Appy is told about a print event (printer.Event). `ask_for`: it may ask what the
+    print is for (once per print, at the start); a finish may offer to note it in its project."""
+    name = event.file or "the print"
+    reason = f": {event.reason}" if event.reason else ""
+    if event.kind == "started":
+        left = f", about {_duration(event.minutes_left * 60)} to go" if event.minutes_left else ""
+        what = f"The 3D printer just started printing {name}{left}."
+    elif event.kind == "finished":
+        what = f"The 3D printer just finished {name}; it's waiting on the bed."
+    elif event.kind == "paused":
+        what = f"The 3D printer paused {name}{reason}. It needs him."
+    else:
+        what = f"The 3D printer's print of {name} failed{reason}. It needs him."
+    extra = ""
+    names = ", ".join(projects or [])
+    if event.kind == "started" and ask_for:
+        extra = (f" If the file name doesn't clearly belong to one of his projects ({names}), ask "
+                 f"what it's for." if names else " You may ask what it's for.")
+    elif event.kind == "finished" and names:
+        extra = (f" If the file name clearly fits one of his projects ({names}), you can offer to "
+                 f"note it in that project.")
+    return (f"[presence] {what} It's {_part_of_day(hour)}. Tell him in one short, casual line."
+            f"{extra}")
+
+
+def kept_line(event) -> str:
+    """A print event that happened while he was out, for the hello."""
+    name = event.file or "a print"
+    reason = f" ({event.reason})" if event.reason else ""
+    if event.kind == "failed":
+        return f"the 3D printer's print of {name} failed while he was out{reason}"
+    if event.kind == "paused":
+        return f"the 3D printer paused {name} while he was out{reason}"
+    return f"the 3D printer {event.kind} {name} while he was out"

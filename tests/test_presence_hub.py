@@ -2,6 +2,8 @@ import unittest
 from datetime import datetime
 
 from presence import Hub, break_turn, bye_turn, hello_turn, remark_turn
+from presence.turns import kept_line, printer_turn
+from printer import Event
 
 
 class FakePlaces:
@@ -185,6 +187,33 @@ class TurnTests(unittest.TestCase):
         text = remark_turn("desk", 21, {}, back=("workbench", 0))
         self.assertIn("after under a minute at the workbench", text)
         self.assertNotIn("0 min", text)
+
+    def test_printer_turns(self):
+        e = lambda kind, left=0, reason=None: Event(kind, "J1", "dummy_gripper_v3", left, reason)
+        started = printer_turn(e("started", 134), 15, None, False)
+        self.assertIn("dummy_gripper_v3", started)
+        self.assertIn("2 h 14 min", started)
+        self.assertIn("[presence]", started)
+        failed = printer_turn(e("failed", reason="out of filament"), 15, None, False)
+        self.assertIn("out of filament", failed)
+        self.assertIn("failed", failed)
+        self.assertIn("paused", printer_turn(e("paused", 40, "out of filament"), 15, None, False))
+        asks = printer_turn(e("started", 134), 15, ["Appy", "DUMMY"], True)
+        self.assertIn("Appy, DUMMY", asks)
+        self.assertIn("what it's for", asks)
+        self.assertNotIn("what it's for", printer_turn(e("started", 134), 15, ["Appy"], False))
+        done = printer_turn(e("finished"), 15, ["Appy", "DUMMY"], False)
+        self.assertIn("note it", done)
+        self.assertIn("Appy, DUMMY", done)
+        for kind in ("started", "finished", "paused", "failed"):
+            self.assertIn("dummy_gripper_v3", printer_turn(e(kind), 15, None, False))
+
+    def test_kept_lines(self):
+        e = lambda kind, reason=None: Event(kind, "J1", "gripper", 0, reason)
+        self.assertEqual(kept_line(e("finished")), "the 3D printer finished gripper while he was out")
+        self.assertEqual(kept_line(e("started")), "the 3D printer started gripper while he was out")
+        self.assertIn("out of filament", kept_line(e("failed", "out of filament")))
+        self.assertIn("paused", kept_line(e("paused")))
 
     def test_bye_rules(self):
         # every time he leaves, even right after talking (Tudor, 2026-12-04); never in focus
