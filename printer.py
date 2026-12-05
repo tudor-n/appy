@@ -165,3 +165,185 @@ class PrintEvents:
         if state == "paused" and not (prev_state == "paused" and prev_job == job):
             return [event("paused")]
         return []
+
+
+PORT = 8883
+KEEPALIVE_S = 30
+RETRY_S = 30          # paho retries the connection, backing off up to this
+
+
+def _topic(serial: str, kind: str) -> str:
+    return f"device/{serial}/{kind}"
+
+
+class Printer:
+    """One MQTT connection to the printer, in paho's background thread. Reading the summary
+    never waits on the network; a broken connection only makes the printer "off"."""
+
+    def __init__(self, ip: str, serial: str, code: str, told: Told, client_factory=None,
+                 wait_s: float = 5.0):
+        self.ip, self.serial, self.told = ip, serial, told
+        self._code = code                    # never printed, never in a schema or a summary
+        self._factory, self._wait_s = client_factory, wait_s
+        self._client = None
+        self._fields: dict | None = None     # None: off (not connected yet, or gone)
+        self._events = PrintEvents(told)
+        self._changed = threading.Condition()
+        self._gone_said = True               # "gone" is said once per drop (not before the first)
+        self.on_event = None                 # main.py: PrinterNews.event, called from paho's thread
+
+    @classmethod
+    def from_env(cls, env=os.environ, data: Path | None = None) -> "Printer | None":
+        ip, serial, code = (env.get(k, "").strip() for k in
+                            ("PRINTER_IP", "PRINTER_SERIAL", "PRINTER_ACCESS_CODE"))
+        if not (ip and serial and code):
+            print("[printer] off (PRINTER_IP / PRINTER_SERIAL / PRINTER_ACCESS_CODE not set)")
+            return None
+        data = data or Path.home() / ".local/share/appy"
+        return cls(ip, serial, code, Told(data / "printer_told.json"))
+
+    # the connection
+
+    def start(self) -> None:
+        try:
+            self._client = (self._factory or self._paho)()
+            self._client.connect_async(self.ip, PORT, keepalive=KEEPALIVE_S)
+            self._client.loop_start()
+        except Exception as exc:  # only the type: a message could carry the access code
+            print(f"[printer] can't connect: {type(exc).__name__}")
+            self._client = None
+
+    def stop(self) -> None:
+        if self._client is not None:
+            try:
+                self._client.disconnect()
+                self._client.loop_stop()
+            except Exception:
+                pass
+
+    def _paho(self):
+        import ssl
+
+        import paho.mqtt.client as mqtt
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="appy")
+        client.username_pw_set("bblp", self._code)
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # the printer's own cert
+        client.tls_set_context(ctx)
+        client.reconnect_delay_set(1, RETRY_S)
+        client.on_connect = lambda c, u, flags, rc, props=None: self._on_connect(not rc.is_failure)
+        client.on_disconnect = lambda *args: self._on_disconnect()
+        client.on_message = lambda c, u, msg: self._on_message(msg.payload)
+        return client
+
+    def _on_connect(self, ok: bool) -> None:
+        if not ok:
+            print("[printer] the printer refused the connection (access code?)")
+            return
+        print(f"[printer] connected ({self.ip})")
+        self._gone_said = False
+        self._client.subscribe(_topic(self.serial, "report"))
+        self._send({"pushing": {"sequence_id": "0", "command": "pushall"}})
+
+    def _on_disconnect(self) -> None:
+        with self._changed:
+            self._fields = None
+            self._changed.notify_all()
+        if not self._gone_said:
+            self._gone_said = True
+            print(f"[printer] gone (retrying, up to every {RETRY_S} s)")
+
+    def _on_message(self, payload: bytes) -> None:
+        try:
+            data = json.loads(payload)
+        except (ValueError, TypeError):
+            return
+        if isinstance(data, dict):
+            self._on_report(data)
+
+    def _on_report(self, data: dict) -> None:
+        update = data.get("print")
+        if not isinstance(update, dict):
+            return
+        with self._changed:
+            self._fields = merge(self._fields or {}, update)
+            # only once the full status is in: a partial update first would be a false baseline
+            ready = "gcode_state" in self._fields
+            summary = summarize(self._fields, self.told) if ready else None
+            events = self._events.update(summary) if ready else []
+            self._changed.notify_all()
+        for event in events:
+            if self.on_event is not None:
+                try:
+                    self.on_event(event)
+                except Exception as exc:
+                    print(f"[printer] event: {type(exc).__name__}: {exc}")
+
+    def _send(self, message: dict) -> None:
+        self._client.publish(_topic(self.serial, "request"), json.dumps(message))
+
+    # what the rest of Appy reads
+
+    def summary(self) -> dict:
+        with self._changed:
+            ready = self._fields is not None and "gcode_state" in self._fields
+            return summarize(self._fields if ready else None, self.told)
+
+    def status_json(self) -> str:
+        status = {k: v for k, v in self.summary().items() if k not in ("job", "news", "asked")}
+        if status["state"] == "off":
+            status = {"state": "off", "note": "the printer is off or unreachable"}
+        return json.dumps(status, separators=(",", ":"))
+
+    def light(self, on) -> str:
+        if isinstance(on, str):
+            on = on.strip().lower() in ("true", "on", "1", "yes")
+        on = bool(on)
+        if self.summary()["state"] == "off" or self._client is None:
+            return json.dumps({"error": "the printer is off or unreachable"})
+        self._send({"system": {"sequence_id": "1", "command": "ledctrl",
+                               "led_node": "chamber_light", "led_mode": "on" if on else "off",
+                               "led_on_time": 500, "led_off_time": 500, "loop_times": 0,
+                               "interval_time": 0}})
+        self._send({"pushing": {"sequence_id": "0", "command": "pushall"}})  # report it back
+        with self._changed:
+            confirmed = self._changed.wait_for(
+                lambda: self._fields is not None and _light(self._fields) is on, self._wait_s)
+        if not confirmed:
+            return json.dumps({"error": "the printer didn't confirm the light"})
+        return json.dumps({"light": "on" if on else "off"})
+
+    def schemas(self) -> list[dict]:
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": "printer_status",
+                    "description": (
+                        "Check the 3D printer (the Bambu A1): idle, printing, paused, finished, "
+                        "failed or off; the file it's printing, percent done, minutes left, "
+                        "layer, any error, and its light. Call it every time you're asked about "
+                        "the printer or a print, since earlier readings are out of date."
+                    ),
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "printer_light",
+                    "description": (
+                        "Turn the 3D printer's own light (on its print head) on or off. It's "
+                        "not the lamp (a power strip outlet) and not the LED strip. Nothing "
+                        "changes unless you call this, so never say the printer's light changed "
+                        "without calling it. Returns the light's new state."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"on": {"type": "boolean",
+                                              "description": "true = on, false = off"}},
+                        "required": ["on"],
+                    },
+                },
+            },
+        ]

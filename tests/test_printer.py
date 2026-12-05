@@ -1,8 +1,14 @@
+import io
+import json
 import tempfile
+import threading
+import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
-from printer import CANCEL_CODES, Event, PrintEvents, Told, error_words, merge, summarize
+import tools
+from printer import CANCEL_CODES, Event, Printer, PrintEvents, Told, error_words, merge, summarize
 
 CANCEL = 0x0300400C
 
@@ -161,6 +167,182 @@ class EventTests(Base):
         ev = PrintEvents(self.told)
         ev.update(s("FINISH", job="J1"))  # baseline: an untold finish
         self.assertEqual(self.kinds(ev, s("PREPARE", job="J2")), ["started"])
+
+
+
+class FakeClient:
+    def __init__(self):
+        self.published, self.subscribed, self.calls = [], [], []
+
+    def connect_async(self, host, port, keepalive=60):
+        self.calls.append(("connect", host, port))
+
+    def loop_start(self):
+        self.calls.append("loop_start")
+
+    def loop_stop(self):
+        self.calls.append("loop_stop")
+
+    def disconnect(self):
+        self.calls.append("disconnect")
+
+    def subscribe(self, topic):
+        self.subscribed.append(topic)
+
+    def publish(self, topic, payload):
+        self.published.append((topic, json.loads(payload)))
+
+
+class PrinterTests(Base):
+    def make(self, wait_s=2.0):
+        self.client = FakeClient()
+        self.events = []
+        with redirect_stdout(io.StringIO()):
+            p = Printer("192.168.0.8", "SER", "SECRET123", self.told,
+                        client_factory=lambda: self.client, wait_s=wait_s)
+            p.on_event = self.events.append
+            p.start()
+            p._on_connect(True)
+        return p
+
+    def test_connect_subscribes_and_asks_for_everything(self):
+        self.make()
+        self.assertIn(("connect", "192.168.0.8", 8883), self.client.calls)
+        self.assertEqual(self.client.subscribed, ["device/SER/report"])
+        self.assertEqual(self.client.published[0][0], "device/SER/request")
+        self.assertEqual(self.client.published[0][1]["pushing"]["command"], "pushall")
+
+    def test_reports_feed_the_summary_and_events(self):
+        p = self.make()
+        p._on_report({"print": report("IDLE")})
+        p._on_report({"print": report("RUNNING", percent=5, left=90)})
+        p._on_report({"print": {"mc_percent": 64}})
+        self.assertEqual([e.kind for e in self.events], ["started"])
+        self.assertEqual((p.summary()["state"], p.summary()["percent"]), ("printing", 64))
+
+    def test_a_partial_update_before_the_full_status_is_no_baseline(self):
+        # the printer's per-second updates can beat the answer to pushall: no state yet, no events
+        p = self.make()
+        p._on_report({"print": {"mc_percent": 12}})
+        p._on_report({"print": report("RUNNING", percent=12)})
+        self.assertEqual(self.events, [])                      # a print already running: no start
+
+    def test_disconnect_is_off(self):
+        p = self.make()
+        p._on_report({"print": report("RUNNING")})
+        with redirect_stdout(io.StringIO()) as out:
+            p._on_disconnect()
+            p._on_disconnect()
+        self.assertEqual(p.summary()["state"], "off")
+        self.assertEqual(out.getvalue().count("gone"), 1)
+
+    def test_junk_reports_are_ignored(self):
+        p = self.make()
+        p._on_message(b"not json")
+        p._on_report({"system": {"command": "ledctrl"}})
+        p._on_report({"print": "nope"})
+        self.assertEqual(p.summary()["state"], "off")          # nothing usable yet
+
+    def test_light_sends_ledctrl_and_waits_for_the_report(self):
+        p = self.make()
+        p._on_report({"print": report("IDLE")})
+        got = []
+        t = threading.Thread(target=lambda: got.append(p.light(True)))
+        t.start()
+        time.sleep(0.1)
+        p._on_report({"print": {"lights_report": [{"node": "chamber_light", "mode": "on"}]}})
+        t.join(2)
+        self.assertEqual(json.loads(got[0]), {"light": "on"})
+        sent = next(m["system"] for _, m in self.client.published if "system" in m)
+        self.assertEqual((sent["command"], sent["led_node"], sent["led_mode"]),
+                         ("ledctrl", "chamber_light", "on"))
+
+    def test_light_unconfirmed_is_an_error(self):
+        p = self.make(wait_s=0.1)
+        p._on_report({"print": report("IDLE")})
+        self.assertIn("error", json.loads(p.light(True)))
+
+    def test_tools_while_off_answer_at_once(self):
+        p = self.make(wait_s=5.0)
+        with redirect_stdout(io.StringIO()):
+            p._on_disconnect()
+        start = time.monotonic()
+        light, status = json.loads(p.light(True)), json.loads(p.status_json())
+        self.assertLess(time.monotonic() - start, 0.05)
+        self.assertIn("off", light["error"])
+        self.assertEqual(status["state"], "off")
+
+    def test_status_json_leaves_out_the_bookkeeping(self):
+        p = self.make()
+        p._on_report({"print": report("RUNNING", percent=64, left=40)})
+        status = json.loads(p.status_json())
+        self.assertEqual((status["file"], status["percent"]), ("dummy_gripper_v3", 64))
+        self.assertFalse({"job", "news", "asked"} & set(status))
+
+    def test_only_ledctrl_and_pushall_are_ever_sent(self):
+        p = self.make(wait_s=0.05)
+        p._on_report({"print": report("IDLE")})
+        p.light(True)
+        p.light(False)
+        commands = {(m.get("pushing") or m.get("system"))["command"] for _, m in self.client.published}
+        self.assertLessEqual(commands, {"pushall", "ledctrl"})
+
+    def test_connect_failure_never_prints_the_code(self):
+        def broken():
+            raise RuntimeError("bad password SECRET123")
+        p = Printer("192.168.0.8", "SER", "SECRET123", self.told, client_factory=broken)
+        with redirect_stdout(io.StringIO()) as out:
+            p.start()
+        self.assertIn("RuntimeError", out.getvalue())
+        self.assertNotIn("SECRET123", out.getvalue())
+        self.assertEqual(p.summary()["state"], "off")
+
+    def test_schemas(self):
+        names = [x["function"]["name"] for x in self.make().schemas()]
+        self.assertEqual(names, ["printer_status", "printer_light"])
+        light = self.make().schemas()[1]["function"]
+        self.assertEqual(light["parameters"]["required"], ["on"])
+        self.assertIn("not the lamp", light["description"])
+        self.assertIn("never say", light["description"].lower())
+        for x in self.make().schemas():
+            self.assertIn(x["function"]["name"], tools.TOOL_MAP)
+            self.assertNotIn("SECRET123", json.dumps(x))
+
+    def test_from_env_needs_all_three(self):
+        env = {"PRINTER_IP": "192.168.0.8", "PRINTER_SERIAL": "SER", "PRINTER_ACCESS_CODE": "SECRET123"}
+        for missing in env:
+            with redirect_stdout(io.StringIO()) as out:
+                got = Printer.from_env({k: v for k, v in env.items() if k != missing}, data=Path(self._tmp.name))
+            self.assertIsNone(got)
+            self.assertIn("[printer] off", out.getvalue())
+        p = Printer.from_env(env, data=Path(self._tmp.name))
+        self.assertEqual((p.ip, p.serial), ("192.168.0.8", "SER"))
+        p.told.add("J1", "started")
+        self.assertTrue((Path(self._tmp.name) / "printer_told.json").exists())
+
+
+class ToolTests(unittest.TestCase):
+    def tearDown(self):
+        tools.set_printer(None)
+
+    def test_tool_functions_without_a_printer(self):
+        tools.set_printer(None)
+        for result in (tools.printer_status(), tools.printer_light(True)):
+            self.assertIn("isn't set up", json.loads(result)["error"])
+
+    def test_tool_functions_pass_through(self):
+        class P:
+            def status_json(self):
+                return '{"state": "idle"}'
+
+            def light(self, on):
+                return json.dumps({"light": "on" if on else "off"})
+        tools.set_printer(P())
+        self.assertEqual(json.loads(tools.printer_status())["state"], "idle")
+        self.assertEqual(json.loads(tools.printer_light(on=False))["light"], "off")
+
+    def test_status_is_never_reused_from_earlier(self):
+        self.assertIn("printer_status", tools.STALE_TOOLS)
 
 
 if __name__ == "__main__":

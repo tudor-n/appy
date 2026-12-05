@@ -588,6 +588,23 @@ def led_strip_set(on=None, white=None, color=None, brightness=None) -> str:
     return _led_strip.set(on=on, white=white, color=color, brightness=brightness)
 
 
+_printer = None  # a printer.Printer, set by main() when PRINTER_IP etc. are set
+_NO_PRINTER = json.dumps({"error": "The 3D printer isn't set up."})
+
+
+def set_printer(printer) -> None:
+    global _printer
+    _printer = printer
+
+
+def printer_status() -> str:
+    return _printer.status_json() if _printer else _NO_PRINTER
+
+
+def printer_light(on: bool = True) -> str:
+    return _printer.light(on) if _printer else _NO_PRINTER
+
+
 _presence = None  # the presence hub (presence.Hub), set by main()
 
 
@@ -675,6 +692,8 @@ TOOL_MAP = {
     "power_strip_switch": power_strip_switch,
     "led_strip_status": led_strip_status,
     "led_strip_set": led_strip_set,
+    "printer_status": printer_status,
+    "printer_light": printer_light,
 }
 
 # Words that make a message unmistakably about the weather. Deliberately excludes
@@ -1548,7 +1567,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
 # Tools whose results go stale: the agent drops them from the history after each turn,
 # so asking again calls the tool again (and shows its card) instead of reusing old data.
 # "what's playing" answers go stale as fast as the weather
-STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "led_strip_status"})
+STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "led_strip_status",
+                         "printer_status"})
 
 
 _turn = {"text": ""}  # Tudor's words for the current turn
