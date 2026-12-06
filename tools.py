@@ -705,6 +705,17 @@ _WEATHER_WORDS = re.compile(
     re.IGNORECASE,
 )
 # Time phrases that, shortly after a weather answer, mean "and the weather then?"
+# A question about the print (live 2026-12-06: "how's the print looking now?" was answered "still
+# paused" from memory, 15 s after it resumed). Not the light (printer_light) and not news he
+# tells ("I just started a print")
+_PRINT_QUESTION = re.compile(
+    r"^(?!.*\b(light|lamp|led)\b)"
+    r"(?=.*\b(print|printer|printing)\b)"
+    r"(?:.*\?\s*$|\s*(how|how's|hows|what|what's|whats|is|are|has|did|when|check|status|any)\b)",
+    re.IGNORECASE)
+_PRINT_FOLLOW_UP = re.compile(
+    r"^\s*(and\s+)?(check( it| again)?|now|still|done( yet)?|is it done( yet)?|finished( yet)?|"
+    r"how long( left)?|progress)\W*$", re.IGNORECASE)
 _TIME_FOLLOW_UP = re.compile(
     r"\b(now|again|later|tonight|today|tomorrow|morning|afternoon|evening|night|noon|"
     r"weekend|week|then|hourly|hours?|days?|in \d+|at \d+|\d+\s*(h|hrs?|mins?|minutes?)|"
@@ -1556,6 +1567,9 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
                                                 names_playlist=getattr(_dj, "names_playlist",
                                                                        lambda words: False))):
         return music
+    if _printer is not None and (_PRINT_QUESTION.search(text) or (
+            "printer_status" in recent_tools and _PRINT_FOLLOW_UP.match(text))):
+        return ForcedCall("printer_status", {})
     weather = bool(_WEATHER_WORDS.search(user_text)) or (
         "get_weather" in recent_tools and bool(_TIME_FOLLOW_UP.search(user_text))
     )

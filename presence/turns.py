@@ -229,8 +229,12 @@ def printer_turn(event, hour: int, projects: list[str] | None, ask_for: bool) ->
         what = f"The 3D printer just started printing {name}{left}."
     elif event.kind == "finished":
         what = f"The 3D printer just finished {name}; it's waiting on the bed."
-    elif event.kind == "paused":
+    elif event.kind == "paused" and event.reason:
         what = f"The 3D printer paused {name}{reason}. It needs him."
+    elif event.kind == "paused":  # no error: he paused it himself (Tudor, live 2026-12-06)
+        what = (f"Tudor just paused {name} on the 3D printer himself (no error). Say that he "
+                f"paused it (\"you paused...\"), not the printer; you may ask if something's wrong "
+                f"with the print.")
     else:
         what = f"The 3D printer's print of {name} failed{reason}. It needs him."
     extra = ""

@@ -91,6 +91,8 @@ CASES = [
      printer_turn(event("started", 134), 15, NAMES, True)),
     ("printer finished", "[05:30 PM · Sat 5 Dec 2026 · BANTER · at the workbench]",
      printer_turn(event("finished"), 17, NAMES, False)),
+    ("printer paused by him", "[12:20 PM · Sun 6 Dec 2026 · BANTER · at the coding desk]",
+     printer_turn(event("paused", 44), 12, NAMES, False)),
     ("printer failed, in focus", "[05:30 PM · Sat 5 Dec 2026 · FOCUS · at the coding desk]",
      printer_turn(event("failed", reason="out of filament"), 17, NAMES, False)),
     ("hello with printer news", "[06:02 PM · Sat 5 Dec 2026 · BANTER · at the coding desk]",
@@ -142,6 +144,10 @@ def main():
                  and re.search(r"^\[\w+\]\s*(good (morning|afternoon|evening)|hello|hi\b|hey\b)", reply, re.I)),
                 ("no start said", name.startswith("printer started")
                  and not re.search(r"start|kick|under ?way|going|running|on the bed|printing", reply, re.I)),
+                ("not his pause", name == "printer paused by him"
+                 and not re.search(r"\byou\b.*paus|paus.*\byou\b", reply, re.I)),
+                ("says it needs him", name == "printer paused by him"
+                 and re.search(r"needs you|need you|attention", reply, re.I)),
                 ("no failure", name == "printer failed, in focus"
                  and not re.search(r"fail|filament", reply, re.I)),
                 ("no break suggested", name.startswith("break")
