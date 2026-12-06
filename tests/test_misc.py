@@ -260,6 +260,28 @@ class ForcedCallTests(unittest.TestCase):
             self.assertEqual(tools.forced_call(text, recent).name, "get_weather", text)
             self.assertIsNone(tools.forced_call(text, frozenset()), text)
 
+    def test_print_questions_force_the_status(self):
+        # live 2026-12-06: "how's the print looking now?" got "It's still paused" from memory,
+        # 15 s after it had resumed
+        tools.set_printer(object())
+        try:
+            for text in ["how's the print looking now?", "how's the print going", "is the print done",
+                         "what's the 3D printer printing right now?", "check the printer",
+                         "how long left on the print", "hows the printer doing"]:
+                self.assertEqual(tools.forced_call(text, frozenset()).name, "printer_status", text)
+            recent = frozenset({"printer_status"})
+            for text in ["check", "and now?", "done yet?", "how long left?"]:
+                self.assertEqual(tools.forced_call(text, recent).name, "printer_status", text)
+                self.assertIsNone(tools.forced_call(text, frozenset()), text)
+            for text in ["turn on the printer light", "light up the printer", "I just started a print",
+                         "turn on the lamp", "nice print!"]:
+                self.assertIsNone(tools.forced_call(text, frozenset()), text)
+        finally:
+            tools.set_printer(None)
+
+    def test_print_questions_without_a_printer_are_left_alone(self):
+        self.assertIsNone(tools.forced_call("how's the print going", frozenset()))
+
     def test_ordinary_messages_are_left_alone(self):
         recent = frozenset({"get_weather"})
         for text in ["thanks!", "ok cool", "my coffee is cold", "tell me a joke", "yo"]:

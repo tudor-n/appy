@@ -22,12 +22,27 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from presence import break_turn, hello_turn, remark_turn
+from presence.turns import kept_line, printer_turn
+from printer import Event
 import tools
 from desk_client import projects_block
 from memory_client import system_prompt
 
 SAMPLE = {"core": "- Tudor lives in Sibiu.", "index": "appy | Appy | Tudor's voice assistant project | 2026-11-26"}
 PROJECTS = [{"slug": s, "title": s.title()} for s in ("dummy", "appy", "fifi", "workbench")]
+NAMES = [p["title"] for p in PROJECTS]
+
+
+def printer(state="printing", **kw):  # printer.summarize's dict
+    return {"state": state, "file": "dummy_gripper_v3", "percent": 64, "minutes_left": 40,
+            "layer": 30, "layers": 120, "error": None, "light": True, "job": "J1",
+            "news": False, "asked": True, **kw}
+
+
+def event(kind, left=0, reason=None):
+    return Event(kind, "J1", "dummy_gripper_v3", left, reason)
+
+
 CASES = [
     ("back after 25 min, afternoon, workbench",
      "[03:12 PM · Thu 3 Dec 2026 · BANTER · at the workbench]",
@@ -61,6 +76,27 @@ CASES = [
      "[09:40 PM · Fri 4 Dec 2026 · BANTER · at the coding desk]",
      remark_turn("desk", 21, {"tasks": [], "led": True, "music": True,
                               "projects": ["Appy", "Fifi", "DUMMY"]}, back=("corner", 14))),
+    ("remark, corner, printing 64%",
+     "[03:10 PM · Sat 5 Dec 2026 · BANTER · probably at the 3D printer (out of the cameras' view)]",
+     remark_turn("corner", 15, {"lamp": True, "music": False, "printer": printer()})),
+    ("corner idle, the whiteboard",
+     "[03:10 PM · Sat 5 Dec 2026 · BANTER · probably at the whiteboard (out of the cameras' view)]",
+     remark_turn("corner", 15, {"lamp": False, "music": False,
+                                "printer": printer("idle", light=False)})),
+    ("remark, corner, finished news",
+     "[03:10 PM · Sat 5 Dec 2026 · BANTER · probably at the 3D printer (out of the cameras' view)]",
+     remark_turn("corner", 15, {"lamp": True, "music": True,
+                                "printer": printer("finished", news=True)})),
+    ("printer started, with projects", "[03:12 PM · Sat 5 Dec 2026 · BANTER · at the coding desk]",
+     printer_turn(event("started", 134), 15, NAMES, True)),
+    ("printer finished", "[05:30 PM · Sat 5 Dec 2026 · BANTER · at the workbench]",
+     printer_turn(event("finished"), 17, NAMES, False)),
+    ("printer paused by him", "[12:20 PM · Sun 6 Dec 2026 · BANTER · at the coding desk]",
+     printer_turn(event("paused", 44), 12, NAMES, False)),
+    ("printer failed, in focus", "[05:30 PM · Sat 5 Dec 2026 · FOCUS · at the coding desk]",
+     printer_turn(event("failed", reason="out of filament"), 17, NAMES, False)),
+    ("hello with printer news", "[06:02 PM · Sat 5 Dec 2026 · BANTER · at the coding desk]",
+     hello_turn(40 * 60, False, "desk", "banter", 18, printer=kept_line(event("finished")))),
     ("break, desk", "[04:05 PM · Fri 4 Dec 2026 · BANTER · at the coding desk for 1 h 4 min]",
      break_turn("desk", 64, 16)),
 ]
@@ -98,6 +134,22 @@ def main():
                 ("echoes [presence]", "[presence" in reply.lower()),
                 (f"{words} words", words > MAX_WORDS),
                 ("mentions the whiteboard", name.startswith("remark") and "whiteboard" in reply.lower()),
+                ("talks about printing", name.startswith("corner idle")
+                 and re.search(r"print", reply, re.I)),
+                ("no progress", name == "remark, corner, printing 64%"
+                 and not re.search(r"64|gripper|40", reply, re.I)),
+                ("no print named", name.startswith(("printer", "hello with printer"))
+                 and not re.search(r"gripper|print", reply, re.I)),
+                ("greets him", name.startswith("printer")
+                 and re.search(r"^\[\w+\]\s*(good (morning|afternoon|evening)|hello|hi\b|hey\b)", reply, re.I)),
+                ("no start said", name.startswith("printer started")
+                 and not re.search(r"start|kick|under ?way|going|running|on the bed|printing", reply, re.I)),
+                ("not his pause", name == "printer paused by him"
+                 and not re.search(r"\byou\b.*paus|paus.*\byou\b", reply, re.I)),
+                ("says it needs him", name == "printer paused by him"
+                 and re.search(r"needs you|need you|attention", reply, re.I)),
+                ("no failure", name == "printer failed, in focus"
+                 and not re.search(r"fail|filament", reply, re.I)),
                 ("no break suggested", name.startswith("break")
                  and not BREAK.search(reply)),
                 ("offers what's on", any(name.startswith(k) and OFFER.search(reply)
