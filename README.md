@@ -79,8 +79,8 @@ older turns are folded into a summary between turns and the UI shows "compacting
 `CONTEXT_TOKENS` (default 24576) must match the context length the model is loaded with in
 LM Studio (the Mac's `~/start-mind.sh`).
 Set `APPY_DUMP_COMPACTION=1` to also write each compaction's exact prompt and the summary that
-came back to `<session>.compaction-N.txt` next to the log; `COMPACT_AT=2500` makes it happen
-sooner when testing.
+came back to `<session>.compaction-N.txt` next to the log; `COMPACT_AT=7000` makes it happen
+sooner when testing (keep it above the ~5k-token system prompt + tools, or every turn compacts).
 
 ## Music (Spotify, Riff)
 

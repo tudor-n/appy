@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import threading
 import unittest
 
 import httpx
@@ -870,8 +871,66 @@ class ContextSizeTests(unittest.TestCase):
 
     def test_ring_is_full_when_the_fixed_part_exceeds_compact_at(self):
         agent, _, _, ui = make_agent([], compact_at=10)
-        agent.report_context()
-        self.assertEqual(ui.contexts[-1][1], 1)
+        agent.report_context()  # no conversation yet: still full, compaction is due
+        tokens, limit = ui.contexts[-1]
+        self.assertEqual(limit, 1)
+        self.assertGreaterEqual(tokens, limit)
+
+    def test_preheat_racing_a_turn_keeps_the_turns_ratio(self):
+        # The turn's usage lands while the preheat is working out its own ratio
+        agent, client, _, _ = make_agent([])
+        preheat_sent = self.preheat_estimate(agent)
+
+        def responder(kwargs):
+            if kwargs.get("stream"):  # the turn, counted at 0.8
+                sent = estimate_tokens(kwargs["messages"]) + estimate_tokens(kwargs["tools"])
+                return iter([text_chunk("Hi."), usage_chunk(round(sent * 0.8), 5)])
+            return completion("", prompt_tokens=round(preheat_sent * 1.2))
+
+        client.responder = responder
+        real_estimate = agent_mod.estimate_tokens
+        turned = []
+
+        def estimate_during_preheat(obj):
+            # the preheat's first estimate: the whole turn runs right here
+            if threading.current_thread() is not threading.main_thread() and not turned:
+                turned.append(True)
+                runner = threading.Thread(target=run_quietly, args=(agent, "hi"))
+                runner.start()
+                runner.join(timeout=0.3)
+            return real_estimate(obj)
+
+        agent_mod.estimate_tokens = estimate_during_preheat
+        try:
+            preheater = threading.Thread(target=agent.preheat)
+            preheater.start()
+            preheater.join(timeout=5)
+        finally:
+            agent_mod.estimate_tokens = real_estimate
+        self.assertTrue(turned)
+        self.assertAlmostEqual(agent.token_ratio, 0.8, places=2)
+
+    def test_a_late_report_never_overwrites_a_newer_one(self):
+        # The preheat's report and the end of a turn's report race: the last one sent
+        # must be the current figure
+        agent, client, _, ui = make_agent([completion("", prompt_tokens=4000),
+                                           [text_chunk("Hi."), usage_chunk(4600, 5)]])
+        record = ui.context
+        runner = threading.Thread(target=run_quietly, args=(agent, "hi"))
+
+        def context(tokens, limit):
+            if threading.current_thread() is not threading.main_thread() and not runner.is_alive() \
+                    and not ui.contexts:  # the preheat's report: the turn finishes meanwhile
+                runner.start()
+                runner.join(timeout=0.3)
+            record(tokens, limit)
+
+        ui.context = context
+        preheater = threading.Thread(target=agent.preheat)
+        preheater.start()
+        preheater.join(timeout=5)
+        runner.join(timeout=5)
+        self.assertEqual(ui.contexts[-1], (agent.conversation_tokens(), agent.compact_at - 4000))
 
 
 class AgentLoggingTests(unittest.TestCase):
@@ -1057,6 +1116,14 @@ class MaybeCompactTests(unittest.TestCase):
         # compaction point + a reply with thinking + ~2k of user message and tool results
         self.assertLessEqual(compaction.COMPACT_AT + REPLY_MAX_TOKENS + REASONING_HEADROOM + 2000,
                              compaction.CONTEXT_TOKENS)
+
+    def test_turn_reserve_covers_a_thinking_turn(self):
+        # Near the limit a failed summary drops old turns instead of retrying; the room it
+        # keeps must fit a whole turn: input, a reply and its thinking
+        from agent import REASONING_HEADROOM, REPLY_MAX_TOKENS
+        self.assertGreaterEqual(compaction.TURN_RESERVE, REPLY_MAX_TOKENS + REASONING_HEADROOM + 2000)
+        # and the drop point stays above the compaction point, so a summary gets retried first
+        self.assertLess(compaction.COMPACT_AT, compaction.CONTEXT_TOKENS - compaction.TURN_RESERVE)
 
     def test_compaction_frees_at_least_half_the_conversation(self):
         def responder(kwargs):

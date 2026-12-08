@@ -508,7 +508,7 @@ def main():
     threading.Thread(target=agent.preheat, daemon=True).start()
     tools.prefetch()
 
-    agent.report_context()  # the compact ring starts at the system prompt + tools
+    agent.report_context()  # the compact ring starts empty: no conversation yet
     status.publish(force=True)  # clears "booting"
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 

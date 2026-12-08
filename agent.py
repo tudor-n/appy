@@ -211,6 +211,9 @@ class Agent:
         # The server's count for the system prompt + tool schemas (from preheat), the part
         # of the context compaction can't shrink; the ring leaves it out
         self.base_tokens: int | None = None
+        # preheat runs on its own thread: the count's fields change, and the count is
+        # reported, under this lock, so a late report can't overwrite a newer one
+        self._count_lock = threading.RLock()
         # Memory changes since the last turn (approved, edited, undone, auto-saved). The
         # system prompt's memory is built once at startup, so these ride along with the
         # next user message instead.
@@ -255,10 +258,11 @@ class Agent:
         usage = getattr(response, "usage", None)
         if not usage:
             return
-        self.base_tokens = usage.prompt_tokens
-        if self.last_usage is None:  # a turn's own count is the better guide
-            self._learn_ratio(usage.prompt_tokens,
-                              estimate_tokens(messages) + estimate_tokens(self.tools))
+        sent = estimate_tokens(messages) + estimate_tokens(self.tools)
+        with self._count_lock:
+            self.base_tokens = usage.prompt_tokens
+            if self.last_usage is None:  # a turn's own count is the better guide
+                self._learn_ratio(usage.prompt_tokens, sent)
         self.report_context()
 
     def _estimate_now(self) -> int:
@@ -293,8 +297,12 @@ class Agent:
         """Tell the UI how full the conversation is: the ring on the input pill fills up
         towards `compact_at`, leaving out the fixed system prompt + tools."""
         try:
-            self.ui.context(self.conversation_tokens(),
-                            max(1, self.compact_at - self.fixed_tokens()))
+            with self._count_lock:
+                room = self.compact_at - self.fixed_tokens()
+                if room <= 0:  # the fixed part alone is past the compaction point: full
+                    self.ui.context(1, 1)
+                else:
+                    self.ui.context(self.conversation_tokens(), room)
         except Exception as exc:  # a progress ring must never break a turn
             print(f"[ui] couldn't report context: {type(exc).__name__}: {exc}")
 
@@ -679,9 +687,10 @@ class Agent:
             for chunk in self.client.chat.completions.create(**request):
                 usage = getattr(chunk, "usage", None)
                 if usage:
-                    self.last_usage, self._sent_estimate = usage.prompt_tokens, sending
-                    if allow_tools:
-                        self._learn_ratio(usage.prompt_tokens, sending)
+                    with self._count_lock:
+                        self.last_usage, self._sent_estimate = usage.prompt_tokens, sending
+                        if allow_tools:
+                            self._learn_ratio(usage.prompt_tokens, sending)
                 if not chunk.choices:
                     continue  # the usage chunk has no choices
                 finish = getattr(chunk.choices[0], "finish_reason", None) or finish
