@@ -208,6 +208,9 @@ class Agent:
         self.last_usage: int | None = None
         self._sent_estimate = 0
         self.token_ratio = 1.0
+        # The server's count for the system prompt + tool schemas (from preheat), the part
+        # of the context compaction can't shrink; the ring leaves it out
+        self.base_tokens: int | None = None
         # Memory changes since the last turn (approved, edited, undone, auto-saved). The
         # system prompt's memory is built once at startup, so these ride along with the
         # next user message instead.
@@ -236,17 +239,27 @@ class Agent:
         return frozenset().union(*self._recent_turn_tools)
 
     def preheat(self):
-        """Send a 1-token request so the server caches the system prompt + tool schemas."""
+        """Send a 1-token request so the server caches the system prompt + tool schemas.
+        Its count measures that fixed part (and the ratio, if no turn has yet)."""
+        messages = [self.messages[0], {"role": "user", "content": "."}]
         try:
-            self.client.chat.completions.create(
+            response = self.client.chat.completions.create(
                 model=self.model,
-                messages=[self.messages[0], {"role": "user", "content": "."}],
+                messages=messages,
                 tools=self.tools,
                 max_tokens=1,
                 reasoning_effort="none",
             )
         except Exception:
-            pass
+            return
+        usage = getattr(response, "usage", None)
+        if not usage:
+            return
+        self.base_tokens = usage.prompt_tokens
+        if self.last_usage is None:  # a turn's own count is the better guide
+            self._learn_ratio(usage.prompt_tokens,
+                              estimate_tokens(messages) + estimate_tokens(self.tools))
+        self.report_context()
 
     def _estimate_now(self) -> int:
         """Estimate of what the next normal request would send: the history and every tool."""
@@ -265,11 +278,23 @@ class Agent:
             return self.last_usage + round(self.token_ratio * change)
         return round(self.token_ratio * self._estimate_now())
 
+    def fixed_tokens(self) -> int:
+        """The system prompt + tool schemas: measured by preheat, else estimated."""
+        if self.base_tokens is not None:
+            return self.base_tokens
+        return round(self.token_ratio * (estimate_tokens(self.messages[:1])
+                                         + estimate_tokens(self.tools)))
+
+    def conversation_tokens(self) -> int:
+        """The part of the context the conversation uses (what compaction can shrink)."""
+        return max(0, self.context_tokens() - self.fixed_tokens())
+
     def report_context(self):
-        """Tell the UI how close the conversation is to being compacted (the ring on the
-        input pill fills up towards `compact_at`)."""
+        """Tell the UI how full the conversation is: the ring on the input pill fills up
+        towards `compact_at`, leaving out the fixed system prompt + tools."""
         try:
-            self.ui.context(self.context_tokens(), self.compact_at)
+            self.ui.context(self.conversation_tokens(),
+                            max(1, self.compact_at - self.fixed_tokens()))
         except Exception as exc:  # a progress ring must never break a turn
             print(f"[ui] couldn't report context: {type(exc).__name__}: {exc}")
 

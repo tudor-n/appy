@@ -334,14 +334,15 @@ async def play_desk(ws: WebSocket, desk: MockDesk) -> None:
         await asyncio.sleep(pause)
 
 
-# The compact ring: a made-up context size that grows with the history, against the
-# real backend's default auto-compact point
-MOCK_COMPACT_AT = 9500
+# The compact ring: a made-up conversation size that grows with the history, against
+# the room the real backend's defaults leave it before auto-compacting (COMPACT_AT minus
+# the system prompt + tools)
+MOCK_CONTEXT_LIMIT = 11000
 
 
 def context_event(history: List[Dict[str, str]]) -> dict:
-    tokens = 3200 + sum(450 + len(m["content"]) for m in history)
-    return {"type": "context", "tokens": tokens, "limit": MOCK_COMPACT_AT}
+    tokens = sum(450 + len(m["content"]) for m in history)
+    return {"type": "context", "tokens": tokens, "limit": MOCK_CONTEXT_LIMIT}
 
 
 # --demo: (user text, events Appy answers with, reply text, expression)

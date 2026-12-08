@@ -810,6 +810,53 @@ class ContextSizeTests(unittest.TestCase):
         run_quietly(agent, "again")
         self.assertEqual(agent.context_tokens(), before)
 
+    @staticmethod
+    def preheat_estimate(agent) -> int:
+        return (estimate_tokens([agent.messages[0], {"role": "user", "content": "."}])
+                + estimate_tokens(agent.tools))
+
+    def test_preheat_measures_the_fixed_part(self):
+        agent, client, _, ui = make_agent([], compact_at=16000)
+        client.scripts = [completion("", prompt_tokens=round(self.preheat_estimate(agent) * 0.8))]
+        agent.preheat()
+        self.assertEqual(agent.base_tokens, round(self.preheat_estimate(agent) * 0.8))
+        self.assertAlmostEqual(agent.token_ratio, 0.8, places=2)
+        self.assertEqual(ui.contexts[-1], (0, 16000 - agent.base_tokens))
+
+    def test_preheat_keeps_a_ratio_measured_in_conversation(self):
+        agent, client, _, _ = make_agent([])
+
+        def responder(kwargs):  # a turn the server counts at 80% of the estimate
+            sent = estimate_tokens(kwargs["messages"]) + estimate_tokens(kwargs["tools"])
+            return iter([text_chunk("Hi."), usage_chunk(round(sent * 0.8), 5)])
+
+        client.responder = responder
+        run_quietly(agent, "hi")
+        client.responder = None  # then a late preheat that would say 1.2
+        client.scripts = [completion("", prompt_tokens=round(self.preheat_estimate(agent) * 1.2))]
+        agent.preheat()
+        self.assertAlmostEqual(agent.token_ratio, 0.8, places=2)
+
+    def test_failed_preheat_falls_back_to_the_estimate(self):
+        agent, _, _, ui = make_agent([ConnectionError("down")], compact_at=16000)
+        agent.preheat()
+        self.assertIsNone(agent.base_tokens)
+        fixed = estimate_tokens(agent.messages[:1]) + estimate_tokens(agent.tools)
+        agent.report_context()
+        self.assertEqual(ui.contexts[-1], (0, 16000 - fixed))
+
+    def test_ring_counts_only_the_conversation(self):
+        agent, _, _, ui = make_agent([completion("", prompt_tokens=4000),
+                                      [text_chunk("Hi."), usage_chunk(4600, 5)]])
+        agent.preheat()
+        run_quietly(agent, "hi")
+        self.assertEqual(ui.contexts[-1][0], agent.context_tokens() - 4000)
+
+    def test_ring_is_full_when_the_fixed_part_exceeds_compact_at(self):
+        agent, _, _, ui = make_agent([], compact_at=10)
+        agent.report_context()
+        self.assertEqual(ui.contexts[-1][1], 1)
+
 
 class AgentLoggingTests(unittest.TestCase):
     def test_plain_reply_is_logged(self):
@@ -891,12 +938,13 @@ class MaybeCompactTests(unittest.TestCase):
         )
         prefill(agent, 12)
         run_quietly(agent, "hi")
-        self.assertEqual(ui.contexts[-1], (agent.context_tokens(), 9500))
+        before = agent.conversation_tokens()
+        self.assertEqual(ui.contexts[-1], (before, 9500 - agent.fixed_tokens()))
         with contextlib.redirect_stdout(io.StringIO()):
             agent.maybe_compact()
         tokens, limit = ui.contexts[-1]
-        self.assertEqual(limit, 9500)
-        self.assertLess(tokens, 9500)  # the ring drops once the history is folded
+        self.assertEqual(limit, 9500 - agent.fixed_tokens())
+        self.assertLess(tokens, before)  # the ring drops once the history is folded
 
     def test_failed_summary_keeps_history_under_the_limit(self):
         agent, _, _, _ = make_agent(
