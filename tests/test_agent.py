@@ -810,6 +810,22 @@ class ContextSizeTests(unittest.TestCase):
         run_quietly(agent, "again")
         self.assertEqual(agent.context_tokens(), before)
 
+    def test_tools_off_round_counts_the_schemas_it_did_not_send(self):
+        # With tool_choice "none" the server leaves the tool schemas out of the prompt
+        # (measured on LM Studio: 26 tokens instead of 1175); the next normal request has them
+        agent, client, _, _ = make_agent([])
+
+        def responder(kwargs):  # counted at 80% of the messages alone
+            return iter([text_chunk("Hi."),
+                         usage_chunk(round(0.8 * estimate_tokens(kwargs["messages"])), 5)])
+
+        client.responder = responder
+        run_quietly(agent, "hi", tools=False)
+        self.assertEqual(client.calls[-1]["tool_choice"], "none")
+        self.assertEqual(agent.token_ratio, 1.0)  # a prompt without tools says nothing about them
+        self.assertGreater(agent.context_tokens() - agent.last_usage,
+                           estimate_tokens(agent.tools) // 2)
+
     @staticmethod
     def preheat_estimate(agent) -> int:
         return (estimate_tokens([agent.messages[0], {"role": "user", "content": "."}])

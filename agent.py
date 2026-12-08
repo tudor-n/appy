@@ -619,7 +619,10 @@ class Agent:
             request["tool_choice"] = "none"
         elif force_tool:
             request["tool_choice"] = "required"
-        sending = estimate_tokens(self.messages) + estimate_tokens(tools)
+        # With tool_choice "none" the server leaves the schemas out of the prompt (LM Studio:
+        # 26 tokens instead of 1175), so they aren't counted as sent; context_tokens() adds
+        # them back, and such a prompt doesn't teach the ratio (it's mostly schemas' JSON)
+        sending = estimate_tokens(self.messages) + (estimate_tokens(tools) if allow_tools else 0)
 
         hidden = HiddenChannelFilter()  # before the tag parser: the tag can follow it
         tags = ExpressionTagParser()
@@ -677,7 +680,8 @@ class Agent:
                 usage = getattr(chunk, "usage", None)
                 if usage:
                     self.last_usage, self._sent_estimate = usage.prompt_tokens, sending
-                    self._learn_ratio(usage.prompt_tokens, sending)
+                    if allow_tools:
+                        self._learn_ratio(usage.prompt_tokens, sending)
                 if not chunk.choices:
                     continue  # the usage chunk has no choices
                 finish = getattr(chunk.choices[0], "finish_reason", None) or finish
