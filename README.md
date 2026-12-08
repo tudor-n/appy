@@ -77,7 +77,9 @@ Each run writes a JSONL log of the conversation to `~/.local/share/appy/logs/<se
 (override with `APPY_LOG_DIR`). When a run's context passes `COMPACT_AT` tokens (default 16000),
 older turns are folded into a summary between turns and the UI shows "compacting…".
 `CONTEXT_TOKENS` (default 24576) must match the context length the model is loaded with in
-LM Studio (the Mac's `~/start-mind.sh`).
+LM Studio: the Mac's `~/start-mind.sh`, and the model's saved default in
+`~/.lmstudio/.internal/user-concrete-model-default-config/` (used when LM Studio loads it on
+demand, e.g. after a crash; without it that load gets 8192).
 Set `APPY_DUMP_COMPACTION=1` to also write each compaction's exact prompt and the summary that
 came back to `<session>.compaction-N.txt` next to the log; `COMPACT_AT=7000` makes it happen
 sooner when testing (keep it above the ~5k-token system prompt + tools, or every turn compacts).
