@@ -740,10 +740,10 @@ class ContextSizeTests(unittest.TestCase):
     def test_usage_chunk_sets_context_tokens(self):
         agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(9000, 50)]])
         run_quietly(agent, "hi")
-        # The server's prompt count plus the reply that was appended after it
-        self.assertEqual(
-            agent.context_tokens(), 9000 + estimate_tokens([{"role": "assistant", "content": "Hi."}])
-        )
+        # The server's prompt count plus the reply appended after it, scaled by the ratio
+        # (within rounding: estimating a list isn't exactly additive)
+        reply = estimate_tokens([{"role": "assistant", "content": "Hi."}])
+        self.assertAlmostEqual(agent.context_tokens(), 9000 + agent.token_ratio * reply, delta=3)
         self.assertEqual(client.calls[0]["stream_options"], {"include_usage": True})
 
     def test_reasoning_tokens_do_not_count(self):
@@ -760,6 +760,55 @@ class ContextSizeTests(unittest.TestCase):
             agent.context_tokens(),
             estimate_tokens(agent.messages) + estimate_tokens(agent.tools),
         )
+
+    def test_ratio_is_learned_from_the_server(self):
+        agent, client, _, _ = make_agent([])
+
+        def responder(kwargs):  # the server counts 80% of what the estimate says was sent
+            sent = estimate_tokens(kwargs["messages"]) + estimate_tokens(kwargs["tools"])
+            return iter([text_chunk("Hi."), usage_chunk(round(sent * 0.8), 5)])
+
+        client.responder = responder
+        run_quietly(agent, "hi")
+        self.assertAlmostEqual(agent.token_ratio, 0.8, places=2)
+
+    def test_count_drops_when_the_history_shrinks(self):
+        agent, _, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(9000, 5)]])
+        prefill(agent, 2)
+        run_quietly(agent, "hi")
+        before = agent.context_tokens()
+        removed = estimate_tokens(agent.messages[1:3])
+        del agent.messages[1:3]
+        # within rounding: estimating a list isn't exactly additive
+        self.assertAlmostEqual(before - agent.context_tokens(),
+                               agent.token_ratio * removed, delta=3)
+
+    def test_stale_tool_exchange_is_not_counted_after_the_turn(self):
+        # get_weather is stale: its big result leaves the history once the turn is over
+        agent, _, _, _ = make_agent(
+            [[tool_chunk(0, "c1", "get_weather", "{}"), usage_chunk(5000, 5)],
+             [text_chunk("Sunny."), usage_chunk(8000, 5)]],
+            run_tool=lambda name, args: "w" * 6000,
+            stale_tools=frozenset({"get_weather"}),
+        )
+        run_quietly(agent, "weather?")
+        self.assertLess(agent.context_tokens(), 8000)
+
+    def test_forced_round_still_counts_every_tool(self):
+        # A forced request carries one schema; the next normal request sends them all
+        agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(3000, 5)]])
+        run_quietly(agent, "hi", force=ForcedCall("get_weather", None))  # answered with text
+        self.assertEqual(len(client.calls[-1]["tools"]), 1)
+        self.assertGreater(agent.context_tokens() - agent.last_usage,
+                           estimate_tokens(agent.tools) // 2)
+
+    def test_rolled_back_turn_leaves_the_count_as_it_was(self):
+        agent, _, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(5000, 5)],
+                                     ConnectionError("down")])
+        run_quietly(agent, "hi")
+        before = agent.context_tokens()
+        run_quietly(agent, "again")
+        self.assertEqual(agent.context_tokens(), before)
 
 
 class AgentLoggingTests(unittest.TestCase):
@@ -832,7 +881,7 @@ class MaybeCompactTests(unittest.TestCase):
 
         self.assertEqual(statuses(ui)[-2:], ["compacting", "idle"])
         self.assertEqual(log.events[-1], ("compaction", {"summary": "FACTS: x"}))
-        self.assertIsNone(agent.last_usage)
+        self.assertLess(agent.context_tokens(), 9500)
         self.assertEqual(agent.messages[1]["content"], compaction.SUMMARY_PREFIX + "FACTS: x")
 
     def test_context_is_reported_after_each_turn_and_compaction(self):
@@ -842,7 +891,7 @@ class MaybeCompactTests(unittest.TestCase):
         )
         prefill(agent, 12)
         run_quietly(agent, "hi")
-        self.assertEqual(ui.contexts[-1], (9600 + estimate_tokens(agent.messages[-1:]), 9500))
+        self.assertEqual(ui.contexts[-1], (agent.context_tokens(), 9500))
         with contextlib.redirect_stdout(io.StringIO()):
             agent.maybe_compact()
         tokens, limit = ui.contexts[-1]
