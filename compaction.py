@@ -11,12 +11,15 @@ import math
 import re
 from pathlib import Path
 
-COMPACT_AT = 9500
-CONTEXT_TOKENS = 16384
-# Room a single turn needs. If a failed summary leaves the session closer than this to
-# the context limit, the older turns are dropped without a summary instead of retried.
-TURN_RESERVE = 3500
-TAIL_BUDGET = 2500
+COMPACT_AT = 16000
+# Must match the context length the model is loaded with (the Mac's ~/start-mind.sh)
+CONTEXT_TOKENS = 24576
+# Room a single turn needs: ~2k of user message and tool results, plus a reply with its
+# thinking (agent.REPLY_MAX_TOKENS + agent.REASONING_HEADROOM). If a failed summary leaves
+# the session closer than this to the context limit, the older turns are dropped without
+# a summary instead of retried.
+TURN_RESERVE = 6500
+TAIL_BUDGET = 3500
 SUMMARY_MAX = 700
 TOOL_RESULT_CHARS = 200
 # What prune_old_tool_outputs leaves in place of an old tool result

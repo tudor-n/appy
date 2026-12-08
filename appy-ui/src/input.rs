@@ -339,7 +339,7 @@ fn ring_fill(tokens: u64, limit: u64) -> f64 {
 
 fn ring_tooltip(fill: f64) -> String {
     format!(
-        "Context {}% full. Click to compact the conversation",
+        "Conversation {}% full. Click to compact it",
         (fill * 100.0).round()
     )
 }
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(ring_fill(10, 0), 1.0); // never divides by zero
         assert_eq!(
             ring_tooltip(0.642),
-            "Context 64% full. Click to compact the conversation"
+            "Conversation 64% full. Click to compact it"
         );
     }
 }

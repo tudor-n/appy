@@ -112,9 +112,12 @@ def usage_chunk(prompt_tokens: int, completion_tokens: int):
     return SimpleNamespace(choices=[], usage=usage)
 
 
-def completion(text: str):
-    """A non-streamed chat completion response."""
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+def completion(text: str, prompt_tokens: int | None = None):
+    """A non-streamed chat completion response, with the server's usage if `prompt_tokens`."""
+    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+    if prompt_tokens is not None:
+        response.usage = SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=1)
+    return response
 
 
 class FakePlaylistSpotify:

@@ -18,6 +18,7 @@ from presence.state import led_on, outlet_on, project_names, today_tasks
 from presence.turns import READS, printer_busy
 import tools
 from agent import Agent, model_client
+from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
 from player import BackgroundPlayer
 from hearing import Ear
@@ -463,10 +464,10 @@ def main():
         on_tool_result=show_tool_card,
         stale_tools=tools.STALE_TOOLS,
         log=log,
-        compact_at=int(os.getenv("COMPACT_AT", "9500")),
-        tail_budget=int(os.getenv("TAIL_BUDGET", "2500")),
-        summary_max=int(os.getenv("SUMMARY_MAX", "700")),
-        context_limit=int(os.getenv("CONTEXT_TOKENS", "16384")),
+        compact_at=int(os.getenv("COMPACT_AT", str(COMPACT_AT))),
+        tail_budget=int(os.getenv("TAIL_BUDGET", str(TAIL_BUDGET))),
+        summary_max=int(os.getenv("SUMMARY_MAX", str(SUMMARY_MAX))),
+        context_limit=int(os.getenv("CONTEXT_TOKENS", str(CONTEXT_TOKENS))),
         # APPY_DUMP_COMPACTION=1: write each compaction's prompt + summary next to the log
         compaction_dump=log.path.with_suffix("") if os.getenv("APPY_DUMP_COMPACTION") else None,
         note_attacher=combine(attacher, spec_attacher),
@@ -507,7 +508,7 @@ def main():
     threading.Thread(target=agent.preheat, daemon=True).start()
     tools.prefetch()
 
-    agent.report_context()  # the compact ring starts at the system prompt + tools
+    agent.report_context()  # the compact ring starts empty: no conversation yet
     status.publish(force=True)  # clears "booting"
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 

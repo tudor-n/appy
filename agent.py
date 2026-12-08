@@ -41,6 +41,9 @@ SKIPPED_FORCED_REPLY = {
 # ~25 tokens; 99% of replies were under 190 tokens over two days.
 FORCED_MAX_TOKENS = 256
 REPLY_MAX_TOKENS = 1500
+# Bounds on token_ratio (the server's count / estimate_tokens), so one odd reading can't
+# throw the context ring far off. Measured on Gemma: ~0.82.
+RATIO_MIN, RATIO_MAX = 0.5, 1.5
 # With reasoning on, Gemma thinks first, out of the same budget (as appy_memory/llm.py)
 REASONING_HEADROOM = 3000
 # Give up on the model after this long without a byte from it (the read timeout counts
@@ -197,11 +200,20 @@ class Agent:
         self._recent_turn_tools: deque[frozenset[str]] = deque(maxlen=RECENT_TURNS)
         self._synthetic_calls = 0
         self.messages: list[dict] = [{"role": "system", "content": system_prompt}]
-        # The server's prompt_tokens for the last request, and how many messages that
-        # prompt held (completion_tokens is not used: it includes reasoning tokens that
-        # never enter the history)
+        # The server's prompt_tokens for the last request that reported one, and our own
+        # estimate of what that request sent (completion_tokens is not used: it includes
+        # reasoning tokens that never enter the history). context_tokens() adds the
+        # estimated change since, scaled by token_ratio (real / estimated, learned from
+        # every request), so pruning, dropped tool calls and compaction all count.
         self.last_usage: int | None = None
-        self._usage_messages = 0
+        self._sent_estimate = 0
+        self.token_ratio = 1.0
+        # The server's count for the system prompt + tool schemas (from preheat), the part
+        # of the context compaction can't shrink; the ring leaves it out
+        self.base_tokens: int | None = None
+        # preheat runs on its own thread: the count's fields change, and the count is
+        # reported, under this lock, so a late report can't overwrite a newer one
+        self._count_lock = threading.RLock()
         # Memory changes since the last turn (approved, edited, undone, auto-saved). The
         # system prompt's memory is built once at startup, so these ride along with the
         # next user message instead.
@@ -230,30 +242,67 @@ class Agent:
         return frozenset().union(*self._recent_turn_tools)
 
     def preheat(self):
-        """Send a 1-token request so the server caches the system prompt + tool schemas."""
+        """Send a 1-token request so the server caches the system prompt + tool schemas.
+        Its count measures that fixed part (and the ratio, if no turn has yet)."""
+        messages = [self.messages[0], {"role": "user", "content": "."}]
         try:
-            self.client.chat.completions.create(
+            response = self.client.chat.completions.create(
                 model=self.model,
-                messages=[self.messages[0], {"role": "user", "content": "."}],
+                messages=messages,
                 tools=self.tools,
                 max_tokens=1,
                 reasoning_effort="none",
             )
         except Exception:
-            pass
+            return
+        usage = getattr(response, "usage", None)
+        if not usage:
+            return
+        sent = estimate_tokens(messages) + estimate_tokens(self.tools)
+        with self._count_lock:
+            self.base_tokens = usage.prompt_tokens
+            if self.last_usage is None:  # a turn's own count is the better guide
+                self._learn_ratio(usage.prompt_tokens, sent)
+        self.report_context()
 
-    def context_tokens(self) -> int:
-        """Size of the conversation as the model sees it: the server's own count from the
-        last request when it reports one, otherwise an estimate."""
-        if self.last_usage is not None:
-            return self.last_usage + estimate_tokens(self.messages[self._usage_messages:])
+    def _estimate_now(self) -> int:
+        """Estimate of what the next normal request would send: the history and every tool."""
         return estimate_tokens(self.messages) + estimate_tokens(self.tools)
 
+    def _learn_ratio(self, real: int, estimated: int) -> None:
+        if estimated > 0:
+            self.token_ratio = min(RATIO_MAX, max(RATIO_MIN, real / estimated))
+
+    def context_tokens(self) -> int:
+        """Size of the conversation as the model sees it: the server's count for the last
+        request plus the scaled, estimated change since (messages added, removed or
+        pruned; a forced request's missing tools), or a scaled estimate before any count."""
+        if self.last_usage is not None:
+            change = self._estimate_now() - self._sent_estimate
+            return self.last_usage + round(self.token_ratio * change)
+        return round(self.token_ratio * self._estimate_now())
+
+    def fixed_tokens(self) -> int:
+        """The system prompt + tool schemas: measured by preheat, else estimated."""
+        if self.base_tokens is not None:
+            return self.base_tokens
+        return round(self.token_ratio * (estimate_tokens(self.messages[:1])
+                                         + estimate_tokens(self.tools)))
+
+    def conversation_tokens(self) -> int:
+        """The part of the context the conversation uses (what compaction can shrink)."""
+        return max(0, self.context_tokens() - self.fixed_tokens())
+
     def report_context(self):
-        """Tell the UI how close the conversation is to being compacted (the ring on the
-        input pill fills up towards `compact_at`)."""
+        """Tell the UI how full the conversation is: the ring on the input pill fills up
+        towards `compact_at`, leaving out the fixed system prompt + tools."""
         try:
-            self.ui.context(self.context_tokens(), self.compact_at)
+            with self._count_lock:
+                room = self.compact_at - self.fixed_tokens()
+                if room <= 0:  # the fixed part alone is past the compaction point: full
+                    self.ui.context(1, 1)
+                else:
+                    self.ui.context(self.conversation_tokens(), room)
         except Exception as exc:  # a progress ring must never break a turn
             print(f"[ui] couldn't report context: {type(exc).__name__}: {exc}")
 
@@ -353,7 +402,6 @@ class Agent:
             )
             if summary:
                 self.log.compaction(summary=summary)
-            self.last_usage = None  # the server's count is for the old, longer history
         finally:
             self.report_context()
             self.status.set_phase("idle")
@@ -579,8 +627,10 @@ class Agent:
             request["tool_choice"] = "none"
         elif force_tool:
             request["tool_choice"] = "required"
-        self.last_usage = None
-        self._usage_messages = len(self.messages)
+        # With tool_choice "none" the server leaves the schemas out of the prompt (LM Studio:
+        # 26 tokens instead of 1175), so they aren't counted as sent; context_tokens() adds
+        # them back, and such a prompt doesn't teach the ratio (it's mostly schemas' JSON)
+        sending = estimate_tokens(self.messages) + (estimate_tokens(tools) if allow_tools else 0)
 
         hidden = HiddenChannelFilter()  # before the tag parser: the tag can follow it
         tags = ExpressionTagParser()
@@ -637,7 +687,10 @@ class Agent:
             for chunk in self.client.chat.completions.create(**request):
                 usage = getattr(chunk, "usage", None)
                 if usage:
-                    self.last_usage = usage.prompt_tokens
+                    with self._count_lock:
+                        self.last_usage, self._sent_estimate = usage.prompt_tokens, sending
+                        if allow_tools:
+                            self._learn_ratio(usage.prompt_tokens, sending)
                 if not chunk.choices:
                     continue  # the usage chunk has no choices
                 finish = getattr(chunk.choices[0], "finish_reason", None) or finish

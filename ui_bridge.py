@@ -183,8 +183,9 @@ class UiBridge:
         self.emit({"type": "response", "text": text, "expression": expression})
 
     def context(self, tokens: int, limit: int):
-        """How much of the context the conversation uses: `limit` is where it gets
-        compacted automatically. The input pill's compact ring fills up towards it."""
+        """How full the conversation is: `tokens` leaves out the fixed system prompt and
+        tool schemas, and `limit` is the room it has before it's compacted automatically
+        (COMPACT_AT minus that fixed part). The input pill's compact ring fills up towards it."""
         self.last_context = {"type": "context", "tokens": max(0, int(tokens)),
                              "limit": max(1, int(limit))}
         self.emit(self.last_context)
