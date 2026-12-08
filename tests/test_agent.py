@@ -1034,6 +1034,31 @@ class MaybeCompactTests(unittest.TestCase):
                 self.assertFalse(prev["role"] == cur["role"] == "user")
         self.assertGreaterEqual(compactions, 1)
 
+    def test_defaults_leave_room_for_a_turn(self):
+        from agent import REASONING_HEADROOM, REPLY_MAX_TOKENS
+        self.assertEqual((compaction.COMPACT_AT, compaction.CONTEXT_TOKENS, compaction.TAIL_BUDGET),
+                         (16000, 24576, 3500))
+        # compaction point + a reply with thinking + ~2k of user message and tool results
+        self.assertLessEqual(compaction.COMPACT_AT + REPLY_MAX_TOKENS + REASONING_HEADROOM + 2000,
+                             compaction.CONTEXT_TOKENS)
+
+    def test_compaction_frees_at_least_half_the_conversation(self):
+        def responder(kwargs):
+            if kwargs.get("stream"):
+                return iter([text_chunk("r" * 600)])
+            return completion("FACTS: " + "s" * 300)
+
+        agent, _, _, _ = make_agent([], client=FakeClient(responder=responder))  # defaults
+        for i in range(200):
+            run_quietly(agent, f"turn {i} " + "q" * 600)
+            before = agent.conversation_tokens()
+            with contextlib.redirect_stdout(io.StringIO()):
+                if agent.maybe_compact():
+                    break
+        else:
+            self.fail("never compacted")
+        self.assertLessEqual(agent.conversation_tokens(), before / 2)
+
 
 class PruneTests(unittest.TestCase):
     def test_prunes_only_old_tool_outputs(self):
