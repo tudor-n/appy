@@ -506,10 +506,12 @@ class AgentTurnTests(unittest.TestCase):
     def test_skipped_forced_call_without_fallback_says_it_wasnt_done(self):
         # "remember it": only the model knows what to save. If it skips the call anyway,
         # its "I've saved it" must not reach Tudor (seen live: three false claims in a row)
-        agent, client, speaker, ui = make_agent([[text_chunk("[focused] I've saved the UI bug.")]])
+        agent, client, speaker, ui = make_agent([[text_chunk("[focused] I've saved the UI bug.")],
+                                                 [text_chunk("[focused] Saved it, sir.")]])
         run_quietly(agent, "remember it", force=ForcedCall("memory_remember", None))
 
-        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(len(client.calls), 2)  # retried once with only memory_remember
+        self.assertNotIn("Saved it, sir", " ".join(speaker.spoken))
         self.assertNotIn("saved the UI bug", " ".join(speaker.spoken))
         self.assertIn(("response", agent_mod.SKIPPED_FORCED_REPLY["memory_remember"], "skeptical"),
                       ui.events)
@@ -800,10 +802,19 @@ class ContextSizeTests(unittest.TestCase):
     def test_forced_round_counts_every_tool_once(self):
         # A forced request sends every schema, as the next normal one does: none to add back
         agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(3000, 5)]])
-        run_quietly(agent, "hi", force=ForcedCall("get_weather", None))  # answered with text
-        self.assertEqual(client.calls[-1]["tools"], agent.tools)
+        run_quietly(agent, "hi", force=ForcedCall("get_weather", {"day": 0}))  # answered with text
+        self.assertEqual(client.calls[0]["tools"], agent.tools)
         self.assertLess(agent.context_tokens() - agent.last_usage,
                         estimate_tokens(agent.tools) // 2)
+
+    def test_a_narrowed_retry_counts_the_schemas_it_left_out(self):
+        # the retry of a skipped forced call sends one tool; the next request sends them all
+        agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(3000, 5)],
+                                          [text_chunk("Hi."), usage_chunk(2000, 5)]])
+        run_quietly(agent, "hi", force=ForcedCall("get_weather", None))
+        self.assertEqual(len(client.calls[1]["tools"]), 1)
+        left_out = estimate_tokens(agent.tools) - estimate_tokens(client.calls[1]["tools"])
+        self.assertGreater(agent.context_tokens() - agent.last_usage, left_out // 2)
 
     def test_rolled_back_turn_leaves_the_count_as_it_was(self):
         agent, _, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(5000, 5)],
@@ -1349,6 +1360,7 @@ class CacheFriendlyRequestTests(unittest.TestCase):
         ran = []
         agent, client, speaker, ui = self._agent([
             [tool_chunk(0, "c1", "desk_add", '{"kind":"note","text":"hubs: +0.2 mm"}')],
+            [text_chunk("Filed it.")],  # the retry, offered only memory_remember, skips again
         ], ran)
         run_quietly(agent, "remember that the hubs need 0.2 mm more clearance",
                     force=ForcedCall("memory_remember", None))
@@ -1357,8 +1369,40 @@ class CacheFriendlyRequestTests(unittest.TestCase):
         self.assertEqual(ran, [])
         self.assertEqual(" ".join(speaker.spoken), skipped)
         self.assertEqual([e for e in ui.events if e[0] == "response"], [("response", skipped, "skeptical")])
-        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(len(client.calls), 2)
         self.assertEqual(agent.messages[-1], {"role": "assistant", "content": skipped})
+
+    def test_a_skip_with_nothing_to_fall_back_on_is_retried_with_only_that_tool(self):
+        # Offered all 18 tools, LM Studio doesn't hold Gemma to "required": on "remember i
+        # like this one" it wrote "I've added it" with no call, 19/50 in the mock-main run
+        # (11% before, with only the forced tool offered). Retried with only that tool, the
+        # save isn't lost; the cache misses only on this rare retry
+        ran = []
+        agent, client, speaker, _ = self._agent([
+            [text_chunk("[happy] I've added it to your music list.")],
+            [tool_chunk(0, "c1", "memory_remember", '{"slug":"music","text":"Tudor likes Call My Name."}')],
+            [text_chunk("Saved.")],
+        ], ran)
+        run_quietly(agent, "remember i like this one", force=ForcedCall("memory_remember", None))
+
+        self.assertEqual(ran, [("memory_remember", {"slug": "music", "text": "Tudor likes Call My Name."})])
+        self.assertEqual(speaker.spoken, ["Saved."])
+        retry = client.calls[1]
+        self.assertEqual([t["function"]["name"] for t in retry["tools"]], ["memory_remember"])
+        self.assertEqual(retry["tool_choice"], "required")
+        self.assertEqual(len(client.calls[0]["tools"]), len(self.TOOLS))  # the first round: all
+        self.assertEqual(len(client.calls[2]["tools"]), len(self.TOOLS))  # and after it: all again
+
+    def test_a_retried_skip_that_skips_again_says_it_wasnt_done(self):
+        ran = []
+        agent, client, speaker, _ = self._agent([
+            [text_chunk("I've added it.")], [text_chunk("Added it, sir.")],
+        ], ran)
+        run_quietly(agent, "remember i like this one", force=ForcedCall("memory_remember", None))
+
+        self.assertEqual(ran, [])
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(" ".join(speaker.spoken), agent_mod.SKIPPED_FORCED_REPLY["memory_remember"])
 
     def test_the_forced_call_among_others_is_no_skip(self):
         ran = []

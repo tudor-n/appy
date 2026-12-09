@@ -458,7 +458,8 @@ class Agent:
                     forced = ForcedCall(name, None)
                     reply, expression, tool_calls, finish = self._stream_round(
                         effort, speak_aloud, allow_tools, name, hold=True, said=said)
-            if forced and finish in ("length", "timeout"):
+            cut_off = bool(forced) and finish in ("length", "timeout")
+            if cut_off:
                 # Stopped before it finished: whatever it wrote is no call to run. Treated
                 # as a skipped call, and what it wrote is logged to find out why it ran away
                 output = "".join(c["function"]["arguments"] for c in tool_calls) or reply
@@ -489,6 +490,21 @@ class Agent:
                 print(f"[model called {other} instead of {forced.name}; not made] ", end="", flush=True)
                 self.log.forced_cut_off(name=forced.name, reason="other_tool", output=other)
                 tool_calls = []
+            if skipped and forced.fallback_args is None and allow_tools and not retried \
+                    and not cut_off:  # a runaway isn't run twice, nor a retry retried
+                # Offered every tool, LM Studio doesn't hold Gemma to "required": on "remember
+                # i like this one" it wrote "I've added it" with no call, 19/50 in the mock-main
+                # run (11% when only the forced tool was offered). Nothing to fall back on, so
+                # the round is retried once offering only that tool: a cache miss, but only on
+                # this rare retry, and the save isn't lost
+                print(f"[model skipped {forced.name}; retrying with only that tool] ", end="", flush=True)
+                retried = True
+                reply, expression, tool_calls, finish = self._stream_round(
+                    effort, speak_aloud, allow_tools, forced.name, hold=True, said=said, only=True)
+                if finish in ("length", "timeout"):
+                    tool_calls = []
+                tool_calls = [c for c in tool_calls if c["function"]["name"] == forced.name]
+                skipped = not tool_calls
             if skipped and forced.fallback_args is None:
                 print(f"[model skipped {forced.name}; nothing to fall back on] ", end="", flush=True)
                 reply = SKIPPED_FORCED_REPLY.get(forced.name, TOOL_LOOP_FALLBACK)
@@ -626,6 +642,7 @@ class Agent:
         force_tool: str | None = None,
         hold: bool = False,
         said: str = "",
+        only: bool = False,
     ) -> tuple[str, str, list[dict], str | None]:
         """Stream one completion. Returns (stripped reply, expression, tool calls, finish
         reason). The finish reason is "length" when max_tokens cut it off, and "timeout"
@@ -633,7 +650,8 @@ class Agent:
 
         Normally text is printed and spoken as it streams; with `hold` it's only
         collected, for the caller to `_deliver` (or drop). Sentences already in `said`
-        (spoken earlier this turn) are neither spoken nor returned."""
+        (spoken earlier this turn) are neither spoken nor returned. `only`: offer just
+        `force_tool` (the retry of a skipped forced call, see _run_rounds)."""
         # Every round offers every tool, forced or not: a different list is a different
         # prompt prefix, so LM Studio's cache misses and the whole ~6k-token prompt is read
         # again (QA 2026-12-09, 40 forced turns per arm: first token 5.5 -> 1.5 s, the forced
@@ -641,6 +659,8 @@ class Agent:
         # 400), so a forced round only requires a call; _run_rounds treats a call to another
         # tool as a skip of the forced one.
         tools = self.tools
+        if only and force_tool:
+            tools = [t for t in tools if t["function"]["name"] == force_tool]
         request = dict(
             model=self.model,
             messages=self.messages,
