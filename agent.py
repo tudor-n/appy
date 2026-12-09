@@ -30,6 +30,9 @@ TOOL_LOOP_FALLBACK = "I got stuck going back and forth with my tools. Could you 
 # The model wrote out, as text, a call already made this turn (Gemma can stay in that mode
 # round after round): it isn't made again
 WRITTEN_AGAIN_REPLY = "Done."
+# The result of every call on a turn Appy started himself (run_turn's act=False): not made
+NOT_ASKED_RESULT = json.dumps({"error": "Not done: this is a line you started yourself, and "
+                               "Tudor hasn't asked. Offer it and wait for his yes."})
 EMPTY_REPLY_FALLBACK = "Sorry, I lost my train of thought there. Say that again?"
 SKIPPED_FORCED_REPLY = {
     "memory_remember": "That didn't get saved. Tell me again what to remember.",
@@ -276,7 +279,8 @@ class Agent:
     def context_tokens(self) -> int:
         """Size of the conversation as the model sees it: the server's count for the last
         request plus the scaled, estimated change since (messages added, removed or
-        pruned; a forced request's missing tools), or a scaled estimate before any count."""
+        pruned; the schemas a tool_choice="none" request left out), or a scaled estimate
+        before any count."""
         if self.last_usage is not None:
             change = self._estimate_now() - self._sent_estimate
             return self.last_usage + round(self.token_ratio * change)
@@ -314,6 +318,7 @@ class Agent:
         force=None,
         stamp: str = "",
         tools: bool = True,
+        act: bool = True,
     ):
         """Run one user turn to completion. Never raises on LLM/network errors.
 
@@ -321,9 +326,15 @@ class Agent:
         of the message the model sees. Memory notes are matched on `user_text` alone, so
         the mode word in the stamp can't pull in a note about focus.
 
-        `tools=False` sends tool_choice="none": a turn Appy starts itself that must only talk
-        (presence). Said in the text instead ("No tool calls."), the model carried it over to
-        Tudor's "sure" on the next turn and skipped the tool (live test 2026-12-04).
+        `tools=False` sends tool_choice="none". LM Studio then leaves the schemas out of the
+        prompt: a new prefix, a cache miss, ~5 s more (QA 2026-12-09).
+
+        `act=False`: a turn Appy starts himself (presence) only talks. Every tool is still
+        offered, as on any turn, so the cache holds, but no call is made: each gets
+        NOT_ASKED_RESULT and the model offers instead (a workbench remark offers to switch
+        on the soldering iron's supply). Said in the text instead ("No tool calls."), the
+        model carried it over to Tudor's "sure" on the next turn and skipped the tool (live
+        test 2026-12-04).
 
         `force` (a tools.ForcedCall) makes the first round call that tool: the model
         picks the arguments, and if it skips the call anyway the agent makes it itself
@@ -348,7 +359,7 @@ class Agent:
         self.messages.append({"role": "user", "content": content})
         self.status.set_phase("thinking")
         try:
-            self._run_rounds(effort, speak_aloud, force, use_tools=tools)
+            self._run_rounds(effort, speak_aloud, force, use_tools=tools, act=act)
         except Exception as exc:
             # Roll the whole turn back. Keeping the unanswered user message would put two
             # user messages in a row on the next turn, which strict chat templates
@@ -407,7 +418,8 @@ class Agent:
             self.status.set_phase("idle")
         return True
 
-    def _run_rounds(self, effort: str, speak_aloud: bool, force=None, use_tools: bool = True):
+    def _run_rounds(self, effort: str, speak_aloud: bool, force=None, use_tools: bool = True,
+                    act: bool = True):
         retried = False  # a call written out as text is retried once, forced
         said = ""  # what Appy already said this turn, before tool calls: never said again
         made: set[tuple[str, str]] = set()  # calls written as text and made this turn
@@ -446,7 +458,8 @@ class Agent:
                     forced = ForcedCall(name, None)
                     reply, expression, tool_calls, finish = self._stream_round(
                         effort, speak_aloud, allow_tools, name, hold=True, said=said)
-            if forced and finish in ("length", "timeout"):
+            cut_off = bool(forced) and finish in ("length", "timeout")
+            if cut_off:
                 # Stopped before it finished: whatever it wrote is no call to run. Treated
                 # as a skipped call, and what it wrote is logged to find out why it ran away
                 output = "".join(c["function"]["arguments"] for c in tool_calls) or reply
@@ -466,11 +479,37 @@ class Agent:
                       end="", flush=True)
                 reply, expression, tool_calls, forced = WRITTEN_AGAIN_REPLY, "neutral", [], None
                 self._deliver(reply, expression, speak_aloud)
-            if forced and not tool_calls and forced.fallback_args is None:
+            # Every tool is offered (see _stream_round), so a call to another tool alone is a
+            # skip too, and its calls aren't made: they'd double the action (music_dislike
+            # already skips the song; the model's music_control next would skip another) or
+            # contradict the skip line. The next round, or turn, can do anything else
+            skipped = forced and not any(c["function"]["name"] == forced.name for c in tool_calls)
+            if skipped and tool_calls:
+                other = " ".join(f"{c['function']['name']}({c['function']['arguments']})"
+                                 for c in tool_calls)
+                print(f"[model called {other} instead of {forced.name}; not made] ", end="", flush=True)
+                self.log.forced_cut_off(name=forced.name, reason="other_tool", output=other)
+                tool_calls = []
+            if skipped and forced.fallback_args is None and allow_tools and not retried \
+                    and not cut_off:  # a runaway isn't run twice, nor a retry retried
+                # Offered every tool, LM Studio doesn't hold Gemma to "required": on "remember
+                # i like this one" it wrote "I've added it" with no call, 19/50 in the mock-main
+                # run (11% when only the forced tool was offered). Nothing to fall back on, so
+                # the round is retried once offering only that tool: a cache miss, but only on
+                # this rare retry, and the save isn't lost
+                print(f"[model skipped {forced.name}; retrying with only that tool] ", end="", flush=True)
+                retried = True
+                reply, expression, tool_calls, finish = self._stream_round(
+                    effort, speak_aloud, allow_tools, forced.name, hold=True, said=said, only=True)
+                if finish in ("length", "timeout"):
+                    tool_calls = []
+                tool_calls = [c for c in tool_calls if c["function"]["name"] == forced.name]
+                skipped = not tool_calls
+            if skipped and forced.fallback_args is None:
                 print(f"[model skipped {forced.name}; nothing to fall back on] ", end="", flush=True)
                 reply = SKIPPED_FORCED_REPLY.get(forced.name, TOOL_LOOP_FALLBACK)
                 expression = "skeptical"
-            elif forced and not tool_calls:
+            elif skipped:
                 print(f"[model skipped {forced.name}; calling it directly] ", end="", flush=True)
                 reply, tool_calls = "", [self._synthetic_call(forced.name, forced.fallback_args)]
             pinned_from: dict[str, dict] = {}  # call id -> what the model had sent instead
@@ -493,12 +532,17 @@ class Agent:
                     args = call["function"]["arguments"]
                     extra = {"pinned_from": pinned_from[call["id"]]} if call["id"] in pinned_from else {}
                     self.log.tool_call(call_id=call["id"], name=name, args=args, **extra)
-                    result = self.run_tool(name, args)
+                    if act:
+                        result = self.run_tool(name, args)
+                    else:
+                        print("[not run: Appy started this turn] ", end="", flush=True)
+                        result = NOT_ASKED_RESULT
                     self.log.tool_result(call_id=call["id"], name=name, result=result)
                     self.messages.append(
                         {"role": "tool", "tool_call_id": call["id"], "content": result}
                     )
-                    self._notify_tool_result(name, result)
+                    if act:
+                        self._notify_tool_result(name, result)
                 if reply:
                     self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=reply)
                     said = f"{said} {reply}".strip()
@@ -598,6 +642,7 @@ class Agent:
         force_tool: str | None = None,
         hold: bool = False,
         said: str = "",
+        only: bool = False,
     ) -> tuple[str, str, list[dict], str | None]:
         """Stream one completion. Returns (stripped reply, expression, tool calls, finish
         reason). The finish reason is "length" when max_tokens cut it off, and "timeout"
@@ -605,12 +650,17 @@ class Agent:
 
         Normally text is printed and spoken as it streams; with `hold` it's only
         collected, for the caller to `_deliver` (or drop). Sentences already in `said`
-        (spoken earlier this turn) are neither spoken nor returned."""
+        (spoken earlier this turn) are neither spoken nor returned. `only`: offer just
+        `force_tool` (the retry of a skipped forced call, see _run_rounds)."""
+        # Every round offers every tool, forced or not: a different list is a different
+        # prompt prefix, so LM Studio's cache misses and the whole ~6k-token prompt is read
+        # again (QA 2026-12-09, 40 forced turns per arm: first token 5.5 -> 1.5 s, the forced
+        # tool still called 40/40). LM Studio rejects tool_choice naming a function (HTTP
+        # 400), so a forced round only requires a call; _run_rounds treats a call to another
+        # tool as a skip of the forced one.
         tools = self.tools
-        if force_tool:
-            # LM Studio rejects tool_choice naming a function (HTTP 400), so offer only
-            # that tool and require a call
-            tools = [t for t in self.tools if t["function"]["name"] == force_tool] or self.tools
+        if only and force_tool:
+            tools = [t for t in tools if t["function"]["name"] == force_tool]
         request = dict(
             model=self.model,
             messages=self.messages,
