@@ -3,6 +3,9 @@
 Same trick as note_attach.NoteAttacher, for the desk: when a message names a project
 ("how's dummy's wrist?"), its spec is read from the Mac and put in front of the message,
 once per conversation (again after `changed`).
+
+Appy's own spec is the desk project SELF. A question about him ("what version are you on?")
+gets it without naming him; naming him only to address him ("hey appy, ...") doesn't.
 """
 import json
 import re
@@ -12,6 +15,20 @@ from note_attach import _keywords
 
 SPEC_CAP = 1920  # chars, ~600 tokens
 MORE = "(more: desk read)"
+
+SELF = "appy"  # the desk project that is Appy himself
+# A question about Appy himself: his version, model, context window, specs, updates
+_ABOUT_SELF = re.compile(
+    r"\byour\s+(?:\w+\s+){0,2}?(?:version|context|model|specs?|brain|build|release|update)\b"
+    r"|\b(?:version|model|build)\b[^.?!]*\b(?:are you|you're|you are)\s+(?:on|running|using)\b"
+    r"|\b(?:are you|you're|you are)\s+(?:on|running|using)\b[^.?!]*\b(?:version|model|build|latest|jv)"
+    r"|\bcontext\b[^.?!]*\b(?:do|can) you\b"
+    r"|\byou\s+(?:get\s+|got\s+|been\s+)?(?:updated|upgraded)\b(?!\s+(?:the|my|a|an|it|that|this)\b)"
+    r"|\bjv\s*(?:\d|version)", re.I)
+# "hey appy, ..." / "..., appy?": his name as a form of address, not as the project
+_ADDRESS = re.compile(
+    rf"^\W*(?:(?:hey|hi|hello|yo|ok|okay|oi|thanks|thank you)\s+{SELF}\b|{SELF}\s*,)"
+    rf"|,\s*{SELF}\W*$", re.I)
 
 
 def _cap(text: str) -> str:
@@ -40,8 +57,10 @@ class SpecAttacher:
 
     def refresh(self) -> None:
         """The project list changed: rebuild what messages are matched against."""
-        projects = [(str(p["slug"]), _keywords(str(p["slug"]), str(p.get("title") or "")))
-                    for p in self.view.projects() if p.get("slug")]
+        # The slug is always a key, even when it is a note stopword ("appy"): it is the
+        # project's name
+        projects = [(slug, _keywords(slug, str(p.get("title") or "")) | {slug.lower()})
+                    for p in self.view.projects() if (slug := str(p.get("slug") or ""))]
         with self._lock:
             self._projects = projects
 
@@ -51,7 +70,9 @@ class SpecAttacher:
             self._attached.discard(slug)
 
     def attach(self, text: str) -> tuple[str, list[str]]:
-        words = set(re.findall(r"[a-z0-9]+", text.lower()))
+        words = set(re.findall(r"[a-z0-9]+", _ADDRESS.sub(" ", text).lower()))
+        if _ABOUT_SELF.search(text):
+            words.add(SELF)
         with self._lock:
             wanted = [s for s, keys in self._projects
                       if keys & words and s not in self._attached]
