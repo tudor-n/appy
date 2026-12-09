@@ -679,9 +679,19 @@ class DJRadioTests(AutoDJTestCase):
         assert_no_ids(self, raw)
         result = json.loads(raw)
         self.assertEqual(self.plays(), [("play", "appy-id", RADIO, None, HELLO["uri"])])  # once more
-        self.assertNotIn("title", result)
-        self.assertIn("note", result)
+        # an error, never a `playing` (report 2 §7: Gemma took `playing` + a note as success 10/10)
+        # (review) Riff is paused by then: only "my player showed another song" is known
+        self.assertEqual(result, {"error": "Spotify hasn't confirmed Hello by Adele started: "
+                                           "my player showed another song instead."})
         self.assertIsNone(self.dj().music_card("play_music", raw))  # no card for an unknown song
+
+    def test_a_vibe_start_that_never_shows_is_an_error_without_the_vibe(self):
+        self.sp.now = self.OLD
+        result = json.loads(self.dj().play_music("something chill", "vibe"))
+        self.assertIn("error", result)
+        self.assertIn("Song 1 by Artist 1", result["error"])
+        self.assertNotIn("playing", result)
+        self.assertNotIn("vibe", result)
 
     def test_a_vibe_start_sent_again_that_shows_is_named(self):
         plays = self.plays
@@ -736,8 +746,8 @@ class DJRadioTests(AutoDJTestCase):
         self.sp.now = self.HELLO_NOW
         result = json.loads(self.loaded_dj(self.OLD["uri"]).play_music("hello", "track"))
         self.assertEqual(len(self.plays()), 1)
-        self.assertNotIn("title", result)
-        self.assertIn("note", result)
+        self.assertIn("error", result)
+        self.assertNotIn("playing", result)
 
     def test_a_start_both_show_or_the_player_cant_say_is_left_alone(self):
         for loaded in (HELLO["uri"], None):
@@ -760,7 +770,8 @@ class DJRadioTests(AutoDJTestCase):
         result = json.loads(self.loaded_dj(self.OLD["uri"]).play_music("hello", "track"))
         self.sp.limits.clear()
         self.assertEqual(len(self.plays()), 1)  # MPRIS shows the old song: sent once more
-        self.assertNotIn("title", result)
+        self.assertIn("error", result)
+        self.assertNotIn("playing", result)
 
     def reads_then(self, n_old, then):
         """What the Web API answers: the old song for `n_old` reads, then `then` (a song,
