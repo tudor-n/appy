@@ -66,7 +66,13 @@ class SpecAttacherTests(unittest.TestCase):
         self.assertTrue(body.splitlines()[-2].endswith("x" * 40))
 
     def test_a_stopword_slug_is_still_its_own_key(self):
-        # "appy" is a note-matching stopword, but it is also the slug of his own project
+        # "robot" is a note-matching stopword, but here it is the project's name
+        self.view.list.append({"slug": "robot", "title": "Robot"})
+        self.view.client.specs["robot"] = "# Robot\n- six legs\n"
+        self.att.refresh()
+        self.assertEqual(self.att.attach("how many legs does the robot have?")[1], ["robot"])
+
+    def test_his_own_spec_attaches_when_named_as_a_project(self):
         self.view.list.append({"slug": "appy", "title": "Appy"})
         self.view.client.specs["appy"] = APPY_SPEC
         self.att.refresh()
@@ -90,8 +96,10 @@ class SelfQuestionTests(unittest.TestCase):
 
     def setUp(self):
         self.view = FakeView()
-        self.view.list = [{"slug": "appy", "title": "Appy"}, {"slug": "fifi", "title": "Fifi"}]
-        self.view.client.specs = {"appy": APPY_SPEC, "fifi": "# Fifi\n- firmware 1.2\n"}
+        self.view.list = [{"slug": "appy", "title": "Appy"}, {"slug": "fifi", "title": "Fifi"},
+                          {"slug": "dummy", "title": "Dummy"}]
+        self.view.client.specs = {"appy": APPY_SPEC, "fifi": "# Fifi\n- firmware 1.2\n",
+                                  "dummy": "# Dummy\n- wrist servo\n"}
 
     def slugs(self, text):
         return SpecAttacher(self.view).attach(text)[1]  # fresh: nothing attached yet
@@ -103,7 +111,11 @@ class SelfQuestionTests(unittest.TestCase):
                      "how big is your context window now?", "what's new in your latest version?",
                      "what are your specs?", "are you on the latest?", "Appy, what version are you on?",
                      "what's your brain?", "did you get updated?", "have you been upgraded?",
-                     "how much context can you hold?", "are you on jv4.3?"):
+                     "how much context can you hold?", "are you on jv4.3?",
+                     "what model are you?", "which version are you?", "what llm are you?",
+                     "when were you last updated?", "did you get an update?",
+                     "what are your latest updates?", "are you up to date?",
+                     "what's the context window?", "what will your future version entail?"):
             with self.subTest(text=text):
                 self.assertEqual(self.slugs(text), ["appy"])
 
@@ -113,7 +125,20 @@ class SelfQuestionTests(unittest.TestCase):
                      "can you update the shopping list?", "are you running the lights?",
                      "you're running late", "hey appy, what's the weather?", "hi appy",
                      "what's the weather, appy?", "thanks appy!",
-                     "can you check if fifi got updated?", "you updated the shopping list?"):
+                     "can you check if fifi got updated?", "you updated the shopping list?",
+                     # the name as an address, the way speech-to-text writes it (no comma)
+                     "hi there appy", "yo there appy what's up", "good morning appy",
+                     "appy can you play some music?", "Appy turn on the soldering iron",
+                     "appy stop all music", "Appy I don't like this song.", "Appy?", "appy",
+                     "how's fifi, appy?",
+                     # "your"/"you" questions that aren't about him
+                     "what's your favorite model of car?", "what's your update on the fifi print?",
+                     "your model answer was wrong", "what's your build plan for dummy?",
+                     "which model of printer are you using for dummy?",
+                     "what version of python are you running the script on?",
+                     "what model is the servo you're using?",
+                     "did you get updated about the meeting?",
+                     "did you get an update on the order?"):
             with self.subTest(text=text):
                 self.assertNotIn("appy", self.slugs(text))
 
@@ -122,9 +147,16 @@ class SelfQuestionTests(unittest.TestCase):
         self.assertEqual(self.slugs("hey appy, how's fifi?"), ["fifi"])
 
     def test_naming_appy_as_a_project_still_attaches(self):
-        for text in ("how's the appy project going?", "what's left on appy?", "hey appy, what's in appy's spec?"):
+        for text in ("how's the appy project going?", "what's left on appy?",
+                     "hey appy, what's in appy's spec?", "what are appy's tasks?",
+                     "bring up the appy project", "appy project status?", "add a task for appy: wake word",
+                     "add it to the journal for appy", "make a note for appy", "add a task on appy",
+                     "add it to the appy journal", "what's in the appy spec?", "bring up appy",
+                     "open the appy project", "Appy just added it under your project."):
             with self.subTest(text=text):
                 self.assertEqual(self.slugs(text), ["appy"])
+        self.assertEqual(sorted(self.slugs("open fifi, dummy, appy")), ["appy", "dummy", "fifi"])
+        self.assertEqual(sorted(self.slugs("how are fifi and appy doing?")), ["appy", "fifi"])
 
     def test_no_appy_project_no_error(self):
         self.view.list = [{"slug": "fifi", "title": "Fifi"}]
