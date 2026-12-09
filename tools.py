@@ -1108,7 +1108,7 @@ _AFTER_VALUE = re.compile(r"""\s*(?:,\s*)?\}|\s*,""" + _BRACE_KEY.pattern)
 _BRACE_SEP = re.compile(r"\s*([,}])")
 _BRACE_END = re.compile(r"\s*\}")
 _BARE_VALUE = re.compile(r"[^,{}\[\]\n]*")
-_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"'}
 
 
 def _brace_args(text: str, at: int, params: dict | None) -> dict | None:
@@ -1148,7 +1148,7 @@ def _brace_value(text: str, i: int, prop: dict) -> tuple | None:
         while j < len(text):
             c = text[j]
             if c == "\\" and j + 1 < len(text):
-                out.append(_ESCAPES.get(text[j + 1], text[j + 1]))
+                out.append(_ESCAPES.get(text[j + 1], text[j:j + 2]))  # "\d" stays "\d"
                 j += 2
                 continue
             if c == quote and _AFTER_VALUE.match(text, j + 1):

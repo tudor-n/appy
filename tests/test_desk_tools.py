@@ -603,6 +603,14 @@ class BraceWrittenCallTests(unittest.TestCase):
         self.assertEqual(self.parse("desk_add{kind: 'task', text: 'it\\'s \"done\"'}"),
                          {"kind": "task", "text": "it's \"done\""})
 
+    def test_an_unknown_escape_keeps_its_backslash(self):
+        # review: as in the paren form (Python's own string rules), "\d" stays "\d"
+        self.assertEqual(self.parse("desk_add{kind: 'note', text: 'regex \\d+ and C:\\\\temp\\n'}"),
+                         {"kind": "note", "text": "regex \\d+ and C:\\temp\n"})
+        self.assertEqual(self.parse("desk_add{kind: 'note', text: 'regex \\d+'}"),
+                         tools.parse_written_call("desk_add(kind='note', text='regex \\d+')",
+                                                  "desk_add", _all_params("desk_add")))
+
     def test_text_around_the_call(self):
         self.assertEqual(self.parse("  " + self.LEAK + "\n\n[happy] I've added that to your desk."),
                          self.LEAK_ARGS)

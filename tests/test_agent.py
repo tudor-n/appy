@@ -537,6 +537,24 @@ class AgentTurnTests(unittest.TestCase):
                                         "text": "Turn off the soldering iron"})])
         self.assertEqual(speaker.spoken, ["Done."])
 
+    def test_a_brace_form_call_streamed_one_character_at_a_time_is_made(self):
+        # review: HiddenChannelFilter holds back a "<|" that could open <|channel>; the
+        # <|"|> tokens must still come through whole, wherever the chunks split
+        written = ('[neutral] desk_add{kind:<|"|>reminder<|"|>,remind:<|"|>2026-12-09 00:30<|"|>,'
+                   'text:<|"|>Turn off the soldering iron<|"|>}\n\n[happy] Added.')
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk(c) for c in written],
+            [text_chunk("Done.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "remind me in 2 hours to turn off the soldering iron")
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"kind": "reminder", "remind": "2026-12-09 00:30",
+                                        "text": "Turn off the soldering iron"})])
+        self.assertEqual(speaker.spoken, ["Done."])
+
     def test_a_brace_form_call_it_cant_read_is_retried_forced(self):
         ran = []
         agent, client, speaker, ui = self._desk_agent([
