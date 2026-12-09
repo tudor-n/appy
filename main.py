@@ -453,7 +453,7 @@ def main():
     agent = Agent(
         client,
         model=model,
-        temperature=float(os.getenv("TEMPERATURE", "0.4")),
+        temperature=float(os.getenv("TEMPERATURE", "0.6")),
         system_prompt=prompt,
         tools=(tools.TOOL_SCHEMAS + (tools.MEMORY_TOOL_SCHEMAS if memory else [])
                + (tools.DESK_TOOL_SCHEMAS if desk_view else [])
