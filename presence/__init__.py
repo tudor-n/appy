@@ -69,7 +69,7 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             else:
                 back = (came_from, minutes) if kind == "back" else None  # back at the desk
                 now = read_state(state(place) if state else {})
-                text = remark_turn(place, hour, now, back)
+                text = remark_turn(place, hour, now, back, offer=remarks.offers_ok())
                 printer = now.get("printer")
                 if place == "corner" and not back and printer and printer_busy(printer):
                     if printer.get("news") and printer["state"] in ("finished", "failed"):

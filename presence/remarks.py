@@ -11,9 +11,12 @@ docs/superpowers/specs/2026-12-04-remarks-design.md.
   workbench or the corner gets its own line, whatever the desk's hour says. Short trips are quiet.
   At most one such line per half hour in the lively set (QA 2026-12-09); other returns are quiet.
 - Never within the quiet window after a turn; banter only, and focus saves nothing up.
+- A no to a remark ("no thanks", "nah") keeps offers out of remarks for half an hour
+  (QA 2026-12-09: the next remarks offered again, 10 times of 10).
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -33,6 +36,7 @@ class Timings:
     pending_s: float = 120.0   # a due line never reported back counts as dropped after this
     away_s: float = 600.0      # away from the desk this long for a "back at the desk" line
     back_repeat_s: float = 0.0  # at most one "back" line this often (0: one per trip)
+    decline_s: float = 1800.0  # after a no to a remark, no offer for this long
 
 
 # What Appy runs with. Made for the live test (Tudor: "make it immediate", v4.3.1), then calmed
@@ -43,6 +47,21 @@ class Timings:
 # every minute nagged him). Timings() is the minute-scale set from the design: APPY_PRESENCE_CALM=1
 LIVELY = Timings(settle_s=20.0, corner_settle_s=30.0, repeat_s=3600.0, break_s=3600.0,
                  quiet_s=30.0, pending_s=30.0, away_s=180.0, back_repeat_s=1800.0)
+
+
+# His answer to a remark is a no: a no word, then only filler ("nah, I'm good", "no thanks
+# appy"). "no, the lights" asks for something else: not a decline
+_NO_WORD = re.compile(r"^(no|nah|nope|naw|not now|i'?m good|i'?m fine|i'?m ok(ay)?)\b")
+_FILLER = {"no", "nah", "nope", "naw", "not", "now", "thanks", "thank", "you", "cheers", "i'm",
+           "im", "i", "am", "good", "fine", "ok", "okay", "all", "right", "alright", "that's",
+           "thats", "it's", "its", "appy", "bud", "buddy", "mate", "man", "sir", "for", "need"}
+REPLY_S = 180.0  # what he says this soon after a remark (and before anything else) answers it
+
+
+def is_decline(text: str) -> bool:
+    words = re.sub(r"[^\w' ]", " ", text.lower().replace("\u2019", "'")).split()
+    return bool(words) and bool(_NO_WORD.match(" ".join(words))) \
+        and all(w in _FILLER for w in words)
 
 
 class Remarks:
@@ -68,6 +87,8 @@ class Remarks:
         self._away_spot: str | None = None
         self._back_after: float | None = None
         self._last_back: float | None = None   # when the last "back" line was said
+        self._said_at: float | None = None     # a remark said, his answer not heard yet
+        self._declined_at: float | None = None
 
     def tick(self, place: str) -> None:
         with self._lock:
@@ -155,9 +176,25 @@ class Remarks:
         with self._lock:
             if self._pending is not None and said:
                 self._mark(self._pending[0], self._pending[1], self._clock())
+                if self._pending[0] in ("remark", "back"):  # the lines that offer things
+                    self._said_at = self._clock()
             self._pending = None
         if self._on_result is not None:
             self._on_result(said)
+
+    def replied(self, text: str) -> None:
+        """Something Tudor said (main.py): the first thing after a remark is his answer to it;
+        a no keeps offers out of remarks for a while (decline_s)."""
+        with self._lock:
+            now = self._clock()
+            if self._said_at is not None and now - self._said_at <= REPLY_S and is_decline(text):
+                self._declined_at = now
+            self._said_at = None
+
+    def offers_ok(self) -> bool:
+        """Whether a remark may offer things (not right after he said no to one)."""
+        with self._lock:
+            return self._declined_at is None or self._clock() - self._declined_at >= self._t.decline_s
 
     def arrived(self) -> None:
         with self._lock:

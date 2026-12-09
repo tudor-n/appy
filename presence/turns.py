@@ -1,6 +1,9 @@
 """What Appy is told to say when Tudor walks into or out of the room (Appy 4.2, PR 2a)."""
 from __future__ import annotations
 
+import random
+import threading
+from dataclasses import dataclass
 from typing import Callable
 
 # Back in under this: "a quick trip" rather than "after 0 min". Every return gets a hello
@@ -129,15 +132,73 @@ def _printer_fact(p: dict) -> str | None:
         return f"the 3D printer's print of {name} failed{error}"
     return None
 
-# Tudor's own examples (2026-12-04): the tone to aim for, not lines to repeat
-_TONE = {
-    "workbench": "Time for some hardware, sir? Want me to put on some rock?",
-    "desk": "Ah, you're on the clean side. Want me to turn on the lights?",
-    "corner": "Checking on the printer, sir? Want me to turn on the lamp?",
-}
-_PRINTING_TONE = "Checking on the gripper, sir? 64%, about 40 minutes to go."
-_WHITEBOARD_TONE = "Brainstorming, sir? Want me to turn on the lamp?"
-_BACK_TONE = "Back to the code, sir? Want me to pull up today's tasks?"
+# What a remark takes as its angle, picked by code (QA 2026-12-09). It used to quote one example
+# line per place (Tudor's, 2026-12-04) "for the tone"; the model copied it: 78% of the harness's
+# remark lines were near-copies, 46 real replies opened "Back to the desk?". Each angle says
+# when it fits: `hour` gates the hour's own (the judge caught "It's getting dark" at 15:00),
+# `tasks` and `facts` need something to talk about. Offers stay as they were (after the angle).
+@dataclass(frozen=True)
+class _Angle:
+    name: str
+    text: str
+    hour: Callable[[int], bool] | None = None
+    tasks: bool = False
+    facts: bool = False
+
+
+_LATE = lambda hour: hour >= 21 or hour < 5   # noqa: E731
+_EARLY = lambda hour: 5 <= hour < 9           # noqa: E731
+_ANGLES = (
+    _Angle("late", "a dry remark on how late it's getting", hour=_LATE),
+    _Angle("early", "a dry remark on the early start", hour=_EARLY),
+    _Angle("tasks", "tie it to one of today's tasks, by name", tasks=True),
+    _Angle("now", "react to what's on right now, in your own words", facts=True),
+    _Angle("guess", "a dry guess at what he's up to there, said as a statement"),
+    _Angle("short", "just two to five words"),
+    _Angle("aside", "skip where he is: a short, warm aside instead"),
+)
+
+
+class Angles:
+    """Picks each remark's angle: round all the ones that fit before any comes again, and never
+    the same one twice in a row."""
+
+    def __init__(self, rng: random.Random | None = None):
+        self._rng = rng or random.Random()
+        self._used: set[str] = set()
+        self._last: str | None = None
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def names() -> list[str]:
+        return [a.name for a in _ANGLES]
+
+    def _fits(self, hour: int, tasks: bool, facts: bool) -> list[_Angle]:
+        return [a for a in _ANGLES if (a.hour is None or a.hour(hour))
+                and (tasks or not a.tasks) and (facts or not a.facts)]
+
+    def angle(self, hour: int, tasks: bool, facts: bool) -> _Angle:
+        with self._lock:
+            fits = self._fits(hour, tasks, facts)
+            fresh = [a for a in fits if a.name not in self._used and a.name != self._last]
+            if not fresh:  # round done: start another, still not the last one again
+                self._used.clear()
+                fresh = [a for a in fits if a.name != self._last] or fits
+            pick = self._rng.choice(fresh)
+            self._used.add(pick.name)
+            self._last = pick.name
+            return pick
+
+    def pick(self, hour: int, tasks: bool, facts: bool, back: bool) -> str:
+        return _angle_words(self.angle(hour, tasks, facts), back)
+
+
+def _angle_words(angle: _Angle, back: bool) -> str:
+    # 81% of back lines still opened with "Back" once the example was gone (harness, report 2)
+    return angle.text + ("; don't open with \"back\"" if back else "")
+
+
+ANGLES = Angles()  # the one Appy runs with: the rotation goes on across remarks
 
 
 def _on_off(state: dict, key: str, on: str, off: str) -> str | None:
@@ -147,10 +208,13 @@ def _on_off(state: dict, key: str, on: str, off: str) -> str | None:
 
 
 def remark_turn(place: str, hour: int, state: dict,
-                back: tuple[str, int] | None = None) -> str:
+                back: tuple[str, int] | None = None, offer: bool = True,
+                angles: Angles | None = None) -> str:
     """What Appy is told when Tudor has settled at a new place in the room (presence/remarks.py
     decides when). `state` is what's on right now; a key that couldn't be read is missing.
-    `back` = (the spot, minutes away): he's back at the desk after a while there (Tudor, B)."""
+    `back` = (the spot, minutes away): he's back at the desk after a while there (Tudor, B).
+    `offer`: False when he just said no to one (presence/remarks.py). `angles`: what picks the
+    line's angle (ANGLES)."""
     state = {k: v for k, v in state.items() if k in READS.get(place, ())}  # this place's things
     facts = [f for f in (
         _on_off(state, "lamp", "the lamp is on", "the lamp is off"),
@@ -161,6 +225,7 @@ def remark_turn(place: str, hour: int, state: dict,
         _on_off(state, "soldering_iron", "the soldering iron's power supply is on",
                 "the soldering iron's power supply is off"),
     ) if f]
+    things_on = bool(facts)  # something to react to (not just the tasks)
     if place == "desk" and "tasks" in state:
         tasks = state["tasks"]
         facts.append("today's tasks: " + "; ".join(tasks) if tasks else "nothing due today")
@@ -174,7 +239,7 @@ def remark_turn(place: str, hour: int, state: dict,
         facts = [f for f in facts if f]
         if printer["state"] in ("preparing", "printing", "paused") and not printer.get("asked"):
             extra = " You may ask what it's for."
-        elif printer.get("news") and printer["state"] == "finished":
+        elif printer.get("news") and printer["state"] == "finished" and offer:
             extra = " You can offer to note it in its desk project."
     where = corner_words(busy) if place == "corner" else _where(place)
     if back:
@@ -200,13 +265,19 @@ def remark_turn(place: str, hour: int, state: dict,
         elif state.get(key) is False:
             offers.append(words)
     # Tudor (live test 2026-12-04): "it can ask for more than 1 thing"
-    offer = (f"You can offer one or more things, only of: {', '.join(offers)}; no other question."
-             if offers else "Make no offer.")
-    tone = _BACK_TONE if back else _TONE.get(place, _TONE["desk"])
-    if place == "corner" and busy is not None:
-        tone = _PRINTING_TONE if busy else _WHITEBOARD_TONE
-    return (f"[presence] {what} Say one short, casual line about where he is, like: "
-            f"\"{tone}\" (the tone, don't repeat it).{extra} {offer}")
+    if not offer:  # QA 2026-12-09: after "no thanks" it offered again, 10 times of 10
+        offering = "He just turned down an offer: make no offer."
+    elif offers:
+        offering = (f"You can offer one or more things, only of: {', '.join(offers)}; "
+                    f"no other question.")
+    else:
+        offering = "Make no offer."
+    if place == "corner" and busy:  # the print is the news: no angle to talk past it
+        angle = "tell him how it's going, in your own words"
+    else:
+        angle = (angles or ANGLES).pick(hour, tasks=bool(state.get("tasks")), facts=things_on,
+                                        back=bool(back))
+    return f"[presence] {what} Say one short, spoken line: {angle}.{extra} {offering}"
 
 
 def break_turn(place: str, minutes: int, hour: int) -> str:

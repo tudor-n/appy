@@ -149,6 +149,64 @@ class BackLineCapTests(RemarksBase):
         self.assertEqual(Timings().back_repeat_s, 0.0)
 
 
+class DeclineTests(RemarksBase):
+    """QA 2026-12-09: after "no thanks" to an offer, the next remarks offered again (10/10 in
+    the harness). A no to a remark line keeps offers out of remarks for half an hour."""
+
+    def said_a_remark(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 120)
+        self.assertEqual(self.due[-1][0], "remark")
+
+    def test_no_thanks_after_a_remark_stops_offers_for_half_an_hour(self):
+        self.said_a_remark()
+        self.assertTrue(self.r.offers_ok())
+        self.t += 10
+        self.r.replied("No thanks.")
+        self.assertFalse(self.r.offers_ok())
+        self.t += 1700
+        self.assertFalse(self.r.offers_ok())
+        self.t += 200
+        self.assertTrue(self.r.offers_ok())
+
+    def test_the_ways_he_says_no(self):
+        for text in ("no", "nah", "nope", "no thanks", "Nah, I'm good.", "no thank you appy",
+                     "not now", "I'm good, thanks"):
+            self.setUp()
+            self.said_a_remark()
+            self.r.replied(text)
+            self.assertFalse(self.r.offers_ok(), text)
+
+    def test_a_no_with_something_else_isnt_a_decline(self):
+        for text in ("no, turn on the lamp", "no, the lights", "yes please", "sure",
+                     "what's the weather?", "nothing much"):
+            self.setUp()
+            self.said_a_remark()
+            self.r.replied(text)
+            self.assertTrue(self.r.offers_ok(), text)
+
+    def test_only_his_answer_to_a_remark(self):
+        self.r.replied("no")                       # no remark said yet
+        self.assertTrue(self.r.offers_ok())
+        self.said_a_remark()
+        self.r.replied("what's the weather?")      # he moved on: a later no is about that
+        self.r.replied("no")
+        self.assertTrue(self.r.offers_ok())
+
+    def test_a_dropped_remark_wasnt_heard(self):
+        self.answer = False
+        self.stay("desk", 120)
+        self.stay("workbench", 120)
+        self.r.replied("no")
+        self.assertTrue(self.r.offers_ok())
+
+    def test_too_late_to_be_an_answer(self):
+        self.said_a_remark()
+        self.t += 600
+        self.r.replied("no")
+        self.assertTrue(self.r.offers_ok())
+
+
 class OnResultTests(RemarksBase):
     def test_remarks_on_result(self):
         got = []

@@ -623,6 +623,7 @@ def main():
             turn_started()
             # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
             presence.heard()
+            presence.replied(user_input)  # a "no thanks" to a remark: no offers for a while
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
             now = datetime.now().strftime("%I:%M %p")
             day = datetime.now().strftime("%a %-d %b %Y")
