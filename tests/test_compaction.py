@@ -232,6 +232,25 @@ class PresenceLeftOutTests(unittest.TestCase):
         text = render([{"role": "user", "content": "what does the presence thing do?"}])
         self.assertEqual(text, "User: what does the presence thing do?")
 
+    def test_memory_note_quoting_a_presence_prompt_keeps_his_question(self):
+        # only the last paragraph is the turn's own text (agent.run_turn)
+        stamp = tools.turn_stamp("03:20 PM")
+        content = (f"{stamp} [From your memory (already read for you):\n"
+                   "appy/notes: Appy got this prompt:\n\n"
+                   "[presence] Tudor just walked out of the room. Say one short bye.]\n\n"
+                   "what's my professor called?")
+        text = render([{"role": "user", "content": content}])
+        self.assertNotEqual(text, PRESENCE_LINE)
+        self.assertTrue(text.startswith("User: "))
+        self.assertIn("what's my professor called?", text)
+
+    def test_pasted_appy_log_line_then_his_question_is_kept(self):
+        content = ("[presence] Tudor just walked out of the room. Say one short bye.\n\n"
+                   "why did you get told this?")
+        text = render([{"role": "user", "content": f"{tools.turn_stamp('03:20 PM')} {content}"}])
+        self.assertEqual(text, f"User: {content}")
+
+
     def test_template_says_goal_comes_from_tudor(self):
         # with the prompts gone, Appy's own "Settled in at the desk, I see" still became the
         # GOAL in 3/5 harness runs; this line brought it to 1/5
@@ -252,6 +271,27 @@ class PresenceLeftOutTests(unittest.TestCase):
             'Tool: {"temp_c":3}',
             "Appy: Three degrees.",
         ])
+
+
+class GreetingSeedLeftOutTests(unittest.TestCase):
+    """The greeting seed (PR #47) is a hint for Appy's hello, appended to Tudor's first
+    message; in the summary it would read as something he said (GOAL / FACTS)."""
+
+    SEED = "\n\n[For your greeting, a real thing you could mention, or not: Fifi drifts left]"
+
+    def test_seed_is_left_out(self):
+        content = f"{tools.turn_stamp('09:10 AM')} hi there bud{self.SEED}"
+        self.assertEqual(render([{"role": "user", "content": content}]), "User: hi there bud")
+
+    def test_seed_after_memory_notes_is_left_out(self):
+        content = (f"{tools.turn_stamp('09:10 AM')} [Memory changed since your last reply: a]"
+                   f"\n\nmorning{self.SEED}")
+        self.assertEqual(render([{"role": "user", "content": content}]),
+                         "User: [Memory changed since your last reply: a]\n\nmorning")
+
+    def test_his_words_about_a_greeting_are_kept(self):
+        text = render([{"role": "user", "content": "line one\n\n[For your greeting, say hi] is odd"}])
+        self.assertIn("[For your greeting, say hi] is odd", text)
 
 
 class CompactTests(unittest.TestCase):

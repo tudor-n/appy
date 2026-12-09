@@ -45,6 +45,9 @@ MODE_TOOLS = frozenset({"set_mode"})
 # presence/turns.py).
 PRESENCE_TAG = "[presence] "
 PRESENCE_LINE = "(Appy spoke up on its own; Tudor said nothing)"
+# Start of the greeting seed (PR #47), a hint for Appy's hello appended to Tudor's first
+# message as its own last paragraph. He didn't say it, so it stays out of GOAL and FACTS.
+GREETING_SEED_START = "\n\n[For your greeting"
 
 SUMMARY_PREFIX = "[Earlier in this session — summary]\n"
 SUMMARY_ACK = "Got it."
@@ -111,11 +114,20 @@ def split(
     return previous, messages[body:start], messages[start:]
 
 
+def _without_greeting_seed(text: str) -> str:
+    """The user message without a trailing greeting seed paragraph."""
+    at = text.rfind(GREETING_SEED_START)
+    if at >= 0 and text.endswith("]"):
+        return text[:at]
+    return text
+
+
 def _is_presence_prompt(text: str) -> bool:
-    """Is this user message (stamp already removed) a self-started turn's prompt? It ends
-    the message (agent.run_turn: notes, attached notes, then the text), so the tag starts
-    the message or the paragraph after the notes."""
-    return text.startswith(PRESENCE_TAG) or ("\n\n" + PRESENCE_TAG) in text
+    """Is this user message (stamp already removed) a self-started turn's prompt? The
+    turn's own text is the last paragraph (agent.run_turn: notes, attached notes, then the
+    text), so only that one counts: a memory note quoting a prompt, or Tudor pasting one
+    above his question, is still something he said."""
+    return text.rsplit("\n\n", 1)[-1].startswith(PRESENCE_TAG)
 
 
 def render(messages: list[dict]) -> str:
@@ -127,7 +139,7 @@ def render(messages: list[dict]) -> str:
     for msg in messages:
         role, content = msg.get("role"), msg.get("content")
         if role == "user" and content:
-            text = TURN_STAMP.sub("", str(content), count=1)
+            text = _without_greeting_seed(TURN_STAMP.sub("", str(content), count=1))
             lines.append(PRESENCE_LINE if _is_presence_prompt(text) else f"User: {text}")
         elif role == "assistant":
             if content:
