@@ -624,7 +624,7 @@ def main():
             # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
             presence.heard()
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
-            clock = datetime.now()  # one reading: the stamp and the router's reminder times agree
+            clock = tools.turn_time()  # the stamp and forced_call (reminder times) read the same clock
             now, day = clock.strftime("%I:%M %p"), clock.strftime("%a %-d %b %Y")
             log.user(text=user_input, source=source)
             if memory:  # the Mac's consolidator yields to live chat
@@ -639,7 +639,7 @@ def main():
                     force=tools.forced_call(
                         user_input, agent.recent_tools,
                         # HEARING-WORKAROUND(respeaker): only short music commands count
-                        strict_music=hearing_workaround.strict_music(source, music), now=clock),
+                        strict_music=hearing_workaround.strict_music(source, music)),
                 )
                 speaker.wait()
                 if source == "voice" and verdict == "ok":  # HEARING-WORKAROUND(respeaker)

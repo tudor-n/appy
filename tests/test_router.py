@@ -153,6 +153,15 @@ class ReminderRouterTests(RouterCase):
                 call = self.route(text)
                 self.assertFalse(call and call.fallback_args and call.fallback_args.get("remind"), call)
 
+    def test_the_turn_clock_by_default(self):
+        # main stamps the message with tools.turn_time(): the router reads the same clock
+        tools.new_turn("remind me in 20 minutes to check the print", now=NOW)
+        try:
+            self.assertEqual(tools.forced_call("remind me in 20 minutes to check the print", frozenset()),
+                             reminder("2026-12-08 21:50", "Check the print"))
+        finally:
+            tools.new_turn("")
+
     def test_no_desk_no_reminder(self):
         tools.set_desk(None)
         self.assertIsNone(self.route("remind me in 20 minutes to check the print"))

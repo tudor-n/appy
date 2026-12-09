@@ -1712,10 +1712,10 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     prompt says: measured 0-1/4 calls. LM Studio's tool_choice="required" is only a
     hint too (ignored in ~40% of forced turns), so the agent falls back to making the
     call itself. `recent_tools` is Agent.recent_tools (the last few turns), so a
-    "thanks!" in between doesn't break the follow-up. `now` is the turn's time (the stamp's),
-    for reminder times and "tomorrow" after midnight; the current time if left out.
+    "thanks!" in between doesn't break the follow-up. `now` is the turn's time, for reminder
+    times and "tomorrow" after midnight: turn_time() (see new_turn) if left out.
     """
-    now = now or datetime.datetime.now()
+    now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
     if desk := desk_call(text, now):
         return desk
@@ -1791,12 +1791,13 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
                          "printer_status"})
 
 
-_turn = {"text": ""}  # Tudor's words for the current turn
+_turn = {"text": "", "at": None}  # Tudor's words for the current turn, and when it began
 
 
-def new_turn(user_text: str = "") -> None:
-    """A message from Tudor (voice or typed) starts a turn; main calls this once per message."""
-    _turn["text"] = user_text
+def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
+    """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
+    just before it stamps the message with the time (`now`: that time, for tests)."""
+    _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
     if new := getattr(_dj, "new_turn", None):
         new()
 
@@ -1804,6 +1805,11 @@ def new_turn(user_text: str = "") -> None:
 def turn_text() -> str:
     """Tudor's exact words for the current turn, "" before any turn."""
     return _turn["text"]
+
+
+def turn_time() -> datetime.datetime | None:
+    """When the current turn began, None before any turn."""
+    return _turn["at"]
 
 
 def run_tool(name: str, arguments: str) -> str:
