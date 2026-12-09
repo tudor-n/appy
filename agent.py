@@ -323,7 +323,8 @@ class Agent:
         the mode word in the stamp can't pull in a note about focus.
 
         `hint` (a greeting seed, greeting_seeds.note) goes after the message as its own
-        paragraph; like the stamp, it isn't matched for notes.
+        paragraph; like the stamp, it isn't matched for notes. It is taken out of the history
+        once the turn is done: it was for this reply only.
 
         `tools=False` sends tool_choice="none": a turn Appy starts itself that must only talk
         (presence). Said in the text instead ("No tool calls."), the model carried it over to
@@ -368,6 +369,13 @@ class Agent:
             self.log.turn_error(error=f"{type(exc).__name__}: {exc}", reply=apology)
         finally:
             self.status.set_phase("idle")
+            # The seed was for this reply only. Left in the history, a journal seed made Gemma
+            # answer a later "journal for fifi: ..." with "I've added that" and no call (mock-
+            # main QA: filed 3/8 with it, 8/8 without). One cache miss, on the next turn only
+            if hint and len(self.messages) > checkpoint and self.messages[checkpoint]["role"] == "user":
+                msg = self.messages[checkpoint]
+                if isinstance(msg.get("content"), str) and msg["content"].endswith("\n\n" + hint):
+                    msg["content"] = msg["content"][:-len("\n\n" + hint)]
             self._recent_turn_tools.append(frozenset(
                 call["function"]["name"]
                 for msg in self.messages[checkpoint:]

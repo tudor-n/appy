@@ -331,6 +331,29 @@ class AgentHintTests(unittest.TestCase):
         sent = [m for m in client.calls[0]["messages"] if m["role"] == "user"][-1]["content"]
         self.assertEqual(sent, "[9:10 PM] hey bud\n\n" + hint)
 
+    def test_the_hint_leaves_the_history_after_its_turn(self):
+        # mock-main QA run: kept in the history, a journal seed ("from his Fifi journal, 3 days
+        # ago: ...") made Gemma answer the later "journal for fifi: reflowed two joints" with
+        # "I've added that to the Fifi journal" and no call: filed 3/8 with the seed, 8/8 without
+        from tests.test_agent import make_agent, run_quietly
+        from tests.fakes import text_chunk
+
+        agent, client, _, _ = make_agent([[text_chunk("Evening.")], [text_chunk("Sure.")]])
+        hint = gs.note("from his Fifi journal, 3 days ago: Reprinting the encoder discs")
+        run_quietly(agent, "hey bud", stamp="[9:10 PM]", hint=hint)
+        users = [m["content"] for m in agent.messages if m["role"] == "user"]
+        self.assertEqual(users, ["[9:10 PM] hey bud"])
+        run_quietly(agent, "journal for fifi: reflowed two joints")
+        sent = [m["content"] for m in client.calls[1]["messages"] if m["role"] == "user"]
+        self.assertFalse(any("Fifi journal" in c for c in sent))
+
+    def test_a_rolled_back_turn_with_a_hint_leaves_nothing(self):
+        from tests.test_agent import make_agent, run_quietly
+
+        agent, _, _, _ = make_agent([ConnectionError("down")])
+        run_quietly(agent, "hey bud", hint=gs.note("something you know: x"))
+        self.assertEqual([m for m in agent.messages if m["role"] == "user"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
