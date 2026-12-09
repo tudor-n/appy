@@ -162,6 +162,9 @@ class TurnTests(unittest.TestCase):
         for words in ("1 h 2 min", "break", "Tell him to take a break"):
             self.assertIn(words, text)
         self.assertNotIn("lamp", text)
+        # review of PR #49: no example line to copy here either
+        self.assertNotIn('like: "', text)
+        self.assertNotIn("boss", text)
 
     def test_back_at_the_desk(self):
         text = remark_turn("desk", 15, {"led": False}, back=("workbench", 25))

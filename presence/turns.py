@@ -300,8 +300,8 @@ def break_turn(place: str, minutes: int, hour: int) -> str:
     """What Appy is told after an hour in the room without a break."""
     return (f"[presence] Tudor has been at it for {_duration(minutes * 60)} without a break; he's "
             f"{_where(place)}, and it's {_part_of_day(hour)}. Tell him to take a break, outright "
-            f"(saying how long he's been at it isn't enough), in one short, casual line, like: \"How about a break, boss? You've been at it for an hour.\" "
-            f"(the tone, don't repeat it). No offer.")
+            f"(saying how long he's been at it isn't enough), in one short, spoken line of your "
+            f"own. No offer.")
 
 
 # The 3D printer (docs/superpowers/specs/2026-12-05-printer-design.md): what Appy says on its own

@@ -54,18 +54,23 @@ LIVELY = Timings(settle_s=20.0, corner_settle_s=30.0, repeat_s=3600.0, break_s=3
 
 
 # His answer to a remark is a no: a no word, then only filler ("nah, I'm good", "no thanks
-# appy"). "no, the lights" asks for something else: not a decline
-_NO_WORD = re.compile(r"^(no|nah|nope|naw|not now|i'?m good|i'?m fine|i'?m ok(ay)?)\b")
+# appy"), after his name if he starts with it ("hey Appy, no thanks": while music plays only
+# lines with "Appy" get through). "no, the lights" asks for something else: not a decline
+_TO_APPY = re.compile(r"^((hey|ok|okay) )?appy ")
+_NO_WORD = re.compile(r"^(no|nah|nope|naw|not (right )?now|maybe later|thanks but no"
+                      r"|i'?m (good|fine|ok(ay)?)|i am (good|fine|ok(ay)?))\b")
 _FILLER = {"no", "nah", "nope", "naw", "not", "now", "thanks", "thank", "you", "cheers", "i'm",
            "im", "i", "am", "good", "fine", "ok", "okay", "all", "right", "alright", "that's",
-           "thats", "it's", "its", "appy", "bud", "buddy", "mate", "man", "sir", "for", "need"}
+           "thats", "it's", "its", "appy", "bud", "buddy", "mate", "man", "sir", "for", "need",
+           "maybe", "later", "busy", "but"}
 REPLY_S = 180.0  # what he says this soon after a remark (and before anything else) answers it
 # after a remark without an offer, the next one may offer with this chance: one in three in all
 OFFER_P = 0.5
 
 
 def is_decline(text: str) -> bool:
-    words = re.sub(r"[^\w' ]", " ", text.lower().replace("\u2019", "'")).split()
+    words = " ".join(re.sub(r"[^\w' ]", " ", text.lower().replace("\u2019", "'")).split())
+    words = _TO_APPY.sub("", words).split()
     return bool(words) and bool(_NO_WORD.match(" ".join(words))) \
         and all(w in _FILLER for w in words)
 

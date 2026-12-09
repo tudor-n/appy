@@ -223,6 +223,18 @@ class DeclineTests(RemarksBase):
             self.r.replied(text)
             self.assertFalse(self.r.offers_ok(), text)
 
+    def test_a_no_said_to_appy(self):
+        # review of PR #49: while music plays, only lines with "Appy" get through, so the
+        # realistic no starts with his name
+        from presence.remarks import is_decline
+        for text in ("Appy, no thanks", "hey Appy, no thanks", "ok appy no", "Okay Appy, nah.",
+                     "not right now", "maybe later", "no, I'm busy", "I'm good", "I am good",
+                     "thanks but no", "nah I'm good", "Appy, maybe later"):
+            self.assertTrue(is_decline(text), text)
+        for text in ("no way, that's awesome", "nope, the other one", "no lights", "appy",
+                     "hey appy", "appy, play some music", "maybe", "later"):
+            self.assertFalse(is_decline(text), text)
+
     def test_a_no_with_something_else_isnt_a_decline(self):
         for text in ("no, turn on the lamp", "no, the lights", "yes please", "sure",
                      "what's the weather?", "nothing much"):
