@@ -302,3 +302,27 @@ class RemarksWiringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class YesToARemarkTests(unittest.TestCase):
+    def test_the_hub_turns_a_yes_into_a_note(self):
+        from presence.hub import Hub
+        hub = Hub(None)
+        self.assertEqual(hub.replied("sure"), "")   # no cameras: nothing to tell
+        hub.remarks = type("R", (), {"replied": lambda self, text: (
+            ["power", "music"], "Want Dummy and the USB ports up?")})()
+        note = hub.replied("sure")
+        self.assertIn("powering up Dummy and the USB ports", note)
+        self.assertNotIn("music", note)             # offered to the line, not said in it
+        hub.remarks = type("R", (), {"replied": lambda self, text: ([], "")})()
+        self.assertEqual(hub.replied("nah"), "")
+
+    def test_the_line_said_is_kept_with_its_offers(self):
+        from presence.remarks import Remarks, Timings
+        t = [0.0]
+        r = Remarks(lambda *a: None, lambda: "banter", Timings(), clock=lambda: t[0],
+                    log=lambda s: None)
+        r._pending, r._offering = ("remark", "desk", 0.0), ["music"]
+        r.result(True, "Some music?")
+        t[0] += 10
+        self.assertEqual(r.replied("yes please"), (["music"], "Some music?"))

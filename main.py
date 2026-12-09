@@ -600,8 +600,8 @@ def main():
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
                     turn_done()  # the remark rules keep quiet for a minute after any turn
-                    if source == "remark":
-                        presence.remark_result(said)
+                    if source == "remark":  # with his line: a yes to it does what it offered
+                        presence.remark_result(said, agent.last_reply() if said else "")
                     elif source == "printer" and news:
                         news.result(said)
                     elif source == "presence" and news:
@@ -634,7 +634,8 @@ def main():
             turn_started()
             # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
             presence.heard()
-            presence.replied(user_input)  # a "no thanks" to a remark: no offers for a while
+            # a "no thanks" to a remark: no offers for a while; a bare yes: do all it offered
+            yes_to_remark = presence.replied(user_input)
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
             clock = tools.turn_time()  # the stamp and forced_call (reminder times) read the same clock
             now, day = clock.strftime("%I:%M %p"), clock.strftime("%a %-d %b %Y")
@@ -647,7 +648,8 @@ def main():
                 agent.run_turn(
                     user_input,
                     hint=address.join(seeds.first_turn(user_input),  # a seed for his greeting
-                                      titles.pick(tools.current_mode())),  # sometimes a "sir"
+                                      titles.pick(tools.current_mode()),  # sometimes a "sir"
+                                      yes_to_remark),
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(

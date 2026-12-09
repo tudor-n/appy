@@ -225,6 +225,15 @@ class Agent:
         # note_attach.NoteAttacher: puts the memory notes a message names in front of it
         self.note_attacher = note_attacher
 
+    def last_reply(self) -> str:
+        """What Appy said in the last turn (its last text reply), "" if nothing."""
+        for m in reversed(self.messages):
+            if m.get("role") == "user":
+                return ""
+            if m.get("role") == "assistant" and isinstance(m.get("content"), str) and m["content"].strip():
+                return m["content"]
+        return ""
+
     def record_said(self, user_text: str, reply: str, expression: str, stamp: str = "") -> None:
         """A line Appy said without asking the model (presence's ready-made bye): into the
         history, the overlay and the log, so Appy knows it said it. The caller plays it."""

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import random
+import re
 import threading
 from dataclasses import dataclass
 from typing import Callable
@@ -99,6 +100,35 @@ OFFERS = {
     "corner": (("lamp", "the lamp"), ("music", "music"),
                ("printer_light", "lighting up the printer")),  # its own light (Tudor, 2026-12-05)
 }
+# How a remark's line names each offer (OFFERS keys), for a yes to it: only what the line said
+_SAID = {"led": r"\bLED\b|\bstrip\b|\blights\b",
+         "music": r"\bmusic\b|\bsongs?\b|\btunes\b|\bplaylist|\bplay\b",
+         "tasks": r"\btasks?\b|\bto-?dos?\b|\bdue\b",
+         "projects": r"\bprojects?\b",
+         "power": r"\bDummy\b|\bUSB\b",
+         "soldering_iron": r"\bsoldering\b|\biron\b",
+         "lamp": r"\blamp\b",
+         "printer_light": r"\bprinter'?s light\b|\blight(?:ing)? up the printer\b|\bprinter light\b"
+                          r"|\blight on the printer\b"}
+
+
+def offered_in(line: str, keys) -> list[str]:
+    """Which of the offers a remark could make (`keys`) its line actually made."""
+    return [k for k in keys if k in _SAID and re.search(_SAID[k], line, re.IGNORECASE)]
+
+
+def yes_note(keys) -> str:
+    """The note with his bare yes to a remark (main.py): do every thing the remark offered. Tudor
+    (9 Dec): a yes to several offers means all of them; "Which one?" cost him a turn (QA)."""
+    words = {k: w for place in OFFERS.values() for k, w in place}
+    things = [words[k] for k in keys if k in words]
+    if not things:
+        return ""
+    listed = things[0] if len(things) == 1 else ", ".join(things[:-1]) + " and " + things[-1]
+    return (f"[His yes is to all you just offered: {listed}. Do all of it now, each with its tool; "
+            f"don't ask which.]")
+
+
 # "printer" (printer.summarize's dict): the corner remark, and at the desk only the words for
 # where he was (back at the desk)
 READS = {"desk": ("led", "music", "tasks", "projects", "printer"),
@@ -287,8 +317,10 @@ def remark_turn(place: str, hour: int, state: dict,
     offers = [words for key, words in _offers(place, state) if key not in skip] if offer else []
     # Tudor (live test 2026-12-04): "it can ask for more than 1 thing"
     if offers:
-        offering = (f"You can offer one or more things, only of: {', '.join(offers)}; "
-                    f"no other question.")
+        # Tudor (9 Dec): several stay, and his yes means all of them: one question, not a choice
+        offering = (f"You can offer one or more things, only of: {', '.join(offers)}; more than "
+                    f"one as a single yes/no question for all of them (not a choice between "
+                    f"them); no other question.")
     elif extra:  # the print's own question or offer stands
         offering = "Make no other offer."
     else:  # QA 2026-12-09: 71/85 stress-day lines asked something, mostly offers
