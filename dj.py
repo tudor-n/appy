@@ -287,11 +287,12 @@ class DJ:
         """The play_music result for Appy Radio: the song it starts with is known, so it's
         named as is (Appy's player can still show the old song for seconds; seen live: a
         vibe play's card showed the song before it). Unless Spotify showed another song
-        playing even after a second try (`started` False): then no song is named."""
+        playing even after a second try (`started` False): then it's an error, with no
+        `playing` at all (QA: Gemma read `playing` with a "didn't confirm" note beside it
+        as a play that worked, 10/10; an `error` it reported honestly, 10/10)."""
         if not started:
-            return {"playing": label, "queued": False,
-                    "note": f"Spotify didn't confirm {first.label} started; the song before "
-                            "may still be playing."}
+            return {"error": f"Spotify hasn't confirmed {first.label} started; the song before "
+                             "may still be playing."}
         return {"playing": label, "queued": False, "title": first.title, "artist": first.artist}
 
     def _radio_started(self, first, device: str) -> bool:
@@ -384,14 +385,14 @@ class DJ:
             if named := self._library_named(query):
                 kind, target = named
                 print(f'[music] vibe "{query}" is {target[0]} from the library: playing that', flush=True)
-                result = json.loads(self._play_found(kind, target, device))
-                result["note"] = f"{query} isn't a vibe: it's {target[0]}, from your music, so I played that."
-                return json.dumps(result)
+                return self._played_instead(self._play_found(kind, target, device),
+                                            f"{query} isn't a vibe: it's {target[0]}, from your music, "
+                                            "so I played that.")
             if target := self._spotify_artist_named(query):
                 print(f'[music] vibe "{query}" is the artist {target[0]}: playing that', flush=True)
-                result = json.loads(self._play_found("artist", target, device))
-                result["note"] = f"{query} isn't a vibe: it's the artist {target[0]}, so I played them."
-                return json.dumps(result)
+                return self._played_instead(self._play_found("artist", target, device),
+                                            f"{query} isn't a vibe: it's the artist {target[0]}, "
+                                            "so I played them.")
         if not self._auto_dj.ready:  # at once: no model call for the words, no repeat change
             return _error(NOT_READY)
         self._repeat_off()
@@ -408,8 +409,20 @@ class DJ:
         if first is None:
             return _error("I couldn't find anything like that in your music.")
         self._pause_others()
-        started = self._radio_started(first, device)
-        return json.dumps({**self._radio_result(first.label, first, started), "vibe": ", ".join(sorted(vibes))})
+        result = self._radio_result(first.label, first, self._radio_started(first, device))
+        if "error" not in result:
+            result["vibe"] = ", ".join(sorted(vibes))
+        return json.dumps(result)
+
+    @staticmethod
+    def _played_instead(raw: str, note: str) -> str:
+        """A play of what a vibe's words named, with `note` saying so; a failed one is
+        passed on as is, never with a note that says it played."""
+        result = json.loads(raw)
+        if "error" in result:
+            return raw
+        result["note"] = note
+        return json.dumps(result)
 
     def _auto_dj_off(self, reason: str) -> None:
         if self._auto_dj is not None:
@@ -773,15 +786,20 @@ class DJ:
         extra = {"note": note} if isinstance(note, str) and note else {}
         try:
             self.riff.next()
-        except RiffError as e:
-            return json.dumps({**saved, "skipped": False, "error_skip": str(e), **extra})
+        except RiffError as e:  # saved, so the line and commit stay for the memory chip
+            return json.dumps({"error": f"I saved that you don't like it, but couldn't skip the song: {e}",
+                               "slug": saved.get("slug"), "line": saved["line"],
+                               "commit": saved.get("commit"), **extra})
         return json.dumps({"slug": saved.get("slug"), "line": saved["line"],
                            "commit": saved.get("commit"), "skipped": True, **extra})
 
     def _skip(self, action: str) -> str:
         """next / previous, naming the song that started once the player shows a new one
-        (within SKIP_WAIT_S); left out if it doesn't, so the old song is never reported as
-        the new one (seen live: with no song named, the model made one up)."""
+        (within SKIP_WAIT_S). An error if it still shows the song from before (on Appy's
+        own player the Web API too, as its MPRIS can lag): the old song is never reported
+        as the new one (seen live: with no song named, the model made one up), nor the
+        skip as done (QA: "you didn't skip it" was denied 7/10). When the player can't
+        say, or only the Web API moved on (it lags too), no song is named."""
         player = self._player()
         try:
             before = player.now_playing()
@@ -800,6 +818,15 @@ class DJ:
                 break
             self._sleep(0.25)
             waited += 0.25
+        else:
+            if before and before.get("title"):
+                now = self._song_now(player) or now  # the Web API, on Appy's own player
+                if now and _same_title(now.get("title") or "", before["title"]):
+                    song = f"{before['title']} by {before['artist']}" if before.get("artist") else before["title"]
+                    return _error(f"The player is still on {song}: the skip didn't go through."
+                                  if action == "next" else
+                                  f"The player is still on {song}: it didn't go back (it may "
+                                  "have started that song over).")
         result["state"] = player.status().lower()
         return json.dumps(result)
 
@@ -895,7 +922,9 @@ class DJ:
         state = player.status().lower()
         now = self._song_now(player)
         if not now or state == "stopped":
-            return _error("Nothing's playing in Riff.")
+            # seen live: "in Riff" said with Appy's own player (spotifyd) the one asked
+            return _error("Nothing's playing on my player." if player is self._own else
+                          "Nothing's playing in Riff.")
         result = {**now, "state": state, "repeat": self._repeat()}
         if before := self._before(now, player):
             result["before"] = before
