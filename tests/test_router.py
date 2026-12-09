@@ -311,6 +311,11 @@ class MemoryRouterTests(RouterCase):
             "remember that i always reprint parts in petg":
                 ForcedCall("memory_remember", {"text": "i always reprint parts in petg"}),
             "remember that tonight's vibe is lofi": ForcedCall("memory_remember", {"text": "tonight's vibe is lofi"}),
+            # report 4: no fact verb, but about him ("I'll add that to your music notes", no call, 6/8)
+            "remember that jazz puts me to sleep": ForcedCall("memory_remember", {"text": "jazz puts me to sleep"}),
+            "remember that metal keeps me focused": ForcedCall("memory_remember", {"text": "metal keeps me focused"}),
+            "remember that coffee after 6 messes with my sleep":
+                ForcedCall("memory_remember", {"text": "coffee after 6 messes with my sleep"}),
             "this song broke my heart. remember that": ForcedCall("memory_remember", None),
             "the exam went well. remember that": ForcedCall("memory_remember", None),
             "i snapped my fingers to the beat, remember that": ForcedCall("memory_remember", None),
@@ -332,7 +337,10 @@ class MemoryRouterTests(RouterCase):
                      "ok. remember when fifi drove off the desk", "so, remember the kenny loggins song?",
                      # review of #51: reminiscing, not a save
                      "lol, remember that guy from the meetup", "haha, remember that video i showed you",
-                     "man, remember that party last friday", "remember that guy from the meetup"):
+                     "man, remember that party last friday", "remember that guy from the meetup",
+                     # about him, but reminiscing
+                     "remember that guy who sold me the servos", "lol remember that time you woke me up",
+                     "remember that video you sent me"):
             with self.subTest(text):
                 self.assertIsNone(self.route(text))
 

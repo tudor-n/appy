@@ -994,8 +994,17 @@ _ABOUT_HIM = re.compile(r"^\s*(?:i|i'm|i've|i'd|i'll|my|we|we're|our|he|she|they
                         re.IGNORECASE)
 
 
+# Something about him with no fact verb ("jazz puts me to sleep", "metal keeps me focused": report
+# 4, nothing saved while Appy said it was, 6/8). Not reminiscing about someone or something
+# ("that guy who sold me the servos", "that time you woke me up")
+_ABOUT_ME = re.compile(r"\b(?:me|my|myself|mine)\b", re.IGNORECASE)
+_REMINISCED = re.compile(r"^(?:guy|girl|dude|man|woman|kid|lady|person|time|day|night|party|video"
+                         r"|meme|trip|place|thing|one|clip|photo|pic)\b", re.IGNORECASE)
+
+
 def _states_fact(what: str) -> bool:
-    return bool(_FACT_VERB.search(what) or _FACT_MARK.search(what) or _ABOUT_HIM.match(what))
+    return bool(_FACT_VERB.search(what) or _FACT_MARK.search(what) or _ABOUT_HIM.match(what)
+                or (_ABOUT_ME.search(what) and not _REMINISCED.match(what)))
 
 
 def _for_the_desk(content: str, noted: bool) -> bool:
