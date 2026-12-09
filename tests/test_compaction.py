@@ -8,7 +8,8 @@ import agent as agent_mod
 
 import tools
 from compaction import (
-    SUMMARY_ACK, SUMMARY_PREFIX, SUMMARY_TEMPLATE, compact, estimate_tokens, render, split,
+    PRESENCE_LINE, SUMMARY_ACK, SUMMARY_PREFIX, SUMMARY_TEMPLATE, compact, estimate_tokens,
+    render, split,
 )
 from tests.fakes import FakeClient, completion
 
@@ -167,6 +168,130 @@ class ModeLeftOutTests(unittest.TestCase):
 
     def test_template_says_to_leave_out_the_mode(self):
         self.assertIn("Appy's mode", SUMMARY_TEMPLATE)
+
+
+class PresenceLeftOutTests(unittest.TestCase):
+    """A self-started turn's "user" message is Appy's own prompt ("[presence] Tudor just
+    settled at the desk... Greet him"), not something Tudor said. In the summary it became
+    his GOAL in 9/10 compactions (QA 2026-12-09, report 1 R7). The consolidator leaves these
+    prompts out too (appy_memory/transcript.py)."""
+
+    def test_every_presence_prompt_is_recognised(self):
+        from types import SimpleNamespace
+
+        from presence.turns import (
+            break_turn, bye_turn, hello_turn, hello_with_news, printer_turn, remark_turn,
+        )
+        event = SimpleNamespace(kind="finished", file="bracket.3mf", reason="", minutes_left=0)
+        prompts = [
+            hello_turn(None, True, "desk", "banter", 9),
+            hello_with_news(600, False, "desk", "banter", 15, lambda: "the print is at 60%"),
+            bye_turn("banter"),
+            remark_turn("desk", 10, {"led": False}),
+            remark_turn("desk", 10, {}, back=("workbench", 20)),
+            break_turn("desk", 61, 16),
+            printer_turn(event, 15, ["Dummy"], False),
+        ]
+        stamp = tools.turn_stamp("10:32 PM", "Thu 3 Dec 2026", "at the desk for 12 min")
+        for prompt in prompts:
+            text = render([{"role": "user", "content": f"{stamp} {prompt}"}])
+            self.assertEqual(text, PRESENCE_LINE, prompt)
+
+    def test_presence_prompt_left_out_and_reply_kept(self):
+        stamp = tools.turn_stamp("03:20 PM")
+        text = render([
+            {"role": "user", "content": f"{stamp} my cat is Pixel"},
+            {"role": "assistant", "content": "Cute name."},
+            {"role": "user", "content": f"{stamp} [presence] Tudor just settled at the desk, "
+                                        "and it's afternoon. Greet him in one short line, casual."},
+            {"role": "assistant", "content": "Back at it, boss."},
+            {"role": "user", "content": f"{stamp} [presence] Tudor just walked out of the room. "
+                                        "Say one short, casual bye (a few words), no question."},
+            {"role": "assistant", "content": "Later, boss."},
+        ])
+        self.assertNotIn("[presence]", text)
+        self.assertNotIn("settled at the desk", text)
+        self.assertNotIn("walked out", text)
+        self.assertEqual(text.splitlines(), [
+            "User: my cat is Pixel",
+            "Appy: Cute name.",
+            PRESENCE_LINE,
+            "Appy: Back at it, boss.",
+            PRESENCE_LINE,
+            "Appy: Later, boss.",
+        ])
+
+    def test_presence_prompt_with_memory_notes_in_front(self):
+        # run_turn puts memory notes and attached notes before the prompt, after the stamp
+        stamp = tools.turn_stamp("03:20 PM")
+        content = (f"{stamp} [Memory changed since your last reply: a]\n\n"
+                   "[presence] Tudor just came back into the room. Greet him in one short line.")
+        self.assertEqual(render([{"role": "user", "content": content}]), PRESENCE_LINE)
+
+    def test_tudor_saying_presence_is_kept(self):
+        text = render([{"role": "user", "content": "what does the presence thing do?"}])
+        self.assertEqual(text, "User: what does the presence thing do?")
+
+    def test_memory_note_quoting_a_presence_prompt_keeps_his_question(self):
+        # only the last paragraph is the turn's own text (agent.run_turn)
+        stamp = tools.turn_stamp("03:20 PM")
+        content = (f"{stamp} [From your memory (already read for you):\n"
+                   "appy/notes: Appy got this prompt:\n\n"
+                   "[presence] Tudor just walked out of the room. Say one short bye.]\n\n"
+                   "what's my professor called?")
+        text = render([{"role": "user", "content": content}])
+        self.assertNotEqual(text, PRESENCE_LINE)
+        self.assertTrue(text.startswith("User: "))
+        self.assertIn("what's my professor called?", text)
+
+    def test_pasted_appy_log_line_then_his_question_is_kept(self):
+        content = ("[presence] Tudor just walked out of the room. Say one short bye.\n\n"
+                   "why did you get told this?")
+        text = render([{"role": "user", "content": f"{tools.turn_stamp('03:20 PM')} {content}"}])
+        self.assertEqual(text, f"User: {content}")
+
+
+    def test_template_says_goal_comes_from_tudor(self):
+        # with the prompts gone, Appy's own "Settled in at the desk, I see" still became the
+        # GOAL in 3/5 harness runs; this line brought it to 1/5
+        self.assertIn("not from what Appy said on its own", SUMMARY_TEMPLATE)
+
+    def test_tool_turns_unchanged(self):
+        text = render([
+            {"role": "user", "content": "[03:20 PM] weather?"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": '{"temp_c":3}'},
+            {"role": "assistant", "content": "Three degrees."},
+        ])
+        self.assertEqual(text.splitlines(), [
+            "User: weather?",
+            "Appy called get_weather({})",
+            'Tool: {"temp_c":3}',
+            "Appy: Three degrees.",
+        ])
+
+
+class GreetingSeedLeftOutTests(unittest.TestCase):
+    """The greeting seed (PR #47) is a hint for Appy's hello, appended to Tudor's first
+    message; in the summary it would read as something he said (GOAL / FACTS)."""
+
+    SEED = "\n\n[For your greeting, a real thing you could mention, or not: Fifi drifts left]"
+
+    def test_seed_is_left_out(self):
+        content = f"{tools.turn_stamp('09:10 AM')} hi there bud{self.SEED}"
+        self.assertEqual(render([{"role": "user", "content": content}]), "User: hi there bud")
+
+    def test_seed_after_memory_notes_is_left_out(self):
+        content = (f"{tools.turn_stamp('09:10 AM')} [Memory changed since your last reply: a]"
+                   f"\n\nmorning{self.SEED}")
+        self.assertEqual(render([{"role": "user", "content": content}]),
+                         "User: [Memory changed since your last reply: a]\n\nmorning")
+
+    def test_his_words_about_a_greeting_are_kept(self):
+        text = render([{"role": "user", "content": "line one\n\n[For your greeting, say hi] is odd"}])
+        self.assertIn("[For your greeting, say hi] is odd", text)
 
 
 class CompactTests(unittest.TestCase):
