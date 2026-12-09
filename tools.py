@@ -1084,16 +1084,90 @@ class ForcedCall:
 def parse_written_call(text: str, name: str, params: dict | None = None) -> dict | None:
     """The arguments of a call to `name` the model wrote out as text instead of making it
     ("desk_add(kind='spec', project='dummy', text='wrist servo: MG996R')", or one dict of
-    arguments, JSON's true/false/null too), wherever it is in `text`. None if there's no such
-    call, it isn't a plain call with literal, named arguments (a quote broken by an
-    apostrophe, a cut-off call), or the arguments don't fit `params` (the tool's JSON
-    schema: only its properties, all its required ones). Nothing in `text` is ever run."""
-    found = re.search(rf"(?<![\w.]){re.escape(name)}\(", text)
+    arguments, JSON's true/false/null too; or in Gemma's own form, see `_brace_args`),
+    wherever it is in `text`. None if there's no such call, it isn't a plain call with
+    literal, named arguments (a quote broken by an apostrophe, a cut-off call), or the
+    arguments don't fit `params` (the tool's JSON schema: only its properties, all its
+    required ones). Nothing in `text` is ever run."""
+    found = re.search(rf"(?<![\w.]){re.escape(name)}([({{])", text)
+    if found and found[1] == "{":
+        args = _brace_args(text, found.end() - 1, params)
+        return args if args is not None and _fits(args, params) else None
     end = found and _closing_bracket(text, found.end() - 1)
     if not end:
         return _parse_loose_call(text, name, params)
     args = _call_args(text[found.start():end + 1])
     return args if args is not None and _fits(args, params) else None
+
+
+_GEMMA_QUOTE = '<|"|>'  # the string delimiter of Gemma's own call format
+_BRACE_KEY = re.compile(r"""\s*(?:([A-Za-z_]\w*)|"([A-Za-z_]\w*)"|'([A-Za-z_]\w*)'"""
+                        r"""|<\|"\|>([A-Za-z_]\w*)<\|"\|>)\s*:\s*""")
+# What may follow a quoted value: the end of the call, or the next key
+_AFTER_VALUE = re.compile(r"""\s*(?:,\s*)?\}|\s*,""" + _BRACE_KEY.pattern)
+_BRACE_SEP = re.compile(r"\s*([,}])")
+_BRACE_END = re.compile(r"\s*\}")
+_BARE_VALUE = re.compile(r"[^,{}\[\]\n]*")
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
+
+
+def _brace_args(text: str, at: int, params: dict | None) -> dict | None:
+    """The arguments of a call written in Gemma's own form, whose `{` is at `text[at]`:
+    `desk_add{kind: 'reminder', text: "iron", prio: high}` (seen live unforced, QA 9 Dec),
+    keys bare or quoted, values in ' or " quotes, Gemma's `<|"|>` tokens, or none (then
+    true/false/null and numbers are read as such, unless `params` says it's a string). A
+    quote only closes a value where the call ends or the next key starts, so "don't" is
+    fine. None for anything else: a cut-off call, a list or object as a value, a repeated
+    key, a bare value with a comma in it. Text after the closing `}` doesn't matter."""
+    props = (params or {}).get("properties", {})
+    args: dict = {}
+    i = at + 1
+    while key := _BRACE_KEY.match(text, i):
+        name = next(g for g in key.groups() if g)
+        value = _brace_value(text, key.end(), props.get(name) or {})
+        if value is None or name in args:
+            return None
+        args[name], i = value
+        sep = _BRACE_SEP.match(text, i)
+        if not sep:
+            return None
+        i = sep.end()
+        if sep[1] == "}":
+            return args
+    return args if args and _BRACE_END.match(text, i) else None  # "..., }"
+
+
+def _brace_value(text: str, i: int, prop: dict) -> tuple | None:
+    """(the value starting at `text[i]`, where it ends) in a `_brace_args` call, else None."""
+    if text.startswith(_GEMMA_QUOTE, i):
+        start = i + len(_GEMMA_QUOTE)
+        close = text.find(_GEMMA_QUOTE, start)
+        return None if close < 0 else (text[start:close], close + len(_GEMMA_QUOTE))
+    if text[i:i + 1] in ("'", '"'):
+        quote, out, j = text[i], [], i + 1
+        while j < len(text):
+            c = text[j]
+            if c == "\\" and j + 1 < len(text):
+                out.append(_ESCAPES.get(text[j + 1], text[j + 1]))
+                j += 2
+                continue
+            if c == quote and _AFTER_VALUE.match(text, j + 1):
+                return "".join(out), j + 1
+            out.append(c)
+            j += 1
+        return None
+    bare = _BARE_VALUE.match(text, i)
+    raw = bare[0].strip()
+    if not raw:
+        return None
+    if prop.get("type") != "string":
+        if raw in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[raw], bare.end()
+        if re.fullmatch(r"-?\d+", raw):
+            return int(raw), bare.end()
+        if re.fullmatch(r"-?\d+\.\d+", raw):
+            return float(raw), bare.end()
+    return raw, bare.end()
 
 
 def _call_args(call_text: str) -> dict | None:
@@ -1145,12 +1219,15 @@ def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
     actions = _actions(params)
     if not actions:
         return None
-    named = re.search(rf"(?<![\w.]){re.escape(name)}_(\w+)\(", text)
+    named = re.search(rf"(?<![\w.]){re.escape(name)}_(\w+)([({{])", text)
     if named:
-        end = _closing_bracket(text, named.end() - 1)
-        if named[1] not in actions or not end:
+        if named[1] not in actions:
             return None
-        args = _call_args(name + text[named.end() - 1:end + 1])
+        if named[2] == "{":
+            args = _brace_args(text, named.end() - 1, params)
+        else:
+            end = _closing_bracket(text, named.end() - 1)
+            args = end and _call_args(name + text[named.end() - 1:end + 1])
         if args is None or args.get("action", named[1]) != named[1]:
             return None
         args = {"action": named[1], **args}
@@ -1178,11 +1255,12 @@ def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
 
 def written_call_start(head: str, schemas: list[dict]):
     """Whether a reply starting with `head` is a tool call written out as text: the tool's
-    name, False for a plain reply, None while it can't tell yet. `name(` always is; for a tool
-    with an action enum also `name_<action>(`, `name:`, and `name <action>` / `name call` /
-    `name <param>:` (the loose forms `_parse_loose_call` reads)."""
+    name, False for a plain reply, None while it can't tell yet. `name(` and Gemma's own
+    `name{` always are; for a tool with an action enum also `name_<action>(` / `{`, `name:`,
+    and `name <action>` / `name call` / `name <param>:` (the loose forms `_parse_loose_call`
+    reads)."""
     names = {t["function"]["name"]: t["function"].get("parameters") for t in schemas}
-    if hit := next((n for n in names if head.startswith(n + "(")), None):
+    if hit := next((n for n in names if head.startswith((n + "(", n + "{"))), None):
         return hit
     if any((n + "(").startswith(head) for n in names):
         return None
@@ -1214,7 +1292,7 @@ def written_call_start(head: str, schemas: list[dict]):
             return None if re.fullmatch(r"\s*[\w-]*\s*", after) else False
         return word if re.match(key, nxt[1] + nxt[2].strip()) else False
     for n, params in names.items():
-        if word.startswith(n + "_") and rest.startswith("("):
+        if word.startswith(n + "_") and rest.startswith(("(", "{")):
             return n if word[len(n) + 1:] in _actions(params) else False
     return False
 

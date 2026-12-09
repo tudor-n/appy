@@ -501,6 +501,78 @@ class AgentTurnTests(unittest.TestCase):
         self.assertEqual(speaker.spoken, ["Desk work is dull, sir."])
         self.assertEqual(len(client.calls), 1)
 
+    def test_a_brace_form_written_call_is_never_spoken_and_is_made(self):
+        # QA 9 Dec (R15): unforced, Gemma wrote desk_add{...} as text, then claimed it was
+        # done; the whole reply was spoken and nothing was saved (10/10, then 9/50)
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("[neutral] desk_add{kind: 'reminder', remind: '2026-12-09 00:30', "
+                        "text: 'Turn off the soldering iron'}\n\n"
+                        "[happy] I've added that to your desk.")],
+            [text_chunk("[happy] Set for half past midnight.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "remind me in 2 hours to turn off the soldering iron")
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"kind": "reminder", "remind": "2026-12-09 00:30",
+                                        "text": "Turn off the soldering iron"})])
+        self.assertEqual(speaker.spoken, ["Set for half past midnight."])
+        self.assertFalse([e for e in ui.events if e[0] == "response" and "desk_add" in e[1]])
+        self.assertEqual(len(client.calls), 2)
+
+    def test_a_brace_form_call_with_gemmas_quote_tokens_streamed_in_pieces_is_made(self):
+        # seen live in the QA harness: desk_add{due:<|"|>...<|"|>,kind:<|"|>reminder<|"|>,...}
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add"), text_chunk('{due:<|"|>2026-12-09 00:30<|"|>,'),
+             text_chunk('kind:<|"|>reminder<|"|>,text:<|"|>Turn off the soldering iron<|"|>}')],
+            [text_chunk("Done.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "remind me in 2 hours to turn off the soldering iron")
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"due": "2026-12-09 00:30", "kind": "reminder",
+                                        "text": "Turn off the soldering iron"})])
+        self.assertEqual(speaker.spoken, ["Done."])
+
+    def test_a_brace_form_call_it_cant_read_is_retried_forced(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add{kind: 'reminder', text: ")],
+            [tool_chunk(0, "c1", "desk_add", '{"kind":"reminder","text":"iron"}')],
+            [text_chunk("Set.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "remind me in 2 hours to turn off the soldering iron")
+
+        self.assertEqual(ran, [("desk_add", '{"kind":"reminder","text":"iron"}')])
+        self.assertEqual(speaker.spoken, ["Set."])
+        self.assertEqual(client.calls[1]["tool_choice"], "required")
+
+    def test_a_forced_round_written_in_brace_form_is_made(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add{kind: 'task', text: 'order flux'}")],
+            [text_chunk("Added.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "add order flux to my list", force=ForcedCall("desk_add", None))
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"kind": "task", "text": "order flux"})])
+        self.assertEqual(speaker.spoken, ["Added."])
+
+    def test_a_reply_with_braces_in_prose_is_still_spoken(self):
+        ran = []
+        agent, client, speaker, _ = self._desk_agent(
+            [[text_chunk("{kind: reminder} is how the desk files it, sir.")]], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "how do reminders work?")
+        self.assertEqual(ran, [])
+        self.assertEqual(speaker.spoken, ["{kind: reminder} is how the desk files it, sir."])
+
     def test_skipped_forced_call_without_fallback_says_it_wasnt_done(self):
         # "remember it": only the model knows what to save. If it skips the call anyway,
         # its "I've saved it" must not reach Tudor (seen live: three false claims in a row)
