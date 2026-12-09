@@ -107,9 +107,9 @@ class TurnTests(unittest.TestCase):
     def test_remark_turn(self):
         text = remark_turn("workbench", 15, {"music": False, "dummy": True})
         self.assertTrue(text.startswith("[presence]"))
-        for words in ("workbench", "afternoon", "Dummy is on", "no music", "one or more",
-                      "rock"):
+        for words in ("workbench", "afternoon", "Dummy is on", "no music", "one or more"):
             self.assertIn(words, text)
+        self.assertNotIn("rock", text)   # QA 2026-12-09: the example line went (copied)
 
     def test_the_workbench_offers_the_soldering_iron(self):
         # Tudor (2026-12-05): the outlet powers the iron's supply (the iron itself stays
@@ -162,6 +162,9 @@ class TurnTests(unittest.TestCase):
         for words in ("1 h 2 min", "break", "Tell him to take a break"):
             self.assertIn(words, text)
         self.assertNotIn("lamp", text)
+        # review of PR #49: no example line to copy here either
+        self.assertNotIn('like: "', text)
+        self.assertNotIn("boss", text)
 
     def test_back_at_the_desk(self):
         text = remark_turn("desk", 15, {"led": False}, back=("workbench", 25))
@@ -264,7 +267,7 @@ class TurnTests(unittest.TestCase):
     def test_no_printer_is_todays_corner(self):
         text = remark_turn("corner", 15, {"lamp": False})
         self.assertIn("at the 3D printer", text)
-        self.assertIn("Checking on the printer", text)
+        self.assertNotIn("Checking on the printer", text)   # QA 2026-12-09: no line to copy
 
     def test_back_at_the_desk_names_the_whiteboard(self):
         text = remark_turn("desk", 15, {"printer": self.printer("idle")}, back=("corner", 12))

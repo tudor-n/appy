@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
+import greeting_seeds
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 from presence.byes import Byes
@@ -61,6 +62,9 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
 SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive")
+# The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
+# cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
+TALK_ONLY = ("presence", "remark", "printer")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 
@@ -391,6 +395,7 @@ def main():
                 spec_box["attacher"].changed(str(added["project"]))
         if name in ("memory_remember", "memory_forget"):  # the music note may have changed
             threading.Thread(target=note_reader.refresh, daemon=True).start()
+            seeds.refresh_async()  # a forgotten fact is no greeting seed
 
     model = os.getenv("MODEL", "google/gemma-4-26b-a4b")
     log = SessionLogger(default_logs_dir())
@@ -435,6 +440,9 @@ def main():
         tools.set_desk(None)
     # Notes the user names get attached to their message (Gemma rarely calls memory_read)
     attacher = NoteAttacher(memory, context["index"]) if memory and context else None
+    # One real thing of his for the greetings (desk, memory, weather), gathered in the background
+    seeds = greeting_seeds.start(desk_view, memory.context if memory else None,
+                                 lambda: tools.TOOL_MAP["get_weather"](0))
     if os.getenv("APPY_DUMP_PROMPT"):  # exactly what the model gets as its system prompt
         dump = log.path.with_suffix(".prompt.txt")
         try:
@@ -450,7 +458,7 @@ def main():
     agent = Agent(
         client,
         model=model,
-        temperature=float(os.getenv("TEMPERATURE", "0.4")),
+        temperature=float(os.getenv("TEMPERATURE", "0.6")),
         system_prompt=prompt,
         tools=(tools.TOOL_SCHEMAS + (tools.MEMORY_TOOL_SCHEMAS if memory else [])
                + (tools.DESK_TOOL_SCHEMAS if desk_view else [])
@@ -485,6 +493,7 @@ def main():
         agent.note_memory_change(line)
         if attacher:
             attacher.refresh()
+        seeds.refresh_async()
         threading.Thread(target=note_reader.refresh, daemon=True).start()
     if memory:  # the overlay's review panel for what the consolidator learned
         review_box["review"] = MemoryReview(memory, ui.memory_proposals, ui.memory_committed,
@@ -577,13 +586,13 @@ def main():
                 said = False
                 try:
                     now = datetime.now()
-                    agent.run_turn(user_input,
+                    text, hint = greeting_seeds.split_note(user_input)  # the hello's seed
+                    agent.run_turn(text, hint=hint,
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
                                    effort=effort_state["value"], force=None,
-                                   # presence turns only talk (offers are answered by his "yes")
-                                   tools=source not in ("presence", "remark", "printer"))
+                                   act=source not in TALK_ONLY)
                     speaker.wait()
                     said = True
                 finally:
@@ -623,6 +632,7 @@ def main():
             turn_started()
             # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
             presence.heard()
+            presence.replied(user_input)  # a "no thanks" to a remark: no offers for a while
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
             clock = tools.turn_time()  # the stamp and forced_call (reminder times) read the same clock
             now, day = clock.strftime("%I:%M %p"), clock.strftime("%a %-d %b %Y")
@@ -634,6 +644,7 @@ def main():
             try:
                 agent.run_turn(
                     user_input,
+                    hint=seeds.first_turn(user_input),  # a seed for his greeting
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(

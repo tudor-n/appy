@@ -10,6 +10,7 @@ import time
 import httpx
 
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
+from taste import note as music_note
 from taste.playlists import _plain as plain_playlist_name
 from taste.vibes import only_vibes
 
@@ -23,16 +24,25 @@ WMO_CODES = {
     51: "light drizzle",
     53: "moderate drizzle",
     55: "dense drizzle",
+    56: "light freezing drizzle",
+    57: "dense freezing drizzle",
     61: "light rain",
     63: "moderate rain",
     65: "heavy rain",
+    66: "light freezing rain",
+    67: "heavy freezing rain",
     71: "light snow",
     73: "moderate snow",
     75: "heavy snow",
+    77: "snow grains",
     80: "rain showers",
     81: "moderate rain showers",
     82: "heavy rain showers",
+    85: "snow showers",
+    86: "heavy snow showers",
     95: "thunderstorm",
+    96: "thunderstorm with slight hail",
+    99: "thunderstorm with heavy hail",
 }
 
 # Icon names for the UI's weather card, (day, night); the UI draws them in its own
@@ -47,16 +57,25 @@ WMO_ICON = {
     51: ("drizzle", "drizzle"),
     53: ("drizzle", "drizzle"),
     55: ("drizzle", "drizzle"),
+    56: ("drizzle", "drizzle"),
+    57: ("drizzle", "drizzle"),
     61: ("rain", "rain"),
     63: ("rain", "rain"),
     65: ("rain", "rain"),
+    66: ("rain", "rain"),
+    67: ("rain", "rain"),
     71: ("snow", "snow"),
     73: ("snow", "snow"),
     75: ("snow", "snow"),
+    77: ("snow", "snow"),
     80: ("rain", "rain"),
     81: ("rain", "rain"),
     82: ("rain", "rain"),
+    85: ("snow", "snow"),
+    86: ("snow", "snow"),
     95: ("thunder", "thunder"),
+    96: ("thunder", "thunder"),
+    99: ("thunder", "thunder"),
 }
 
 MAX_FORECAST_DAY = 6
@@ -329,7 +348,12 @@ MEMORY_TOOL_SCHEMAS = [
                     },
                     "slug": {
                         "type": "string",
-                        "description": "Note slug: lowercase letters, digits and dashes.",
+                        "description": (
+                            "An existing note from the index when one fits: music for songs, "
+                            "artists or genres he likes or dislikes (the DJ reads only that "
+                            "note), core for facts about him. A new slug only for a topic no "
+                            "note covers."
+                        ),
                     },
                 },
                 "required": ["text"],
@@ -373,12 +397,61 @@ def memory_read(slug: str) -> str:
     return _memory.read(slug) if _memory else _NO_MEMORY
 
 
+# The DJ reads only the note "music"; the model also made up music-likes, music-dislikes,
+# music-preferences... for his music taste (QA 9 Dec: 0/40 landed in "music")
+_MUSIC_SLUG = re.compile(r"music[-_].+")
+
+
+def _note_slug(slug: str | None) -> str | None:
+    if slug and _MUSIC_SLUG.fullmatch(slug.strip().lower()):
+        return music_note.SLUG
+    return slug
+
+
+def _music_line(text: str) -> str | None:
+    """`text` as a line the DJ reads from the music note (taste.note.parse reads only
+    `Dislike:` and vibe-labelled lines), or None when it has no such form. A dislike said
+    as a sentence ("Tudor hates Nickelback.") gets the label; the parser drops the
+    "Tudor hates" itself."""
+    line = text.strip()
+    label, sep, _ = line.lstrip("-*\u2022 ").partition(":")
+    label = label.strip().strip("*_ ").lower()
+    if sep and label in ("dislike", "dislikes", *music_note._VIBE_LABELS):
+        return line
+    if music_note._LEAD.match(line.replace("\u2019", "'")):
+        return f"Dislike: {line}"
+    return None
+
+
 def memory_remember(text: str, slug: str | None = None) -> str:
+    slug = _note_slug(slug)
+    if slug == music_note.SLUG:
+        if (line := _music_line(str(text))) is not None:
+            text = line  # remember appends, so his other music lines stay
+        else:
+            # A like ("Tudor likes Radiohead.") has no form the DJ reads, and the music note's
+            # token cap is what holds his "never play" lines: core keeps it instead.
+            slug = None
     return _memory.remember(text, slug) if _memory else _NO_MEMORY
 
 
 def memory_forget(slug: str, text: str) -> str:
-    return _memory.forget(slug, text) if _memory else _NO_MEMORY
+    if not _memory:
+        return _NO_MEMORY
+    slug = _note_slug(slug)
+    result = _memory.forget(slug, text)
+    if slug == music_note.SLUG and _no_line(result):
+        # a music like is saved in core (memory_remember): look there too
+        if not _no_line(again := _memory.forget("core", text)):
+            return again
+    return result
+
+
+def _no_line(result: str) -> bool:
+    try:
+        return str(json.loads(result).get("error", "")).startswith("no line in")
+    except (ValueError, AttributeError):
+        return False
 
 
 # The desk (desk_view.DeskView): tasks, reminders, notes, specs and journals per project.
@@ -505,15 +578,95 @@ def known_project(words: str) -> str | None:
     return best
 
 
+_HOUR_WORD = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)"
+# Words that give a reminder its time: "at 9", "in a minute", "9:30 pm", "tonight", "on friday",
+# "the 8th", "8 december"... Generous on purpose: a false match only keeps the model's time.
+_SAID_TIME = re.compile(
+    r"\b(?:at|by|around|before|after|until|till)\s+(?:\d|" + _HOUR_WORD
+    + r"\b|noon|midnight|half|quarter|lunch|dinner|breakfast)"
+    r"|\bin\s+(?:\S+\s+){0,3}?(?:sec(?:ond)?|min(?:ute)?|h(?:ou)?r|day|week|month|moment|bit"
+    r"|while)s?\b"
+    r"|\b(?:sec(?:ond)?|min(?:ute)?|h(?:ou)?r)s?\b|\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?|h\b)"
+    r"|\b\d{1,2}:\d{2}\b|o'?clock|\b(?:half|quarter)\s+(?:past|to)\b"
+    r"|\bin\s+\d+(?:\s*(?:[smh]|mins?|hrs?|secs?))?\b|\b(?:now|right away|straight away|asap|immediately|today|tonight|tomorrow"
+    r"|tmrw|morning|afternoon|evening"
+    r"|noon|midnight|weekend|next\s+(?:week|month|year))\b"
+    r"|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b"
+    r"|\b(?:january|february|march|april|june|july|august|september|october|november|december)\b"
+    r"|\b" + _MONTH + r"\.?\s+\d|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}\b",
+    re.IGNORECASE)
+
+
+def _invented_remind(remind: str, said: str, at: datetime.datetime | None) -> bool:
+    """A remind time the model made up: the turn's own minute, and Tudor's words (`said`: this
+    message and his one before) name no time. For "remind me to look into the nas" Gemma set remind to the stamp's
+    minute in 12/30 runs, so the reminder went off at once (QA 9 Dec: 12/12 inventions were
+    that minute exactly, 0/10 dated reminders were). Telling it so in the schema made it skip
+    the forced call, so the guard is here."""
+    value = str(remind).strip()
+    if not said or at is None or not re.match(r"\d{4}-\d{2}-\d{2}[ T]\d", value):
+        return False  # no words of his, or a date alone: nothing to judge
+    try:
+        when = datetime.datetime.fromisoformat(value).replace(tzinfo=None)
+    except ValueError:
+        return False  # the desk's own check answers it
+    same_minute = when.replace(second=0, microsecond=0) == at.replace(second=0, microsecond=0)
+    return same_minute and not _SAID_TIME.search(said)
+
+
+def _said_for_remind() -> str:
+    """His words a remind time may come from: this message, and his one before when this is
+    only a follow-up to it ("remind me in a minute to..." "yes please") a few minutes later.
+    A new reminder request is judged by its own words only."""
+    said, before, before_at, at = (_turn["text"], _turn["before"], _turn["before_at"],
+                                   _turn["at"])
+    if (said and before and before_at and at and not re.search(r"\bremind", said, re.I)
+            and at - before_at <= FOLLOW_UP_WINDOW):
+        return f"{before}\n{said}"
+    return said
+
+
+FOLLOW_UP_WINDOW = datetime.timedelta(minutes=5)
+
+# Said with a desk_add whose remind time was dropped: else he hears "I'll remind you".
+NO_TIME_SAID = ("Saved as a task with no time, so no reminder will go off. Don't say you'll "
+                "remind him; ask Tudor when, if he wants one.")
+
+
+def _no_time(raw: str) -> str:
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return raw
+    if not isinstance(data, dict) or "error" in data:
+        return raw
+    return json.dumps({**data, "note": NO_TIME_SAID}, ensure_ascii=False)
+
+
 def desk_add(kind: str, text: str, project: str | None = None, due: str | None = None,
              remind: str | None = None, prio: str | None = None,
              section: str | None = None) -> str:
     """`section` is no longer offered (a spec is one list); one sent anyway is dropped."""
     if not _desk:
         return _NO_DESK
+    said = turn_text()
+    dropped = remind is not None and _invented_remind(remind, _said_for_remind(),
+                                                      turn_time())
+    if dropped:
+        print(f"[desk] dropped remind {remind!r}: it's now and {said!r} names no time")
+        remind = None  # a reminder without one is filed as a task ("no time given")
+    # The model, told there's no time, may file it again: this turn, it's the same item
+    again = (kind, " ".join(str(text).lower().split()), project)
+    if remind is None and again in _turn["no_time"]:
+        return _turn["no_time"][again]
     fields = {"kind": kind, "text": text, "project": project, "due": due, "remind": remind,
               "prio": prio}
-    return _desk.add(said=turn_text(), **{k: v for k, v in fields.items() if v is not None})
+    raw = _desk.add(said=said, **{k: v for k, v in fields.items() if v is not None})
+    if dropped:
+        raw = _turn["no_time"][again] = _no_time(raw)
+    return raw
 
 
 def desk(action: str, project=None, query=None, part=None, id=None, due=None, remind=None,
@@ -1193,16 +1346,90 @@ class ForcedCall:
 def parse_written_call(text: str, name: str, params: dict | None = None) -> dict | None:
     """The arguments of a call to `name` the model wrote out as text instead of making it
     ("desk_add(kind='spec', project='dummy', text='wrist servo: MG996R')", or one dict of
-    arguments, JSON's true/false/null too), wherever it is in `text`. None if there's no such
-    call, it isn't a plain call with literal, named arguments (a quote broken by an
-    apostrophe, a cut-off call), or the arguments don't fit `params` (the tool's JSON
-    schema: only its properties, all its required ones). Nothing in `text` is ever run."""
-    found = re.search(rf"(?<![\w.]){re.escape(name)}\(", text)
+    arguments, JSON's true/false/null too; or in Gemma's own form, see `_brace_args`),
+    wherever it is in `text`. None if there's no such call, it isn't a plain call with
+    literal, named arguments (a quote broken by an apostrophe, a cut-off call), or the
+    arguments don't fit `params` (the tool's JSON schema: only its properties, all its
+    required ones). Nothing in `text` is ever run."""
+    found = re.search(rf"(?<![\w.]){re.escape(name)}([({{])", text)
+    if found and found[1] == "{":
+        args = _brace_args(text, found.end() - 1, params)
+        return args if args is not None and _fits(args, params) else None
     end = found and _closing_bracket(text, found.end() - 1)
     if not end:
         return _parse_loose_call(text, name, params)
     args = _call_args(text[found.start():end + 1])
     return args if args is not None and _fits(args, params) else None
+
+
+_GEMMA_QUOTE = '<|"|>'  # the string delimiter of Gemma's own call format
+_BRACE_KEY = re.compile(r"""\s*(?:([A-Za-z_]\w*)|"([A-Za-z_]\w*)"|'([A-Za-z_]\w*)'"""
+                        r"""|<\|"\|>([A-Za-z_]\w*)<\|"\|>)\s*:\s*""")
+# What may follow a quoted value: the end of the call, or the next key
+_AFTER_VALUE = re.compile(r"""\s*(?:,\s*)?\}|\s*,""" + _BRACE_KEY.pattern)
+_BRACE_SEP = re.compile(r"\s*([,}])")
+_BRACE_END = re.compile(r"\s*\}")
+_BARE_VALUE = re.compile(r"[^,{}\[\]\n]*")
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"'}
+
+
+def _brace_args(text: str, at: int, params: dict | None) -> dict | None:
+    """The arguments of a call written in Gemma's own form, whose `{` is at `text[at]`:
+    `desk_add{kind: 'reminder', text: "iron", prio: high}` (seen live unforced, QA 9 Dec),
+    keys bare or quoted, values in ' or " quotes, Gemma's `<|"|>` tokens, or none (then
+    true/false/null and numbers are read as such, unless `params` says it's a string). A
+    quote only closes a value where the call ends or the next key starts, so "don't" is
+    fine. None for anything else: a cut-off call, a list or object as a value, a repeated
+    key, a bare value with a comma in it. Text after the closing `}` doesn't matter."""
+    props = (params or {}).get("properties", {})
+    args: dict = {}
+    i = at + 1
+    while key := _BRACE_KEY.match(text, i):
+        name = next(g for g in key.groups() if g)
+        value = _brace_value(text, key.end(), props.get(name) or {})
+        if value is None or name in args:
+            return None
+        args[name], i = value
+        sep = _BRACE_SEP.match(text, i)
+        if not sep:
+            return None
+        i = sep.end()
+        if sep[1] == "}":
+            return args
+    return args if args and _BRACE_END.match(text, i) else None  # "..., }"
+
+
+def _brace_value(text: str, i: int, prop: dict) -> tuple | None:
+    """(the value starting at `text[i]`, where it ends) in a `_brace_args` call, else None."""
+    if text.startswith(_GEMMA_QUOTE, i):
+        start = i + len(_GEMMA_QUOTE)
+        close = text.find(_GEMMA_QUOTE, start)
+        return None if close < 0 else (text[start:close], close + len(_GEMMA_QUOTE))
+    if text[i:i + 1] in ("'", '"'):
+        quote, out, j = text[i], [], i + 1
+        while j < len(text):
+            c = text[j]
+            if c == "\\" and j + 1 < len(text):
+                out.append(_ESCAPES.get(text[j + 1], text[j:j + 2]))  # "\d" stays "\d"
+                j += 2
+                continue
+            if c == quote and _AFTER_VALUE.match(text, j + 1):
+                return "".join(out), j + 1
+            out.append(c)
+            j += 1
+        return None
+    bare = _BARE_VALUE.match(text, i)
+    raw = bare[0].strip()
+    if not raw:
+        return None
+    if prop.get("type") != "string":
+        if raw in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[raw], bare.end()
+        if re.fullmatch(r"-?\d+", raw):
+            return int(raw), bare.end()
+        if re.fullmatch(r"-?\d+\.\d+", raw):
+            return float(raw), bare.end()
+    return raw, bare.end()
 
 
 def _call_args(call_text: str) -> dict | None:
@@ -1254,12 +1481,15 @@ def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
     actions = _actions(params)
     if not actions:
         return None
-    named = re.search(rf"(?<![\w.]){re.escape(name)}_(\w+)\(", text)
+    named = re.search(rf"(?<![\w.]){re.escape(name)}_(\w+)([({{])", text)
     if named:
-        end = _closing_bracket(text, named.end() - 1)
-        if named[1] not in actions or not end:
+        if named[1] not in actions:
             return None
-        args = _call_args(name + text[named.end() - 1:end + 1])
+        if named[2] == "{":
+            args = _brace_args(text, named.end() - 1, params)
+        else:
+            end = _closing_bracket(text, named.end() - 1)
+            args = end and _call_args(name + text[named.end() - 1:end + 1])
         if args is None or args.get("action", named[1]) != named[1]:
             return None
         args = {"action": named[1], **args}
@@ -1287,11 +1517,12 @@ def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
 
 def written_call_start(head: str, schemas: list[dict]):
     """Whether a reply starting with `head` is a tool call written out as text: the tool's
-    name, False for a plain reply, None while it can't tell yet. `name(` always is; for a tool
-    with an action enum also `name_<action>(`, `name:`, and `name <action>` / `name call` /
-    `name <param>:` (the loose forms `_parse_loose_call` reads)."""
+    name, False for a plain reply, None while it can't tell yet. `name(` and Gemma's own
+    `name{` always are; for a tool with an action enum also `name_<action>(` / `{`, `name:`,
+    and `name <action>` / `name call` / `name <param>:` (the loose forms `_parse_loose_call`
+    reads)."""
     names = {t["function"]["name"]: t["function"].get("parameters") for t in schemas}
-    if hit := next((n for n in names if head.startswith(n + "(")), None):
+    if hit := next((n for n in names if head.startswith((n + "(", n + "{"))), None):
         return hit
     if any((n + "(").startswith(head) for n in names):
         return None
@@ -1323,7 +1554,7 @@ def written_call_start(head: str, schemas: list[dict]):
             return None if re.fullmatch(r"\s*[\w-]*\s*", after) else False
         return word if re.match(key, nxt[1] + nxt[2].strip()) else False
     for n, params in names.items():
-        if word.startswith(n + "_") and rest.startswith("("):
+        if word.startswith(n + "_") and rest.startswith(("(", "{")):
             return n if word[len(n) + 1:] in _actions(params) else False
     return False
 
@@ -1886,13 +2117,18 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
                          "printer_status"})
 
 
-_turn = {"text": "", "at": None}  # Tudor's words for the current turn, and when it began
+# Tudor's words for the current turn, when it began, his message before ("remind me in a
+# minute" ... "yes please"), and what desk_add filed this turn with its remind time dropped
+_turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {}}
 
 
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
     just before it stamps the message with the time (`now`: that time, for tests)."""
+    if _turn["text"]:  # a presence turn has no words: his last message stays the one before
+        _turn["before"], _turn["before_at"] = _turn["text"], _turn["at"]
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
+    _turn["no_time"] = {}
     if new := getattr(_dj, "new_turn", None):
         new()
 

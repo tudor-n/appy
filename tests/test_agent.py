@@ -1,4 +1,5 @@
 import contextlib
+import inspect
 import io
 import json
 import threading
@@ -301,7 +302,8 @@ class AgentTurnTests(unittest.TestCase):
 
         first, second = client.calls
         self.assertEqual(first["tool_choice"], "required")
-        self.assertEqual([t["function"]["name"] for t in first["tools"]], ["get_weather"])
+        # every tool, as on any other round: the same prompt prefix, so the server's cache holds
+        self.assertEqual(first["tools"], agent.tools)
         self.assertNotIn("tool_choice", second)  # only the first round is forced
         self.assertEqual(len(second["tools"]), 2)
         self.assertEqual(agent.recent_tools, frozenset({"get_weather"}))
@@ -391,7 +393,7 @@ class AgentTurnTests(unittest.TestCase):
         self.assertEqual(ran, [("desk_add", '{"kind":"spec","text":"MG996R"}')])
         self.assertEqual(speaker.spoken, ["Filed."])
         self.assertEqual(client.calls[1]["tool_choice"], "required")
-        self.assertEqual([t["function"]["name"] for t in client.calls[1]["tools"]], ["desk_add"])
+        self.assertEqual(client.calls[1]["tools"], agent.tools)
 
     def test_a_forced_round_written_as_text_is_made_with_its_arguments(self):
         # Seen live 3/3: even forced (only desk_add offered, tool_choice required) Gemma
@@ -501,13 +503,105 @@ class AgentTurnTests(unittest.TestCase):
         self.assertEqual(speaker.spoken, ["Desk work is dull, sir."])
         self.assertEqual(len(client.calls), 1)
 
+    def test_a_brace_form_written_call_is_never_spoken_and_is_made(self):
+        # QA 9 Dec (R15): unforced, Gemma wrote desk_add{...} as text, then claimed it was
+        # done; the whole reply was spoken and nothing was saved (10/10, then 9/50)
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("[neutral] desk_add{kind: 'reminder', remind: '2026-12-09 00:30', "
+                        "text: 'Turn off the soldering iron'}\n\n"
+                        "[happy] I've added that to your desk.")],
+            [text_chunk("[happy] Set for half past midnight.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "remind me in 2 hours to turn off the soldering iron")
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"kind": "reminder", "remind": "2026-12-09 00:30",
+                                        "text": "Turn off the soldering iron"})])
+        self.assertEqual(speaker.spoken, ["Set for half past midnight."])
+        self.assertFalse([e for e in ui.events if e[0] == "response" and "desk_add" in e[1]])
+        self.assertEqual(len(client.calls), 2)
+
+    def test_a_brace_form_call_with_gemmas_quote_tokens_streamed_in_pieces_is_made(self):
+        # seen live in the QA harness: desk_add{due:<|"|>...<|"|>,kind:<|"|>reminder<|"|>,...}
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add"), text_chunk('{due:<|"|>2026-12-09 00:30<|"|>,'),
+             text_chunk('kind:<|"|>reminder<|"|>,text:<|"|>Turn off the soldering iron<|"|>}')],
+            [text_chunk("Done.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "remind me in 2 hours to turn off the soldering iron")
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"due": "2026-12-09 00:30", "kind": "reminder",
+                                        "text": "Turn off the soldering iron"})])
+        self.assertEqual(speaker.spoken, ["Done."])
+
+    def test_a_brace_form_call_streamed_one_character_at_a_time_is_made(self):
+        # review: HiddenChannelFilter holds back a "<|" that could open <|channel>; the
+        # <|"|> tokens must still come through whole, wherever the chunks split
+        written = ('[neutral] desk_add{kind:<|"|>reminder<|"|>,remind:<|"|>2026-12-09 00:30<|"|>,'
+                   'text:<|"|>Turn off the soldering iron<|"|>}\n\n[happy] Added.')
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk(c) for c in written],
+            [text_chunk("Done.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "remind me in 2 hours to turn off the soldering iron")
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"kind": "reminder", "remind": "2026-12-09 00:30",
+                                        "text": "Turn off the soldering iron"})])
+        self.assertEqual(speaker.spoken, ["Done."])
+
+    def test_a_brace_form_call_it_cant_read_is_retried_forced(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add{kind: 'reminder', text: ")],
+            [tool_chunk(0, "c1", "desk_add", '{"kind":"reminder","text":"iron"}')],
+            [text_chunk("Set.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "remind me in 2 hours to turn off the soldering iron")
+
+        self.assertEqual(ran, [("desk_add", '{"kind":"reminder","text":"iron"}')])
+        self.assertEqual(speaker.spoken, ["Set."])
+        self.assertEqual(client.calls[1]["tool_choice"], "required")
+
+    def test_a_forced_round_written_in_brace_form_is_made(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("desk_add{kind: 'task', text: 'order flux'}")],
+            [text_chunk("Added.")],
+        ], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "add order flux to my list", force=ForcedCall("desk_add", None))
+
+        self.assertEqual([(n, json.loads(a)) for n, a in ran],
+                         [("desk_add", {"kind": "task", "text": "order flux"})])
+        self.assertEqual(speaker.spoken, ["Added."])
+
+    def test_a_reply_with_braces_in_prose_is_still_spoken(self):
+        ran = []
+        agent, client, speaker, _ = self._desk_agent(
+            [[text_chunk("{kind: reminder} is how the desk files it, sir.")]], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "how do reminders work?")
+        self.assertEqual(ran, [])
+        self.assertEqual(speaker.spoken, ["{kind: reminder} is how the desk files it, sir."])
+
     def test_skipped_forced_call_without_fallback_says_it_wasnt_done(self):
         # "remember it": only the model knows what to save. If it skips the call anyway,
         # its "I've saved it" must not reach Tudor (seen live: three false claims in a row)
-        agent, client, speaker, ui = make_agent([[text_chunk("[focused] I've saved the UI bug.")]])
+        agent, client, speaker, ui = make_agent([[text_chunk("[focused] I've saved the UI bug.")],
+                                                 [text_chunk("[focused] Saved it, sir.")]])
         run_quietly(agent, "remember it", force=ForcedCall("memory_remember", None))
 
-        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(len(client.calls), 2)  # retried once with only memory_remember
+        self.assertNotIn("Saved it, sir", " ".join(speaker.spoken))
         self.assertNotIn("saved the UI bug", " ".join(speaker.spoken))
         self.assertIn(("response", agent_mod.SKIPPED_FORCED_REPLY["memory_remember"], "skeptical"),
                       ui.events)
@@ -795,13 +889,22 @@ class ContextSizeTests(unittest.TestCase):
         run_quietly(agent, "weather?")
         self.assertLess(agent.context_tokens(), 8000)
 
-    def test_forced_round_still_counts_every_tool(self):
-        # A forced request carries one schema; the next normal request sends them all
+    def test_forced_round_counts_every_tool_once(self):
+        # A forced request sends every schema, as the next normal one does: none to add back
         agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(3000, 5)]])
-        run_quietly(agent, "hi", force=ForcedCall("get_weather", None))  # answered with text
-        self.assertEqual(len(client.calls[-1]["tools"]), 1)
-        self.assertGreater(agent.context_tokens() - agent.last_usage,
-                           estimate_tokens(agent.tools) // 2)
+        run_quietly(agent, "hi", force=ForcedCall("get_weather", {"day": 0}))  # answered with text
+        self.assertEqual(client.calls[0]["tools"], agent.tools)
+        self.assertLess(agent.context_tokens() - agent.last_usage,
+                        estimate_tokens(agent.tools) // 2)
+
+    def test_a_narrowed_retry_counts_the_schemas_it_left_out(self):
+        # the retry of a skipped forced call sends one tool; the next request sends them all
+        agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(3000, 5)],
+                                          [text_chunk("Hi."), usage_chunk(2000, 5)]])
+        run_quietly(agent, "hi", force=ForcedCall("get_weather", None))
+        self.assertEqual(len(client.calls[1]["tools"]), 1)
+        left_out = estimate_tokens(agent.tools) - estimate_tokens(client.calls[1]["tools"])
+        self.assertGreater(agent.context_tokens() - agent.last_usage, left_out // 2)
 
     def test_rolled_back_turn_leaves_the_count_as_it_was(self):
         agent, _, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(5000, 5)],
@@ -1292,3 +1395,157 @@ class NoToolsTurnTests(unittest.TestCase):
         agent, client, _, _ = make_agent([[text_chunk("Hi.")]])
         run_quietly(agent, "hi")
         self.assertNotIn("tool_choice", client.calls[0])
+
+
+class CacheFriendlyRequestTests(unittest.TestCase):
+    """Every request offers the same tool list: a change in it changes the prompt prefix,
+    so LM Studio's cache misses and the whole ~6k-token prompt is read again (8-10 s)."""
+
+    TOOLS = [{"type": "function", "function": {"name": "get_weather"}},
+             {"type": "function", "function": {"name": "music_control"}},
+             {"type": "function", "function": {"name": "memory_remember"}}]
+
+    def _agent(self, scripts, ran):
+        agent, client, speaker, ui = make_agent(
+            scripts, run_tool=lambda n, a: ran.append((n, json.loads(a))) or f'{{"from":"{n}"}}')
+        agent.tools = list(self.TOOLS)
+        return agent, client, speaker, ui
+
+    def test_a_forced_round_learns_the_ratio_from_every_tool_it_sent(self):
+        agent, client, _, _ = self._agent([], [])
+        learnt = []
+
+        def responder(kwargs):  # counted at 80% of the messages and the full tool list
+            real = round(0.8 * (estimate_tokens(kwargs["messages"]) + estimate_tokens(agent.tools)))
+            if kwargs.get("tool_choice") == "required":
+                return iter([tool_chunk(0, "c1", "get_weather", '{"day":0}'), usage_chunk(real, 5)])
+            learnt.append(agent.token_ratio)  # what the forced round taught
+            return iter([text_chunk("Cold.")])
+
+        client.responder = responder
+        run_quietly(agent, "weather?", force=ForcedCall("get_weather", {"day": 0}))
+        self.assertAlmostEqual(learnt[0], 0.8, delta=0.01)
+
+    def test_another_tool_instead_of_the_forced_one_is_a_skip(self):
+        # Offered every tool, the model could call another one: only the forced call is made
+        # (its fallback). Both would double the action: music_dislike already skips the song,
+        # so the model's music_control next would skip a second one
+        ran, log = [], RecordingLogger()
+        agent, client, speaker, _ = make_agent([
+            [text_chunk("Skipping, sir."), tool_chunk(0, "c1", "music_control", '{"action":"next"}')],
+            [text_chunk("Noted, and skipped.")],
+        ], run_tool=lambda n, a: ran.append((n, json.loads(a))) or '{"ok":true}', log=log)
+        agent.tools = list(self.TOOLS)
+        run_quietly(agent, "I hate this song", force=ForcedCall("music_dislike", {"target": "song"}))
+
+        self.assertEqual(ran, [("music_dislike", {"target": "song"})])
+        self.assertEqual(speaker.spoken, ["Noted, and skipped."])  # the held text isn't
+        self.assertIn(("forced_cut_off", {"name": "music_dislike", "reason": "other_tool",
+                                          "output": 'music_control({"action":"next"})'}), log.events)
+
+    def test_another_tool_instead_of_a_forced_one_with_no_fallback(self):
+        # Nothing to fall back on: the realistic confusion is desk_add for memory_remember.
+        # The desk_add isn't made, so he hears one coherent line, never "That didn't get
+        # saved" and then "Filed on the desk" (and repeating it would file it twice)
+        ran = []
+        agent, client, speaker, ui = self._agent([
+            [tool_chunk(0, "c1", "desk_add", '{"kind":"note","text":"hubs: +0.2 mm"}')],
+            [text_chunk("Filed it.")],  # the retry, offered only memory_remember, skips again
+        ], ran)
+        run_quietly(agent, "remember that the hubs need 0.2 mm more clearance",
+                    force=ForcedCall("memory_remember", None))
+
+        skipped = agent_mod.SKIPPED_FORCED_REPLY["memory_remember"]
+        self.assertEqual(ran, [])
+        self.assertEqual(" ".join(speaker.spoken), skipped)
+        self.assertEqual([e for e in ui.events if e[0] == "response"], [("response", skipped, "skeptical")])
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(agent.messages[-1], {"role": "assistant", "content": skipped})
+
+    def test_a_skip_with_nothing_to_fall_back_on_is_retried_with_only_that_tool(self):
+        # Offered all 18 tools, LM Studio doesn't hold Gemma to "required": on "remember i
+        # like this one" it wrote "I've added it" with no call, 19/50 in the mock-main run
+        # (11% before, with only the forced tool offered). Retried with only that tool, the
+        # save isn't lost; the cache misses only on this rare retry
+        ran = []
+        agent, client, speaker, _ = self._agent([
+            [text_chunk("[happy] I've added it to your music list.")],
+            [tool_chunk(0, "c1", "memory_remember", '{"slug":"music","text":"Tudor likes Call My Name."}')],
+            [text_chunk("Saved.")],
+        ], ran)
+        run_quietly(agent, "remember i like this one", force=ForcedCall("memory_remember", None))
+
+        self.assertEqual(ran, [("memory_remember", {"slug": "music", "text": "Tudor likes Call My Name."})])
+        self.assertEqual(speaker.spoken, ["Saved."])
+        retry = client.calls[1]
+        self.assertEqual([t["function"]["name"] for t in retry["tools"]], ["memory_remember"])
+        self.assertEqual(retry["tool_choice"], "required")
+        self.assertEqual(len(client.calls[0]["tools"]), len(self.TOOLS))  # the first round: all
+        self.assertEqual(len(client.calls[2]["tools"]), len(self.TOOLS))  # and after it: all again
+
+    def test_a_retried_skip_that_skips_again_says_it_wasnt_done(self):
+        ran = []
+        agent, client, speaker, _ = self._agent([
+            [text_chunk("I've added it.")], [text_chunk("Added it, sir.")],
+        ], ran)
+        run_quietly(agent, "remember i like this one", force=ForcedCall("memory_remember", None))
+
+        self.assertEqual(ran, [])
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(" ".join(speaker.spoken), agent_mod.SKIPPED_FORCED_REPLY["memory_remember"])
+
+    def test_the_forced_call_among_others_is_no_skip(self):
+        ran = []
+        agent, _, _, _ = self._agent([
+            [tool_chunk(0, "c1", "music_control", '{"action":"pause"}'),
+             tool_chunk(1, "c2", "get_weather", '{"day":1}')],
+            [text_chunk("Paused. Rain tomorrow.")],
+        ], ran)
+        run_quietly(agent, "pause, and tomorrow?", force=ForcedCall("get_weather", {"day": 1}))
+        self.assertEqual(ran, [("music_control", {"action": "pause"}), ("get_weather", {"day": 1})])
+
+    def test_a_presence_turn_offers_every_tool(self):
+        agent, client, _, _ = self._agent([[text_chunk("[happy] Back at the bench, sir?")]], [])
+        run_quietly(agent, "[presence] Tudor just settled at the workbench.")
+        self.assertEqual(client.calls[0]["tools"], agent.tools)
+        self.assertNotIn("tool_choice", client.calls[0])
+
+    def test_a_talk_only_turn_runs_no_tool(self):
+        # The workbench remark offers to switch on the soldering iron's supply: offered every
+        # tool (same prefix, the cache holds), the model must still not just do it
+        ran, log = [], RecordingLogger()
+        agent, client, speaker, ui = make_agent([
+            [tool_chunk(0, "c1", "power_strip_switch", '{"outlet":"solder","on":true}')],
+            [text_chunk("Want the iron's supply on, sir?")],
+        ], run_tool=lambda n, a: ran.append(n) or '{"ok":true}', log=log)
+        agent.tools = list(self.TOOLS) + [{"type": "function", "function": {"name": "power_strip_switch"}}]
+        notified = []
+        agent.on_tool_result = lambda n, r: notified.append(n)
+        run_quietly(agent, "[presence] Tudor just settled at the workbench.", act=False)
+
+        self.assertEqual(ran, [])
+        self.assertEqual(notified, [])
+        self.assertEqual([c["tools"] for c in client.calls], [agent.tools, agent.tools])
+        self.assertNotIn("tool_choice", client.calls[0])
+        # the model is told why, so it offers instead
+        self.assertEqual(client.calls[1]["messages"][-1]["content"], agent_mod.NOT_ASKED_RESULT)
+        self.assertIn(("tool_result", {"call_id": "c1", "name": "power_strip_switch",
+                                       "result": agent_mod.NOT_ASKED_RESULT}), log.events)
+        self.assertEqual(speaker.spoken, ["Want the iron's supply on, sir?"])
+
+    def test_turns_act_by_default(self):
+        ran = []
+        agent, _, _, _ = self._agent([[tool_chunk(0, "c1", "get_weather", "{}")],
+                                      [text_chunk("Cold.")]], ran)
+        run_quietly(agent, "weather?")
+        self.assertEqual(ran, [("get_weather", {})])
+
+    def test_main_runs_presence_remark_and_printer_turns_talk_only(self):
+        import main
+
+        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer"})
+        self.assertTrue(set(main.TALK_ONLY) <= set(main.SELF_STARTED))
+        self.assertNotIn("alarm", main.TALK_ONLY)  # an alarm turn may act, as before
+        # main() is one long loop with no seam to drive a turn through, so its wiring is
+        # checked in the source
+        self.assertIn("act=source not in TALK_ONLY", inspect.getsource(main.main))

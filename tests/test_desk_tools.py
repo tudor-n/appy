@@ -551,5 +551,110 @@ class ParseWrittenCallTests(unittest.TestCase):
         self.assertIsNone(tools.parse_written_call("desk(action='agenda')", "desk_add"))
 
 
+def _all_params(name):
+    return next(t["function"]["parameters"] for t in tools.DESK_TOOL_SCHEMAS + tools.TOOL_SCHEMAS
+                if t["function"]["name"] == name)
+
+
+class BraceWrittenCallTests(unittest.TestCase):
+    """Gemma's own call form, `name{key: value}`, written out as text when it isn't forced
+    (QA 9 Dec, R15: spoken aloud and never run, 10/10 in report 1 and 9/50 in report 2)."""
+
+    LEAK = "desk_add{kind: 'reminder', remind: '2026-12-09 00:30', text: 'Turn off the soldering iron'}"
+    LEAK_ARGS = {"kind": "reminder", "remind": "2026-12-09 00:30", "text": "Turn off the soldering iron"}
+
+    def parse(self, text, name="desk_add"):
+        return tools.parse_written_call(text, name, _all_params(name))
+
+    def test_the_leak_seen_live(self):
+        self.assertEqual(self.parse(self.LEAK), self.LEAK_ARGS)
+
+    def test_gemmas_quote_tokens(self):
+        # seen live: desk_add{due:<|"|>2026-12-09 00:30<|"|>,kind:<|"|>reminder<|"|>,...}
+        self.assertEqual(
+            self.parse('desk_add{due:<|"|>2026-12-09 00:30<|"|>,kind:<|"|>reminder<|"|>,'
+                       'text:<|"|>Turn off the soldering iron<|"|>}'),
+            {"due": "2026-12-09 00:30", "kind": "reminder", "text": "Turn off the soldering iron"})
+
+    def test_quotes_of_every_kind_and_none(self):
+        for text in ("desk_add{kind: \"task\", text: \"order flux\"}",
+                     "desk_add{kind: task, text: order flux}",
+                     "desk_add{\"kind\": \"task\", \"text\": \"order flux\"}",
+                     "desk_add{'kind': 'task', text: \"order flux\",}",
+                     "desk_add{ kind : 'task' ,text:'order flux' }"):
+            with self.subTest(text):
+                self.assertEqual(self.parse(text), {"kind": "task", "text": "order flux"})
+
+    def test_unquoted_values_follow_the_schema_types(self):
+        self.assertEqual(self.parse("get_weather{day: 2}", "get_weather"), {"day": 2})
+        self.assertEqual(self.parse("music_control{action: set_volume, value: 40.5}", "music_control"),
+                         {"action": "set_volume", "value": 40.5})
+        self.assertEqual(self.parse("play_music{query: 'Toto', kind: artist, queue: true}", "play_music"),
+                         {"query": "Toto", "kind": "artist", "queue": True})
+        # desk ids are strings, even when they look like numbers
+        self.assertEqual(self.parse("desk{action: done, id: 12}", "desk"), {"action": "done", "id": "12"})
+
+    def test_an_apostrophe_inside_a_quoted_value(self):
+        self.assertEqual(self.parse("desk_add{kind: 'task', text: 'don't forget the flux'}"),
+                         {"kind": "task", "text": "don't forget the flux"})
+        self.assertEqual(self.parse("desk_add{text: 'Dummy's servo, the wrist one', kind: 'spec', "
+                                    "project: 'dummy'}"),
+                         {"text": "Dummy's servo, the wrist one", "kind": "spec", "project": "dummy"})
+        self.assertEqual(self.parse("desk_add{kind: 'task', text: 'it\\'s \"done\"'}"),
+                         {"kind": "task", "text": "it's \"done\""})
+
+    def test_an_unknown_escape_keeps_its_backslash(self):
+        # review: as in the paren form (Python's own string rules), "\d" stays "\d"
+        self.assertEqual(self.parse("desk_add{kind: 'note', text: 'regex \\d+ and C:\\\\temp\\n'}"),
+                         {"kind": "note", "text": "regex \\d+ and C:\\temp\n"})
+        self.assertEqual(self.parse("desk_add{kind: 'note', text: 'regex \\d+'}"),
+                         tools.parse_written_call("desk_add(kind='note', text='regex \\d+')",
+                                                  "desk_add", _all_params("desk_add")))
+
+    def test_text_around_the_call(self):
+        self.assertEqual(self.parse("  " + self.LEAK + "\n\n[happy] I've added that to your desk."),
+                         self.LEAK_ARGS)
+        self.assertEqual(self.parse("Filing it. " + self.LEAK + " Done!"), self.LEAK_ARGS)
+
+    def test_a_line_break_inside_a_value(self):
+        self.assertEqual(self.parse("desk_add{kind: 'spec', text: 'Servos: 5x MG996R\nFrame: aluminium'}"),
+                         {"kind": "spec", "text": "Servos: 5x MG996R\nFrame: aluminium"})
+
+    def test_the_action_in_the_name(self):
+        self.assertEqual(self.parse("desk_done{query: 'servo order'}", "desk"),
+                         {"action": "done", "query": "servo order"})
+        self.assertIsNone(self.parse("desk_done{action: 'open', query: 'x'}", "desk"))
+        self.assertIsNone(self.parse("desk_frob{query: 'x'}", "desk"))
+
+    def test_the_schema_still_decides(self):
+        for text in ("desk_add{kind: 'task'}",  # text is required
+                     "desk_add{kind: 'task', text: 'x', colour: 'red'}",
+                     "desk_add{kind: 'done', text: 'servo order'}"):
+            with self.subTest(text):
+                self.assertIsNone(self.parse(text))
+
+    def test_nothing_usable_is_none(self):
+        for text in ("desk_add{}", "desk_add{kind: 'task', text: ", "desk_add{kind: 'task', text: 'x'",
+                     "desk_add{kind: 'task' text: 'x'}", "desk_add{kind: ['task'], text: 'x'}",
+                     "desk_add{kind: {a: 1}, text: 'x'}", "desk_add{kind: 'task', kind: 'note', text: 'x'}",
+                     "desk_add{kind: 'task', text: buy milk, eggs}", "desk_add{kind: , text: 'x'}",
+                     "desk_add{: 'task', text: 'x'}", "desk_add{kind: 'task', text: 'x}",
+                     "my_desk_add{kind: 'task', text: 'x'}", "desk_add {kind: 'task', text: 'x'}",
+                     "Desks file things like {kind: 'task', text: 'x'} for you.",
+                     "desk_add is how {kind: 'task', text: 'x'} gets filed"):
+            with self.subTest(text):
+                self.assertIsNone(self.parse(text))
+
+    def test_where_a_reply_starts_a_brace_call(self):
+        start = lambda head: tools.written_call_start(head, tools.DESK_TOOL_SCHEMAS)
+        for head, want in (("desk_add{", "desk_add"), ("desk_add{kind: 'rem", "desk_add"),
+                           ("desk{", "desk"), ('desk{action:<|"|>agenda', "desk"),
+                           ("desk_done{", "desk"),
+                           ("desk_frob{", False), ("{kind: 'task'}", False), ("desk { kind", False),
+                           ("deskwork{", False), ("Desk_add{", False)):
+            with self.subTest(head):
+                self.assertEqual(start(head), want)
+
+
 if __name__ == "__main__":
     unittest.main()

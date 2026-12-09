@@ -127,6 +127,22 @@ class CallTests(QuietTest):
         self.assertIn("didn't answer", json.loads(strip.status())["error"])
 
 
+    def test_every_failed_switch_is_an_error_with_no_outlet_states(self):
+        # an outlet state beside a failure reads as a switch that worked (QA report 2 §7)
+        unreachable = ("error: Can't reach the power strip at 192.168.0.215 after 6 tries over 42 s: "
+                       "Network Error: Device Unreachable (error 905).\n")
+        unchanged = "error: Strip accepted the command but lamp did not change. Current state: {}\n"
+        for name, answer in (("unreachable", (1, "", unreachable)), ("unchanged", (1, "", unchanged)),
+                             ("timeout", (subprocess.TimeoutExpired("strip", 75), "", "")),
+                             ("missing CLI", (FileNotFoundError("strip"), "", "")),
+                             ("garbled", (0, "not json", ""))):
+            with self.subTest(name):
+                strip, _ = make(FakeCLI({"on": answer}))
+                result = json.loads(strip.switch("lamp", True))
+                self.assertIn("error", result)
+                self.assertNotIn("outlets", result)
+
+
 class ToolWiringTests(QuietTest):
     def tearDown(self):
         tools.set_power_strip(None)

@@ -78,6 +78,11 @@ class Hub:
         if self.remarks is not None:
             self.remarks.result(said)
 
+    def replied(self, text: str) -> None:
+        """What he said, for the remark rules: a no to a remark's offer is remembered."""
+        if self.remarks is not None:
+            self.remarks.replied(text)
+
     def heard(self) -> None:
         if p := self._live():
             p.heard()
