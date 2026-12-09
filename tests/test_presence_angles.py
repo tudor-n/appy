@@ -4,7 +4,7 @@ angle per remark instead: rotated, never the same twice in a row, and true to th
 import random
 import unittest
 
-from presence.turns import Angles, remark_turn
+from presence.turns import Angles, offer_keys, remark_turn
 
 DESK = {"led": True, "music": True, "tasks": ["Fix the arm"], "projects": ["Appy"]}
 
@@ -82,6 +82,24 @@ class RemarkTurnAngleTests(unittest.TestCase):
 
     def test_short_and_spoken(self):
         self.assertIn("one short, spoken line", remark_turn("desk", 15, DESK))
+
+    def test_without_an_offer_no_question(self):
+        # QA 2026-12-09: 71/85 stress-day lines asked something, mostly offers
+        for text in (remark_turn("desk", 15, {**DESK, "led": False}, offer=False),
+                     remark_turn("workbench", 15, {"music": True})):        # nothing to offer
+            self.assertIn("ask no question", text)
+        self.assertNotIn("ask no question", remark_turn("desk", 15, {**DESK, "led": False}))
+
+    def test_offers_left_out(self):
+        text = remark_turn("corner", 15, {"lamp": False, "music": False}, skip={"lamp"})
+        offers = text.split("only of")[1]
+        self.assertIn("music", offers)
+        self.assertNotIn("lamp", offers)
+        self.assertIn("ask no question", remark_turn("corner", 15, {"lamp": False}, skip={"lamp"}))
+        self.assertEqual(offer_keys("corner", {"lamp": False, "music": False, "led": False}),
+                         ["lamp", "music"])
+        self.assertEqual(offer_keys("corner", {"lamp": False, "music": False}, skip={"music"}),
+                         ["lamp"])
 
     def test_no_offer_after_a_no(self):
         text = remark_turn("desk", 15, {**DESK, "led": False}, offer=False)

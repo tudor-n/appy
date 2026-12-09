@@ -17,7 +17,8 @@ from presence.hub import Hub
 from presence.models import FILES, MODELS_DIR
 from presence.remarks import LIVELY, Remarks, Timings
 from presence.state import read_state
-from presence.turns import break_turn, bye_turn, hello_turn, hello_with_news, printer_busy, remark_turn
+from presence.turns import (break_turn, bye_turn, hello_turn, hello_with_news, offer_keys,
+                            printer_busy, remark_turn)
 
 __all__ = ["Hub", "build", "hello_turn", "bye_turn", "remark_turn", "break_turn",
            "remarks_for"]
@@ -69,7 +70,9 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             else:
                 back = (came_from, minutes) if kind == "back" else None  # back at the desk
                 now = read_state(state(place) if state else {})
-                text = remark_turn(place, hour, now, back, offer=remarks.offers_ok())
+                offer, skip = remarks.offers.plan()  # about one in three, nothing twice an hour
+                text = remark_turn(place, hour, now, back, offer=offer, skip=skip)
+                remarks.offering(offer_keys(place, now, skip) if offer else [])
                 printer = now.get("printer")
                 if place == "corner" and not back and printer and printer_busy(printer):
                     if printer.get("news") and printer["state"] in ("finished", "failed"):

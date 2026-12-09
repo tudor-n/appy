@@ -180,6 +180,26 @@ class RemarksWiringTests(unittest.TestCase):
         self.assertIn("make no offer", text.lower())
         self.assertNotIn("only of", text)
 
+    def test_an_offer_said_isnt_made_again_within_the_hour(self):
+        # QA 2026-12-09 stress day: the lamp was offered 5 times in one session
+        r = self.remarks(state=lambda place: {"lamp": lambda: False})
+        r.offers._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        r._pending = ("remark", "corner", r._clock())
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "corner", 0)
+            self.wait_for_queue()
+        self.assertIn("the lamp", self.queued[0][1].split("only of")[1])
+        r.result(True)
+        self.queued.clear()
+        r.offers.said([])                           # a remark without an offer in between
+        r._pending = ("remark", "corner", r._clock())
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "corner", 0)
+            self.wait_for_queue()
+        text = self.queued[0][1]
+        self.assertNotIn("only of", text)
+        self.assertIn("ask no question", text)
+
     def test_the_hub_passes_his_reply_on(self):
         from presence.hub import Hub
         hub = Hub(None)

@@ -207,14 +207,41 @@ def _on_off(state: dict, key: str, on: str, off: str) -> str | None:
     return on if state[key] else off
 
 
+def _offers(place: str, state: dict) -> list[tuple[str, str]]:
+    """What a remark at this place may offer, as (key, words): only this place's things (OFFERS),
+    and only what's known to be off (final review: a part that couldn't be read was still
+    offered). `state` is already this place's."""
+    printer = state.get("printer")
+    offers = []
+    for key, words in OFFERS.get(place, ()):
+        if key == "tasks" and state.get("tasks"):
+            offers.append((key, words))
+        elif key == "projects" and state.get("projects"):
+            offers.append((key, f"{words} ({', '.join(state['projects'])})"))
+        elif key == "power" and (state.get("dummy") is False or state.get("usb") is False):
+            offers.append((key, words))
+        elif key == "printer_light":
+            if printer and printer["state"] != "off" and printer.get("light") is False:
+                offers.append((key, words))
+        elif state.get(key) is False:
+            offers.append((key, words))
+    return offers
+
+
+def offer_keys(place: str, state: dict, skip=frozenset()) -> list[str]:
+    """The things a remark here would offer (OFFERS keys), leaving out `skip`."""
+    state = {k: v for k, v in state.items() if k in READS.get(place, ())}
+    return [key for key, _ in _offers(place, state) if key not in skip]
+
+
 def remark_turn(place: str, hour: int, state: dict,
                 back: tuple[str, int] | None = None, offer: bool = True,
-                angles: Angles | None = None) -> str:
+                angles: Angles | None = None, skip=frozenset()) -> str:
     """What Appy is told when Tudor has settled at a new place in the room (presence/remarks.py
     decides when). `state` is what's on right now; a key that couldn't be read is missing.
     `back` = (the spot, minutes away): he's back at the desk after a while there (Tudor, B).
-    `offer`: False when he just said no to one (presence/remarks.py). `angles`: what picks the
-    line's angle (ANGLES)."""
+    `offer`: whether this remark may offer things, and `skip` what not to offer again
+    (presence.remarks.Offers decides both). `angles`: what picks the line's angle (ANGLES)."""
     state = {k: v for k, v in state.items() if k in READS.get(place, ())}  # this place's things
     facts = [f for f in (
         _on_off(state, "lamp", "the lamp is on", "the lamp is off"),
@@ -249,29 +276,15 @@ def remark_turn(place: str, hour: int, state: dict,
         where = f"back {where} after {away} {gone}"
     what = (f"Tudor just settled {where}; it's {_part_of_day(hour)}."
             + (f" Right now: {', '.join(facts)}." if facts else ""))
-    # only this place's things (OFFERS), and only what's known to be off (final review: a part
-    # that couldn't be read was still offered)
-    offers = []
-    for key, words in OFFERS.get(place, ()):
-        if key == "tasks" and state.get("tasks"):
-            offers.append(words)
-        elif key == "projects" and state.get("projects"):
-            offers.append(f"{words} ({', '.join(state['projects'])})")
-        elif key == "power" and (state.get("dummy") is False or state.get("usb") is False):
-            offers.append(words)
-        elif key == "printer_light":
-            if printer and printer["state"] != "off" and printer.get("light") is False:
-                offers.append(words)
-        elif state.get(key) is False:
-            offers.append(words)
+    offers = [words for key, words in _offers(place, state) if key not in skip] if offer else []
     # Tudor (live test 2026-12-04): "it can ask for more than 1 thing"
-    if not offer:  # QA 2026-12-09: after "no thanks" it offered again, 10 times of 10
-        offering = "He just turned down an offer: make no offer."
-    elif offers:
+    if offers:
         offering = (f"You can offer one or more things, only of: {', '.join(offers)}; "
                     f"no other question.")
-    else:
-        offering = "Make no offer."
+    elif extra:  # the print's own question or offer stands
+        offering = "Make no other offer."
+    else:  # QA 2026-12-09: 71/85 stress-day lines asked something, mostly offers
+        offering = "Make no offer, and ask no question."
     if place == "corner" and busy:  # the print is the news: no angle to talk past it
         angle = "tell him how it's going, in your own words"
     else:

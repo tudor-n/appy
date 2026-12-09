@@ -1,6 +1,7 @@
+import random
 import unittest
 
-from presence.remarks import LIVELY, Remarks, Timings
+from presence.remarks import LIVELY, Offers, Remarks, Timings
 
 
 class RemarksBase(unittest.TestCase):
@@ -147,6 +148,51 @@ class BackLineCapTests(RemarksBase):
 
     def test_off_by_default(self):
         self.assertEqual(Timings().back_repeat_s, 0.0)
+
+
+class OfferTests(unittest.TestCase):
+    """QA 2026-12-09 (stress day): every remark could offer, so 71/85 lines asked something and
+    the lamp was offered 5 times in one session. Code decides now: about 1 remark in 3 offers,
+    never two in a row, and the same thing isn't offered again within the hour."""
+
+    def setUp(self):
+        self.t = 1000.0
+        self.o = Offers(Timings(), clock=lambda: self.t, rng=random.Random(0))
+
+    def test_about_one_in_three_never_two_in_a_row(self):
+        allowed = []
+        for n in range(600):
+            ok, _ = self.o.plan()
+            allowed.append(ok)
+            self.o.said([f"thing{n}"] if ok else [])
+            self.t += 60
+        for one, two in zip(allowed, allowed[1:]):
+            self.assertFalse(one and two)
+        self.assertGreater(sum(allowed) / len(allowed), 0.25)
+        self.assertLess(sum(allowed) / len(allowed), 0.42)
+
+    def test_a_remark_with_nothing_to_offer_doesnt_count_as_one(self):
+        self.o.said([])
+        self.o._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        self.assertTrue(self.o.plan()[0])
+
+    def test_the_same_offer_not_again_within_the_hour(self):
+        self.o.said(["lamp", "music"])
+        self.t += 1000
+        self.assertEqual(self.o.plan()[1], {"lamp", "music"})
+        self.o.said(["led"])
+        self.t += 2700
+        self.assertEqual(self.o.plan()[1], {"led"})
+        self.t += 1000
+        self.assertEqual(self.o.plan()[1], set())
+
+    def test_no_offer_after_a_no(self):
+        self.o._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        self.o.said([])
+        self.o.replied("nah")
+        self.assertEqual(self.o.plan()[0], False)
+        self.t += 1900
+        self.assertEqual(self.o.plan()[0], True)
 
 
 class DeclineTests(RemarksBase):
