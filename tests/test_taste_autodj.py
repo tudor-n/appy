@@ -680,8 +680,9 @@ class DJRadioTests(AutoDJTestCase):
         result = json.loads(raw)
         self.assertEqual(self.plays(), [("play", "appy-id", RADIO, None, HELLO["uri"])])  # once more
         # an error, never a `playing` (report 2 §7: Gemma took `playing` + a note as success 10/10)
-        self.assertEqual(result, {"error": "Spotify hasn't confirmed Hello by Adele started; "
-                                           "the song before may still be playing."})
+        # (review) Riff is paused by then: only "my player showed another song" is known
+        self.assertEqual(result, {"error": "Spotify hasn't confirmed Hello by Adele started: "
+                                           "my player showed another song instead."})
         self.assertIsNone(self.dj().music_card("play_music", raw))  # no card for an unknown song
 
     def test_a_vibe_start_that_never_shows_is_an_error_without_the_vibe(self):

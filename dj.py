@@ -291,8 +291,8 @@ class DJ:
         `playing` at all (QA: Gemma read `playing` with a "didn't confirm" note beside it
         as a play that worked, 10/10; an `error` it reported honestly, 10/10)."""
         if not started:
-            return {"error": f"Spotify hasn't confirmed {first.label} started; the song before "
-                             "may still be playing."}
+            return {"error": f"Spotify hasn't confirmed {first.label} started: my player "
+                             "showed another song instead."}
         return {"playing": label, "queued": False, "title": first.title, "artist": first.artist}
 
     def _radio_started(self, first, device: str) -> bool:
@@ -795,40 +795,59 @@ class DJ:
 
     def _skip(self, action: str) -> str:
         """next / previous, naming the song that started once the player shows a new one
-        (within SKIP_WAIT_S). An error if it still shows the song from before (on Appy's
-        own player the Web API too, as its MPRIS can lag): the old song is never reported
-        as the new one (seen live: with no song named, the model made one up), nor the
-        skip as done (QA: "you didn't skip it" was denied 7/10). When the player can't
-        say, or only the Web API moved on (it lags too), no song is named."""
+        (within SKIP_WAIT_S). A "next" the player (and, on Appy's own player, the Web API:
+        its MPRIS can lag) still shows the same song for is an error: the old song is never
+        reported as the new one (seen live: with no song named, the model made one up), nor
+        the skip as done (QA: "you didn't skip it" was denied 7/10). A "previous" that left
+        the song on is sent once more: a few seconds into a song, Spotify-style players
+        start it over instead, and the second one goes back; if that leaves it on too, it's
+        the first song, started over. When the player can't say, or only the Web API moved
+        on (it lags too), no song is named."""
         player = self._player()
         try:
             before = player.now_playing()
         except RiffError:
             before = None
         player.next() if action == "next" else player.previous()
+        now = self._moved_to(player, before)
+        if now is None and action == "previous" and self._still_on(player, before):
+            player.previous()
+            now = self._moved_to(player, before)
         result = {"ok": True}
-        now, waited = None, 0.0
+        if now is not None:
+            result.update(title=now["title"], artist=now.get("artist", ""))
+        elif self._still_on(player, before):
+            if action == "next":
+                song = f"{before['title']} by {before['artist']}" if before.get("artist") else before["title"]
+                return _error(f"The player is still on {song}: the skip didn't go through.")
+            result.update(restarted=True, title=before["title"], artist=before.get("artist", ""))
+        result["state"] = player.status().lower()
+        return json.dumps(result)
+
+    def _moved_to(self, player, before: dict | None) -> dict | None:
+        """The song `player` shows once it's another than `before` (within SKIP_WAIT_S),
+        or None."""
+        waited = 0.0
         while waited < SKIP_WAIT_S:
             try:
                 now = player.now_playing()
             except RiffError:
                 now = None
             if now and now.get("title") and now != before:
-                result.update(title=now["title"], artist=now.get("artist", ""))
-                break
+                return now
             self._sleep(0.25)
             waited += 0.25
-        else:
-            if before and before.get("title"):
-                now = self._song_now(player) or now  # the Web API, on Appy's own player
-                if now and _same_title(now.get("title") or "", before["title"]):
-                    song = f"{before['title']} by {before['artist']}" if before.get("artist") else before["title"]
-                    return _error(f"The player is still on {song}: the skip didn't go through."
-                                  if action == "next" else
-                                  f"The player is still on {song}: it didn't go back (it may "
-                                  "have started that song over).")
-        result["state"] = player.status().lower()
-        return json.dumps(result)
+        return None
+
+    def _still_on(self, player, before: dict | None) -> bool:
+        """Whether `player` still plays `before`: the same title and artist (normalized,
+        exactly: "Up" by Shania Twain isn't "Uprising" by Muse), on Appy's own player as
+        the Web API says too. False when nothing can say."""
+        if not before or not before.get("title"):
+            return False
+        now = self._song_now(player)  # the Web API, on Appy's own player
+        return bool(now) and normalize(now.get("title") or "") == normalize(before["title"]) and \
+            normalize(now.get("artist") or "") == normalize(before.get("artist") or "")
 
     def _restart(self) -> str:
         """The song playing from its start. On Appy's own player its play is sent again

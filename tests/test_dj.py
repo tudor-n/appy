@@ -537,10 +537,55 @@ class MusicControlTests(DJTestCase):
         result = self.run_tool(dj.music_control, "next")
         self.assertEqual(result, {"error": "The player is still on Enter Sandman by Metallica: "
                                            "the skip didn't go through."})
-        result = self.run_tool(dj.music_control, "previous")
-        self.assertIn("error", result)
-        self.assertIn("Enter Sandman by Metallica", result["error"])
-        self.assertNotIn("ok", result)
+
+    def test_another_song_with_a_like_title_is_a_skip_that_worked(self):
+        # (review) "Up" by Shania Twain is not "Uprising" by Muse, nor "Up" by someone else
+        for after in ({"title": "Uprising", "artist": "Muse"}, {"title": "Up", "artist": "R.E.M."}):
+            with self.subTest(after=after):
+                own = FakeRiff(now={"title": "Up", "artist": "Shania Twain"})  # MPRIS stuck
+                sp = FakeSpotify()
+                sp.web_now = {**after, "album": "", "device": "Appy"}
+                dj = DJ(own, sp, sleep=lambda s: None, own_player=own)
+                result = self.run_tool(dj.music_control, "next")
+                self.assertTrue(result["ok"])
+                self.assertNotIn("error", result)
+
+    class Restarting(FakeRiff):
+        """A Spotify-style player a few seconds into a song: "previous" starts it over;
+        right after that, another one goes back (`back_to` None: it's the first song)."""
+        def __init__(self, back_to, **kw):
+            super().__init__(**kw)
+            self.back_to = back_to
+
+        def previous(self):
+            super().previous()
+            if sum(c == ("previous",) for c in self.calls) > 1 and self.back_to:
+                self.now = self.back_to
+
+    def test_previous_that_only_restarted_the_song_is_sent_again(self):
+        # (review) mid-song, one "previous" only restarts it: going back takes a second one
+        riff = self.Restarting({"title": "Fuel", "artist": "Metallica"},
+                               now={"title": "Enter Sandman", "artist": "Metallica"})
+        result = self.run_tool(self.dj(riff=riff).music_control, "previous")
+        self.assertEqual((result["ok"], result["title"], result["artist"]), (True, "Fuel", "Metallica"))
+        self.assertEqual(riff.calls.count(("previous",)), 2)
+
+    def test_previous_on_the_first_song_restarts_it(self):
+        # nothing before it: both "previous" start it over, which is what happened
+        riff = self.Restarting(None, now={"title": "Enter Sandman", "artist": "Metallica"})
+        result = self.run_tool(self.dj(riff=riff).music_control, "previous")
+        self.assertEqual(result, {"ok": True, "restarted": True, "title": "Enter Sandman",
+                                  "artist": "Metallica", "state": "playing"})
+        self.assertEqual(riff.calls.count(("previous",)), 2)
+
+    def test_previous_is_not_sent_again_when_the_web_api_shows_it_went_back(self):
+        # only spotifyd's MPRIS lagging: a second one would go back two songs
+        own = FakeRiff(now={"title": "Enter Sandman", "artist": "Metallica"})
+        sp = FakeSpotify()
+        sp.web_now = {"title": "Fuel", "artist": "Metallica", "album": "", "device": "Appy"}
+        dj = DJ(own, sp, sleep=lambda s: None, own_player=own)
+        self.assertTrue(self.run_tool(dj.music_control, "previous")["ok"])
+        self.assertEqual(own.calls.count(("previous",)), 1)
 
     def test_a_skip_appys_player_shows_only_on_the_web_api_is_not_an_error(self):
         # spotifyd's MPRIS can stay on the old song (see _song_now): the Web API moved on.
@@ -705,8 +750,8 @@ class FailedPlayTests(DJTestCase):
         return self.run_tool(dj.play_music, "plenty", "vibe")
 
     def test_a_vibe_taken_for_a_name_that_failed_says_nothing_was_played(self):
-        failed = json.dumps({"error": "Spotify hasn't confirmed Atlas by Plini started; "
-                                      "the song before may still be playing."})
+        failed = json.dumps({"error": "Spotify hasn't confirmed Atlas by Plini started: "
+                                      "my player showed another song instead."})
         self.assertEqual(self.rerouted(failed), json.loads(failed))
 
     def test_a_vibe_taken_for_a_name_that_played_says_so(self):
@@ -1180,7 +1225,13 @@ class DislikeTests(DJTestCase):
                                        "Riff didn't answer.")
         self.assertNotIn("skipped", out)
         self.assertEqual((out["line"], out["commit"]), ('- Dislike: Tudor doesn\'t like "Hello" by "Adele".',
-                                                        "abc123"))  # the memory chip still shows
+                                                        "abc123"))
+        # the memory chip (with Undo) still shows for it
+        from memory_review import MemoryReview
+        chips = []
+        review = MemoryReview(None, lambda items: None, lambda *a: chips.append(a))
+        review.tool_committed("music_dislike", self.results[-1])
+        self.assertEqual(chips, [("remember", out["line"], [out["line"].removeprefix("- ")], [], "abc123")])
 
     def test_dislike_artist(self):
         dj = self.disliker()
