@@ -166,13 +166,23 @@ class ReminderRouterTests(RouterCase):
         self.assertEqual(self.route("remind me at 12 to eat", now=afternoon.replace(hour=8)),
                          reminder("2026-12-08 12:00", "Eat"))
 
-    def test_unsure_times_are_left_to_the_model(self):
-        # review of #51: a bare hour whose next time is in the small hours (or 23:xx) isn't pinned;
-        # neither is a phrase the resolver doesn't fully read. Still a reminder: desk_add is forced
+    def test_a_bare_hour_is_the_next_waking_one(self):
+        # mock-main QA run: left to the model, "remind me at 3 about the meeting with popescu" said
+        # at 21:30 was saved for 03:00 5/5 while Appy said "3 PM tomorrow". A bare hour is now the
+        # next such time between 07:00 and 23:59 ("at 11" at 21:30 is still 23:00 tonight)
         night = datetime.datetime(2026, 12, 6, 0, 30)
-        for text, now in (("remind me about the meeting at 3", NOW), ("remind me at 3 to call the bank", night),
-                          ("remind me at 1 to check", NOW), ("remind me at 11 to go to bed", NOW),
-                          ("remind me at 12 to call", NOW), ("remind me in the morning to fuel the car", NOW),
+        cases = (("remind me about the meeting at 3", NOW, reminder("2026-12-09 15:00", "The meeting")),
+                 ("remind me at 3 to call the bank", night, reminder("2026-12-06 15:00", "Call the bank")),
+                 ("remind me at 1 to check", NOW, reminder("2026-12-09 13:00", "Check")),
+                 ("remind me at 11 to go to bed", NOW, reminder("2026-12-08 23:00", "Go to bed")),
+                 ("remind me at 12 to call", NOW, reminder("2026-12-09 12:00", "Call")))
+        for text, now, call in cases:
+            with self.subTest(text):
+                self.assertEqual(self.route(text, now=now), call)
+
+    def test_unsure_times_are_left_to_the_model(self):
+        # a phrase the resolver doesn't fully read isn't pinned. Still a reminder: desk_add is forced
+        for text, now in (("remind me in the morning to fuel the car", NOW),
                           ("remind me in 10 minutes to call alex and in 20 to call mom", NOW),
                           ("remind me at 9 or 10 to call", NOW)):
             with self.subTest(text):

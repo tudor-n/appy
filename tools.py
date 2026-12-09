@@ -1438,15 +1438,16 @@ _REMINDER_TRIM = re.compile(
     r"^(?:\s|[,.!?]|\b(?:to|about|of|that|and|then|please|pls|bro|fam|yo|dude)\b)+"
     r"|(?:\s|[,.!?]|\b(?:please|pls|thanks|thank\s+you|bud|buddy|appy|ok|okay|bro|fam|dude)\b)+$",
     re.IGNORECASE)
-# A bare hour ("at 3") is placed between these hours (07:00-22:59)
-_AWAKE = range(7, 23)
+# A bare hour ("at 3") is placed between these hours (07:00-23:59): "at 11" said at 21:30 is
+# 23:00 tonight, "at 3" is 15:00 (left to the model, it saved 03:00 and said "3 PM", QA 9 Dec)
+_AWAKE = range(7, 24)
 
 
 def _clock_time(h: int, m: int, ampm: str | None, day: str | None, part: str | None,
                 now: datetime.datetime) -> datetime.datetime | None:
     """The moment "at <h>:<m>" means, said at `now`; None if it isn't a time of day or it can't be
-    placed. A bare hour 1-12 is the next such time between 07:00 and 22:59 ("tomorrow at 3" is
-    15:00); if the next one is outside that ("at 3" or "at 11" said at 21:30), it's unsure."""
+    placed. A bare hour 1-12 is the next such time between 07:00 and 23:59 ("at 3" said at
+    21:30 is 15:00 tomorrow, "at 11" is 23:00 tonight)."""
     evening = part in ("evening", "night") or day == "tonight"
     bare = False
     if ampm:
@@ -1469,12 +1470,14 @@ def _clock_time(h: int, m: int, ampm: str | None, day: str | None, part: str | N
         date = effective_today(now) + datetime.timedelta(days=1)
         hours = [x for x in hours if x in _AWAKE] if bare else hours
         return datetime.datetime.combine(date, datetime.time(min(hours), m)) if hours else None
-    # today, tonight or no day: the next time it's that time
+    # today, tonight or no day: the next time it's that time (a bare hour: a waking one)
+    if bare:
+        hours = [x for x in hours if x in _AWAKE]
     when = min(datetime.datetime.combine(now.date() + datetime.timedelta(days=d), datetime.time(x, m))
                for d in (0, 1) for x in hours
                if datetime.datetime.combine(now.date() + datetime.timedelta(days=d),
                                             datetime.time(x, m)) > now)
-    return None if bare and when.hour not in _AWAKE else when
+    return when
 
 
 def _minutes(span: str) -> float:
