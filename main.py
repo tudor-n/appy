@@ -582,8 +582,9 @@ def main():
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
                                    effort=effort_state["value"], force=None,
-                                   # presence turns only talk (offers are answered by his "yes")
-                                   tools=source not in ("presence", "remark", "printer"))
+                                   # every tool, as on his turns: tool_choice "none" made LM Studio
+                                   # drop the schemas, a new prompt prefix and an 8 s cache miss
+                                   tools=True)
                     speaker.wait()
                     said = True
                 finally:

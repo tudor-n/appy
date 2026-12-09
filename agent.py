@@ -276,7 +276,8 @@ class Agent:
     def context_tokens(self) -> int:
         """Size of the conversation as the model sees it: the server's count for the last
         request plus the scaled, estimated change since (messages added, removed or
-        pruned; a forced request's missing tools), or a scaled estimate before any count."""
+        pruned; the schemas a tool_choice="none" request left out), or a scaled estimate
+        before any count."""
         if self.last_usage is not None:
             change = self._estimate_now() - self._sent_estimate
             return self.last_usage + round(self.token_ratio * change)
@@ -321,9 +322,11 @@ class Agent:
         of the message the model sees. Memory notes are matched on `user_text` alone, so
         the mode word in the stamp can't pull in a note about focus.
 
-        `tools=False` sends tool_choice="none": a turn Appy starts itself that must only talk
-        (presence). Said in the text instead ("No tool calls."), the model carried it over to
-        Tudor's "sure" on the next turn and skipped the tool (live test 2026-12-04).
+        `tools=False` sends tool_choice="none": a turn that must only talk. LM Studio then
+        leaves the schemas out of the prompt, a new prefix that misses the cache (~5 s), so
+        presence turns no longer use it (QA 2026-12-09: 0 unwanted calls in 32 with tools on).
+        Said in the text instead ("No tool calls."), the model carried it over to Tudor's
+        "sure" on the next turn and skipped the tool (live test 2026-12-04).
 
         `force` (a tools.ForcedCall) makes the first round call that tool: the model
         picks the arguments, and if it skips the call anyway the agent makes it itself
@@ -466,13 +469,20 @@ class Agent:
                       end="", flush=True)
                 reply, expression, tool_calls, forced = WRITTEN_AGAIN_REPLY, "neutral", [], None
                 self._deliver(reply, expression, speak_aloud)
-            if forced and not tool_calls and forced.fallback_args is None:
+            # Every tool is offered (see _stream_round), so a call to another tool alone is a
+            # skip too. Its calls are still made: he may have asked for both
+            skipped = forced and not any(c["function"]["name"] == forced.name for c in tool_calls)
+            if skipped and tool_calls:
+                print(f"[model called {', '.join(c['function']['name'] for c in tool_calls)} "
+                      f"instead of {forced.name}] ", end="", flush=True)
+            if skipped and forced.fallback_args is None:
                 print(f"[model skipped {forced.name}; nothing to fall back on] ", end="", flush=True)
                 reply = SKIPPED_FORCED_REPLY.get(forced.name, TOOL_LOOP_FALLBACK)
                 expression = "skeptical"
-            elif forced and not tool_calls:
+            elif skipped:
                 print(f"[model skipped {forced.name}; calling it directly] ", end="", flush=True)
-                reply, tool_calls = "", [self._synthetic_call(forced.name, forced.fallback_args)]
+                reply = ""
+                tool_calls = [self._synthetic_call(forced.name, forced.fallback_args), *tool_calls]
             pinned_from: dict[str, dict] = {}  # call id -> what the model had sent instead
             if forced and tool_calls and forced.pinned:
                 tool_calls, pinned_from = self._pin(tool_calls, forced)
@@ -606,11 +616,13 @@ class Agent:
         Normally text is printed and spoken as it streams; with `hold` it's only
         collected, for the caller to `_deliver` (or drop). Sentences already in `said`
         (spoken earlier this turn) are neither spoken nor returned."""
+        # Every round offers every tool, forced or not: a different list is a different
+        # prompt prefix, so LM Studio's cache misses and the whole ~6k-token prompt is read
+        # again (QA 2026-12-09, 40 forced turns per arm: first token 5.5 -> 1.5 s, the forced
+        # tool still called 40/40). LM Studio rejects tool_choice naming a function (HTTP
+        # 400), so a forced round only requires a call; _run_rounds treats a call to another
+        # tool as a skip of the forced one.
         tools = self.tools
-        if force_tool:
-            # LM Studio rejects tool_choice naming a function (HTTP 400), so offer only
-            # that tool and require a call
-            tools = [t for t in self.tools if t["function"]["name"] == force_tool] or self.tools
         request = dict(
             model=self.model,
             messages=self.messages,
