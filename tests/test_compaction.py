@@ -232,6 +232,11 @@ class PresenceLeftOutTests(unittest.TestCase):
         text = render([{"role": "user", "content": "what does the presence thing do?"}])
         self.assertEqual(text, "User: what does the presence thing do?")
 
+    def test_template_says_goal_comes_from_tudor(self):
+        # with the prompts gone, Appy's own "Settled in at the desk, I see" still became the
+        # GOAL in 3/5 harness runs; this line brought it to 1/5
+        self.assertIn("not from what Appy said on its own", SUMMARY_TEMPLATE)
+
     def test_tool_turns_unchanged(self):
         text = render([
             {"role": "user", "content": "[03:20 PM] weather?"},

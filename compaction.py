@@ -50,7 +50,7 @@ SUMMARY_PREFIX = "[Earlier in this session — summary]\n"
 SUMMARY_ACK = "Got it."
 SUMMARY_TEMPLATE = """\
 Update the session summary. Keep it under 250 words. Use exactly these sections; omit empty ones.
-GOAL: what the user is trying to do right now
+GOAL: what the user is trying to do right now, from what he said (not from what Appy said on its own)
 DECISIONS: choices already made
 FACTS: things the user stated that matter later (names, numbers, preferences). Leave out live data that goes stale, like weather or the time.
 OPEN: unresolved questions / pending tasks
