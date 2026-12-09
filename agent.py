@@ -30,6 +30,9 @@ TOOL_LOOP_FALLBACK = "I got stuck going back and forth with my tools. Could you 
 # The model wrote out, as text, a call already made this turn (Gemma can stay in that mode
 # round after round): it isn't made again
 WRITTEN_AGAIN_REPLY = "Done."
+# The result of every call on a turn Appy started himself (run_turn's act=False): not made
+NOT_ASKED_RESULT = json.dumps({"error": "Not done: this is a line you started yourself, and "
+                               "Tudor hasn't asked. Offer it and wait for his yes."})
 EMPTY_REPLY_FALLBACK = "Sorry, I lost my train of thought there. Say that again?"
 SKIPPED_FORCED_REPLY = {
     "memory_remember": "That didn't get saved. Tell me again what to remember.",
@@ -315,6 +318,7 @@ class Agent:
         force=None,
         stamp: str = "",
         tools: bool = True,
+        act: bool = True,
     ):
         """Run one user turn to completion. Never raises on LLM/network errors.
 
@@ -322,11 +326,15 @@ class Agent:
         of the message the model sees. Memory notes are matched on `user_text` alone, so
         the mode word in the stamp can't pull in a note about focus.
 
-        `tools=False` sends tool_choice="none": a turn that must only talk. LM Studio then
-        leaves the schemas out of the prompt, a new prefix that misses the cache (~5 s), so
-        presence turns no longer use it (QA 2026-12-09: 0 unwanted calls in 32 with tools on).
-        Said in the text instead ("No tool calls."), the model carried it over to Tudor's
-        "sure" on the next turn and skipped the tool (live test 2026-12-04).
+        `tools=False` sends tool_choice="none". LM Studio then leaves the schemas out of the
+        prompt: a new prefix, a cache miss, ~5 s more (QA 2026-12-09).
+
+        `act=False`: a turn Appy starts himself (presence) only talks. Every tool is still
+        offered, as on any turn, so the cache holds, but no call is made: each gets
+        NOT_ASKED_RESULT and the model offers instead (a workbench remark offers to switch
+        on the soldering iron's supply). Said in the text instead ("No tool calls."), the
+        model carried it over to Tudor's "sure" on the next turn and skipped the tool (live
+        test 2026-12-04).
 
         `force` (a tools.ForcedCall) makes the first round call that tool: the model
         picks the arguments, and if it skips the call anyway the agent makes it itself
@@ -351,7 +359,7 @@ class Agent:
         self.messages.append({"role": "user", "content": content})
         self.status.set_phase("thinking")
         try:
-            self._run_rounds(effort, speak_aloud, force, use_tools=tools)
+            self._run_rounds(effort, speak_aloud, force, use_tools=tools, act=act)
         except Exception as exc:
             # Roll the whole turn back. Keeping the unanswered user message would put two
             # user messages in a row on the next turn, which strict chat templates
@@ -410,7 +418,8 @@ class Agent:
             self.status.set_phase("idle")
         return True
 
-    def _run_rounds(self, effort: str, speak_aloud: bool, force=None, use_tools: bool = True):
+    def _run_rounds(self, effort: str, speak_aloud: bool, force=None, use_tools: bool = True,
+                    act: bool = True):
         retried = False  # a call written out as text is retried once, forced
         said = ""  # what Appy already said this turn, before tool calls: never said again
         made: set[tuple[str, str]] = set()  # calls written as text and made this turn
@@ -470,19 +479,23 @@ class Agent:
                 reply, expression, tool_calls, forced = WRITTEN_AGAIN_REPLY, "neutral", [], None
                 self._deliver(reply, expression, speak_aloud)
             # Every tool is offered (see _stream_round), so a call to another tool alone is a
-            # skip too. Its calls are still made: he may have asked for both
+            # skip too, and its calls aren't made: they'd double the action (music_dislike
+            # already skips the song; the model's music_control next would skip another) or
+            # contradict the skip line. The next round, or turn, can do anything else
             skipped = forced and not any(c["function"]["name"] == forced.name for c in tool_calls)
             if skipped and tool_calls:
-                print(f"[model called {', '.join(c['function']['name'] for c in tool_calls)} "
-                      f"instead of {forced.name}] ", end="", flush=True)
+                other = " ".join(f"{c['function']['name']}({c['function']['arguments']})"
+                                 for c in tool_calls)
+                print(f"[model called {other} instead of {forced.name}; not made] ", end="", flush=True)
+                self.log.forced_cut_off(name=forced.name, reason="other_tool", output=other)
+                tool_calls = []
             if skipped and forced.fallback_args is None:
                 print(f"[model skipped {forced.name}; nothing to fall back on] ", end="", flush=True)
                 reply = SKIPPED_FORCED_REPLY.get(forced.name, TOOL_LOOP_FALLBACK)
                 expression = "skeptical"
             elif skipped:
                 print(f"[model skipped {forced.name}; calling it directly] ", end="", flush=True)
-                reply = ""
-                tool_calls = [self._synthetic_call(forced.name, forced.fallback_args), *tool_calls]
+                reply, tool_calls = "", [self._synthetic_call(forced.name, forced.fallback_args)]
             pinned_from: dict[str, dict] = {}  # call id -> what the model had sent instead
             if forced and tool_calls and forced.pinned:
                 tool_calls, pinned_from = self._pin(tool_calls, forced)
@@ -503,12 +516,17 @@ class Agent:
                     args = call["function"]["arguments"]
                     extra = {"pinned_from": pinned_from[call["id"]]} if call["id"] in pinned_from else {}
                     self.log.tool_call(call_id=call["id"], name=name, args=args, **extra)
-                    result = self.run_tool(name, args)
+                    if act:
+                        result = self.run_tool(name, args)
+                    else:
+                        print("[not run: Appy started this turn] ", end="", flush=True)
+                        result = NOT_ASKED_RESULT
                     self.log.tool_result(call_id=call["id"], name=name, result=result)
                     self.messages.append(
                         {"role": "tool", "tool_call_id": call["id"], "content": result}
                     )
-                    self._notify_tool_result(name, result)
+                    if act:
+                        self._notify_tool_result(name, result)
                 if reply:
                     self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=reply)
                     said = f"{said} {reply}".strip()

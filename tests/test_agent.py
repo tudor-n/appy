@@ -1,4 +1,5 @@
 import contextlib
+import inspect
 import io
 import json
 import threading
@@ -1325,41 +1326,39 @@ class CacheFriendlyRequestTests(unittest.TestCase):
         self.assertAlmostEqual(learnt[0], 0.8, delta=0.01)
 
     def test_another_tool_instead_of_the_forced_one_is_a_skip(self):
-        # Offered every tool, the model could call another one: the forced call is still
-        # made (its fallback), and the model's own call too
-        ran = []
-        agent, client, speaker, _ = self._agent([
-            [text_chunk("Still raining, sir."), tool_chunk(0, "c1", "music_control", '{"action":"pause"}')],
-            [text_chunk("Paused, and it's 5 degrees.")],
-        ], ran)
-        run_quietly(agent, "pause it, and what's the weather?",
-                    force=ForcedCall("get_weather", {"day": 0}))
+        # Offered every tool, the model could call another one: only the forced call is made
+        # (its fallback). Both would double the action: music_dislike already skips the song,
+        # so the model's music_control next would skip a second one
+        ran, log = [], RecordingLogger()
+        agent, client, speaker, _ = make_agent([
+            [text_chunk("Skipping, sir."), tool_chunk(0, "c1", "music_control", '{"action":"next"}')],
+            [text_chunk("Noted, and skipped.")],
+        ], run_tool=lambda n, a: ran.append((n, json.loads(a))) or '{"ok":true}', log=log)
+        agent.tools = list(self.TOOLS)
+        run_quietly(agent, "I hate this song", force=ForcedCall("music_dislike", {"target": "song"}))
 
-        self.assertEqual(sorted(ran, key=lambda c: c[0]),
-                         [("get_weather", {"day": 0}), ("music_control", {"action": "pause"})])
-        self.assertEqual(speaker.spoken, ["Paused, and it's 5 degrees."])  # the made-up line isn't
-        sent = client.calls[1]["messages"]
-        calls = [m for m in sent if m.get("tool_calls")][-1]["tool_calls"]
-        results = [m["tool_call_id"] for m in sent if m["role"] == "tool"]
-        self.assertEqual([c["id"] for c in calls], results)  # well-formed call/result pairs
+        self.assertEqual(ran, [("music_dislike", {"target": "song"})])
+        self.assertEqual(speaker.spoken, ["Noted, and skipped."])  # the held text isn't
+        self.assertIn(("forced_cut_off", {"name": "music_dislike", "reason": "other_tool",
+                                          "output": 'music_control({"action":"next"})'}), log.events)
 
     def test_another_tool_instead_of_a_forced_one_with_no_fallback(self):
-        # Nothing to fall back on: he's told it wasn't saved (never "saved" from the model),
-        # and the call it did make still happens
+        # Nothing to fall back on: the realistic confusion is desk_add for memory_remember.
+        # The desk_add isn't made, so he hears one coherent line, never "That didn't get
+        # saved" and then "Filed on the desk" (and repeating it would file it twice)
         ran = []
         agent, client, speaker, ui = self._agent([
-            [tool_chunk(0, "c1", "music_control", '{"action":"pause"}')],
-            [text_chunk("Paused.")],
+            [tool_chunk(0, "c1", "desk_add", '{"kind":"note","text":"hubs: +0.2 mm"}')],
         ], ran)
         run_quietly(agent, "remember that the hubs need 0.2 mm more clearance",
                     force=ForcedCall("memory_remember", None))
 
-        self.assertEqual(ran, [("music_control", {"action": "pause"})])
         skipped = agent_mod.SKIPPED_FORCED_REPLY["memory_remember"]
-        self.assertEqual(" ".join(speaker.spoken), f"{skipped} Paused.")
-        self.assertIn(("response", skipped, "skeptical"), ui.events)
-        self.assertEqual(len(client.calls), 2)
-        self.assertEqual(agent.messages[-1]["content"], "Paused.")
+        self.assertEqual(ran, [])
+        self.assertEqual(" ".join(speaker.spoken), skipped)
+        self.assertEqual([e for e in ui.events if e[0] == "response"], [("response", skipped, "skeptical")])
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(agent.messages[-1], {"role": "assistant", "content": skipped})
 
     def test_the_forced_call_among_others_is_no_skip(self):
         ran = []
@@ -1377,14 +1376,42 @@ class CacheFriendlyRequestTests(unittest.TestCase):
         self.assertEqual(client.calls[0]["tools"], agent.tools)
         self.assertNotIn("tool_choice", client.calls[0])
 
-    def test_main_runs_self_started_turns_with_tools(self):
-        # presence / remark / printer turns used to send tool_choice="none": LM Studio then
-        # leaves the schemas out of the prompt, the prefix changes and the cache misses
-        # (turns over 8 s: 12/220 -> 0/220 with the tools kept, 0/32 unwanted calls)
-        from pathlib import Path
+    def test_a_talk_only_turn_runs_no_tool(self):
+        # The workbench remark offers to switch on the soldering iron's supply: offered every
+        # tool (same prefix, the cache holds), the model must still not just do it
+        ran, log = [], RecordingLogger()
+        agent, client, speaker, ui = make_agent([
+            [tool_chunk(0, "c1", "power_strip_switch", '{"outlet":"solder","on":true}')],
+            [text_chunk("Want the iron's supply on, sir?")],
+        ], run_tool=lambda n, a: ran.append(n) or '{"ok":true}', log=log)
+        agent.tools = list(self.TOOLS) + [{"type": "function", "function": {"name": "power_strip_switch"}}]
+        notified = []
+        agent.on_tool_result = lambda n, r: notified.append(n)
+        run_quietly(agent, "[presence] Tudor just settled at the workbench.", act=False)
 
-        src = (Path(__file__).resolve().parent.parent / "main.py").read_text()
-        block = src[src.index("if source in SELF_STARTED:"):]
-        call = block[block.index("agent.run_turn("):block.index("speaker.wait()")]
-        self.assertNotIn("tools=False", call)
-        self.assertNotIn("tools=source", call)
+        self.assertEqual(ran, [])
+        self.assertEqual(notified, [])
+        self.assertEqual([c["tools"] for c in client.calls], [agent.tools, agent.tools])
+        self.assertNotIn("tool_choice", client.calls[0])
+        # the model is told why, so it offers instead
+        self.assertEqual(client.calls[1]["messages"][-1]["content"], agent_mod.NOT_ASKED_RESULT)
+        self.assertIn(("tool_result", {"call_id": "c1", "name": "power_strip_switch",
+                                       "result": agent_mod.NOT_ASKED_RESULT}), log.events)
+        self.assertEqual(speaker.spoken, ["Want the iron's supply on, sir?"])
+
+    def test_turns_act_by_default(self):
+        ran = []
+        agent, _, _, _ = self._agent([[tool_chunk(0, "c1", "get_weather", "{}")],
+                                      [text_chunk("Cold.")]], ran)
+        run_quietly(agent, "weather?")
+        self.assertEqual(ran, [("get_weather", {})])
+
+    def test_main_runs_presence_remark_and_printer_turns_talk_only(self):
+        import main
+
+        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer"})
+        self.assertTrue(set(main.TALK_ONLY) <= set(main.SELF_STARTED))
+        self.assertNotIn("alarm", main.TALK_ONLY)  # an alarm turn may act, as before
+        # main() is one long loop with no seam to drive a turn through, so its wiring is
+        # checked in the source
+        self.assertIn("act=source not in TALK_ONLY", inspect.getsource(main.main))

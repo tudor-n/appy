@@ -61,6 +61,9 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
 SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive")
+# The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
+# cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
+TALK_ONLY = ("presence", "remark", "printer")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 
@@ -582,9 +585,7 @@ def main():
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
                                    effort=effort_state["value"], force=None,
-                                   # every tool, as on his turns: tool_choice "none" made LM Studio
-                                   # drop the schemas, a new prompt prefix and an 8 s cache miss
-                                   tools=True)
+                                   act=source not in TALK_ONLY)
                     speaker.wait()
                     said = True
                 finally:
