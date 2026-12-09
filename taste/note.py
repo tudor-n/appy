@@ -20,10 +20,14 @@ GIST = ("Lines labelled with a vibe list what Tudor plays for it; "
         "'Dislike:' lines list what he never wants.")
 _VIBE_LABELS = {v.lower() for v in VIBES}
 # words in front of what he dislikes ("never play Hello by Adele") that aren't the name
-_LEAD = re.compile(
-    r"^(?:(?:i|tudor|he)\s+)?(?:never\s+(?:play|wants?|listens?\s+to|likes?)"
-    r"|(?:don'?t|doesn'?t|do\s+not|does\s+not)\s+(?:play|like|want|listen\s+to)"
-    r"|hates?|dislikes?)\s+|^(?:no|skip)\s+", re.I)
+_VERB = (r"^(?:(?:i|tudor|he)\s+)?(?:never\s+(?:play|wants?|listens?\s+to|likes?)"
+         r"|(?:don'?t|doesn'?t|do\s+not|does\s+not)\s+(?:play|like|want|listen\s+to)"
+         r"|hates?|dislikes?)\s+")
+# In a Dislike line "no Nickelback" / "skip Creed" is shorthand too
+_LEAD = re.compile(_VERB + r"|^(?:no|skip)\s+", re.I)
+# A sentence that says it's a dislike, by its verb alone: "No One Like You by Scorpions is a
+# favorite" starts with "No" and is a like (live 9 Dec: it was filed as a dislike)
+DISLIKE_SENTENCE = re.compile(_VERB, re.I)
 _SPLIT = re.compile(r"\s*(?:[,;]|\s&\s|\band\b)\s*", re.I)
 
 
