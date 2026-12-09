@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
+import address
 import greeting_seeds
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
@@ -440,6 +441,7 @@ def main():
     # One real thing of his for the greetings (desk, memory, weather), gathered in the background
     seeds = greeting_seeds.start(desk_view, memory.context if memory else None,
                                  lambda: tools.TOOL_MAP["get_weather"](0))
+    titles = address.Address()  # when he says "sir"/"boss": about 1 reply in 5, chosen in code
     if os.getenv("APPY_DUMP_PROMPT"):  # exactly what the model gets as its system prompt
         dump = log.path.with_suffix(".prompt.txt")
         try:
@@ -584,7 +586,7 @@ def main():
                 try:
                     now = datetime.now()
                     text, hint = greeting_seeds.split_note(user_input)  # the hello's seed
-                    agent.run_turn(text, hint=hint,
+                    agent.run_turn(text, hint=address.join(hint, titles.pick(tools.current_mode())),
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
@@ -641,7 +643,8 @@ def main():
             try:
                 agent.run_turn(
                     user_input,
-                    hint=seeds.first_turn(user_input),  # a seed for his greeting
+                    hint=address.join(seeds.first_turn(user_input),  # a seed for his greeting
+                                      titles.pick(tools.current_mode())),  # sometimes a "sir"
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(
