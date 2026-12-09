@@ -98,8 +98,55 @@ class BackAtTheDeskTests(RemarksBase):
         self.stay("desk", 300)
         self.assertEqual(len(self.backs()), 2)
 
-    def test_lively_needs_only_seconds_away(self):
-        self.assertLess(LIVELY.away_s, 30)
+    def test_lively_short_trips_are_quiet(self):
+        # QA 2026-12-09: 10 s away was enough for a "back" line, so every trip for a part got
+        # one (53 on 5 Dec). A few minutes away now; a quick trip stays quiet
+        self.r = self.make(LIVELY)
+        self.stay("desk", 60)
+        self.stay("workbench", 90)
+        self.stay("desk", 120)
+        self.assertEqual(self.backs(), [])
+        self.stay("workbench", 240)
+        self.stay("desk", 120)
+        self.assertEqual(len(self.backs()), 1)
+
+
+class BackLineCapTests(RemarksBase):
+    """QA 2026-12-09: "back" lines had no limit of their own; at most one per half hour now."""
+
+    def setUp(self):
+        super().setUp()
+        self.r = self.make(Timings(back_repeat_s=1800.0))
+
+    def backs(self):
+        return [d for d in self.due if d[0] == "back"]
+
+    def test_a_second_trip_within_the_half_hour_is_quiet(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("desk", 300)
+        self.stay("corner", 700)
+        self.stay("desk", 300)
+        self.assertEqual([d[3] for d in self.backs()], ["workbench"])
+
+    def test_a_quiet_return_doesnt_come_due_later(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("desk", 300)
+        self.stay("corner", 700)
+        self.stay("desk", 1800)                          # sits on past the half hour
+        self.assertEqual(len(self.backs()), 1)
+
+    def test_after_the_half_hour_it_speaks_again(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("desk", 1500)
+        self.stay("corner", 700)
+        self.stay("desk", 120)
+        self.assertEqual([d[3] for d in self.backs()], ["workbench", "corner"])
+
+    def test_off_by_default(self):
+        self.assertEqual(Timings().back_repeat_s, 0.0)
 
 
 class OnResultTests(RemarksBase):
@@ -266,13 +313,21 @@ class RemarksTests(RemarksBase):
 
     def test_fast_timings(self):
         self.r = self.make(LIVELY)
-        self.stay("desk", 4)
-        self.stay("workbench", 4)
+        self.stay("desk", 25)
+        self.stay("workbench", 25)
         self.assertEqual(self.due, [("remark", "workbench", 0)])
         # the break hour stays an hour in fast mode (Tudor, live test: a nudge every minute nagged)
         self.stay("workbench", 600)
         self.assertEqual(self.due, [("remark", "workbench", 0)])
         self.assertEqual(LIVELY.break_s, 3600.0)
+
+    def test_lively_walking_past_says_nothing(self):
+        # QA 2026-12-09: a 3 s settle made a few seconds passing the corner count as a stop
+        self.r = self.make(LIVELY)
+        self.stay("desk", 60)
+        self.stay("corner", 8)
+        self.stay("desk", 60)
+        self.assertEqual(self.due, [])
 
 
 class TurnInProgressTests(RemarksBase):

@@ -254,7 +254,8 @@ class RemarksWiringTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(self.remarks({})._t, LIVELY)
             self.assertEqual(self.remarks({"APPY_PRESENCE_CALM": "1"})._t, Timings())
-        self.assertEqual((LIVELY.settle_s, LIVELY.repeat_s, LIVELY.break_s), (3.0, 3600.0, 3600.0))
+        self.assertEqual((LIVELY.settle_s, LIVELY.repeat_s, LIVELY.break_s), (20.0, 3600.0, 3600.0))
+        self.assertEqual((LIVELY.away_s, LIVELY.back_repeat_s), (180.0, 1800.0))
 
 
 if __name__ == "__main__":
