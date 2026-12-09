@@ -290,7 +290,8 @@ class MemoryRouterTests(RouterCase):
             "remember that the meeting with my professor is on friday": ForcedCall("desk_add", None),
             "remember that dummy's wrist servo is an MG996R": ForcedCall("desk_add", None),
             "note that the printer nozzle is 0.4": ForcedCall("desk_add", None),
-            "remember that i hate country music": ForcedCall("memory_remember", {"text": "i hate country music"}),
+            "remember that i hate country music":
+                ForcedCall("memory_remember", {"text": "i hate country music", "slug": "music"}),
             "remember my sister's name is ana": ForcedCall("memory_remember", {"text": "my sister's name is ana"}),
             # the fact is a pronoun: only the model knows the song, never save "i like it"
             "nice. remember that i love this song": ForcedCall("memory_remember", None),
@@ -302,7 +303,8 @@ class MemoryRouterTests(RouterCase):
                 ForcedCall("memory_remember", {"text": "my sister's name is ana"}),
             "you didn't remember it right. remember that i like this song by prince":
                 ForcedCall("memory_remember", None),
-            "bro remember that i hate country music": ForcedCall("memory_remember", {"text": "i hate country music"}),
+            "bro remember that i hate country music":
+                ForcedCall("memory_remember", {"text": "i hate country music", "slug": "music"}),
             "remember that i'm allergic to peanuts": ForcedCall("memory_remember", {"text": "i'm allergic to peanuts"}),
             # review of #51: facts about him, not desk items
             # ("arm" would name the fixture's "Dummy robot arm": a project word goes to the desk)
@@ -319,6 +321,34 @@ class MemoryRouterTests(RouterCase):
         for text, call in cases.items():
             with self.subTest(text):
                 self.assertEqual(self.route(text), call)
+
+    def test_a_music_dislike_falls_back_to_the_djs_note(self):
+        """Report 4: Gemma skipped the forced save of "i hate country music" 8/8 and the fallback,
+        with no slug, filed it in core: the DJ reads only the music note's Dislike lines."""
+        music = {"remember that i hate country music": "i hate country music",
+                 "remember that i don't like songs by creed": "i don't like songs by creed",
+                 "remember that i hate hello by adele": "i hate hello by adele",
+                 }
+        for text, fact in music.items():
+            with self.subTest(text):
+                self.assertEqual(self.route(text),
+                                 ForcedCall("memory_remember", {"text": fact, "slug": "music"}))
+        # a dislike that may not be music: core, as before (no fallback lost 2/8 of them)
+        for text, fact in (("remember that i hate mondays", "i hate mondays"),
+                           ("remember that i hate nickelback", "i hate nickelback")):
+            with self.subTest(text):
+                self.assertEqual(self.route(text), ForcedCall("memory_remember", {"text": fact}))
+        # an artist the DJ knows
+        tools.set_dj(type("DJ", (), {"names_artist": lambda self, w: w.lower() == "nickelback",
+                                     "names_playlist": lambda self, w: False})())
+        try:
+            self.assertEqual(self.route("remember that i hate nickelback"),
+                             ForcedCall("memory_remember", {"text": "i hate nickelback", "slug": "music"}))
+        finally:
+            tools.set_dj(None)
+        # likes stay as they were: core keeps them (memory_remember)
+        self.assertEqual(self.route("remember that i love ac/dc"),
+                         ForcedCall("memory_remember", {"text": "i love ac/dc"}))
 
     def test_a_later_note_is_not_a_fact(self):
         # "note" only at the start: later in a message it's mostly news for the journal (replay)

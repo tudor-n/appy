@@ -2088,8 +2088,33 @@ def remember_call(text: str) -> ForcedCall | None:
     elif _desk is not None and _for_the_desk(content, noted):
         return ForcedCall("desk_add", None)
     else:
-        call = ForcedCall("memory_remember", {"text": _FORGET_TRAILER.sub("", what).strip()} if what else None)
+        call = ForcedCall("memory_remember", _remember_args(_FORGET_TRAILER.sub("", what).strip())
+                          if what else None)
     return call if _memory is not None else None
+
+
+# What a dislike is of, when it's music ("i hate country music", "songs by creed")
+_MUSIC_WORD = re.compile(
+    r"\b(?:music|songs?|tracks?|bands?|albums?|artists?|genres?|playlists?|singers?|rappers?|jazz"
+    r"|rock|metal|country|pop|rap|hip[- ]?hop|techno|edm|house|dubstep|trance|classical|opera"
+    r"|reggae|reggaeton|punk|blues|folk|k-?pop|trap|drill|lo-?fi|r&b|disco|emo|grunge|ska)\b",
+    re.IGNORECASE)
+
+
+def _remember_args(fact: str) -> dict:
+    """The fallback for "remember that <fact>". A music dislike goes to the DJ's note ("music"):
+    report 4, Gemma skipped the call for "i hate country music" 8/8, and the fallback filed it
+    in core, which the DJ doesn't read. Anything else, a dislike that may not be music ("i hate
+    mondays", an artist the DJ doesn't know) included, falls back to the fact, to core, as
+    before: with no fallback, "i hate nickelback" was lost 2/8 (QA, retried and skipped again),
+    and when the model makes the call itself it picks the note."""
+    if lead := music_note.DISLIKE_SENTENCE.match(fact):
+        what = fact[lead.end():]
+        names = getattr(_dj, "names_artist", None)
+        if _MUSIC_WORD.search(what) or re.search(r"\sby\s", what, re.IGNORECASE) or (
+                names is not None and names(what.strip(" .!"))):
+            return {"text": fact, "slug": music_note.SLUG}
+    return {"text": fact}
 
 
 def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime) -> ForcedCall | None:
