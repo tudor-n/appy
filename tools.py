@@ -589,7 +589,7 @@ _SAID_TIME = re.compile(
     r"|while)s?\b"
     r"|\b(?:sec(?:ond)?|min(?:ute)?|h(?:ou)?r)s?\b|\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?|h\b)"
     r"|\b\d{1,2}:\d{2}\b|o'?clock|\b(?:half|quarter)\s+(?:past|to)\b"
-    r"|\bin\s+\d+\b|\b(?:now|right away|straight away|asap|immediately|today|tonight|tomorrow"
+    r"|\bin\s+\d+(?:\s*(?:[smh]|mins?|hrs?|secs?))?\b|\b(?:now|right away|straight away|asap|immediately|today|tonight|tomorrow"
     r"|tmrw|morning|afternoon|evening"
     r"|noon|midnight|weekend|next\s+(?:week|month|year))\b"
     r"|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b"
