@@ -72,10 +72,15 @@ CALM = {"city": "Sibiu", "day": 0,
 
 
 def texts(seeds):
-    return [s.text for s in seeds]
+    return [s.render(TODAY) for s in seeds]
 
 
 class SourceTests(unittest.TestCase):
+    def test_journal_days_are_counted_when_picked(self):
+        seed = next(s for s in gs.journal_seeds(Desk(), TODAY) if "Health check" in s.text)
+        self.assertIn("yesterday", seed.render(TODAY))
+        self.assertIn("3 days ago", seed.render(date(2026, 12, 11)))  # a hello days later
+
     def test_journal_recent_progress_only(self):
         seeds = gs.journal_seeds(Desk(), TODAY)
         got = " | ".join(texts(seeds))
@@ -87,7 +92,7 @@ class SourceTests(unittest.TestCase):
         self.assertNotIn("software fix", got)  # a to-do, not progress
         self.assertNotIn("first motor", got)  # too old
         self.assertEqual(gs.journal_seeds(None, TODAY), [])
-        weights = {s.text.split(": ", 1)[1]: s.weight for s in seeds}
+        weights = {s.render(TODAY).split(": ", 1)[1]: s.weight for s in seeds}
         self.assertGreater(weights["Health check passed; no damage detected from the fall"],
                            weights["Moved the sensor to the left arch"])  # wins first
 
@@ -121,6 +126,8 @@ class SourceTests(unittest.TestCase):
         self.assertIn("light snow", seeds[0].text)
         self.assertIn("00:00", seeds[0].text)
         self.assertIn("feels like -6", seeds[0].text)
+        self.assertIn("already checked", seeds[0].text)  # so the model doesn't call get_weather
+        self.assertIsNotNone(seeds[0].fresh_s)  # weather goes stale
         self.assertEqual(seeds[0].key, "weather:2026-12-09")  # once a day at most
         self.assertEqual(gs.weather_seeds(lambda: json.dumps(CALM), TODAY), [])
         self.assertEqual(gs.weather_seeds(lambda: json.dumps({"error": "offline"}), TODAY), [])
@@ -140,10 +147,13 @@ class PickTests(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.state = self.dir / "greeting_seeds.json"
         self.t = 1_000_000.0
+        self.day = TODAY
 
-    def seeds(self, *sources):
-        s = gs.GreetingSeeds(list(sources), self.state, clock=lambda: self.t, rng=random.Random(1))
-        s.refresh()
+    def seeds(self, *sources, refresh=True):
+        s = gs.GreetingSeeds(list(sources), self.state, clock=lambda: self.t, rng=random.Random(1),
+                             today=lambda: self.day)
+        if refresh:
+            s.refresh()
         return s
 
     def test_no_reuse_within_cooldown_even_after_a_restart(self):
@@ -156,12 +166,20 @@ class PickTests(unittest.TestCase):
         self.t += 1.1 * 86400
         self.assertIn(self.seeds(static(A, B)).pick(), (A.text, B.text))
 
+    def test_the_state_file_keeps_no_text(self):
+        secret = gs.Seed("memory:tudor's girlfriend alexandra", "Alexandra, 2.5 years", 1)
+        self.seeds(static(secret)).pick()
+        saved = self.state.read_text()
+        self.assertNotIn("alexandra", saved.lower())
+        self.assertEqual(len(json.loads(saved)), 1)
+        self.assertEqual([p.name for p in self.dir.iterdir()], ["greeting_seeds.json"])  # no temp left
+
     def test_fails_silently(self):
         def broken():
             raise RuntimeError("desk down")
         self.assertEqual(self.seeds(broken, static(A)).pick(), A.text)
         self.assertIsNone(self.seeds(broken).pick())
-        self.assertEqual(self.seeds().note(self.seeds().pick()), "")
+        self.assertEqual(gs.note(None), "")
         self.state.parent.chmod(0o500)  # can't save: still a seed
         self.addCleanup(self.state.parent.chmod, 0o700)
         self.assertEqual(self.seeds(static(B)).pick(), B.text)
@@ -176,11 +194,43 @@ class PickTests(unittest.TestCase):
         def slow():
             gate.wait(5)
             return [A]
-        s = gs.GreetingSeeds([slow], self.state, clock=lambda: self.t)
+        s = self.seeds(slow, refresh=False)
         self.assertIsNone(s.pick())  # nothing gathered yet: no seed now, gathering starts
         gate.set()
         s.wait_refreshed(5)
         self.assertEqual(s.pick(), A.text)
+
+    def test_stale_gathering_drops_what_goes_stale_and_gathers_again(self):
+        weather = gs.Seed("weather:2026-12-09", "the weather, already checked: -2 °C, light snow",
+                          1, fresh_s=gs.WEATHER_FRESH_S)
+        calls = []
+
+        def source():
+            calls.append(self.t)
+            return [weather]
+        s = self.seeds(source)
+        self.t += gs.WEATHER_FRESH_S + 60  # hours later, the gathering wasn't redone (Mac down…)
+        self.assertIsNone(s.pick())  # not an old forecast
+        s.wait_refreshed(5)
+        self.assertEqual(len(calls), 2)  # and it gathers again in the background
+
+    def test_keeps_gathering_in_the_background(self):
+        n = []
+        s = self.seeds(lambda: n.append(1) or [A], refresh=False)
+        s.start(every_s=0.01)
+        self.addCleanup(s.stop)
+        for _ in range(200):
+            if len(n) >= 3:
+                break
+            threading.Event().wait(0.01)
+        self.assertGreaterEqual(len(n), 3)
+
+    def test_a_forgotten_fact_is_gone_after_the_next_gathering(self):
+        current = {"core": "- Tudor likes apples."}
+        s = self.seeds(lambda: gs.memory_seeds(current))
+        current["core"] = ""  # memory_forget
+        s.refresh()
+        self.assertIsNone(s.pick())
 
     def test_weighted_toward_progress(self):
         task = gs.Seed("t", "a task", gs.TASK_WEIGHT)
@@ -200,12 +250,12 @@ class PickTests(unittest.TestCase):
         self.t += 60
         self.assertIsNone(s.pick("hello"))  # a later hello takes a new one: none left
 
-    def test_note(self):
-        s = self.seeds(static(A))
-        self.assertEqual(s.note(A.text),
-                         "\n\n[For your greeting, a real thing you could mention, or not: "
-                         "Fifi passed her health check]")
-        self.assertEqual(s.note(None), "")
+    def test_note_and_split(self):
+        note = gs.note(A.text)
+        self.assertEqual(note, "[For your greeting, a real thing you could mention, or not: "
+                               "Fifi passed her health check]")
+        self.assertEqual(gs.split_note("[presence] Greet him.\n\n" + note), ("[presence] Greet him.", note))
+        self.assertEqual(gs.split_note("[presence] Greet him."), ("[presence] Greet him.", ""))
 
     def test_first_turn_only_and_only_a_greeting(self):
         s = self.seeds(static(A, B))
@@ -214,9 +264,14 @@ class PickTests(unittest.TestCase):
         s = self.seeds(static(A, B))
         self.assertEqual(s.first_turn("turn on the lamp"), "")
         self.assertEqual(s.first_turn("hey"), "")  # the first turn has passed
-        for said in ("morning", "Good evening, Appy.", "hey appy", "Hello?", "yo", "evening bud"):
-            self.t += 4 * 86400  # A is free again
-            self.assertIn("For your greeting", self.seeds(static(A)).first_turn(said), said)
+
+    def test_only_a_whole_greeting_gets_a_seed(self):
+        for said in ("morning", "Good evening, Appy.", "hey appy", "Hello?", "yo", "evening bud",
+                     "hi there bud", "hey, what's up?", "Morning, Appy! How's it going?", "I'm back"):
+            self.assertTrue(gs.is_greeting(said), said)
+        for said in ("Hey Appy, turn off the lights", "hey, what's the weather?", "morning, play some jazz",
+                     "turn on the lamp", "", "good", "hey what time is it", "evening plans?"):
+            self.assertFalse(gs.is_greeting(said), said)
 
 
 class HelloTests(unittest.TestCase):
@@ -228,11 +283,12 @@ class HelloTests(unittest.TestCase):
         gs.install(self.s)
         self.addCleanup(gs.install, None)
 
-    def test_hello_gets_a_seed(self):
+    def test_hello_gets_a_seed_as_a_separate_note(self):
         text = hello_turn(None, True, "desk", "banter", 21)
-        self.assertRegex(text, r"Something real you could mention, or not: "
-                               r"(Fifi passed her health check|he likes apples)\.$")
-        self.assertIn("Greet him in one short line", text)
+        body, note = gs.split_note(text)
+        self.assertRegex(note, r"^\[For your greeting, a real thing you could mention, or not: "
+                               r"(Fifi passed her health check|he likes apples)\]$")
+        self.assertTrue(body.endswith("something is due soon."))
 
     def test_no_seed_for_a_quick_trip_or_off_banter(self):
         self.assertNotIn("could mention", hello_turn(40, False, "desk", "banter", 15))
@@ -247,6 +303,33 @@ class HelloTests(unittest.TestCase):
     def test_without_seeds_the_hello_is_unchanged(self):
         gs.install(None)
         self.assertTrue(hello_turn(None, True, "desk", "banter", 21).endswith("something is due soon."))
+
+
+class AgentHintTests(unittest.TestCase):
+    """The seed rides along after the message, where the note and spec attachers don't see it
+    (a journal seed naming Fifi attached her whole spec, ~600 tokens)."""
+
+    def test_hint_is_seen_by_the_model_not_the_attachers(self):
+        from tests.test_agent import make_agent, run_quietly
+        from tests.fakes import text_chunk
+
+        class Attacher:
+            seen = []
+
+            def attach(self, text):
+                self.seen.append(text)
+                return "", []
+
+            def release(self, slugs):
+                pass
+
+        att = Attacher()
+        agent, client, _, _ = make_agent([[text_chunk("ok")]], note_attacher=att)
+        hint = gs.note("from his Fifi journal, yesterday: Health check passed")
+        run_quietly(agent, "hey bud", stamp="[9:10 PM]", hint=hint)
+        self.assertEqual(att.seen, ["hey bud"])
+        sent = [m for m in client.calls[0]["messages"] if m["role"] == "user"][-1]["content"]
+        self.assertEqual(sent, "[9:10 PM] hey bud\n\n" + hint)
 
 
 if __name__ == "__main__":

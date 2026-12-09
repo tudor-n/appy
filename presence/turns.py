@@ -53,13 +53,13 @@ def hello_turn(away_s: float | None, first_today: bool, place: str, mode: str,
     if printer:  # the printer news kept while he was out (printer_news.py)
         what += f" Also tell him: {printer}."
     # One real thing of his, picked by code (greeting_seeds.py): asked for "something specific"
-    # with nothing given, the model said the same hello (QA 2026-12-09: 4 distinct of 10)
+    # with nothing given, the model said the same hello (QA 2026-12-09: 4 distinct of 10). Its
+    # own paragraph, split off by main.py so the attachers don't match on it
     import greeting_seeds
-    seed = None if back and away_s < QUICK_TRIP_S else greeting_seeds.hello()
+    seed = "" if back and away_s < QUICK_TRIP_S else greeting_seeds.hello_note()
     return (f"[presence] {what} Greet him in one short line, casual: something specific (what "
             f"you two were on, or the time of day), not a stock line. No question unless "
-            f"something is due soon." + (f" Something real you could mention, or not: {seed}."
-                                         if seed else ""))
+            f"something is due soon." + (f"\n\n{seed}" if seed else ""))
 
 
 def hello_with_news(away_s: float | None, first_today: bool, place: str, mode: str, hour: int,

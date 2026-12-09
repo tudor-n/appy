@@ -314,12 +314,16 @@ class Agent:
         force=None,
         stamp: str = "",
         tools: bool = True,
+        hint: str = "",
     ):
         """Run one user turn to completion. Never raises on LLM/network errors.
 
         `stamp` (e.g. "[10:32 PM · FOCUS]", see tools.turn_stamp) goes at the very start
         of the message the model sees. Memory notes are matched on `user_text` alone, so
         the mode word in the stamp can't pull in a note about focus.
+
+        `hint` (a greeting seed, greeting_seeds.note) goes after the message as its own
+        paragraph; like the stamp, it isn't matched for notes.
 
         `tools=False` sends tool_choice="none": a turn Appy starts itself that must only talk
         (presence). Said in the text instead ("No tool calls."), the model carried it over to
@@ -342,7 +346,7 @@ class Agent:
             parts.append(f"[Memory changed since your last reply: {' | '.join(notes)}]")
         if attached_block:
             parts.append(attached_block)
-        content = "\n\n".join(parts + [user_text])
+        content = "\n\n".join(parts + [user_text] + ([hint] if hint else []))
         if stamp:
             content = f"{stamp} {content}"
         self.messages.append({"role": "user", "content": content})

@@ -392,6 +392,7 @@ def main():
                 spec_box["attacher"].changed(str(added["project"]))
         if name in ("memory_remember", "memory_forget"):  # the music note may have changed
             threading.Thread(target=note_reader.refresh, daemon=True).start()
+            seeds.refresh_async()  # a forgotten fact is no greeting seed
 
     model = os.getenv("MODEL", "google/gemma-4-26b-a4b")
     log = SessionLogger(default_logs_dir())
@@ -437,7 +438,8 @@ def main():
     # Notes the user names get attached to their message (Gemma rarely calls memory_read)
     attacher = NoteAttacher(memory, context["index"]) if memory and context else None
     # One real thing of his for the greetings (desk, memory, weather), gathered in the background
-    seeds = greeting_seeds.start(desk_view, context, lambda: tools.TOOL_MAP["get_weather"](0))
+    seeds = greeting_seeds.start(desk_view, memory.context if memory else None,
+                                 lambda: tools.TOOL_MAP["get_weather"](0))
     if os.getenv("APPY_DUMP_PROMPT"):  # exactly what the model gets as its system prompt
         dump = log.path.with_suffix(".prompt.txt")
         try:
@@ -488,6 +490,7 @@ def main():
         agent.note_memory_change(line)
         if attacher:
             attacher.refresh()
+        seeds.refresh_async()
         threading.Thread(target=note_reader.refresh, daemon=True).start()
     if memory:  # the overlay's review panel for what the consolidator learned
         review_box["review"] = MemoryReview(memory, ui.memory_proposals, ui.memory_committed,
@@ -580,7 +583,8 @@ def main():
                 said = False
                 try:
                     now = datetime.now()
-                    agent.run_turn(user_input,
+                    text, hint = greeting_seeds.split_note(user_input)  # the hello's seed
+                    agent.run_turn(text, hint=hint,
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
@@ -636,7 +640,8 @@ def main():
             status.begin_turn(queued=source == "text")
             try:
                 agent.run_turn(
-                    user_input + seeds.first_turn(user_input),  # a seed for his greeting
+                    user_input,
+                    hint=seeds.first_turn(user_input),  # a seed for his greeting
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(
