@@ -616,6 +616,20 @@ def _invented_remind(remind: str, said: str, at: datetime.datetime | None) -> bo
     return same_minute and not _SAID_TIME.search(said)
 
 
+def _said_for_remind() -> str:
+    """His words a remind time may come from: this message, and his one before when this is
+    only a follow-up to it ("remind me in a minute to..." "yes please") a few minutes later.
+    A new reminder request is judged by its own words only."""
+    said, before, before_at, at = (_turn["text"], _turn["before"], _turn["before_at"],
+                                   _turn["at"])
+    if (said and before and before_at and at and not re.search(r"\bremind", said, re.I)
+            and at - before_at <= FOLLOW_UP_WINDOW):
+        return f"{before}\n{said}"
+    return said
+
+
+FOLLOW_UP_WINDOW = datetime.timedelta(minutes=5)
+
 # Said with a desk_add whose remind time was dropped: else he hears "I'll remind you".
 NO_TIME_SAID = ("Saved as a task with no time, so no reminder will go off. Don't say you'll "
                 "remind him; ask Tudor when, if he wants one.")
@@ -638,8 +652,8 @@ def desk_add(kind: str, text: str, project: str | None = None, due: str | None =
     if not _desk:
         return _NO_DESK
     said = turn_text()
-    dropped = remind is not None and _invented_remind(
-        remind, f"{_turn['before']}\n{said}" if said else "", turn_time())
+    dropped = remind is not None and _invented_remind(remind, _said_for_remind(),
+                                                      turn_time())
     if dropped:
         print(f"[desk] dropped remind {remind!r}: it's now and {said!r} names no time")
         remind = None  # a reminder without one is filed as a task ("no time given")
@@ -1726,13 +1740,14 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 
 # Tudor's words for the current turn, when it began, his message before ("remind me in a
 # minute" ... "yes please"), and what desk_add filed this turn with its remind time dropped
-_turn = {"text": "", "at": None, "before": "", "no_time": {}}
+_turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {}}
 
 
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
     just before it stamps the message with the time (`now`: that time, for tests)."""
-    _turn["before"] = _turn["text"] or _turn["before"]  # a presence turn has no words
+    if _turn["text"]:  # a presence turn has no words: his last message stays the one before
+        _turn["before"], _turn["before_at"] = _turn["text"], _turn["at"]
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
     _turn["no_time"] = {}
     if new := getattr(_dj, "new_turn", None):

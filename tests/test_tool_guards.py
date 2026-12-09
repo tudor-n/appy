@@ -29,12 +29,12 @@ class InventedRemindTimeTests(unittest.TestCase):
     def setUp(self):
         self.view = FakeView()
         tools.set_desk(self.view)
-        tools._turn.update(text="", before="")  # no earlier message of his
+        tools._turn.update(text="", before="", before_at=None)  # no earlier message of his
         self.log = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
     def tearDown(self):
         tools.set_desk(None)
-        tools._turn.update(text="", before="")
+        tools._turn.update(text="", before="", before_at=None)
 
     def add(self, said, remind, now=NOW, **extra):
         """Start a turn with `said` and file a reminder: (what reached the desk, the result)."""
@@ -115,6 +115,17 @@ class InventedRemindTimeTests(unittest.TestCase):
         tools.new_turn("", now=NOW)  # a presence turn between doesn't count
         tools.new_turn("yes please", now=NOW.replace(minute=31, second=5))
         self.assertEqual(self.file("2026-12-08 21:31")[0]["remind"], "2026-12-08 21:31")
+
+    def test_an_earlier_request_with_a_time_does_not_count(self):
+        """Seen in the harness: "remind me at 9 tomorrow to fuel the car", then "remind me to
+        look into the nas" kept its invented time."""
+        tools.new_turn("remind me at 9 tomorrow to fuel the car", now=NOW.replace(minute=29))
+        self.assertNotIn("remind", self.add("remind me to look into the nas",
+                                            "2026-12-08 21:30")[0])
+        tools.new_turn("can you remind me in a minute to check the print?",
+                       now=NOW.replace(hour=20))
+        tools.new_turn("yes please", now=NOW)  # an hour later: not a follow-up any more
+        self.assertNotIn("remind", self.file("2026-12-08 21:30")[0])
 
     def test_only_the_turns_own_minute_is_dropped(self):
         """12/12 inventions were that minute exactly: a minute either side is kept."""
