@@ -318,6 +318,7 @@ class Agent:
         force=None,
         stamp: str = "",
         tools: bool = True,
+        hint: str = "",
         act: bool = True,
     ):
         """Run one user turn to completion. Never raises on LLM/network errors.
@@ -325,6 +326,10 @@ class Agent:
         `stamp` (e.g. "[10:32 PM · FOCUS]", see tools.turn_stamp) goes at the very start
         of the message the model sees. Memory notes are matched on `user_text` alone, so
         the mode word in the stamp can't pull in a note about focus.
+
+        `hint` (a greeting seed, greeting_seeds.note) goes after the message as its own
+        paragraph; like the stamp, it isn't matched for notes. It is taken out of the history
+        once the turn is done: it was for this reply only.
 
         `tools=False` sends tool_choice="none". LM Studio then leaves the schemas out of the
         prompt: a new prefix, a cache miss, ~5 s more (QA 2026-12-09).
@@ -353,7 +358,7 @@ class Agent:
             parts.append(f"[Memory changed since your last reply: {' | '.join(notes)}]")
         if attached_block:
             parts.append(attached_block)
-        content = "\n\n".join(parts + [user_text])
+        content = "\n\n".join(parts + [user_text] + ([hint] if hint else []))
         if stamp:
             content = f"{stamp} {content}"
         self.messages.append({"role": "user", "content": content})
@@ -375,6 +380,13 @@ class Agent:
             self.log.turn_error(error=f"{type(exc).__name__}: {exc}", reply=apology)
         finally:
             self.status.set_phase("idle")
+            # The seed was for this reply only. Left in the history, a journal seed made Gemma
+            # answer a later "journal for fifi: ..." with "I've added that" and no call (mock-
+            # main QA: filed 3/8 with it, 8/8 without). One cache miss, on the next turn only
+            if hint and len(self.messages) > checkpoint and self.messages[checkpoint]["role"] == "user":
+                msg = self.messages[checkpoint]
+                if isinstance(msg.get("content"), str) and msg["content"].endswith("\n\n" + hint):
+                    msg["content"] = msg["content"][:-len("\n\n" + hint)]
             self._recent_turn_tools.append(frozenset(
                 call["function"]["name"]
                 for msg in self.messages[checkpoint:]
