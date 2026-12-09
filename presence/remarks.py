@@ -75,6 +75,24 @@ def is_decline(text: str) -> bool:
         and all(w in _FILLER for w in words)
 
 
+# His answer to a remark is a bare yes: a yes word, then only filler ("sure, turn it on", "yes
+# please", "ok do it"). "sure, just the lights" or "yes, the music" pick one: the model hears that
+_YES_WORD = re.compile(r"^(yes|yeah|yea|yep|yup|sure|ok|okay|alright|all right|go ahead|do it"
+                       r"|please( do)?|sounds good|why not|absolutely|definitely|of course|go for it)\b")
+_YES_FILLER = {"yes", "yeah", "yea", "yep", "yup", "sure", "ok", "okay", "alright", "all", "right",
+               "go", "ahead", "do", "it", "them", "that", "those", "please", "sounds", "good",
+               "great", "why", "not", "absolutely", "definitely", "of", "course", "for", "turn",
+               "on", "thing", "thanks", "thank", "you", "cheers", "appy", "bud", "buddy", "mate",
+               "man", "sir", "cool", "nice", "perfect", "both", "everything", "would", "be"}
+
+
+def is_accept(text: str) -> bool:
+    words = " ".join(re.sub(r"[^\w' ]", " ", text.lower().replace("\u2019", "'")).split())
+    words = _TO_APPY.sub("", words).split()
+    return bool(words) and bool(_YES_WORD.match(" ".join(words))) \
+        and all(w in _YES_FILLER for w in words)
+
+
 class Offers:
     """Which remarks may offer things, and what not to offer again (presence/__init__.py asks
     plan() for each remark, and tells said() what the said one offered)."""
@@ -87,6 +105,8 @@ class Offers:
         self._last_offered = False              # the last remark said offered something
         self._said_at: float | None = None      # a remark said, his answer not heard yet
         self._declined_at: float | None = None
+        self._said_offered: list[str] = []       # what the last remark offered, and its line
+        self._said_line = ""
 
     def plan(self) -> tuple[bool, set[str]]:
         """For the next remark: whether it may offer, and what was offered too lately."""
@@ -97,23 +117,30 @@ class Offers:
                        and self._rng.random() < OFFER_P)
             return allowed, recent
 
-    def said(self, offered) -> None:
-        """A remark was said, offering these (OFFERS keys; none: it offered nothing)."""
+    def said(self, offered, line: str = "") -> None:
+        """A remark was said, offering these (OFFERS keys; none: it offered nothing). `line`: what
+        Appy said, for a yes to it."""
         with self._lock:
             now = self._clock()
+            self._said_offered, self._said_line = list(offered), line
             for key in offered:
                 self._made[key] = now
             self._last_offered = bool(offered)
             self._said_at = now
 
-    def replied(self, text: str) -> None:
+    def replied(self, text: str) -> tuple[list[str], str]:
         """Something Tudor said: the first thing after a remark is his answer to it; a no keeps
-        offers out of remarks for a while (decline_s)."""
+        offers out of remarks for a while (decline_s). A bare yes gives back what the remark
+        offered and its line (else nothing): Tudor, 9 Dec, a yes to several offers means all."""
         with self._lock:
             now = self._clock()
-            if self._said_at is not None and now - self._said_at <= REPLY_S and is_decline(text):
+            answer = self._said_at is not None and now - self._said_at <= REPLY_S
+            if answer and is_decline(text):
                 self._declined_at = now
-            self._said_at = None
+            yes = (list(self._said_offered), self._said_line) \
+                if answer and self._said_offered and is_accept(text) else ([], "")
+            self._said_at, self._said_offered, self._said_line = None, [], ""
+            return yes
 
     def ok(self) -> bool:
         with self._lock:
@@ -230,13 +257,14 @@ class Remarks:
             self._forget_trip()  # one line per trip (a nudge at the desk stands in for it)
         self._remarked[place] = now  # a break line stands in for the place's remark too
 
-    def result(self, said: bool) -> None:
-        """What main.py did with the last due line: said, or dropped (he spoke meanwhile)."""
+    def result(self, said: bool, line: str = "") -> None:
+        """What main.py did with the last due line: said (`line`: what Appy said), or dropped (he
+        spoke meanwhile)."""
         with self._lock:
             if self._pending is not None and said:
                 self._mark(self._pending[0], self._pending[1], self._clock())
                 if self._pending[0] in ("remark", "back"):  # the lines that offer things
-                    self.offers.said(self._offering)
+                    self.offers.said(self._offering, line)
             self._pending, self._offering = None, []
         if self._on_result is not None:
             self._on_result(said)
@@ -246,9 +274,10 @@ class Remarks:
         with self._lock:
             self._offering = list(keys)
 
-    def replied(self, text: str) -> None:
-        """Something Tudor said (main.py), for the offers (a no to a remark)."""
-        self.offers.replied(text)
+    def replied(self, text: str) -> tuple[list[str], str]:
+        """Something Tudor said (main.py), for the offers: a no to a remark, or a yes (what it
+        offered, and its line)."""
+        return self.offers.replied(text)
 
     def offers_ok(self) -> bool:
         """Whether a remark may offer things (not right after he said no to one)."""

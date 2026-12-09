@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Callable
 
 from presence.places import PLACE_WORDS, Places
-from presence.turns import corner_words
+from presence.turns import corner_words, offered_in, yes_note
 
 # A place reached this recently is just "at the desk" (no "for ..."): "since 10:20" said at 10:20 was read
 # as "you've been here twenty minutes" (live, 2026-12-04)
@@ -74,14 +74,20 @@ class Hub:
         if self.remarks is not None:
             self.remarks.take_break(on)
 
-    def remark_result(self, said: bool) -> None:
+    def remark_result(self, said: bool, line: str = "") -> None:
         if self.remarks is not None:
-            self.remarks.result(said)
+            self.remarks.result(said, line)
 
-    def replied(self, text: str) -> None:
-        """What he said, for the remark rules: a no to a remark's offer is remembered."""
-        if self.remarks is not None:
-            self.remarks.replied(text)
+    def replied(self, text: str) -> str:
+        """What he said, for the remark rules: a no to a remark's offer is remembered. A bare yes
+        to one gives the note for his turn: do all the things the remark's line offered."""
+        if self.remarks is None:
+            return ""
+        got = self.remarks.replied(text)
+        if not got:
+            return ""
+        keys, line = got
+        return yes_note(offered_in(line, keys))
 
     def heard(self) -> None:
         if p := self._live():

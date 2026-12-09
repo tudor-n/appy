@@ -509,3 +509,49 @@ class TurnInProgressTests(RemarksBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class YesToAnOfferTests(unittest.TestCase):
+    """QA 2026-12-09 (report 4): a remark offered several things ("power up Dummy and the USB ports,
+    or the soldering iron?") and his "sure" got "Which one?" (1/10 called a tool). Tudor: several
+    offers stay, and a bare yes means all of them."""
+
+    def setUp(self):
+        from presence.remarks import REPLY_S
+        self.reply_s = REPLY_S
+        self.t = 0.0
+        self.o = Offers(Timings(), clock=lambda: self.t, rng=random.Random(0))
+
+    def test_bare_yes_words(self):
+        from presence.remarks import is_accept
+        for yes in ("sure", "Sure, turn it on.", "yes please", "yeah go ahead", "ok do it",
+                    "Yep, thanks Appy", "hey appy, sounds good", "why not", "sure thing", "please do"):
+            self.assertTrue(is_accept(yes), yes)
+        for not_yes in ("no thanks", "sure, just the lights", "yes, the music", "what?", "",
+                        "sure, but later", "ok so the encoder discs", "nah"):
+            self.assertFalse(is_accept(not_yes), not_yes)
+
+    def test_a_yes_right_after_a_remark_gives_what_it_offered(self):
+        self.o.said(["power", "soldering_iron"], "Want Dummy and the USB ports up, and the iron on?")
+        self.t += 20
+        self.assertEqual(self.o.replied("sure"),
+                         (["power", "soldering_iron"], "Want Dummy and the USB ports up, and the iron on?"))
+
+    def test_only_the_first_thing_he_says_answers_it(self):
+        self.o.said(["music"], "Some music?")
+        self.t += 20
+        self.assertEqual(self.o.replied("what's the time"), ([], ""))
+        self.assertEqual(self.o.replied("sure"), ([], ""))
+
+    def test_too_late_or_nothing_offered_gives_nothing(self):
+        self.o.said(["music"], "Some music?")
+        self.t += self.reply_s + 1
+        self.assertEqual(self.o.replied("sure"), ([], ""))
+        self.o.said([], "Evening.")
+        self.t += 5
+        self.assertEqual(self.o.replied("sure"), ([], ""))
+
+    def test_a_no_still_declines(self):
+        self.o.said(["music"], "Some music?")
+        self.assertEqual(self.o.replied("no thanks"), ([], ""))
+        self.assertFalse(self.o.ok())

@@ -1549,3 +1549,17 @@ class CacheFriendlyRequestTests(unittest.TestCase):
         # main() is one long loop with no seam to drive a turn through, so its wiring is
         # checked in the source
         self.assertIn("act=source not in TALK_ONLY", inspect.getsource(main.main))
+
+
+class LastReplyTests(unittest.TestCase):
+    """main.py keeps a remark's line, so a bare yes to it can do what it offered."""
+
+    def test_the_last_text_of_the_last_turn(self):
+        a = make_agent([])[0]
+        self.assertEqual(a.last_reply(), "")
+        a.messages += [{"role": "user", "content": "[presence] ..."},
+                       {"role": "assistant", "content": None, "tool_calls": []},
+                       {"role": "assistant", "content": "Want the lamp on?"}]
+        self.assertEqual(a.last_reply(), "Want the lamp on?")
+        a.messages.append({"role": "user", "content": "sure"})
+        self.assertEqual(a.last_reply(), "")

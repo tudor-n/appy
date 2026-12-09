@@ -320,7 +320,7 @@ class FakeRemarks:
     def take_break(self, on):
         self.breaks.append(on)
 
-    def result(self, said):
+    def result(self, said, line=""):
         self.results.append(said)
 
     started = 0
