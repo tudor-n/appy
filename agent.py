@@ -691,9 +691,9 @@ class Agent:
         probe, started = "", hold  # the start of an unheld reply, until it's clear it isn't a call
 
         def gate(text: str):
-            """A reply that starts like a call (`desk_add(`, or loosely: `desk agenda`, see
-            tools.written_call_start) is a call written out as text (the model sometimes does
-            that): it's collected, never printed or spoken."""
+            """A reply that starts like a call (`desk_add(`, Gemma's own `desk_add{`, or
+            loosely: `desk agenda`, see tools.written_call_start) is a call written out as
+            text (the model sometimes does that): it's collected, never printed or spoken."""
             nonlocal reply, probe, started
             if self.last_written_call:
                 reply += text
