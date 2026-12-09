@@ -9,10 +9,17 @@ docs/superpowers/specs/2026-12-04-remarks-design.md.
 - The break hour is for the whole room (Tudor): only leaving or an announced break resets it.
 - Back at the desk (Tudor, option B): settling at the desk again after 10+ min away at the
   workbench or the corner gets its own line, whatever the desk's hour says. Short trips are quiet.
+  At most one such line per half hour in the lively set (QA 2026-12-09); other returns are quiet.
 - Never within the quiet window after a turn; banter only, and focus saves nothing up.
+- Offers (Offers, QA 2026-12-09: in a stress day 71/85 lines asked something, the lamp was
+  offered 5 times in one session): about one remark in three may offer, never two in a row; a
+  thing offered isn't offered again within the hour, whatever he answered; and a no to a remark
+  ("no thanks", "nah") keeps offers out for half an hour (they came again 10 times of 10).
 """
 from __future__ import annotations
 
+import random
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -31,14 +38,89 @@ class Timings:
     quiet_s: float = 60.0      # after any turn
     pending_s: float = 120.0   # a due line never reported back counts as dropped after this
     away_s: float = 600.0      # away from the desk this long for a "back at the desk" line
+    back_repeat_s: float = 0.0  # at most one "back" line this often (0: one per trip)
+    decline_s: float = 1800.0  # after a no to a remark, no offer for this long
+    offer_repeat_s: float = 3600.0  # a thing offered isn't offered again for this long
 
 
-# What Appy runs with (v4.3.1). Made for the live test (Tudor: "make it immediate"), then kept:
-# "it makes it feel quite alive and doesn't annoy me. can we keep them for a while?" Settling,
-# the quiet window and the trip back to the desk are seconds; the break hour and the
-# once-per-place hour stay an hour (a nudge every minute nagged him). Timings() is the calmer,
-# minute-scale set from the design: APPY_PRESENCE_CALM=1
-LIVELY = Timings(3.0, 3.0, 3600.0, 3600.0, 5.0, 30.0, 10.0)
+# What Appy runs with. Made for the live test (Tudor: "make it immediate", v4.3.1), then calmed
+# down after it got annoying (QA 2026-12-09: 10 s away got a "back" line, so every trip for a
+# part did: 53 in one day; a few seconds walking past the corner counted as settling there).
+# Still quick: a remark ~20 s after he settles, but a "back" line only after 3+ min away and
+# at most one per half hour. The break hour and the once-per-place hour stay an hour (a nudge
+# every minute nagged him). Timings() is the minute-scale set from the design: APPY_PRESENCE_CALM=1
+LIVELY = Timings(settle_s=20.0, corner_settle_s=30.0, repeat_s=3600.0, break_s=3600.0,
+                 quiet_s=30.0, pending_s=30.0, away_s=180.0, back_repeat_s=1800.0)
+
+
+# His answer to a remark is a no: a no word, then only filler ("nah, I'm good", "no thanks
+# appy"), after his name if he starts with it ("hey Appy, no thanks": while music plays only
+# lines with "Appy" get through). "no, the lights" asks for something else: not a decline
+_TO_APPY = re.compile(r"^((hey|ok|okay) )?appy ")
+_NO_WORD = re.compile(r"^(no|nah|nope|naw|not (right )?now|maybe later|thanks but no"
+                      r"|i'?m (good|fine|ok(ay)?)|i am (good|fine|ok(ay)?))\b")
+_FILLER = {"no", "nah", "nope", "naw", "not", "now", "thanks", "thank", "you", "cheers", "i'm",
+           "im", "i", "am", "good", "fine", "ok", "okay", "all", "right", "alright", "that's",
+           "thats", "it's", "its", "appy", "bud", "buddy", "mate", "man", "sir", "for", "need",
+           "maybe", "later", "busy", "but"}
+REPLY_S = 180.0  # what he says this soon after a remark (and before anything else) answers it
+# after a remark without an offer, the next one may offer with this chance: one in three in all
+OFFER_P = 0.5
+
+
+def is_decline(text: str) -> bool:
+    words = " ".join(re.sub(r"[^\w' ]", " ", text.lower().replace("\u2019", "'")).split())
+    words = _TO_APPY.sub("", words).split()
+    return bool(words) and bool(_NO_WORD.match(" ".join(words))) \
+        and all(w in _FILLER for w in words)
+
+
+class Offers:
+    """Which remarks may offer things, and what not to offer again (presence/__init__.py asks
+    plan() for each remark, and tells said() what the said one offered)."""
+
+    def __init__(self, timings: Timings, clock: Callable[[], float] = time.monotonic,
+                 rng: random.Random | None = None):
+        self._t, self._clock, self._rng = timings, clock, rng or random.Random()
+        self._lock = threading.Lock()
+        self._made: dict[str, float] = {}       # what was offered, when
+        self._last_offered = False              # the last remark said offered something
+        self._said_at: float | None = None      # a remark said, his answer not heard yet
+        self._declined_at: float | None = None
+
+    def plan(self) -> tuple[bool, set[str]]:
+        """For the next remark: whether it may offer, and what was offered too lately."""
+        with self._lock:
+            now = self._clock()
+            recent = {k for k, at in self._made.items() if now - at < self._t.offer_repeat_s}
+            allowed = (not self._declined(now) and not self._last_offered
+                       and self._rng.random() < OFFER_P)
+            return allowed, recent
+
+    def said(self, offered) -> None:
+        """A remark was said, offering these (OFFERS keys; none: it offered nothing)."""
+        with self._lock:
+            now = self._clock()
+            for key in offered:
+                self._made[key] = now
+            self._last_offered = bool(offered)
+            self._said_at = now
+
+    def replied(self, text: str) -> None:
+        """Something Tudor said: the first thing after a remark is his answer to it; a no keeps
+        offers out of remarks for a while (decline_s)."""
+        with self._lock:
+            now = self._clock()
+            if self._said_at is not None and now - self._said_at <= REPLY_S and is_decline(text):
+                self._declined_at = now
+            self._said_at = None
+
+    def ok(self) -> bool:
+        with self._lock:
+            return not self._declined(self._clock())
+
+    def _declined(self, now: float) -> bool:
+        return self._declined_at is not None and now - self._declined_at < self._t.decline_s
 
 
 class Remarks:
@@ -63,6 +145,9 @@ class Remarks:
         self._left_desk: float | None = None
         self._away_spot: str | None = None
         self._back_after: float | None = None
+        self._last_back: float | None = None   # when the last "back" line was said
+        self.offers = Offers(timings, clock)
+        self._offering: list[str] = []         # what the pending remark offers (offering())
 
     def tick(self, place: str) -> None:
         with self._lock:
@@ -123,7 +208,10 @@ class Remarks:
             return None
         if place == "desk" and settled and self._back_after is not None \
                 and self._back_after >= self._t.away_s:
-            return ("back", place, int(self._back_after // 60), self._away_spot)
+            if self._last_back is not None and now - self._last_back < self._t.back_repeat_s:
+                self._forget_trip()  # one said lately: this return stays quiet, now and later
+            else:
+                return ("back", place, int(self._back_after // 60), self._away_spot)
         last = self._remarked.get(place)
         if settled and (last is None or now - last >= self._t.repeat_s):
             return ("remark", place, 0)
@@ -136,6 +224,8 @@ class Remarks:
     def _mark(self, kind: str, place: str, now: float) -> None:
         if kind == "break":
             self._room_since = now
+        if kind == "back":
+            self._last_back = now
         if kind in ("back", "break") and self._place == "desk":
             self._forget_trip()  # one line per trip (a nudge at the desk stands in for it)
         self._remarked[place] = now  # a break line stands in for the place's remark too
@@ -145,9 +235,24 @@ class Remarks:
         with self._lock:
             if self._pending is not None and said:
                 self._mark(self._pending[0], self._pending[1], self._clock())
-            self._pending = None
+                if self._pending[0] in ("remark", "back"):  # the lines that offer things
+                    self.offers.said(self._offering)
+            self._pending, self._offering = None, []
         if self._on_result is not None:
             self._on_result(said)
+
+    def offering(self, keys) -> None:
+        """What the queued remark offers (OFFERS keys), counted once it's said."""
+        with self._lock:
+            self._offering = list(keys)
+
+    def replied(self, text: str) -> None:
+        """Something Tudor said (main.py), for the offers (a no to a remark)."""
+        self.offers.replied(text)
+
+    def offers_ok(self) -> bool:
+        """Whether a remark may offer things (not right after he said no to one)."""
+        return self.offers.ok()
 
     def arrived(self) -> None:
         with self._lock:

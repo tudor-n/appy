@@ -1,6 +1,7 @@
+import random
 import unittest
 
-from presence.remarks import LIVELY, Remarks, Timings
+from presence.remarks import LIVELY, Offers, Remarks, Timings
 
 
 class RemarksBase(unittest.TestCase):
@@ -98,8 +99,170 @@ class BackAtTheDeskTests(RemarksBase):
         self.stay("desk", 300)
         self.assertEqual(len(self.backs()), 2)
 
-    def test_lively_needs_only_seconds_away(self):
-        self.assertLess(LIVELY.away_s, 30)
+    def test_lively_short_trips_are_quiet(self):
+        # QA 2026-12-09: 10 s away was enough for a "back" line, so every trip for a part got
+        # one (53 on 5 Dec). A few minutes away now; a quick trip stays quiet
+        self.r = self.make(LIVELY)
+        self.stay("desk", 60)
+        self.stay("workbench", 90)
+        self.stay("desk", 120)
+        self.assertEqual(self.backs(), [])
+        self.stay("workbench", 240)
+        self.stay("desk", 120)
+        self.assertEqual(len(self.backs()), 1)
+
+
+class BackLineCapTests(RemarksBase):
+    """QA 2026-12-09: "back" lines had no limit of their own; at most one per half hour now."""
+
+    def setUp(self):
+        super().setUp()
+        self.r = self.make(Timings(back_repeat_s=1800.0))
+
+    def backs(self):
+        return [d for d in self.due if d[0] == "back"]
+
+    def test_a_second_trip_within_the_half_hour_is_quiet(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("desk", 300)
+        self.stay("corner", 700)
+        self.stay("desk", 300)
+        self.assertEqual([d[3] for d in self.backs()], ["workbench"])
+
+    def test_a_quiet_return_doesnt_come_due_later(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("desk", 300)
+        self.stay("corner", 700)
+        self.stay("desk", 1800)                          # sits on past the half hour
+        self.assertEqual(len(self.backs()), 1)
+
+    def test_after_the_half_hour_it_speaks_again(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.stay("desk", 1500)
+        self.stay("corner", 700)
+        self.stay("desk", 120)
+        self.assertEqual([d[3] for d in self.backs()], ["workbench", "corner"])
+
+    def test_off_by_default(self):
+        self.assertEqual(Timings().back_repeat_s, 0.0)
+
+
+class OfferTests(unittest.TestCase):
+    """QA 2026-12-09 (stress day): every remark could offer, so 71/85 lines asked something and
+    the lamp was offered 5 times in one session. Code decides now: about 1 remark in 3 offers,
+    never two in a row, and the same thing isn't offered again within the hour."""
+
+    def setUp(self):
+        self.t = 1000.0
+        self.o = Offers(Timings(), clock=lambda: self.t, rng=random.Random(0))
+
+    def test_about_one_in_three_never_two_in_a_row(self):
+        allowed = []
+        for n in range(600):
+            ok, _ = self.o.plan()
+            allowed.append(ok)
+            self.o.said([f"thing{n}"] if ok else [])
+            self.t += 60
+        for one, two in zip(allowed, allowed[1:]):
+            self.assertFalse(one and two)
+        self.assertGreater(sum(allowed) / len(allowed), 0.25)
+        self.assertLess(sum(allowed) / len(allowed), 0.42)
+
+    def test_a_remark_with_nothing_to_offer_doesnt_count_as_one(self):
+        self.o.said([])
+        self.o._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        self.assertTrue(self.o.plan()[0])
+
+    def test_the_same_offer_not_again_within_the_hour(self):
+        self.o.said(["lamp", "music"])
+        self.t += 1000
+        self.assertEqual(self.o.plan()[1], {"lamp", "music"})
+        self.o.said(["led"])
+        self.t += 2700
+        self.assertEqual(self.o.plan()[1], {"led"})
+        self.t += 1000
+        self.assertEqual(self.o.plan()[1], set())
+
+    def test_no_offer_after_a_no(self):
+        self.o._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        self.o.said([])
+        self.o.replied("nah")
+        self.assertEqual(self.o.plan()[0], False)
+        self.t += 1900
+        self.assertEqual(self.o.plan()[0], True)
+
+
+class DeclineTests(RemarksBase):
+    """QA 2026-12-09: after "no thanks" to an offer, the next remarks offered again (10/10 in
+    the harness). A no to a remark line keeps offers out of remarks for half an hour."""
+
+    def said_a_remark(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 120)
+        self.assertEqual(self.due[-1][0], "remark")
+
+    def test_no_thanks_after_a_remark_stops_offers_for_half_an_hour(self):
+        self.said_a_remark()
+        self.assertTrue(self.r.offers_ok())
+        self.t += 10
+        self.r.replied("No thanks.")
+        self.assertFalse(self.r.offers_ok())
+        self.t += 1700
+        self.assertFalse(self.r.offers_ok())
+        self.t += 200
+        self.assertTrue(self.r.offers_ok())
+
+    def test_the_ways_he_says_no(self):
+        for text in ("no", "nah", "nope", "no thanks", "Nah, I'm good.", "no thank you appy",
+                     "not now", "I'm good, thanks"):
+            self.setUp()
+            self.said_a_remark()
+            self.r.replied(text)
+            self.assertFalse(self.r.offers_ok(), text)
+
+    def test_a_no_said_to_appy(self):
+        # review of PR #49: while music plays, only lines with "Appy" get through, so the
+        # realistic no starts with his name
+        from presence.remarks import is_decline
+        for text in ("Appy, no thanks", "hey Appy, no thanks", "ok appy no", "Okay Appy, nah.",
+                     "not right now", "maybe later", "no, I'm busy", "I'm good", "I am good",
+                     "thanks but no", "nah I'm good", "Appy, maybe later"):
+            self.assertTrue(is_decline(text), text)
+        for text in ("no way, that's awesome", "nope, the other one", "no lights", "appy",
+                     "hey appy", "appy, play some music", "maybe", "later"):
+            self.assertFalse(is_decline(text), text)
+
+    def test_a_no_with_something_else_isnt_a_decline(self):
+        for text in ("no, turn on the lamp", "no, the lights", "yes please", "sure",
+                     "what's the weather?", "nothing much"):
+            self.setUp()
+            self.said_a_remark()
+            self.r.replied(text)
+            self.assertTrue(self.r.offers_ok(), text)
+
+    def test_only_his_answer_to_a_remark(self):
+        self.r.replied("no")                       # no remark said yet
+        self.assertTrue(self.r.offers_ok())
+        self.said_a_remark()
+        self.r.replied("what's the weather?")      # he moved on: a later no is about that
+        self.r.replied("no")
+        self.assertTrue(self.r.offers_ok())
+
+    def test_a_dropped_remark_wasnt_heard(self):
+        self.answer = False
+        self.stay("desk", 120)
+        self.stay("workbench", 120)
+        self.r.replied("no")
+        self.assertTrue(self.r.offers_ok())
+
+    def test_too_late_to_be_an_answer(self):
+        self.said_a_remark()
+        self.t += 600
+        self.r.replied("no")
+        self.assertTrue(self.r.offers_ok())
 
 
 class OnResultTests(RemarksBase):
@@ -266,13 +429,21 @@ class RemarksTests(RemarksBase):
 
     def test_fast_timings(self):
         self.r = self.make(LIVELY)
-        self.stay("desk", 4)
-        self.stay("workbench", 4)
+        self.stay("desk", 25)
+        self.stay("workbench", 25)
         self.assertEqual(self.due, [("remark", "workbench", 0)])
         # the break hour stays an hour in fast mode (Tudor, live test: a nudge every minute nagged)
         self.stay("workbench", 600)
         self.assertEqual(self.due, [("remark", "workbench", 0)])
         self.assertEqual(LIVELY.break_s, 3600.0)
+
+    def test_lively_walking_past_says_nothing(self):
+        # QA 2026-12-09: a 3 s settle made a few seconds passing the corner count as a stop
+        self.r = self.make(LIVELY)
+        self.stay("desk", 60)
+        self.stay("corner", 8)
+        self.stay("desk", 60)
+        self.assertEqual(self.due, [])
 
 
 class TurnInProgressTests(RemarksBase):

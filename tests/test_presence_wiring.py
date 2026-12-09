@@ -167,6 +167,48 @@ class RemarksWiringTests(unittest.TestCase):
         self.assertIn("printer", text)
         self.assertIn("lamp is off", text)
 
+    def test_after_a_no_the_remark_makes_no_offer(self):
+        # QA 2026-12-09: "no thanks", then the next remark offered again (10/10)
+        r = self.remarks(state=lambda place: {"led": lambda: False})
+        r._pending = ("remark", "desk", r._clock())
+        r.result(True)
+        r.replied("no thanks")
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "desk", 0)
+            self.wait_for_queue()
+        text = self.queued[0][1]
+        self.assertIn("make no offer", text.lower())
+        self.assertNotIn("only of", text)
+
+    def test_an_offer_said_isnt_made_again_within_the_hour(self):
+        # QA 2026-12-09 stress day: the lamp was offered 5 times in one session
+        r = self.remarks(state=lambda place: {"lamp": lambda: False})
+        r.offers._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        r._pending = ("remark", "corner", r._clock())
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "corner", 0)
+            self.wait_for_queue()
+        self.assertIn("the lamp", self.queued[0][1].split("only of")[1])
+        r.result(True)
+        self.queued.clear()
+        r.offers.said([])                           # a remark without an offer in between
+        r._pending = ("remark", "corner", r._clock())
+        with redirect_stdout(io.StringIO()):
+            r._on_due("remark", "corner", 0)
+            self.wait_for_queue()
+        text = self.queued[0][1]
+        self.assertNotIn("only of", text)
+        self.assertIn("ask no question", text)
+
+    def test_the_hub_passes_his_reply_on(self):
+        from presence.hub import Hub
+        hub = Hub(None)
+        hub.replied("no")                           # no cameras: nothing to tell
+        heard = []
+        hub.remarks = type("R", (), {"replied": lambda self, text: heard.append(text)})()
+        hub.replied("nah")
+        self.assertEqual(heard, ["nah"])
+
     def test_a_due_back_is_queued_as_a_desk_remark(self):
         r = self.remarks(state=lambda place: {"led": lambda: False})
         with redirect_stdout(io.StringIO()):
@@ -254,7 +296,8 @@ class RemarksWiringTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(self.remarks({})._t, LIVELY)
             self.assertEqual(self.remarks({"APPY_PRESENCE_CALM": "1"})._t, Timings())
-        self.assertEqual((LIVELY.settle_s, LIVELY.repeat_s, LIVELY.break_s), (3.0, 3600.0, 3600.0))
+        self.assertEqual((LIVELY.settle_s, LIVELY.repeat_s, LIVELY.break_s), (20.0, 3600.0, 3600.0))
+        self.assertEqual((LIVELY.away_s, LIVELY.back_repeat_s), (180.0, 1800.0))
 
 
 if __name__ == "__main__":
