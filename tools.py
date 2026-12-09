@@ -698,24 +698,39 @@ TOOL_MAP = {
 
 # Words that make a message about the weather. "cold"/"hot"/"warm" only about outside ("is it
 # cold out?", "how cold is it outside?": the one question answered without the tool, 10/10 in
-# QA, 9 Dec), never alone ("my coffee's cold"); a jacket only to wear or take ("where's my
-# jacket?" isn't weather).
+# QA, 9 Dec), never alone ("my coffee's cold"); a jacket only to need or take ("where's my
+# jacket?", "should i wear my jacket to the party" aren't weather); not a cloud backup.
 _WEATHER_WORDS = re.compile(
-    r"\b(weather|forecast|rain\w*|snow\w*|sunny|sunshine|cloud(s|y)?|overcast|"
+    r"\b(weather|forecast|rain\w*|snow\w*|sunny|sunshine|"
+    r"cloud(s|y)?(?!\s+(?:backup|storage|sync|drive|server|save|account|service))|overcast|"
     r"temperature|degrees|umbrella|storm\w*|fog\w*|humid\w*|drizzl\w*|thunder\w*|"
     r"wind|windy|hail|"
     r"(?:cold|warm|hot|chilly|freezing|icy)\s+(?:out|outside)(?!\s+of\b)|"
     r"how\s+(?:cold|warm|hot|chilly)\s+(?:is\s+it|it\s+is|will\s+it\s+(?:be|get))(?!\s+in\b)|"
-    r"(?:need|take|bring|wear)\s+(?:a\s+|an\s+|my\s+|the\s+)?(?:jacket|coat))\b",
+    r"(?:need(?:\s+to\s+wear)?|take|bring)\s+(?:a\s+|an\s+|my\s+|the\s+)?(?:jacket|coat))\b",
     re.IGNORECASE,
 )
-# A weather word in a statement ("i'm seein a bit of snow actually", "not purple rain though")
-# isn't a weather question: QA 9 Dec, forced weather on 50/100 such messages. A question, or a
-# request to see it ("show me the weather and the current song")
+# A weather word in a statement ("i'm seein a bit of snow actually", "the rain is so loud bro")
+# isn't a weather question: QA 9 Dec, forced weather on 50/100 such messages. It's asked: a "?",
+# or a question word or request at the start of a sentence ("whats the weather", "show me the
+# weather and the current song"), but not "what a storm"
+_CLAUSE_START = (r"(?:^|[.!?;,]\s*)\s*(?:(?:so|and|but|ok(?:ay)?|hey|yo|bro|also|btw|oh|well|then|"
+                 r"by\s+the\s+way|h?appy)[,.!]?\s+)*")
 _WEATHER_ASK = re.compile(
-    r"\?|\b(how|what|will|is|does|do\s+i\s+need|should\s+i|gonna|going\s+to|show|tell|check|"
-    r"give\s+me|get\s+me|pull\s+up|bring\s+up|look\s+up)\b",
+    r"\?|" + _CLAUSE_START + r"(?:how|how's|hows|what(?!\s+an?\b)|what's|whats|wats|will|is|isn't|are"
+    r"|does|do|should|could|can|would|any|gonna|going\s+to|show|tell|check|give\s+me|get\s+me"
+    r"|pull\s+up|bring\s+up|look\s+up)\b",
     re.IGNORECASE)
+# A terse request: "weather", "weather tmr", "forecast for the weekend", "rain later"
+_WEATHER_TERSE = re.compile(
+    r"^\s*(?:(?:the\s+)?(?:weather|forecast)\b(?:\W+\w+){0,5}"
+    r"|(?:rain|snow|wind|storm)\w*\s+(?:later|today|tonight|tomorrow|this\s+week|this\s+weekend))"
+    r"[\s.!?]*$", re.IGNORECASE)
+# The temperature of a thing on the bench isn't the weather ("what's the temperature of the bed?")
+_BENCH_HEAT = re.compile(
+    r"^(?!.*\b(?:weather|forecast|outside|out)\b)(?=.*\b(?:temperature|degrees|temp)\b)"
+    r".*\b(?:bed|nozzle|hot\s*end|hotend|printer|print|filament|chamber|cpu|gpu|oven|soldering|iron"
+    r"|resin|room)\b", re.IGNORECASE)
 # A bare follow-up after a weather answer, question mark or not ("and saturday", "wb in 2 days")
 _WEATHER_FOLLOW_UP_LEAD = re.compile(r"^\s*(and|wb|what\s+about|how\s+about|same\s+for)\b",
                                      re.IGNORECASE)
@@ -762,7 +777,7 @@ _FORGET_TRAILER = re.compile(r"(\s+(anymore|any more|please))?[\s.!?]*$", re.IGN
 
 # The lead-in of a request addressed to Appy: fillers, "Appy," (Whisper often writes
 # "Happy"), "please" / "can you" / "let's".
-_LEAD_WORDS = (r"(?:(?:ok(?:ay)?|so|and|also|hey|well|yo|nope|nah|no|btw|bud(?:dy)?)[,.!]?\s+)*"
+_LEAD_WORDS = (r"(?:(?:ok(?:ay)?|so|and|also|hey|well|yo|nope|nah|no|btw|bud(?:dy)?|bro|fam|dude)[,.!]?\s+)*"
                r"(?:h?appy[,.:!]?\s+)?"
                r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?|let'?s\s+)?")
 _LEAD = r"^\s*" + _LEAD_WORDS
@@ -802,12 +817,41 @@ _REMEMBER_FACT = re.compile(
 # A fact that points at something ("i love this song", "i like it"): only the model knows what,
 # so there's no fallback ("i like it" was saved verbatim to core)
 _PRONOUN_FACT = re.compile(r"\b(?:it|this|that|these|those)\b", re.IGNORECASE)
-# Something to remember that belongs on the desk: it broke or needs reprinting, or it has a date
-# ("the meeting with my professor is on friday"). QA 9 Dec: 0/10 of each reached the desk
-_DESKY = re.compile(
-    r"\b(?:broke|broken|cracked|snapped|reprint\w*|meeting|appointment|exam|deadline|due"
-    r"|tomorrow|tonight|next\s+week|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b",
-    re.IGNORECASE)
+# Something to remember that belongs on the desk (QA 9 Dec: 0/10 of each reached it): a part that
+# broke or needs reprinting ("the sensor bracket broke"), or an event to come ("the meeting with
+# my professor is on friday"). Not a fact about him ("i broke my arm when i was 12", "the exam
+# went well"): that's memory
+_DESK_PART = re.compile(
+    r"\b(?:bracket|mount|servo|motor|sensor|gear|housing|enclosure|pcb|encoder|clamp|specs?|firmware"
+    r"|wiring|nozzle|hot\s*end|extruder|print\s+bed)s?\b", re.IGNORECASE)
+_DAMAGE = re.compile(r"\b(?:broke|broken|cracked|snapped|reprint\w*|needs?\s+(?:a\s+)?(?:new|fixing|replacing))\b",
+                     re.IGNORECASE)
+_EVENT_TO_COME = re.compile(
+    r"^(?=.*\b(?:meeting|appointment|exam|deadline|interview|class|lecture|test|due|dentist|doctor)\b)"
+    r".*\b(?:(?:is|'s|are)\s+(?:on|at|due|tomorrow|tonight|next|this)|tomorrow|tonight|next\s+week"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day|the\s+\d+(?:st|nd|rd|th))\b", re.IGNORECASE)
+# Besides _FACT_VERB, what makes "remember that …" a fact about him ("i'm allergic to peanuts",
+# "i never drink coffee") rather than reminiscing ("lol, remember that guy from the meetup")
+_FACT_MARK = re.compile(r"\b(?:am|don'?t|doesn'?t|can'?t|cannot|never|always|usually)\b|'m\b",
+                        re.IGNORECASE)
+
+
+# A clause about him or his people ("i told Appy about jazz", "my sister's name is ana")
+_ABOUT_HIM = re.compile(r"^\s*(?:i|i'm|i've|i'd|i'll|my|we|we're|our|he|she|they|his|her|their)\b",
+                        re.IGNORECASE)
+
+
+def _states_fact(what: str) -> bool:
+    return bool(_FACT_VERB.search(what) or _FACT_MARK.search(what) or _ABOUT_HIM.match(what))
+
+
+def _for_the_desk(content: str, noted: bool) -> bool:
+    """Whether something to remember belongs on the desk: asked as a note ("note that the nozzle
+    is 0.4", but "note that I like jazz" is about him), about a known project, a part that broke,
+    or an event to come."""
+    return ((noted and not _ABOUT_HIM.match(content)) or _names_project(content)
+            or bool(_DESK_PART.search(content) and _DAMAGE.search(content))
+            or bool(_EVENT_TO_COME.search(normalise_days(content))))
 # Without "that", only something that reads as a fact counts ("remember my PSU is a Riden"),
 # not a name ("Remember Footloose", "remember the Kenny Loggins song")
 _FACT_VERB = re.compile(
@@ -1111,10 +1155,13 @@ def weather_day(user_text: str, now: datetime.date | None = None) -> int:
         offset = int(n) if n.isdigit() else _NUMBER_WORDS[n]
     elif (day := next((i for i, name in enumerate(_WEEKDAYS)
                        if re.search(rf"\b{name}\b", text)), None)) is not None:
-        offset = (day - today.weekday()) % 7
+        # a day's name is the next such day by the calendar: at Sat 00:30 "friday" is next week's
+        offset = (day - (today.weekday() + shift)) % 7
         offset += 7 if offset == 0 and "next" in text else 0
+        return offset
     elif re.search(r"\bweekend\b", text):  # its Saturday; on the Sunday, today
-        offset = 0 if today.weekday() == 6 else 5 - today.weekday()
+        weekday = (today.weekday() + shift) % 7
+        return 0 if weekday == 6 else 5 - weekday
     else:
         offset = 0
     return max(0, offset - shift)
@@ -1348,16 +1395,27 @@ _DESK_ADD = re.compile(
 # A reminder with a time ("remind me in 20 minutes…", "in half an hour", "tomorrow at 9", "at
 # 21:30"): the time is worked out here from the turn's clock and pinned. Left to Gemma, 44% got
 # the right time ("in 2 hours" 1/10, "in 45 min" 0/10), and 9/50 were written out as text and
-# never made (QA 9 Dec). Any other date word ("friday at 10") is left to the model.
+# never made (QA 9 Dec). Only for a request ("remind me…", "can you remind me…?", "in an hour,
+# remind me…"), never a question or a "don't". A time it doesn't fully read ("friday at 10", "in
+# the morning"), or a bare hour it can't place, is forced but not pinned: the model works it out.
 _REMIND_ME = re.compile(r"\b(?:remind\s+me|set\s+(?:me\s+)?(?:a\s+)?reminder)\b(?![\s,]*"
                         r"(?:what|when|how|who|which|where|why|if|whether)\b)", re.IGNORECASE)
+# What may come before "remind me" in a request (once the time in it is taken out)
+_REMIND_LEAD = re.compile(
+    r"^(?:.*?[.!?;]\s+)?\s*(?:(?:ok(?:ay)?|cool|nice|so|and|also|hey|well|yo|bro|fam|dude|btw|bud(?:dy)?"
+    r"|alright|right|oh|h?appy)[,.!]?\s+)*[\s,]*(?P<polite>please\s+|(?:can|could|would|will)\s+you\s+"
+    r"(?:please\s+)?)?$", re.IGNORECASE)
 _COUNTS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
            "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15,
            "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "ninety": 90}
-_IN_DURATION = re.compile(
-    r"\bin\s+(?:(?P<half>half\s+an?\s+hour)|(?P<n>\d+(?:\.\d+)?|" + "|".join(_COUNTS)
-    + r")(?:[\s-]+(?P<five>five))?\s*(?P<unit>m|mins?|minutes?|h|hrs?|hours?)\b"
-    r"(?P<and_half>\s+and\s+a\s+half)?)",
+_COUNT = r"(?:\d+(?:\.\d+)?|" + "|".join(_COUNTS) + r")(?:[\s-]+five)?"
+_UNIT = r"(?:m|mins?|minutes?|h|hrs?|hours?)"
+_SPAN = rf"(?:half\s+an?\s+hour|{_COUNT}\s*{_UNIT}\b(?:\s+and\s+a\s+half)?)"
+# "in 20 minutes", "in an hour and a half", "in 1 hour 30 minutes", "in 2h 15m"
+_IN_DURATION = re.compile(rf"\bin\s+{_SPAN}(?:\s*(?:,\s*|and\s+)?{_SPAN})*", re.IGNORECASE)
+_SPAN_PARTS = re.compile(
+    r"\b(?:(?P<half>half\s+an?\s+hour)|(?P<n>\d+(?:\.\d+)?|" + "|".join(_COUNTS)
+    + rf")(?:[\s-]+(?P<five>five))?\s*(?P<unit>{_UNIT})\b(?P<and_half>\s+and\s+a\s+half)?)",
     re.IGNORECASE)
 _AT_CLOCK = re.compile(
     r"\bat\s+(?P<h>\d{1,2})(?:[:.](?P<m>[0-5]\d))?(?:\s*(?P<ampm>[ap])\.?m\b\.?)?"
@@ -1366,22 +1424,31 @@ _AT_CLOCK = re.compile(
 _REMIND_DAY = re.compile(r"\b(?P<day>today|tonight|tomorrow)\b", re.IGNORECASE)
 _DAY_PART = re.compile(r"\b(?:in\s+the\s+|this\s+)?(?P<part>morning|afternoon|evening|night)\b",
                        re.IGNORECASE)
-# Dates the resolver doesn't work out: the model does, as before
+# Dates the resolver doesn't work out: the model does
 _OTHER_DATE = re.compile(
     r"\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend|next\s+(?:week|month|year)"
     r"|day\s+after|yesterday|ago|\d+(?:st|nd|rd|th)|jan(?:uary)?|feb(?:ruary)?|march|april|june|july|aug(?:ust)?"
     r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|noon|midnight|\d{4}-\d\d)\b",
     re.IGNORECASE)
+# A time left over once the resolved one is taken out: it wasn't fully read ("…and in 20 to call mom")
+_TIME_LEFT = re.compile(
+    r"\b(?:in|at|by|for|until|till|around|before|after)\s+(?:\d|an?\s+(?:hour|min)|half\b)"
+    rf"|\b\d+(?:[:.]\d\d)?\s*(?:{_UNIT}|am|pm|o'?clock)\b", re.IGNORECASE)
 _REMINDER_TRIM = re.compile(
-    r"^(?:\s|[,.!?]|\b(?:to|about|of|that|and|then|please|pls)\b)+"
-    r"|(?:\s|[,.!?]|\b(?:please|pls|thanks|thank\s+you|bud|buddy|appy|ok|okay)\b)+$",
+    r"^(?:\s|[,.!?]|\b(?:to|about|of|that|and|then|please|pls|bro|fam|yo|dude)\b)+"
+    r"|(?:\s|[,.!?]|\b(?:please|pls|thanks|thank\s+you|bud|buddy|appy|ok|okay|bro|fam|dude)\b)+$",
     re.IGNORECASE)
+# A bare hour ("at 3") is placed between these hours (07:00-22:59)
+_AWAKE = range(7, 23)
 
 
 def _clock_time(h: int, m: int, ampm: str | None, day: str | None, part: str | None,
                 now: datetime.datetime) -> datetime.datetime | None:
-    """The moment "at <h>:<m>" means, said at `now`; None if it isn't a time of day."""
+    """The moment "at <h>:<m>" means, said at `now`; None if it isn't a time of day or it can't be
+    placed. A bare hour 1-12 is the next such time between 07:00 and 22:59 ("tomorrow at 3" is
+    15:00); if the next one is outside that ("at 3" or "at 11" said at 21:30), it's unsure."""
     evening = part in ("evening", "night") or day == "tonight"
+    bare = False
     if ampm:
         if not 1 <= h <= 12:
             return None
@@ -1396,56 +1463,72 @@ def _clock_time(h: int, m: int, ampm: str | None, day: str | None, part: str | N
         hours = [h % 12 if h <= 4 or h == 12 else h + 12]
     elif part == "morning":
         hours = [h % 12]
-    elif day == "tomorrow":  # a plain "tomorrow at 3" is the afternoon, "at 9" the morning
-        hours = [h + 12 if 1 <= h <= 6 else h]
     else:
-        hours = [h % 12, h % 12 + 12]
+        hours, bare = [h % 12, h % 12 + 12], True
     if day == "tomorrow":
-        return datetime.datetime.combine(effective_today(now) + datetime.timedelta(days=1),
-                                         datetime.time(hours[0], m))
+        date = effective_today(now) + datetime.timedelta(days=1)
+        hours = [x for x in hours if x in _AWAKE] if bare else hours
+        return datetime.datetime.combine(date, datetime.time(min(hours), m)) if hours else None
     # today, tonight or no day: the next time it's that time
-    times = sorted(datetime.datetime.combine(now.date() + datetime.timedelta(days=d),
-                                             datetime.time(x, m))
-                   for d in (0, 1) for x in hours)
-    return next(t for t in times if t > now)
+    when = min(datetime.datetime.combine(now.date() + datetime.timedelta(days=d), datetime.time(x, m))
+               for d in (0, 1) for x in hours
+               if datetime.datetime.combine(now.date() + datetime.timedelta(days=d),
+                                            datetime.time(x, m)) > now)
+    return None if bare and when.hour not in _AWAKE else when
+
+
+def _minutes(span: str) -> float:
+    """The minutes in a duration _IN_DURATION matched ("in 1 hour and 30 minutes": 90)."""
+    total = 0.0
+    for part in _SPAN_PARTS.finditer(span):
+        if part["half"]:
+            total += 30
+            continue
+        n = part["n"].lower()
+        count = float(n) if n[0].isdigit() else _COUNTS[n] + (5 if part["five"] else 0)
+        count += 0.5 if part["and_half"] else 0
+        total += count * (60 if part["unit"].lower().startswith("h") else 1)
+    return total
 
 
 def reminder_call(text: str, now: datetime.datetime) -> ForcedCall | None:
-    """desk_add for "remind me <when> to <what>" with a time the code can work out, `remind`
-    pinned: "in 20 minutes", "in half an hour", "in an hour and a half", "tomorrow at 9", "at
-    9 tomorrow", "at 21:30", "tonight at 11". None for no time or another kind of date."""
+    """desk_add for a request to be reminded ("remind me <when> to <what>"): with `remind`
+    worked out and pinned for "in 20 minutes", "in an hour and a half", "in 2h 15m", "tomorrow
+    at 9", "at 9 tomorrow", "at 21:30", "tonight at 11"; without (the model picks) for a time it
+    can't place. None for no time at all (see _DESK_ADD), a question or a "don't"."""
     said = normalise_days(text)
     ask = _REMIND_ME.search(said)
-    if not ask or _OTHER_DATE.search(said):
+    if not ask:
         return None
     durations, clocks = list(_IN_DURATION.finditer(said)), list(_AT_CLOCK.finditer(said))
     days, parts = list(_REMIND_DAY.finditer(said)), list(_DAY_PART.finditer(said))
-    if len(durations) + len(clocks) != 1 or len(days) > 1 or len(parts) > 1:
-        return None
-    day = days[0]["day"].lower() if days else None
-    part = parts[0]["part"].lower() if parts else None
-    if durations:
-        d = durations[0]
-        if day or part:
-            return None
-        if d["half"]:
-            minutes = 30.0
-        else:
-            n = d["n"].lower()
-            count = float(n) if n[0].isdigit() else _COUNTS[n] + (5 if d["five"] else 0)
-            count += 0.5 if d["and_half"] else 0
-            minutes = count * (60 if d["unit"].lower().startswith("h") else 1)
-        when = now + datetime.timedelta(minutes=minutes)
-    else:
-        c = clocks[0]
-        when = _clock_time(int(c["h"]), int(c["m"] or 0), c["ampm"], day, part, now)
-        if when is None:
-            return None
-    # what to be reminded of: the words after "remind me" (or before it) with the time taken out
     blanked = list(said)
     for found in durations + clocks + days + parts:
         blanked[found.start():found.end()] = " " * (found.end() - found.start())
     blank = "".join(blanked)
+    lead = _REMIND_LEAD.match(blank[:ask.start()])
+    if not lead or (said.rstrip().endswith("?") and not lead["polite"]):
+        return None  # "did you remind me at 9?", "don't remind me…", "remember to remind me…"
+    if not (durations or clocks or days or parts or _OTHER_DATE.search(said) or _TIME_LEFT.search(said)):
+        return None
+    unsure = ForcedCall("desk_add", None)
+    if (_OTHER_DATE.search(said) or _TIME_LEFT.search(blank) or len(durations) + len(clocks) != 1
+            or len(days) > 1 or len(parts) > 1):
+        return unsure
+    day = days[0]["day"].lower() if days else None
+    part = parts[0]["part"].lower() if parts else None
+    if durations:
+        if day or part:
+            return unsure
+        # in real elapsed time: across a clock change "in 90 minutes" isn't 90 on the wall clock
+        later = now.astimezone() + datetime.timedelta(minutes=_minutes(durations[0].group(0)))
+        when = later.astimezone().replace(tzinfo=None)
+    else:
+        c = clocks[0]
+        when = _clock_time(int(c["h"]), int(c["m"] or 0), c["ampm"], day, part, now)
+        if when is None:
+            return unsure
+    # what to be reminded of: the words after "remind me" (or before it) with the time taken out
     what = ""
     for side in (blank[ask.end():], blank[:ask.start()]):
         what = _REMINDER_TRIM.sub("", re.sub(r"\s+", " ", side)).strip()
@@ -1631,7 +1714,7 @@ def desk_call(text: str, now: datetime.datetime | None = None) -> ForcedCall | N
     if _DESK_CLOSE.match(text) and _desk.is_open():
         return ForcedCall("desk", {"action": "close"})
     if (not asking and (fact := _REMEMBER_FACT.search(text))
-            and (fact.group("that") or _FACT_VERB.search(fact.group("what")))
+            and _states_fact(fact.group("that") or fact.group("what"))
             and _names_project(fact.group("that") or fact.group("what"))):
         return ForcedCall("desk_add", None)
     return None
@@ -1722,7 +1805,7 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     if _memory is not None and (forget := _FORGET.match(text)):
         what = _FORGET_TRAILER.sub("", forget.group("what")).strip()
         return ForcedCall("memory_forget", {"slug": "core", "text": what})
-    if _memory is not None and (remember := remember_call(text)):
+    if (_memory is not None or _desk is not None) and (remember := remember_call(text)):
         return remember
     if _presence is not None and (_BREAK.match(text) or _BACK.match(text)):
         return ForcedCall("take_break", {"on": bool(_BREAK.match(text))})
@@ -1751,21 +1834,28 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
 
 
 def remember_call(text: str) -> ForcedCall | None:
-    """memory_remember for a clear request to remember something, anywhere in the message;
-    desk_add (the model picks the kind) when it's desk stuff: something broke, a date."""
+    """memory_remember for a clear request to remember a fact about him, anywhere in the message;
+    desk_add (the model picks the kind) when it's desk stuff (see _for_the_desk). Each only while
+    its tool is there. Not reminiscing: "remember that <someone/something>" needs a fact."""
     remember_it = _REMEMBER_IT.search(text)
     fact = None if remember_it or text.rstrip().endswith("?") else _REMEMBER_FACT.search(text)
     what = fact and (fact.group("that") or fact.group("what"))
-    if not remember_it and not (fact and (fact.group("that") or _FACT_VERB.search(what))):
+    if not remember_it and not (fact and _states_fact(what)):
         return None
+    if remember_it:  # "the sensor bracket broke… note that please": the whole message
+        content, asked = text, remember_it.group(0)
+    else:
+        content, asked = what, text[fact.start():fact.start("that" if fact.group("that") else "what")]
+    # "note that…", "write that down" ("note for Mia: …", "note on my health: …" are about people)
+    noted = bool(re.search(r"\b(?:note|write)\s+(?:that|this|it)\b|\bmake\s+a\s+note\b", asked,
+                           re.IGNORECASE))
     if what and _PRONOUN_FACT.search(what):  # "note on this: it's broken": the model knows
-        return ForcedCall("memory_remember", None)
-    # "the sensor bracket broke… note that please": the whole message; else the fact itself
-    if _desk is not None and _DESKY.search(normalise_days(text if remember_it else what)):
+        call = ForcedCall("memory_remember", None)
+    elif _desk is not None and _for_the_desk(content, noted):
         return ForcedCall("desk_add", None)
-    if not what:
-        return ForcedCall("memory_remember", None)
-    return ForcedCall("memory_remember", {"text": _FORGET_TRAILER.sub("", what).strip()})
+    else:
+        call = ForcedCall("memory_remember", {"text": _FORGET_TRAILER.sub("", what).strip()} if what else None)
+    return call if _memory is not None else None
 
 
 def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime) -> ForcedCall | None:
@@ -1773,7 +1863,9 @@ def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime
     after a weather answer that isn't about the music. After midnight a "tomorrow" pins the
     day: the model would count it from the calendar date."""
     said = normalise_days(text)
-    asked = bool(_WEATHER_ASK.search(said))
+    if _BENCH_HEAT.search(said):
+        return None
+    asked = bool(_WEATHER_ASK.search(said) or _WEATHER_TERSE.match(said))
     follow_up = ("get_weather" in recent_tools and _TIME_FOLLOW_UP.search(said)
                  and not _MUSIC_TALK.search(said)
                  and (asked or _WEATHER_FOLLOW_UP_LEAD.match(said)))

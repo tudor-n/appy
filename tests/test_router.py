@@ -6,6 +6,8 @@ questions reaching the tool 90/100, relative reminders at the right time 44%, me
 the right place 50% (35% "saved" with no write), and "tomorrow" after midnight 0/30."""
 import datetime
 import json
+import os
+import time
 import unittest
 
 import tools
@@ -66,7 +68,13 @@ class WeatherRouterTests(RouterCase):
                  "do I need an umbrella": 0, "how many degrees outside": 0,
                  "hi there. what's the weather btw": 0, "will it rain tomorow": 1,
                  # a weather word beats the music veto (a real one, 6 Dec)
-                 "show me the weather and the current song playin without sayin anythin please": 0}
+                 "show me the weather and the current song playin without sayin anythin please": 0,
+                 # review of #51: terse requests main forced
+                 "whats the weather": 0, "hows the weather lookin bro": 0, "weather": 0,
+                 "weather tmr": 1, "the weather tmrw": 1, "weather for saturday pls": 4,
+                 "forecast for the weekend": 4, "any rain today": 0, "rain later": 0,
+                 "any snow coming this week": 0, "so will it rain later": 0,
+                 "do i need to wear a jacket today": 0}
         for text, day in cases.items():
             with self.subTest(text):
                 self.assertEqual(self.route(text), ForcedCall("get_weather", {"day": day}))
@@ -95,7 +103,13 @@ class WeatherRouterTests(RouterCase):
                  ("there'll be a carpet of snow at that point", ()),
                  ("don't worry you're staying white, we're not making a rainbow party up in here", ()),
                  ("i can't trust you with dummy control when he's holding 400 degrees of soldering iron", ()),
-                 ("journal. 1st full test run worked 50%, it ran 30 cm forward, turned 180 degrees", ())]
+                 ("journal. 1st full test run worked 50%, it ran 30 cm forward, turned 180 degrees", ()),
+                 # review of #51: statements with a weather word, and things that aren't weather
+                 ("the rain is so loud bro", ()), ("the wind is howling fam", ()),
+                 ("rain on me by lady gaga is a banger", ()), ("this song is like purple rain fr", ()),
+                 ("what a storm", ()), ("the snow leopard is cool", ()),
+                 ("what's the temperature of the bed?", ()), ("is the nozzle at 210 degrees?", ()),
+                 ("how's the cloud backup going?", ()), ("should i wear my jacket to the party or nah", ())]
         for text, recent in cases:
             with self.subTest(text):
                 self.assertIsNone(self.route(text, recent))
@@ -116,6 +130,14 @@ class ReminderRouterTests(RouterCase):
             "can you remind me in 5 minutes to flip the board?": reminder("2026-12-08 21:35", "Flip the board"),
             "remind me in 1h to check the resin": reminder("2026-12-08 22:30", "Check the resin"),
             "remind me in three hours about the oven": reminder("2026-12-09 00:30", "The oven"),
+            # review of #51: compound durations, and fillers out of the text
+            "remind me in 1 hour 30 minutes to check": reminder("2026-12-08 23:00", "Check"),
+            "remind me in 1 hour and 30 minutes to check": reminder("2026-12-08 23:00", "Check"),
+            "remind me in 2h 15m to check": reminder("2026-12-08 23:45", "Check"),
+            "remind me in 1.5 hours to check": reminder("2026-12-08 23:00", "Check"),
+            "remind me in 90 minutes to check": reminder("2026-12-08 23:00", "Check"),
+            "remind me in 2 hours bro to eat": reminder("2026-12-08 23:30", "Eat"),
+            "remind me in 1m to stretch": reminder("2026-12-08 21:31", "Stretch"),
         }
         for text, call in cases.items():
             with self.subTest(text):
@@ -128,7 +150,8 @@ class ReminderRouterTests(RouterCase):
                 reminder("2026-12-09 09:00", "Put fuel in the w124"),
             "remind me at 21:45 to stretch": reminder("2026-12-08 21:45", "Stretch"),
             "remind me at 10 pm to water the plants": reminder("2026-12-08 22:00", "Water the plants"),
-            "remind me at 11 to go to bed": reminder("2026-12-08 23:00", "Go to bed"),
+            "remind me at 10 to go to bed": reminder("2026-12-08 22:00", "Go to bed"),
+            "remind me at 7 to fuel the car": reminder("2026-12-09 07:00", "Fuel the car"),
             "remind me tomorrow at 3 to call the bank": reminder("2026-12-09 15:00", "Call the bank"),
             "remind me at 7:30 tomorrow morning to take the bins out":
                 reminder("2026-12-09 07:30", "Take the bins out"),
@@ -137,6 +160,39 @@ class ReminderRouterTests(RouterCase):
         for text, call in cases.items():
             with self.subTest(text):
                 self.assertEqual(self.route(text), call)
+        afternoon = datetime.datetime(2026, 12, 8, 14, 0)
+        self.assertEqual(self.route("remind me about the meeting at 3", now=afternoon),
+                         reminder("2026-12-08 15:00", "The meeting"))
+        self.assertEqual(self.route("remind me at 12 to eat", now=afternoon.replace(hour=8)),
+                         reminder("2026-12-08 12:00", "Eat"))
+
+    def test_unsure_times_are_left_to_the_model(self):
+        # review of #51: a bare hour whose next time is in the small hours (or 23:xx) isn't pinned;
+        # neither is a phrase the resolver doesn't fully read. Still a reminder: desk_add is forced
+        night = datetime.datetime(2026, 12, 6, 0, 30)
+        for text, now in (("remind me about the meeting at 3", NOW), ("remind me at 3 to call the bank", night),
+                          ("remind me at 1 to check", NOW), ("remind me at 11 to go to bed", NOW),
+                          ("remind me at 12 to call", NOW), ("remind me in the morning to fuel the car", NOW),
+                          ("remind me in 10 minutes to call alex and in 20 to call mom", NOW),
+                          ("remind me at 9 or 10 to call", NOW)):
+            with self.subTest(text):
+                self.assertEqual(self.route(text, now=now), ForcedCall("desk_add", None))
+
+    def test_minutes_across_a_dst_change(self):
+        # the clock in Bucharest goes 03:00 -> 04:00 on 29 Mar 2026: 90 minutes after 02:30 is 05:00
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Bucharest"
+        time.tzset()
+        try:
+            self.assertEqual(self.route("remind me in 90 minutes to sleep",
+                                        now=datetime.datetime(2026, 3, 29, 2, 30)),
+                             reminder("2026-03-29 05:00", "Sleep"))
+        finally:
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
 
     def test_reminders_the_model_still_dates(self):
         # no time, or one the code doesn't resolve (a weekday): the model picks, as before
@@ -147,8 +203,11 @@ class ReminderRouterTests(RouterCase):
 
     def test_not_reminders(self):
         for text in ("remind me what we did in 2 hours yesterday", "remind me what time the shop opens",
-                     "remind me in the morning to fuel the car", "remind me at 9 or 10 to call",
-                     "i'll be back in 20 minutes", "the print finishes at 9 tomorrow"):
+                     "i'll be back in 20 minutes", "the print finishes at 9 tomorrow",
+                     # review of #51: questions and negations aren't requests
+                     "did you remind me at 9?", "why didn't you remind me at 9 to call mom",
+                     "don't remind me in 20 minutes", "remember to remind me at 9",
+                     "can you not remind me in 20 minutes"):
             with self.subTest(text):
                 call = self.route(text)
                 self.assertFalse(call and call.fallback_args and call.fallback_args.get("remind"), call)
@@ -201,10 +260,13 @@ class MidnightTests(RouterCase):
     def test_weather_day(self):
         night = datetime.datetime(2026, 12, 6, 1, 10)  # Sun, still Saturday for him
         cases = {"tomorrow": 0, "tommorrow": 0, "day after tomorrow": 1, "today": 0, "tonight": 0,
-                 "sunday": 0, "monday": 1, "in 2 days": 1}
+                 "sunday": 0, "monday": 1, "in 2 days": 1, "the weekend": 0}
         for text, day in cases.items():
             with self.subTest(text):
                 self.assertEqual(tools.weather_day(text, night), day)
+        # a weekday name counts from the calendar date: at Sat 00:30, "friday" is next Friday
+        self.assertEqual(tools.weather_day("weather on friday?", datetime.datetime(2026, 12, 5, 0, 30)), 6)
+        self.assertEqual(tools.weather_day("weather on saturday?", datetime.datetime(2026, 12, 5, 0, 30)), 0)
         self.assertEqual(tools.weather_day("tmr", datetime.date(2026, 12, 6)), 1)
         self.assertEqual(tools.weather_day("the weekend", datetime.date(2026, 12, 12)), 0)  # a Saturday
         self.assertEqual(tools.weather_day("the weekend", datetime.date(2026, 12, 13)), 0)  # a Sunday
@@ -217,7 +279,7 @@ class MemoryRouterTests(RouterCase):
             "the fucking sensor bracket broke. have to reprint it. note that please": ForcedCall("desk_add", None),
             "remember that the meeting with my professor is on friday": ForcedCall("desk_add", None),
             "remember that dummy's wrist servo is an MG996R": ForcedCall("desk_add", None),
-            "BTW, the fume extractor is broken. Remember that!": ForcedCall("desk_add", None),
+            "note that the printer nozzle is 0.4": ForcedCall("desk_add", None),
             "remember that i hate country music": ForcedCall("memory_remember", {"text": "i hate country music"}),
             "remember my sister's name is ana": ForcedCall("memory_remember", {"text": "my sister's name is ana"}),
             # the fact is a pronoun: only the model knows the song, never save "i like it"
@@ -230,6 +292,19 @@ class MemoryRouterTests(RouterCase):
                 ForcedCall("memory_remember", {"text": "my sister's name is ana"}),
             "you didn't remember it right. remember that i like this song by prince":
                 ForcedCall("memory_remember", None),
+            "bro remember that i hate country music": ForcedCall("memory_remember", {"text": "i hate country music"}),
+            "remember that i'm allergic to peanuts": ForcedCall("memory_remember", {"text": "i'm allergic to peanuts"}),
+            # review of #51: facts about him, not desk items
+            # ("arm" would name the fixture's "Dummy robot arm": a project word goes to the desk)
+            "remember that i broke my leg when i was 12":
+                ForcedCall("memory_remember", {"text": "i broke my leg when i was 12"}),
+            "remember that i always reprint parts in petg":
+                ForcedCall("memory_remember", {"text": "i always reprint parts in petg"}),
+            "remember that tonight's vibe is lofi": ForcedCall("memory_remember", {"text": "tonight's vibe is lofi"}),
+            "this song broke my heart. remember that": ForcedCall("memory_remember", None),
+            "the exam went well. remember that": ForcedCall("memory_remember", None),
+            "i snapped my fingers to the beat, remember that": ForcedCall("memory_remember", None),
+            "BTW, the fume extractor is broken. Remember that!": ForcedCall("memory_remember", None),
         }
         for text, call in cases.items():
             with self.subTest(text):
@@ -244,9 +319,17 @@ class MemoryRouterTests(RouterCase):
         for text in ("remember anything about planned future updates/versions for you, appy?",
                      "remember anything about planned future updates for you appy",
                      "you remember anything about any updates?", "nice. remember what i told you?",
-                     "ok. remember when fifi drove off the desk", "so, remember the kenny loggins song?"):
+                     "ok. remember when fifi drove off the desk", "so, remember the kenny loggins song?",
+                     # review of #51: reminiscing, not a save
+                     "lol, remember that guy from the meetup", "haha, remember that video i showed you",
+                     "man, remember that party last friday", "remember that guy from the meetup"):
             with self.subTest(text):
                 self.assertIsNone(self.route(text))
+
+    def test_desk_without_memory(self):
+        tools.set_memory(None)
+        self.assertEqual(self.route("the sensor bracket broke. note that"), ForcedCall("desk_add", None))
+        self.assertIsNone(self.route("remember that i hate country music"))
 
     def test_desky_needs_the_desk(self):
         tools.set_desk(None)
