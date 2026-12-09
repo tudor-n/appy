@@ -37,6 +37,18 @@ class AngleTests(unittest.TestCase):
         early = self.angles()
         self.assertTrue([t for t in (early.pick(7, True, True, False) for _ in range(40)) if "early" in t])
 
+    def test_no_guess_without_something_real_to_guess_from(self):
+        # harness 2026-12-09: "a dry guess at what he's up to" gave "troubleshooting a failed
+        # print" with no print failed. A guess only from his tasks, and it says so
+        for facts in (False, True):
+            a = self.angles()
+            texts = [a.pick(15, tasks=False, facts=facts, back=False) for _ in range(40)]
+            self.assertFalse([t for t in texts if "guess" in t], facts)
+        a = self.angles()
+        guesses = [t for t in (a.pick(15, True, True, False) for _ in range(40)) if "guess" in t]
+        self.assertTrue(guesses)
+        self.assertTrue(all("today's tasks" in t for t in guesses))
+
     def test_tasks_and_whats_on_only_when_there_are_some(self):
         a = self.angles()
         texts = [a.pick(15, tasks=False, facts=False, back=False) for _ in range(40)]

@@ -153,7 +153,10 @@ _ANGLES = (
     _Angle("early", "a dry remark on the early start", hour=_EARLY),
     _Angle("tasks", "tie it to one of today's tasks, by name", tasks=True),
     _Angle("now", "react to what's on right now, in your own words", facts=True),
-    _Angle("guess", "a dry guess at what he's up to there, said as a statement"),
+    # only from his tasks: a free guess made things up ("troubleshooting a failed print" with no
+    # print failed, harness 2026-12-09). The busy printer has its own angle (remark_turn)
+    _Angle("guess", "a dry guess at which of today's tasks he's on, said as a statement; "
+                    "only from that list", tasks=True),
     _Angle("short", "just two to five words"),
     _Angle("aside", "skip where he is: a short, warm aside instead"),
 )
