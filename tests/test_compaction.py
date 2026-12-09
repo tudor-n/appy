@@ -8,7 +8,8 @@ import agent as agent_mod
 
 import tools
 from compaction import (
-    SUMMARY_ACK, SUMMARY_PREFIX, SUMMARY_TEMPLATE, compact, estimate_tokens, render, split,
+    PRESENCE_LINE, SUMMARY_ACK, SUMMARY_PREFIX, SUMMARY_TEMPLATE, compact, estimate_tokens,
+    render, split,
 )
 from tests.fakes import FakeClient, completion
 
@@ -167,6 +168,85 @@ class ModeLeftOutTests(unittest.TestCase):
 
     def test_template_says_to_leave_out_the_mode(self):
         self.assertIn("Appy's mode", SUMMARY_TEMPLATE)
+
+
+class PresenceLeftOutTests(unittest.TestCase):
+    """A self-started turn's "user" message is Appy's own prompt ("[presence] Tudor just
+    settled at the desk... Greet him"), not something Tudor said. In the summary it became
+    his GOAL in 9/10 compactions (QA 2026-12-09, report 1 R7). The consolidator leaves these
+    prompts out too (appy_memory/transcript.py)."""
+
+    def test_every_presence_prompt_is_recognised(self):
+        from types import SimpleNamespace
+
+        from presence.turns import (
+            break_turn, bye_turn, hello_turn, hello_with_news, printer_turn, remark_turn,
+        )
+        event = SimpleNamespace(kind="finished", file="bracket.3mf", reason="", minutes_left=0)
+        prompts = [
+            hello_turn(None, True, "desk", "banter", 9),
+            hello_with_news(600, False, "desk", "banter", 15, lambda: "the print is at 60%"),
+            bye_turn("banter"),
+            remark_turn("desk", 10, {"led": False}),
+            remark_turn("desk", 10, {}, back=("workbench", 20)),
+            break_turn("desk", 61, 16),
+            printer_turn(event, 15, ["Dummy"], False),
+        ]
+        stamp = tools.turn_stamp("10:32 PM", "Thu 3 Dec 2026", "at the desk for 12 min")
+        for prompt in prompts:
+            text = render([{"role": "user", "content": f"{stamp} {prompt}"}])
+            self.assertEqual(text, PRESENCE_LINE, prompt)
+
+    def test_presence_prompt_left_out_and_reply_kept(self):
+        stamp = tools.turn_stamp("03:20 PM")
+        text = render([
+            {"role": "user", "content": f"{stamp} my cat is Pixel"},
+            {"role": "assistant", "content": "Cute name."},
+            {"role": "user", "content": f"{stamp} [presence] Tudor just settled at the desk, "
+                                        "and it's afternoon. Greet him in one short line, casual."},
+            {"role": "assistant", "content": "Back at it, boss."},
+            {"role": "user", "content": f"{stamp} [presence] Tudor just walked out of the room. "
+                                        "Say one short, casual bye (a few words), no question."},
+            {"role": "assistant", "content": "Later, boss."},
+        ])
+        self.assertNotIn("[presence]", text)
+        self.assertNotIn("settled at the desk", text)
+        self.assertNotIn("walked out", text)
+        self.assertEqual(text.splitlines(), [
+            "User: my cat is Pixel",
+            "Appy: Cute name.",
+            PRESENCE_LINE,
+            "Appy: Back at it, boss.",
+            PRESENCE_LINE,
+            "Appy: Later, boss.",
+        ])
+
+    def test_presence_prompt_with_memory_notes_in_front(self):
+        # run_turn puts memory notes and attached notes before the prompt, after the stamp
+        stamp = tools.turn_stamp("03:20 PM")
+        content = (f"{stamp} [Memory changed since your last reply: a]\n\n"
+                   "[presence] Tudor just came back into the room. Greet him in one short line.")
+        self.assertEqual(render([{"role": "user", "content": content}]), PRESENCE_LINE)
+
+    def test_tudor_saying_presence_is_kept(self):
+        text = render([{"role": "user", "content": "what does the presence thing do?"}])
+        self.assertEqual(text, "User: what does the presence thing do?")
+
+    def test_tool_turns_unchanged(self):
+        text = render([
+            {"role": "user", "content": "[03:20 PM] weather?"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": '{"temp_c":3}'},
+            {"role": "assistant", "content": "Three degrees."},
+        ])
+        self.assertEqual(text.splitlines(), [
+            "User: weather?",
+            "Appy called get_weather({})",
+            'Tool: {"temp_c":3}',
+            "Appy: Three degrees.",
+        ])
 
 
 class CompactTests(unittest.TestCase):

@@ -36,6 +36,16 @@ TURN_STAMP = re.compile(r"^\[\d{1,2}:\d{2} [AP]M(?: \u00b7 [^\]\u00b7]+)*\] ")
 # Tools whose calls and results stay out of the summary for the same reason
 MODE_TOOLS = frozenset({"set_mode"})
 
+# Turns Appy starts on its own (presence hellos, byes, remarks, breaks, printer news: see
+# presence/turns.py) put Appy's own prompt where the user message goes, tagged like this
+# after the stamp and any memory notes. It isn't something Tudor said: summarised, it
+# became his GOAL ("Tudor is settling in at the desk", 9/10 compactions, QA 2026-12-09).
+# So it's left out and only marked, as the consolidator does (appy_memory/transcript.py);
+# what Appy said back is kept, so he still knows he said it (tests keep this in sync with
+# presence/turns.py).
+PRESENCE_TAG = "[presence] "
+PRESENCE_LINE = "(Appy spoke up on its own; Tudor said nothing)"
+
 SUMMARY_PREFIX = "[Earlier in this session — summary]\n"
 SUMMARY_ACK = "Got it."
 SUMMARY_TEMPLATE = """\
@@ -101,15 +111,24 @@ def split(
     return previous, messages[body:start], messages[start:]
 
 
+def _is_presence_prompt(text: str) -> bool:
+    """Is this user message (stamp already removed) a self-started turn's prompt? It ends
+    the message (agent.run_turn: notes, attached notes, then the text), so the tag starts
+    the message or the paragraph after the notes."""
+    return text.startswith(PRESENCE_TAG) or ("\n\n" + PRESENCE_TAG) in text
+
+
 def render(messages: list[dict]) -> str:
-    """Plain-text transcript for the summariser, with tool output cut short and
-    placeholders for pruned tool output left out."""
+    """Plain-text transcript for the summariser, with tool output cut short,
+    placeholders for pruned tool output left out, and Appy's own prompts for turns he
+    started himself (presence) replaced by a marker."""
     lines = []
     hidden_calls = set()  # ids of MODE_TOOLS calls, so their results are skipped too
     for msg in messages:
         role, content = msg.get("role"), msg.get("content")
         if role == "user" and content:
-            lines.append(f"User: {TURN_STAMP.sub('', str(content), count=1)}")
+            text = TURN_STAMP.sub("", str(content), count=1)
+            lines.append(PRESENCE_LINE if _is_presence_prompt(text) else f"User: {text}")
         elif role == "assistant":
             if content:
                 lines.append(f"Appy: {content}")
