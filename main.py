@@ -634,8 +634,8 @@ def main():
             presence.heard()
             presence.replied(user_input)  # a "no thanks" to a remark: no offers for a while
             tools.new_turn(user_input)  # a yes to "Remove X from Y?" counts from this message on
-            now = datetime.now().strftime("%I:%M %p")
-            day = datetime.now().strftime("%a %-d %b %Y")
+            clock = tools.turn_time()  # the stamp and forced_call (reminder times) read the same clock
+            now, day = clock.strftime("%I:%M %p"), clock.strftime("%a %-d %b %Y")
             log.user(text=user_input, source=source)
             if memory:  # the Mac's consolidator yields to live chat
                 threading.Thread(target=memory.activity, daemon=True).start()
