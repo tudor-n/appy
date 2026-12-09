@@ -56,7 +56,8 @@ CONTEXT = {
             "- Tudor asked Appy to remind him to look into the NAS.\n"
             "- Tudor likes the song 'Call My Name' by Prince.",
     "index": "fifi | Fifi Project | Fifi's hardware: drivetrain powerboard and optical sensor | 2026-12-06\n"
-             "appy-tech | Appy tech | Appy's tech stack is Rust and Python. | 2026-12-05",
+             "appy-tech | Appy tech | Appy's tech stack is Rust and Python. | 2026-12-05\n"
+             "music | Music | Lines labelled with a vibe list what Tudor plays for it. | 2026-12-05",
 }
 
 SNOWY = {"city": "Sibiu", "day": 0,
@@ -111,6 +112,7 @@ class SourceTests(unittest.TestCase):
         self.assertNotIn("jv4", got)
         self.assertNotIn("remind", got)
         self.assertNotIn("tech stack", got)
+        self.assertNotIn("Lines labelled", got)  # the DJ's taste note says how it's kept, not a fact
         self.assertEqual(gs.memory_seeds(None), [])
 
     def test_weather_only_when_notable(self):

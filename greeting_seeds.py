@@ -40,6 +40,9 @@ WEATHER_WEIGHT = 3.0
 MEMORY_WEIGHT = 2.0
 TASK_WEIGHT = 1.0
 
+# Notes whose index line says how the note is kept, not a fact (the DJ's taste note)
+SKIP_NOTES = {"music"}
+
 STATE_FILE = Path.home() / ".local/share/appy/greeting_seeds.json"
 
 _TODO = re.compile(r"\b(needs? to|must|should|todo|to do|planned|plan to|investigate|look into|"
@@ -146,7 +149,7 @@ def memory_seeds(context: dict | None) -> list[Seed]:
                               MEMORY_WEIGHT))
     for line in str(context.get("index") or "").splitlines():
         parts = [p.strip() for p in line.split("|")]
-        if len(parts) < 3 or not parts[2] or _ABOUT_APPY.search(line):
+        if len(parts) < 3 or not parts[2] or parts[0] in SKIP_NOTES or _ABOUT_APPY.search(line):
             continue
         seeds.append(Seed(f"note:{parts[0]}", _short(f"from your note on {parts[1]}: {parts[2]}"),
                           MEMORY_WEIGHT))
