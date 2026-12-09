@@ -10,6 +10,7 @@ import time
 import httpx
 
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
+from taste import note as music_note
 from taste.playlists import _plain as plain_playlist_name
 from taste.vibes import only_vibes
 
@@ -401,14 +402,56 @@ def memory_read(slug: str) -> str:
 _MUSIC_SLUG = re.compile(r"music[-_].+")
 
 
-def memory_remember(text: str, slug: str | None = None) -> str:
+def _note_slug(slug: str | None) -> str | None:
     if slug and _MUSIC_SLUG.fullmatch(slug.strip().lower()):
-        slug = "music"  # remember appends, so his other music lines stay
+        return music_note.SLUG
+    return slug
+
+
+def _music_line(text: str) -> str | None:
+    """`text` as a line the DJ reads from the music note (taste.note.parse reads only
+    `Dislike:` and vibe-labelled lines), or None when it has no such form. A dislike said
+    as a sentence ("Tudor hates Nickelback.") gets the label; the parser drops the
+    "Tudor hates" itself."""
+    line = text.strip()
+    label, sep, _ = line.lstrip("-*\u2022 ").partition(":")
+    label = label.strip().strip("*_ ").lower()
+    if sep and label in ("dislike", "dislikes", *music_note._VIBE_LABELS):
+        return line
+    if music_note._LEAD.match(line.replace("\u2019", "'")):
+        return f"Dislike: {line}"
+    return None
+
+
+def memory_remember(text: str, slug: str | None = None) -> str:
+    slug = _note_slug(slug)
+    if slug == music_note.SLUG:
+        if (line := _music_line(str(text))) is not None:
+            text = line  # remember appends, so his other music lines stay
+        else:
+            # A like ("Tudor likes Radiohead.") has no form the DJ reads, and the music note's
+            # token cap is what holds his "never play" lines: core keeps it instead.
+            slug = None
     return _memory.remember(text, slug) if _memory else _NO_MEMORY
 
 
 def memory_forget(slug: str, text: str) -> str:
-    return _memory.forget(slug, text) if _memory else _NO_MEMORY
+    if not _memory:
+        return _NO_MEMORY
+    slug = _note_slug(slug)
+    result = _memory.forget(slug, text)
+    if slug == music_note.SLUG and _no_line(result):
+        # a music like is saved in core (memory_remember): look there too
+        if not _no_line(again := _memory.forget("core", text)):
+            return again
+    return result
+
+
+def _no_line(result: str) -> bool:
+    try:
+        return str(json.loads(result).get("error", "")).startswith("no line in")
+    except (ValueError, AttributeError):
+        return False
 
 
 # The desk (desk_view.DeskView): tasks, reminders, notes, specs and journals per project.
@@ -546,7 +589,8 @@ _SAID_TIME = re.compile(
     r"|while)s?\b"
     r"|\b(?:sec(?:ond)?|min(?:ute)?|h(?:ou)?r)s?\b|\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?|h\b)"
     r"|\b\d{1,2}:\d{2}\b|o'?clock|\b(?:half|quarter)\s+(?:past|to)\b"
-    r"|\b(?:now|right away|immediately|today|tonight|tomorrow|tmrw|morning|afternoon|evening"
+    r"|\bin\s+\d+\b|\b(?:now|right away|straight away|asap|immediately|today|tonight|tomorrow"
+    r"|tmrw|morning|afternoon|evening"
     r"|noon|midnight|weekend|next\s+(?:week|month|year))\b"
     r"|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b"
     r"|\b(?:january|february|march|april|june|july|august|september|october|november|december)\b"
@@ -556,8 +600,8 @@ _SAID_TIME = re.compile(
 
 
 def _invented_remind(remind: str, said: str, at: datetime.datetime | None) -> bool:
-    """A remind time the model made up: within a minute of the turn's own minute, and Tudor's
-    words name no time. For "remind me to look into the nas" Gemma set remind to the stamp's
+    """A remind time the model made up: the turn's own minute, and Tudor's words (`said`: this
+    message and his one before) name no time. For "remind me to look into the nas" Gemma set remind to the stamp's
     minute in 12/30 runs, so the reminder went off at once (QA 9 Dec: 12/12 inventions were
     that minute exactly, 0/10 dated reminders were). Telling it so in the schema made it skip
     the forced call, so the guard is here."""
@@ -568,9 +612,23 @@ def _invented_remind(remind: str, said: str, at: datetime.datetime | None) -> bo
         when = datetime.datetime.fromisoformat(value).replace(tzinfo=None)
     except ValueError:
         return False  # the desk's own check answers it
-    minute = datetime.timedelta(minutes=1)
-    off = when.replace(second=0, microsecond=0) - at.replace(second=0, microsecond=0)
-    return abs(off) <= minute and not _SAID_TIME.search(said)
+    same_minute = when.replace(second=0, microsecond=0) == at.replace(second=0, microsecond=0)
+    return same_minute and not _SAID_TIME.search(said)
+
+
+# Said with a desk_add whose remind time was dropped: else he hears "I'll remind you".
+NO_TIME_SAID = ("Saved as a task with no time, so no reminder will go off. Don't say you'll "
+                "remind him; ask Tudor when, if he wants one.")
+
+
+def _no_time(raw: str) -> str:
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return raw
+    if not isinstance(data, dict) or "error" in data:
+        return raw
+    return json.dumps({**data, "note": NO_TIME_SAID}, ensure_ascii=False)
 
 
 def desk_add(kind: str, text: str, project: str | None = None, due: str | None = None,
@@ -579,12 +637,22 @@ def desk_add(kind: str, text: str, project: str | None = None, due: str | None =
     """`section` is no longer offered (a spec is one list); one sent anyway is dropped."""
     if not _desk:
         return _NO_DESK
-    if remind is not None and _invented_remind(remind, turn_text(), turn_time()):
-        print(f"[desk] dropped remind {remind!r}: it's now and {turn_text()!r} names no time")
+    said = turn_text()
+    dropped = remind is not None and _invented_remind(
+        remind, f"{_turn['before']}\n{said}" if said else "", turn_time())
+    if dropped:
+        print(f"[desk] dropped remind {remind!r}: it's now and {said!r} names no time")
         remind = None  # a reminder without one is filed as a task ("no time given")
+    # The model, told there's no time, may file it again: this turn, it's the same item
+    again = (kind, " ".join(str(text).lower().split()), project)
+    if remind is None and again in _turn["no_time"]:
+        return _turn["no_time"][again]
     fields = {"kind": kind, "text": text, "project": project, "due": due, "remind": remind,
               "prio": prio}
-    return _desk.add(said=turn_text(), **{k: v for k, v in fields.items() if v is not None})
+    raw = _desk.add(said=said, **{k: v for k, v in fields.items() if v is not None})
+    if dropped:
+        raw = _turn["no_time"][again] = _no_time(raw)
+    return raw
 
 
 def desk(action: str, project=None, query=None, part=None, id=None, due=None, remind=None,
@@ -1656,13 +1724,17 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
                          "printer_status"})
 
 
-_turn = {"text": "", "at": None}  # Tudor's words for the current turn, and when it began
+# Tudor's words for the current turn, when it began, his message before ("remind me in a
+# minute" ... "yes please"), and what desk_add filed this turn with its remind time dropped
+_turn = {"text": "", "at": None, "before": "", "no_time": {}}
 
 
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
     just before it stamps the message with the time (`now`: that time, for tests)."""
+    _turn["before"] = _turn["text"] or _turn["before"]  # a presence turn has no words
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
+    _turn["no_time"] = {}
     if new := getattr(_dj, "new_turn", None):
         new()
 
