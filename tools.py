@@ -418,7 +418,7 @@ def _music_line(text: str) -> str | None:
     label = label.strip().strip("*_ ").lower()
     if sep and label in ("dislike", "dislikes", *music_note._VIBE_LABELS):
         return line
-    if music_note._LEAD.match(line.replace("\u2019", "'")):
+    if music_note.DISLIKE_SENTENCE.match(line.replace("\u2019", "'")):
         return f"Dislike: {line}"
     return None
 

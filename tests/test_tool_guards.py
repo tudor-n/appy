@@ -233,6 +233,21 @@ class MusicSlugTests(unittest.TestCase):
                     out, call = self.remember(text, slug)
                     self.assertEqual((call, out["slug"]), (("remember", text, None), "core"))
 
+    def test_a_title_starting_with_no_or_skip_isnt_a_dislike(self):
+        """Live 9 Dec: "remember that no one like you is my favorite song from scorpions" was
+        filed as "Dislike: No One Like You by Scorpions is a favorite song...": the note's
+        shorthand "no X" (in a Dislike line) read the title's "No" as one. A sentence is a
+        dislike only by its verb."""
+        for text in ("No One Like You by Scorpions is a favorite song for hardware work.",
+                     "No Woman, No Cry is one Tudor loves.",
+                     "Skip James is Tudor's favourite bluesman.",
+                     "No Surprises by Radiohead calms Tudor down."):
+            with self.subTest(text):
+                out, call = self.remember(text, "music")
+                self.assertEqual((call, out["slug"]), (("remember", text, None), "core"))
+        _, (_, line, _) = self.remember("Tudor never wants Skillet.", "music")
+        self.assertEqual(parse(line, NoLibrary()).dislike_artists, {"Skillet"})
+
     def test_other_slugs_are_left_alone(self):
         for slug in ("lab", "musician-friends", "musicals", "core", None):
             with self.subTest(slug):
