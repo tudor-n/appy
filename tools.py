@@ -347,7 +347,12 @@ MEMORY_TOOL_SCHEMAS = [
                     },
                     "slug": {
                         "type": "string",
-                        "description": "Note slug: lowercase letters, digits and dashes.",
+                        "description": (
+                            "An existing note from the index when one fits: music for songs, "
+                            "artists or genres he likes or dislikes (the DJ reads only that "
+                            "note), core for facts about him. A new slug only for a topic no "
+                            "note covers."
+                        ),
                     },
                 },
                 "required": ["text"],
@@ -391,7 +396,14 @@ def memory_read(slug: str) -> str:
     return _memory.read(slug) if _memory else _NO_MEMORY
 
 
+# The DJ reads only the note "music"; the model also made up music-likes, music-dislikes,
+# music-preferences... for his music taste (QA 9 Dec: 0/40 landed in "music")
+_MUSIC_SLUG = re.compile(r"music[-_].+")
+
+
 def memory_remember(text: str, slug: str | None = None) -> str:
+    if slug and _MUSIC_SLUG.fullmatch(slug.strip().lower()):
+        slug = "music"  # remember appends, so his other music lines stay
     return _memory.remember(text, slug) if _memory else _NO_MEMORY
 
 
