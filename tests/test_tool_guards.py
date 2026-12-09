@@ -1,9 +1,104 @@
 """Guards in tools.py against what the model gets wrong in a measurable, fixed way
 (QA 9 Dec 2026): an invented reminder time, a made-up music note slug, missing weather codes."""
+import contextlib
+import datetime
+import io
 import json
 import unittest
 
 import tools
+
+NOW = datetime.datetime(2026, 12, 8, 21, 30, 40)
+
+
+class FakeView:
+    def __init__(self):
+        self.calls = []
+
+    def add(self, **fields):
+        self.calls.append(fields)
+        return json.dumps({"ok": True})
+
+
+class InventedRemindTimeTests(unittest.TestCase):
+    """For "remind me to look into the nas" the model set remind to the turn's own minute
+    (12/30 runs, all 12 exactly that minute), so the reminder fired at once. With no time in
+    his words, a remind within a minute of the turn is dropped: the desk files it as a task."""
+
+    def setUp(self):
+        self.view = FakeView()
+        tools.set_desk(self.view)
+        self.log = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def tearDown(self):
+        tools.set_desk(None)
+        tools.new_turn("")
+
+    def add(self, said, remind, now=NOW, **extra):
+        tools.new_turn(said, now=now)
+        args = {"kind": "reminder", "text": "x", "remind": remind, **extra}
+        self.assertEqual(json.loads(tools.run_tool("desk_add", json.dumps(args))), {"ok": True})
+        return self.view.calls[-1]
+
+    def test_undated_reminder_at_the_turns_minute_loses_its_time(self):
+        for said in ("remind me to look into the nas", "remind me to order more filament",
+                     "remind me about the dentist", "remind me to look at the printer",
+                     "Appy, remind me to order 2 spools of PETG"):
+            for remind in ("2026-12-08 21:30", "2026-12-08 21:29", "2026-12-08 21:31",
+                           "2026-12-08T21:30"):
+                with self.subTest(said=said, remind=remind):
+                    sent = self.add(said, remind)
+                    self.assertNotIn("remind", sent)
+                    self.assertEqual((sent["kind"], sent["said"]), ("reminder", said))
+        self.assertIn("[desk] dropped remind '2026-12-08 21:30'", self.log.getvalue())
+
+    def test_other_fields_survive_the_drop(self):
+        sent = self.add("remind me to look into the nas", "2026-12-08 21:30", project="nas",
+                        due="2026-12-10")
+        self.assertEqual(sent, {"kind": "reminder", "text": "x", "project": "nas",
+                                "due": "2026-12-10", "said": "remind me to look into the nas"})
+
+    def test_a_time_he_said_is_kept(self):
+        cases = [
+            ("remind me at 9 tomorrow to fuel the car", "2026-12-09 09:00", NOW),
+            ("remind me in a minute to check the print", "2026-12-08 21:31", NOW),
+            ("remind me in 1 min to stir the resin", "2026-12-08 21:31", NOW),
+            # the right time, and also the turn's minute: still his
+            ("remind me at 9:30 pm to call mom", "2026-12-08 21:30", NOW.replace(minute=29)),
+            ("remind me at nine thirty to call mom", "2026-12-08 21:30", NOW),
+            ("remind me tonight to take the pizza out", "2026-12-08 21:30", NOW),
+            ("remind me this evening about the dentist", "2026-12-08 21:30", NOW),
+            ("remind me on friday to pay rent", "2026-12-08 21:30", NOW),
+            ("remind me on the 8th to pay rent", "2026-12-08 21:30", NOW),
+            ("remind me on 8 december to pay rent", "2026-12-08 21:30", NOW),
+            ("remind me today to pay rent", "2026-12-08 21:30", NOW),
+            ("remind me now to stretch", "2026-12-08 21:30", NOW),
+            ("remind me right away to stretch", "2026-12-08 21:30", NOW),
+        ]
+        for said, remind, now in cases:
+            with self.subTest(said):
+                self.assertEqual(self.add(said, remind, now=now)["remind"], remind)
+
+    def test_a_time_away_from_now_is_kept(self):
+        for remind in ("2026-12-09 09:00", "2026-12-08 21:32", "2026-12-08 21:28",
+                       "2026-12-07 21:30", "2026-12-08"):
+            with self.subTest(remind):
+                self.assertEqual(self.add("remind me to look into the nas", remind)["remind"],
+                                 remind)
+
+    def test_unknown_turn_or_odd_value_is_passed_through(self):
+        tools.new_turn("")  # no words of his (a presence turn): nothing to judge by
+        tools.desk_add("reminder", "x", remind="2026-12-08 21:30")
+        self.assertEqual(self.view.calls[-1]["remind"], "2026-12-08 21:30")
+        # not a date: the desk's own check answers it
+        self.assertEqual(self.add("remind me to look into the nas", "now")["remind"], "now")
+
+    def test_new_turn_records_its_time(self):
+        before = datetime.datetime.now()
+        tools.new_turn("hi")
+        self.assertLessEqual(before, tools.turn_time())
+        tools.new_turn("hi", now=NOW)
+        self.assertEqual(tools.turn_time(), NOW)
 
 
 class StubMemory:

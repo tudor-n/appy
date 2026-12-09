@@ -535,12 +535,53 @@ def known_project(words: str) -> str | None:
     return best
 
 
+_HOUR_WORD = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)"
+# Words that give a reminder its time: "at 9", "in a minute", "9:30 pm", "tonight", "on friday",
+# "the 8th", "8 december"... Generous on purpose: a false match only keeps the model's time.
+_SAID_TIME = re.compile(
+    r"\b(?:at|by|around|before|after|until|till)\s+(?:\d|" + _HOUR_WORD
+    + r"\b|noon|midnight|half|quarter|lunch|dinner|breakfast)"
+    r"|\bin\s+(?:\S+\s+){0,3}?(?:sec(?:ond)?|min(?:ute)?|h(?:ou)?r|day|week|month|moment|bit"
+    r"|while)s?\b"
+    r"|\b(?:sec(?:ond)?|min(?:ute)?|h(?:ou)?r)s?\b|\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?|h\b)"
+    r"|\b\d{1,2}:\d{2}\b|o'?clock|\b(?:half|quarter)\s+(?:past|to)\b"
+    r"|\b(?:now|right away|immediately|today|tonight|tomorrow|tmrw|morning|afternoon|evening"
+    r"|noon|midnight|weekend|next\s+(?:week|month|year))\b"
+    r"|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b"
+    r"|\b(?:january|february|march|april|june|july|august|september|october|november|december)\b"
+    r"|\b" + _MONTH + r"\.?\s+\d|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}\b",
+    re.IGNORECASE)
+
+
+def _invented_remind(remind: str, said: str, at: datetime.datetime | None) -> bool:
+    """A remind time the model made up: within a minute of the turn's own minute, and Tudor's
+    words name no time. For "remind me to look into the nas" Gemma set remind to the stamp's
+    minute in 12/30 runs, so the reminder went off at once (QA 9 Dec: 12/12 inventions were
+    that minute exactly, 0/10 dated reminders were). Telling it so in the schema made it skip
+    the forced call, so the guard is here."""
+    value = str(remind).strip()
+    if not said or at is None or not re.match(r"\d{4}-\d{2}-\d{2}[ T]\d", value):
+        return False  # no words of his, or a date alone: nothing to judge
+    try:
+        when = datetime.datetime.fromisoformat(value).replace(tzinfo=None)
+    except ValueError:
+        return False  # the desk's own check answers it
+    minute = datetime.timedelta(minutes=1)
+    off = when.replace(second=0, microsecond=0) - at.replace(second=0, microsecond=0)
+    return abs(off) <= minute and not _SAID_TIME.search(said)
+
+
 def desk_add(kind: str, text: str, project: str | None = None, due: str | None = None,
              remind: str | None = None, prio: str | None = None,
              section: str | None = None) -> str:
     """`section` is no longer offered (a spec is one list); one sent anyway is dropped."""
     if not _desk:
         return _NO_DESK
+    if remind is not None and _invented_remind(remind, turn_text(), turn_time()):
+        print(f"[desk] dropped remind {remind!r}: it's now and {turn_text()!r} names no time")
+        remind = None  # a reminder without one is filed as a task ("no time given")
     fields = {"kind": kind, "text": text, "project": project, "due": due, "remind": remind,
               "prio": prio}
     return _desk.add(said=turn_text(), **{k: v for k, v in fields.items() if v is not None})
@@ -1615,12 +1656,13 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
                          "printer_status"})
 
 
-_turn = {"text": ""}  # Tudor's words for the current turn
+_turn = {"text": "", "at": None}  # Tudor's words for the current turn, and when it began
 
 
-def new_turn(user_text: str = "") -> None:
-    """A message from Tudor (voice or typed) starts a turn; main calls this once per message."""
-    _turn["text"] = user_text
+def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
+    """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
+    just before it stamps the message with the time (`now`: that time, for tests)."""
+    _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
     if new := getattr(_dj, "new_turn", None):
         new()
 
@@ -1628,6 +1670,11 @@ def new_turn(user_text: str = "") -> None:
 def turn_text() -> str:
     """Tudor's exact words for the current turn, "" before any turn."""
     return _turn["text"]
+
+
+def turn_time() -> datetime.datetime | None:
+    """When the current turn began, None before any turn."""
+    return _turn["at"]
 
 
 def run_tool(name: str, arguments: str) -> str:
