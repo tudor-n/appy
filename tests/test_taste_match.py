@@ -417,6 +417,33 @@ class VibeNamesHisMusicTests(MatchDJTestCase):
                 self.assert_vibe(self.vibe(query, spotify=SearchSpotify(sp)))
         self.assertNotIn(("search", "funky", "artist"), self.spotify.calls)
 
+    def test_an_artist_named_beside_vibe_words_plays_that_artist(self):
+        # Seen live 11 Dec: "play some funky prince jams" came as the vibe "funky prince jams";
+        # "jams" (a playlist word) made it a vibe, "prince" was dropped and Albert King played
+        result = self.vibe("funky prince jams")
+        self.assertEqual(self.played(), "spotify:artist:prince")
+        self.assertEqual(result["playing"], "Prince")
+        self.assertIn("Prince", result["note"])
+        self.assertEqual((self.picker.calls, self.llm.asked), ([], []))
+
+    def test_an_artist_outside_his_music_beside_vibe_words_plays_that_artist(self):
+        sp = SearchSpotify({("lizzo", "artist"): [artist("Lizzo"), artist("Lizzo Fan Club")]})
+        result = self.vibe("some funky lizzo jams", spotify=sp)
+        self.assertEqual(self.played(), "spotify:artist:lizzo")
+        self.assertIn("Lizzo", result["note"])
+
+    def test_other_words_beside_vibe_words_that_name_no_artist_stay_the_vibe(self):
+        # live 11 Dec, Spotify's top artist for these: rainy bear, Summer Walker, Nightwish
+        sp = SearchSpotify({("rainy", "artist"): [artist("rainy bear")],
+                            ("summer", "artist"): [artist("Summer Walker")],
+                            ("late night", "artist"): [artist("Nightwish")]})
+        for query, vibes in (("some chill rainy jams", {"chill", "jams"}),
+                             ("upbeat summer stuff", {"upbeat"}),
+                             ("late night chill", {"chill"}),
+                             ("funky jams", {"smooth", "jams"})):
+            with self.subTest(query=query):
+                self.assert_vibe(self.vibe(query, spotify=sp), vibes)
+
     ARTIST_PHRASES = ["rainy day", "road trip", "late night drive", "night drive", "coffee shop",
                       "sunday morning", "city pop", "yacht rock", "video game music"]
 

@@ -31,6 +31,9 @@ from taste.playlists import PlaylistError
 
 PLAY_KINDS = ("track", "artist", "album", "playlist", "liked", "vibe", "same_album")
 NO_QUERY_KINDS = ("liked", "same_album")
+# What can be queued: a song, or one song of an artist's (a vibe's words naming one: the
+# model sent "something else by prince" as the vibe "Prince", live 11 Dec)
+QUEUE_KINDS = ("track", "artist", "vibe")
 CONTROL_ACTIONS = ("pause", "resume", "next", "previous", "volume_up", "volume_down",
                    "set_volume", "shuffle_on", "shuffle_off", "now_playing",
                    "repeat_song", "repeat_all", "repeat_off", "restart")
@@ -53,6 +56,7 @@ CONFIRM_S, CONFIRM_STEP_S = 5.0, 1.0
 REPLAY_TIMEOUT_S = 4.0
 LIKED_FALLBACK = 100
 ARTIST_SONGS = 3  # an artist play: this many of their songs first, then the auto-DJ
+QUEUED_KEPT = 20  # songs Appy queued, remembered so an artist's next song isn't one of them
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
 # too (scores 0-100 from taste.match, which also say how a name sounds):
 LIBRARY_SURE = 95  # his library has (nearly) exactly this: play his, skip the search
@@ -130,6 +134,7 @@ class DJ:
         self._volume_hook: Callable[[float], bool] | None = None
         self._volume_source: Callable[[], float | None] | None = None
         self._seen: deque[tuple] = deque(maxlen=8)  # (player, title, artist), newest last
+        self._queued: deque[str] = deque(maxlen=QUEUED_KEPT)  # titles Appy queued, newest last
         self._rng = random.Random()
 
     def set_volume_hook(self, fn: Callable[[float], bool],
@@ -183,8 +188,8 @@ class DJ:
             return _error(f"Unknown kind {kind}; use one of {', '.join(PLAY_KINDS)}.")
         if kind not in NO_QUERY_KINDS and not query:
             return _error("What should I play?")
-        if queue and kind != "track":
-            return _error("I can only queue single songs.")
+        if queue and kind not in QUEUE_KINDS:
+            return _error("I can only queue songs: a song, or one of an artist's.")
         if self.spotify is None:
             return _error(NOT_LOGGED_IN)
         if not self._player_running() and not self._start_player():
@@ -198,7 +203,7 @@ class DJ:
             if kind == "same_album":
                 return self._play_same_album(device)
             if kind == "vibe":
-                return self._play_vibe(query, device)
+                return self._queue_vibe(query, device) if queue else self._play_vibe(query, device)
             target = self._find(query, kind)
             if target is None:
                 return _error(f"I couldn't find {query} on Spotify.")
@@ -211,8 +216,11 @@ class DJ:
         label, uri, hit, name = target
         # what the card shows under the song: the playlist or album it's from
         context = name if kind in ("playlist", "album") else None
+        if queue and kind == "artist":
+            return self._queue_artist_song(name, device)
         if queue:
             self.spotify.queue(uri, device)
+            self._queued.append((hit or {}).get("name") or label)
             return json.dumps({"playing": label, "queued": True})
         before = self._now()
         self._repeat_off()
@@ -236,16 +244,51 @@ class DJ:
 
     def _artist_songs(self, name: str) -> list[dict]:
         """Track hits by `name` for an artist play: up to ARTIST_SONGS of their most popular
-        ones that aren't playing now or seen lately (else just their top one); [] when the
-        search finds none of theirs."""
-        hits = self.spotify.search(f'artist:"{name}"', "track", limit=10)
-        theirs = [h for h in hits if normalize(name) in
-                  {normalize(a) for a in (h.get("artists") or [h.get("artist") or ""])}]
-        lately = [title for _, title, _ in self._seen]
+        ones that aren't playing now, seen lately or queued by Appy (else just their top
+        one); [] when the search finds none of theirs."""
+        theirs, fresh = self._their_songs(name)
+        return fresh[:ARTIST_SONGS] or theirs[:1]
+
+    def _their_songs(self, name: str) -> tuple[list[dict], list[dict]]:
+        """(`name`'s songs Spotify's track search finds, the ones of them not playing now,
+        seen lately or queued by Appy), most popular first. Searched as `artist:"<name>"`
+        and as the bare name: live (11 Dec) `artist:"Prince"` answered 5 hits, one of his
+        and four of Prince Royce's and others', and the bare "Prince" three more of his."""
+        theirs: list[dict] = []
+        for query in (f'artist:"{name}"', name):
+            for h in self.spotify.search(query, "track", limit=10):
+                artists = {normalize(a) for a in (h.get("artists") or [h.get("artist") or ""])}
+                if normalize(name) in artists and \
+                        not any(_same_title(h["name"], t["name"]) for t in theirs):
+                    theirs.append(h)
+        lately = [title for _, title, _ in self._seen] + list(self._queued)
         if theirs and (now := self._song_now()) and now.get("title"):
             lately.append(now["title"])
         fresh = [h for h in theirs if not any(_same_title(h["name"], t) for t in lately)]
-        return fresh[:ARTIST_SONGS] or theirs[:1]
+        return theirs, fresh
+
+    def _queue_artist_song(self, name: str, device: str) -> str:
+        """Queue one of `name`'s songs not playing, seen lately or queued already."""
+        theirs, fresh = self._their_songs(name)
+        if not fresh:
+            return _error(f"I've lined up every song of {name}'s I could find." if theirs
+                          else f"I couldn't find a song of {name}'s on Spotify.")
+        hit = fresh[0]
+        self.spotify.queue(hit["uri"], device)
+        self._queued.append(hit["name"])
+        return json.dumps({"playing": f"{hit['name']} by {name}", "queued": True})
+
+    def _queue_vibe(self, query: str, device: str) -> str:
+        """A vibe can't be queued, but its words can name an artist (one of their songs is
+        queued) or one of his songs (queued as is)."""
+        words = query
+        if self._auto_dj is not None and self._auto_dj.keyword_vibes(query):
+            words = " ".join(self._auto_dj.other_words(query))
+        named = self._named_in_vibe(words, min_words=1) if words else None
+        if named is None:
+            return _error("I can only queue songs: a song, or one of an artist's.")
+        kind, target = named
+        return self._play_found(kind, target, device, queue=True)
 
     def _artist_radio(self, name: str, device: str) -> Track | None:
         """An artist play inside Appy Radio: their songs not played lately first, then
@@ -381,7 +424,17 @@ class DJ:
         as a vibe: "play some plenty" is Plini) play that instead."""
         if self._auto_dj is None:
             return _error("I can't pick music by vibe yet.")
-        if not self._auto_dj.keyword_vibes(query):
+        if self._auto_dj.keyword_vibes(query):
+            # Vibe words beside a name ("funky prince jams", live 11 Dec): the name plays.
+            # One word is enough here: Spotify's top artist for a lone mood or genre word was
+            # never exactly that word (11 Dec: rainy, summer, night, jazz, funk, acoustic...)
+            rest = " ".join(self._auto_dj.other_words(query))
+            if rest and (named := self._named_in_vibe(rest, min_words=1)):
+                kind, target = named
+                print(f'[music] vibe "{query}" names {target[0]}: playing that', flush=True)
+                return self._played_instead(self._play_found(kind, target, device),
+                                            f"{target[0]} is named in \"{query}\", so I played that.")
+        else:
             if named := self._library_named(query):
                 kind, target = named
                 print(f'[music] vibe "{query}" is {target[0]} from the library: playing that', flush=True)
@@ -487,6 +540,15 @@ class DJ:
         return next((h for h in hits if normalize(h.get("artist") or "") == normalize(artist)
                      and self._hit_score(query, h) >= SPOTIFY_SURE), None)
 
+    def _named_in_vibe(self, words: str, min_words: int = 2) -> tuple[str, tuple] | None:
+        """(kind, _find result) when a vibe's words name one of his artists or songs
+        (_library_named) or exactly an artist on Spotify (_spotify_artist_named); else None."""
+        if named := self._library_named(words):
+            return named
+        if target := self._spotify_artist_named(words, min_words):
+            return "artist", target
+        return None
+
     def _library_named(self, query: str) -> tuple[str, tuple] | None:
         """(kind, _find result) when a vibe's words, without the vibe filler ("something",
         "music", ...), are one of Tudor's artists: near exactly, or misheard (as _find's
@@ -516,15 +578,15 @@ class DJ:
         """A vibe's words without the vibe filler: what may be a name."""
         return " ".join(w for w in query.split() if w.lower().strip(".,!?'\"") not in VIBE_FILLER)
 
-    def _spotify_artist_named(self, query: str) -> tuple[str, str, None, str] | None:
+    def _spotify_artist_named(self, query: str, min_words: int = 2) -> tuple[str, str, None, str] | None:
         """An artist _find result when a vibe's words, without the filler, are exactly an
         artist's name on Spotify (seen live: "play some more kenny hits" came as the vibe
         "Kenny Loggins hits", who isn't in Tudor's library, and Frank Sinatra played).
-        Only for two words or more: a mood word alone can be some artist's name ("Funky");
-        and only Spotify's top hit, a popular one (NAMED_ARTIST_POPULARITY). None also when
-        the search fails: the vibe plays then."""
+        Only for `min_words` words or more (by default two: a mood word alone can be some
+        artist's name, "Funky"); and only Spotify's top hit, a popular one
+        (NAMED_ARTIST_POPULARITY). None also when the search fails: the vibe plays then."""
         words = self._name_words(query)
-        if len(words.split()) < 2:
+        if not words or len(words.split()) < min_words:
             return None
         try:
             hits = self.spotify.search(words, "artist")

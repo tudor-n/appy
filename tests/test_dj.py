@@ -281,9 +281,13 @@ class PlayMusicTests(DJTestCase):
         self.assertTrue(result["queued"])
         self.assertEqual(result["playing"], "Hello by Adele")
 
-    def test_queue_non_track_is_error(self):
-        result = self.run_tool(self.dj().play_music, "radiohead", "artist", queue=True)
-        self.assertEqual(result["error"], "I can only queue single songs.")
+    def test_queue_an_album_or_playlist_is_error(self):
+        # (an artist or a vibe naming one queues one of their songs: test_taste_autodj)
+        for kind in ("album", "playlist", "liked"):
+            with self.subTest(kind=kind):
+                result = self.run_tool(self.dj().play_music, "ok computer", kind, queue=True)
+                self.assertEqual(result["error"], "I can only queue songs: a song, or one of an artist's.")
+        self.assertEqual(self.spotify.calls, [])
 
     def test_waits_for_the_background_player_device(self):
         # spotifyd registers with Spotify a moment after Appy starts it

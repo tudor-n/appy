@@ -23,7 +23,8 @@ SYNONYMS = {
     "melancholic": "sad", "melancholy": "sad", "cry": "sad", "crying": "sad",
     "dancing": "party", "dance": "party", "club": "party", "love": "romantic",
     "soft": "mellow", "gentle": "mellow", "moody": "dark", "retro": "nostalgic",
-    "throwback": "nostalgic", "groovy": "smooth", "sexy": "smooth",
+    "throwback": "nostalgic", "groovy": "smooth", "sexy": "smooth", "funky": "smooth",
+    "funk": "smooth",
 }
 _STOP = {"the", "and", "for", "some", "music", "songs", "song", "with", "that", "this", "from",
          "of", "bro", "idk", "shit", "stuff", "playlist"}
@@ -77,6 +78,14 @@ def keyword_vibes(text: str, playlist_words: set[str] | frozenset = frozenset())
         elif w in playlist_words:
             found.add(w)
     return found
+
+
+def other_words(text: str, playlist_words: set[str] | frozenset = frozenset()) -> list[str]:
+    """The words of `text` that are no vibe word (name, synonym, playlist word) and no filler,
+    in order: what's left to be a name ("funky prince jams" -> ["prince"])."""
+    words = _words(re.sub(r"\bwork\s*out\b", "workout", text.lower()))
+    return [w for w in words if w not in VIBES and w not in SYNONYMS and w not in playlist_words
+            and w not in _STOP and w not in _VIBE_FILLER]
 
 
 _VIBE_FILLER = {"and", "or", "really", "very", "super", "more", "bit", "little", "a", "nice", "good",
