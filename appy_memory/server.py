@@ -89,6 +89,17 @@ class DeskRenameBody(BaseModel):
     session: str = ""
 
 
+class DeskProjectBody(BaseModel):
+    project: str
+    session: str = ""
+
+
+class DeskRemoveSpecBody(BaseModel):
+    project: str
+    line: str
+    session: str = ""
+
+
 class DeskUndoBody(BaseModel):
     expect: Optional[str] = None
     session: str = ""
@@ -311,6 +322,20 @@ def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = Non
     def desk_rename(body: DeskRenameBody):
         result = on_desk(desk.rename if desk else None, body.project, body.to, session=body.session)
         _say(f'desk rename {result["was"]} -> {result["project"]} -> {result["commit"]}')
+        return result
+
+    @app.post("/desk/delete_project", dependencies=guarded)
+    def desk_delete_project(body: DeskProjectBody):
+        result = on_desk(desk.delete_project if desk else None, body.project, session=body.session)
+        _say(f'desk delete project {result["project"]} -> {result["commit"]}')
+        return result
+
+    @app.post("/desk/remove_spec", dependencies=guarded)
+    def desk_remove_spec(body: DeskRemoveSpecBody):
+        result = on_desk(desk.remove_spec if desk else None, body.project, body.line,
+                         session=body.session)
+        _say(f'desk remove spec {result["project"]} "{_short(result["removed"][0])}" '
+             f'-> {result["commit"]}')
         return result
 
     @app.post("/desk/item/{item_id}", dependencies=guarded)

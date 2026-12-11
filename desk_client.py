@@ -18,7 +18,7 @@ DESK_RULES = (
     "The desk holds Tudor's tasks, reminders and project notes (spec, journal, notes); it is "
     "separate from long-term memory. Facts about Tudor go to memory; project specs, numbers, "
     "versions, tasks, reminders and dates go to the desk with desk_add. Any request to remind, "
-    "add, note, file, move, push, mark done, show, open or close something on the desk, and any "
+    "add, note, file, move, push, mark done, delete, show, open or close something on the desk, and any "
     "fact about a project (hardware, a part, a version, a number), needs a desk_add or desk tool call first (a real "
     "tool call, never text like desk_add(...), and no [expression] tag before it), then a short reply. \"What do I need to do or look into?\" is desk "
     "agenda. Never "
@@ -85,6 +85,14 @@ class DeskClient:
     def rename(self, project: str, to: str) -> Optional[dict]:
         return self._data("POST", "/desk/rename",
                           body={"project": project, "to": to, "session": self.session_id})
+
+    def delete_project(self, project: str) -> Optional[dict]:
+        return self._data("POST", "/desk/delete_project",
+                          body={"project": project, "session": self.session_id})
+
+    def remove_spec(self, project: str, line: str) -> Optional[dict]:
+        return self._data("POST", "/desk/remove_spec",
+                          body={"project": project, "line": line, "session": self.session_id})
 
     def undo(self, expect: Optional[str] = None) -> Optional[dict]:
         body = {"session": self.session_id}

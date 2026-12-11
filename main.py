@@ -402,6 +402,13 @@ def main():
                 added = None
             if isinstance(added, dict) and added.get("kind") == "spec" and added.get("project"):
                 spec_box["attacher"].changed(str(added["project"]))
+        if spec_box["attacher"] and name == "desk":  # a spec line taken out: the same
+            try:
+                done = json.loads(result)
+            except ValueError:
+                done = None
+            if isinstance(done, dict) and done.get("removed") and done.get("project"):
+                spec_box["attacher"].changed(str(done["project"]))
         if name in ("memory_remember", "memory_forget"):  # the music note may have changed
             threading.Thread(target=note_reader.refresh, daemon=True).start()
             seeds.refresh_async()  # a forgotten fact is no greeting seed

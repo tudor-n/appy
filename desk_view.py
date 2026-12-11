@@ -173,6 +173,10 @@ class DeskView:
             return self._item_action(action, args)
         if action == "rename":
             return self._rename(args)
+        if action == "delete_project":
+            return self._delete_project(args)
+        if action == "remove_spec":
+            return self._remove_spec(args)
         return _err(f"unknown desk action {action}")
 
     def _rename(self, args: dict) -> str:
@@ -198,6 +202,43 @@ class DeskView:
         self._refresh_open(fresh=False)  # just refreshed
         return json.dumps({"renamed": result.get("was"), "to": result.get("project"),
                            "title": result.get("title")})
+
+    def _delete_project(self, args: dict) -> str:
+        """delete_project: project. Its pill's Undo brings the whole project back; an open
+        card showing it falls back to the projects."""
+        if not args.get("project"):
+            return _err("delete_project needs project (which one)")
+        result = self.client.delete_project(args["project"])
+        if result is None:
+            return _err(UNREACHABLE_TEXT)
+        if "error" in result:
+            return json.dumps(_error(result))
+        title = str(result.get("title") or result.get("project") or "")
+        if result.get("commit"):
+            self.ui.desk_committed("delete", str(result.get("summary") or ""),
+                                   str(result["commit"]), what="project", detail=title)
+        self.refresh_projects()
+        self._refresh_open(fresh=False)  # just refreshed
+        return json.dumps({"deleted": result.get("project"), "title": title,
+                           "open_items_with_it": result.get("open", 0),
+                           "undo": "the pill's Undo brings it back"})
+
+    def _remove_spec(self, args: dict) -> str:
+        """remove_spec: project + text (the line's key, or a plain line's text)."""
+        if not args.get("project") or not str(args.get("text") or "").strip():
+            return _err("remove_spec needs project and text (the spec line's key)")
+        result = self.client.remove_spec(args["project"], str(args["text"]))
+        if result is None:
+            return _err(UNREACHABLE_TEXT)
+        if "error" in result:
+            return json.dumps(_error(result))
+        removed = [str(line) for line in result.get("removed") or []]
+        if result.get("commit"):
+            self.ui.desk_committed("delete", str(result.get("summary") or ""),
+                                   str(result["commit"]), what="spec",
+                                   detail="; ".join(removed))
+        self._refresh_open()
+        return json.dumps({"ok": True, "project": result.get("project"), "removed": removed})
 
     def _item_action(self, action: str, args: dict) -> str:
         id = str(args.get("id") or "").lstrip("#")  # as the agenda lines show it

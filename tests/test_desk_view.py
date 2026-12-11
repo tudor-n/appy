@@ -87,6 +87,19 @@ class FakeClient:
         self.calls.append(("item", id, action, fields))
         return self.item_result
 
+    delete_result = {"project": "dummy", "title": "DUMMY", "open": 1, "commit": "c7",
+                     "summary": "Deleted the project DUMMY"}
+    remove_result = {"project": "dummy", "title": "DUMMY", "removed": ["Power: 6 V"],
+                     "commit": "c8", "summary": "Removed from DUMMY's spec: Power: 6 V"}
+
+    def delete_project(self, project):
+        self.calls.append(("delete_project", project))
+        return self.delete_result
+
+    def remove_spec(self, project, line):
+        self.calls.append(("remove_spec", project, line))
+        return self.remove_result
+
     def undo(self, expect=None):
         self.calls.append(("undo", expect))
         return self.undo_results.pop(0) if self.undo_results else {"undone": None, "commit": None}
@@ -410,6 +423,48 @@ class DeskViewTests(unittest.TestCase):
         self.view._drain()
         self.assertIn(("error", UNREACHABLE_TEXT), self.ui.events)
         self.assertEqual(self.ui.cards()[-1], shown)
+
+    def test_delete_project_shows_a_pill_and_the_projects(self):
+        self.view.run("open", project="dummy")
+        self.client.view_result = {"error": "no project 'dummy'", "status": 404}  # it's gone
+        self.client.projects_list = [p for p in self.client.projects_list if p["slug"] != "dummy"]
+        out = json.loads(self.view.run("delete_project", project="dummy"))
+        self.assertEqual((out["deleted"], out["title"], out["open_items_with_it"]), ("dummy", "DUMMY", 1))
+        self.assertIn(("pill", "delete", "Deleted the project DUMMY", "c7"), self.ui.events)
+        self.assertEqual(self.ui.about[-1]["what"], "project")
+        self.assertEqual(self.ui.about[-1]["detail"], "DUMMY")
+        self.assertEqual(self.seen[-1], self.client.projects_list)
+        card = self.ui.cards()[-1]
+        self.assertEqual((card["view"], [p["slug"] for p in card["projects"]]), ("projects", ["appy"]))
+
+    def test_delete_project_errors(self):
+        self.assertIn("needs project", json.loads(self.view.run("delete_project"))["error"])
+        self.client.delete_result = {"error": "no project 'nope'", "status": 404}
+        out = json.loads(self.view.run("delete_project", project="nope"))
+        self.assertEqual(out["error"], "no project 'nope'")
+        self.client.delete_result = None
+        self.assertEqual(json.loads(self.view.run("delete_project", project="x"))["error"],
+                         UNREACHABLE_TEXT)
+        self.assertFalse([e for e in self.ui.events if e[0] == "pill"])
+
+    def test_remove_spec_shows_a_pill_and_refreshes_the_spec(self):
+        self.view.run("open", project="dummy", part="spec")
+        before = len(self.ui.cards())
+        out = json.loads(self.view.run("remove_spec", project="dummy", text="Power"))
+        self.assertEqual(out, {"ok": True, "project": "dummy", "removed": ["Power: 6 V"]})
+        self.assertIn(("remove_spec", "dummy", "Power"), self.client.calls)
+        self.assertIn(("pill", "delete", "Removed from DUMMY's spec: Power: 6 V", "c8"), self.ui.events)
+        self.assertEqual((self.ui.about[-1]["what"], self.ui.about[-1]["detail"]), ("spec", "Power: 6 V"))
+        self.assertEqual(len(self.ui.cards()), before + 1)  # the open spec re-sent
+
+    def test_remove_spec_errors(self):
+        for args in ({}, {"project": "dummy"}, {"project": "dummy", "text": "  "}):
+            with self.subTest(args):
+                self.assertIn("needs project and text", json.loads(self.view.run("remove_spec", **args))["error"])
+        self.client.remove_result = {"error": "no spec line 'x' in DUMMY", "status": 404}
+        self.assertEqual(json.loads(self.view.run("remove_spec", project="dummy", text="x"))["error"],
+                         "no spec line 'x' in DUMMY")
+        self.assertFalse([e for e in self.ui.events if e[0] == "pill"])
 
     def test_clicked_open_switches_to_the_project_view(self):
         self.view.clicked_open("dummy", "journal")

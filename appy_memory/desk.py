@@ -304,6 +304,46 @@ class Desk:
         return {"project": new, "title": title, "was": old, "commit": sha,
                 "summary": "Renamed %s → %s" % (was, title)}
 
+    def delete_project(self, project, session: str = "") -> dict:
+        """Delete a project and everything in it (its four files), in one commit: undo
+        brings it all back. Refuses General, and a folder holding files of its own (they
+        can't come back through an undo of text files)."""
+        slug = self._existing(project)
+        if slug == GENERAL:
+            raise VaultError(400, "General isn't a project: it can't be deleted")
+        known = {self._rel(slug, part).rsplit("/", 1)[-1] for part in PARTS}
+        folder = self.root / "projects" / slug
+        others = sorted(p.name for p in folder.iterdir()
+                        if p.name not in known and not p.name.startswith("."))
+        if others:
+            raise VaultError(409, "projects/%s has other files (%s): move them first"
+                             % (slug, ", ".join(others[:3])))
+        title, left = self._title(slug), len(self._open_items(slug))
+        tx = _Tx(self)
+        for part in PARTS:
+            tx.removed.add(self._rel(slug, part))
+        for p in folder.iterdir():  # a Finder .DS_Store: gone in this commit too
+            if p.is_file() and p.name.startswith("."):
+                p.unlink()
+        sha = tx.commit("desk: delete project %s: %s" % (slug, title), "session=" + _session(session))
+        return {"project": slug, "title": title, "open": left, "commit": sha,
+                "summary": "Deleted the project %s" % title}
+
+    def remove_spec(self, project, which, session: str = "") -> dict:
+        """Take a line out of a project's spec: by its key ("Power"), or a plain bullet by
+        its text. 404 when no line matches."""
+        slug = self._part(project, "spec")
+        rel = self._rel(slug, "spec")
+        tx = _Tx(self)
+        text, gone = df.remove_spec_line(tx.read(rel), _clean(which))
+        if not gone:
+            raise VaultError(404, "no spec line '%s' in %s" % (_clean(which)[:60], self._title(slug)))
+        tx.staged[rel] = text
+        title = self._title(slug)
+        sha = tx.commit("desk: remove spec %s: %s" % (slug, gone[0][:50]), "session=" + _session(session))
+        return {"project": slug, "title": title, "removed": gone, "commit": sha,
+                "summary": "Removed from %s's spec: %s" % (title, "; ".join(gone))}
+
     def projects(self) -> list:
         seen: dict = {}
         for date, files in self.git.recent_touches():

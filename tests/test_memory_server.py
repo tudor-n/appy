@@ -372,6 +372,19 @@ class DeskRouteTests(unittest.TestCase):
         self.assertEqual(taken.status_code, 409)
         self.assertIn("error", taken.json())
 
+    def test_delete_project_and_remove_spec(self):
+        self.add(kind="spec", text="Power: 6 V\nFrame: aluminium")
+        r = self.http.post("/desk/remove_spec", json={"project": "dummy", "line": "power", "session": SID})
+        self.assertEqual((r.status_code, r.json()["removed"]), (200, ["Power: 6 V"]))
+        missing = self.http.post("/desk/remove_spec", json={"project": "dummy", "line": "power"})
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn("error", missing.json())
+        r = self.http.post("/desk/delete_project", json={"project": "dummy", "session": SID})
+        self.assertEqual((r.status_code, r.json()["project"]), (200, "dummy"))
+        self.assertEqual(self.http.get("/desk/projects").json()["projects"], [])
+        again = self.http.post("/desk/delete_project", json={"project": "dummy"})
+        self.assertEqual(again.status_code, 404)
+
     def test_add_then_agenda_and_projects(self):
         r = self.add()
         self.assertEqual(r.status_code, 200)

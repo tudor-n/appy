@@ -307,6 +307,51 @@ class DeskTests(unittest.TestCase):
                     self.desk.rename(project, to, now=NOW)
                 self.assertEqual(cm.exception.status, status)
 
+    def test_delete_project_and_undo_brings_it_back(self):
+        self.desk.add("spec", "Wrist servo: MG996R", project="dummy", now=NOW)
+        self.desk.add("task", "Print the clamp", project="dummy", now=NOW)
+        self.desk.add("task", "Buy tape", now=NOW)
+        (self.root / "projects" / "dummy" / ".DS_Store").write_bytes(b"x")
+        r = self.desk.delete_project("Dummy")
+        self.assertEqual((r["project"], r["title"], r["open"]), ("dummy", "Dummy", 1))
+        self.assertEqual(r["summary"], "Deleted the project Dummy")
+        self.assertFalse((self.root / "projects" / "dummy").exists())
+        self.assertEqual(self.desk.projects(), [])
+        self.assertEqual([i["text"] for i in self.desk.agenda(today=NOW.date())["items"]], ["Buy tape"])
+        self.assertTrue(self.desk.git.undo_target()[1].startswith("desk: delete project dummy"))
+        self.desk.undo(expect=r["commit"])
+        self.assertEqual([p["slug"] for p in self.desk.projects()], ["dummy"])
+        self.assertIn("Wrist servo: MG996R", (self.root / "projects/dummy/spec.md").read_text())
+
+    def test_delete_project_refusals(self):
+        self.desk.add("note", "x", project="dummy", now=NOW)
+        (self.root / "projects" / "dummy" / "wiring.png").write_bytes(b"x")
+        for project, status in (("dummy", 409), ("nope", 404), ("general", 400), ("", 400)):
+            with self.subTest(project):
+                with self.assertRaises(VaultError) as cm:
+                    self.desk.delete_project(project)
+                self.assertEqual(cm.exception.status, status)
+        self.assertTrue((self.root / "projects/dummy/notes.md").exists())
+
+    def test_remove_spec_and_undo(self):
+        self.desk.add("spec", "Wrist servo: MG996R\nPower: 6 V", project="dummy", now=NOW)
+        r = self.desk.remove_spec("dummy", "power")
+        self.assertEqual((r["project"], r["removed"]), ("dummy", ["Power: 6 V"]))
+        self.assertEqual(r["summary"], "Removed from Dummy's spec: Power: 6 V")
+        spec = self.desk.view("dummy", "spec")["sections"]
+        self.assertEqual([l["key"] for s in spec for l in s["lines"]], ["Wrist servo"])
+        self.desk.undo(expect=r["commit"])
+        self.assertIn("Power: 6 V", (self.root / "projects/dummy/spec.md").read_text())
+
+    def test_remove_spec_refusals(self):
+        self.desk.add("spec", "Wrist servo: MG996R", project="dummy", now=NOW)
+        for project, which, status in (("dummy", "Frame", 404), ("nope", "x", 404),
+                                       ("general", "x", 400)):
+            with self.subTest(which):
+                with self.assertRaises(VaultError) as cm:
+                    self.desk.remove_spec(project, which)
+                self.assertEqual(cm.exception.status, status)
+
     def test_projects_listing(self):
         self.desk.add("task", "a", project="fifi", now=NOW); self.desk.add("note", "b", project="dummy", now=NOW)
         ps = self.desk.projects()

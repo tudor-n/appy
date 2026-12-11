@@ -5,11 +5,30 @@ from datetime import date
 
 from appy_memory.desk_files import (
     Item, agenda_key, append_dated, check_when, format_item, label, parse_item,
-    parse_journal, parse_notes, parse_spec, set_spec_line, spec_lines, when_date,
+    parse_journal, parse_notes, parse_spec, remove_spec_line, set_spec_line, spec_lines,
+    when_date,
 )
 
 
 class DeskFilesTest(unittest.TestCase):
+    SPEC = "# Dummy\n- Wrist servo: MG996R\n- Power: 6 V\n- PETG gripper\n## Old\n- power: 5 V\n"
+
+    def test_remove_spec_line_by_key_any_case_everywhere(self):
+        text, gone = remove_spec_line(self.SPEC, "power")
+        self.assertEqual(gone, ["Power: 6 V", "power: 5 V"])
+        self.assertEqual(text, "# Dummy\n- Wrist servo: MG996R\n- PETG gripper\n## Old\n")
+
+    def test_remove_spec_line_by_the_whole_line_or_a_plain_bullet(self):
+        self.assertEqual(remove_spec_line(self.SPEC, "- Wrist servo: something else")[1],
+                         ["Wrist servo: MG996R"])
+        text, gone = remove_spec_line(self.SPEC, "petg GRIPPER")
+        self.assertEqual(gone, ["PETG gripper"])
+        self.assertNotIn("PETG", text)
+
+    def test_remove_spec_line_that_isnt_there(self):
+        for which in ("Frame", "", "  ", "Dummy", "Old"):  # (nor the title or a heading)
+            with self.subTest(which):
+                self.assertEqual(remove_spec_line(self.SPEC, which), (self.SPEC, []))
     def test_item_round_trip(self):
         line = "- [ ] Order two more servos · due 2026-12-05 · prio high · id t-3f2a"
         item = parse_item(line)

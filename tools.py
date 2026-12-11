@@ -520,14 +520,18 @@ DESK_TOOL_SCHEMAS = [
                 "yourself to answer a question. done: tick an item off (mark X as done). change/delete: an existing item. "
                 "done/change/delete take its id or query words (never search first to move, tick or change something); change sets due, remind (a new "
                 "date; push/reschedule a reminder = remind), prio, or move_to (to move an item to another project). rename: give a project "
-                "a new name (project + text, the new name). project is a slug from [Projects]."
+                "a new name (project + text, the new name). delete_project: delete a whole project with "
+                "everything in it, only when asked to delete the project itself (Undo brings it back). "
+                "remove_spec: take a line out of a project's spec (project + text, the line's key). "
+                "project is a slug from [Projects]."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
                                "enum": ["agenda", "projects", "open", "close", "search", "read",
-                                        "done", "change", "delete", "rename"]},
+                                        "done", "change", "delete", "rename", "delete_project",
+                                        "remove_spec"]},
                     "project": {"type": "string"},
                     "query": {"type": "string"},
                     "part": {"type": "string", "enum": ["overview", "spec", "tasks", "journal", "notes"]},
@@ -1867,6 +1871,16 @@ _DESK_RENAME = re.compile(
     r"\s*[?.!]*\s*$", re.IGNORECASE)
 
 
+# "delete the fifi project", "get rid of project fifi": only with the word "project" and
+# only a project's name besides ("delete the servo task from the dummy project" is an item)
+_DESK_DELETE_PROJECT = re.compile(
+    _LEAD + r"(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+    r"(?:delete|remove|get\s+rid\s+of|scrap|trash|drop)\s+(?:the\s+|my\s+)?"
+    r"(?:project\s+(?P<a>.+?)|(?P<b>.+?)\s+project)"
+    r"(?:[\s,]+(?:please|pls|thanks|thank\s+you|bud|buddy|appy))*\s*[?.!]*\s*$",
+    re.IGNORECASE)
+
+
 # "mark the servo order as done", "tick off the dentist", "cross the filament task off":
 # seen live, Gemma filed "Servo order: done" as a new task instead
 # The item: no comma, no verb or "when" ("check if the lamp is off", "Mark is done with his
@@ -1953,6 +1967,8 @@ def desk_call(text: str, now: datetime.datetime | None = None) -> ForcedCall | N
     if (renamed := _DESK_RENAME.match(text)) and (call := _rename_call(
             renamed.group("old") or renamed.group("old2"), renamed.group("new") or renamed.group("new2"))):
         return call
+    if (gone := _DESK_DELETE_PROJECT.match(text)) and (slug := _project_named(gone["a"] or gone["b"])):
+        return ForcedCall("desk", {"action": "delete_project", "project": slug})
     if (opened := _DESK_OPEN.match(text)) and (call := _open_call(opened.group("what"))):
         return call
     if _DESK_CLOSE.match(text) and _desk.is_open():

@@ -129,6 +129,27 @@ def set_spec_line(text: str, title: str, line: str) -> Tuple[str, Optional[str]]
     return "\n".join(lines) + "\n", None
 
 
+def remove_spec_line(text: str, which: str) -> Tuple[str, List[str]]:
+    """Take spec lines out: every `- key: value` line whose key is `which` (or its part
+    before a ":": "Power: 6 V" means the Power line), or a plain bullet whose text is
+    `which`; case-blind. Returns the new text and the lines taken out (bullets dropped)."""
+    want = which.strip().removeprefix("- ").strip().lower()
+    key = want.split(":", 1)[0].strip()
+    if not key:
+        return text, []
+    kept, gone = [], []
+    for line in text.splitlines():
+        found = _spec_key(line)
+        bare = line[2:].strip().lower() if line.startswith("- ") else None
+        if (found is not None and found == key) or (found is None and bare == want):
+            gone.append(line[2:].strip())
+        else:
+            kept.append(line)
+    if not gone:
+        return text, []
+    return "\n".join(kept) + "\n", gone
+
+
 _KEYED = re.compile(r"^[^:;]{1,40}:\s*\S")
 
 

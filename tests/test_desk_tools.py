@@ -178,7 +178,7 @@ class DeskToolTests(unittest.TestCase):
         self.assertEqual(by["desk_add"]["required"], ["kind", "text"])
         self.assertEqual(by["desk"]["properties"]["action"]["enum"],
                          ["agenda", "projects", "open", "close", "search", "read", "done",
-                          "change", "delete", "rename"])
+                          "change", "delete", "rename", "delete_project", "remove_spec"])
         self.assertEqual(by["desk"]["properties"]["part"]["enum"],
                          ["overview", "spec", "tasks", "journal", "notes"])
         self.assertNotIn("said", by["desk_add"]["properties"])
@@ -369,6 +369,22 @@ class DeskToolTests(unittest.TestCase):
         for text in ("yo bud remind me to buy solder", "bud, add a task: buy solder"):
             with self.subTest(text):
                 self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+
+    def test_delete_a_project(self):
+        for text, slug in (("delete the fifi project", "fifi"), ("remove project fifi", "fifi"),
+                           ("yo bud get rid of the dummy arm project please", "dummy"),
+                           ("Appy, can you delete the Fifi project?", "fifi"),
+                           ("scrap my dummy project", "dummy")):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall(
+                    "desk", {"action": "delete_project", "project": slug}))
+        # an item in a project, a project the desk hasn't got, no "project": not this
+        for text in ("delete the servo task from the dummy project", "delete the lumen project",
+                     "delete fifi", "remove the power line from the fifi project",
+                     "delete the fifi project's tasks"):
+            with self.subTest(text):
+                call = tools.desk_call(text)
+                self.assertFalse(call and (call.fallback_args or {}).get("action") == "delete_project")
 
     def test_rename_a_project(self):
         tools.set_desk_projects(PROJECTS + [{"slug": "dummy-tech", "title": "Dummy tech"}])
