@@ -2,7 +2,7 @@ import json
 import unittest
 
 from desk_client import UNREACHABLE
-from desk_view import DeskView
+from desk_view import UNREACHABLE_TEXT, DeskView
 
 
 def entry(id, text, project=None, label="", prio="normal", overdue=False):
@@ -67,17 +67,38 @@ class FakeClient:
         return self.rename_result
 
     view_result = None
+    spec_sections = [{"name": "Hardware", "lines": ["a: b"]}]
+    journal_days = []
+    journal_result = None  # None: answer with journal_days
 
     def view(self, project, part):
         self.calls.append(("view", project, part))
         if self.view_result is not None:
             return self.view_result
+        if part == "journal":
+            if self.journal_result is not None:
+                return self.journal_result
+            return {"slug": project, "title": project.upper(), "part": part,
+                    "days": self.journal_days}
         return {"slug": project, "title": project.upper(), "part": part,
-                "sections": [{"name": "Hardware", "lines": ["a: b"]}]}
+                "sections": self.spec_sections}
 
     def item(self, id, action, **fields):
         self.calls.append(("item", id, action, fields))
         return self.item_result
+
+    delete_result = {"project": "dummy", "title": "DUMMY", "open": 1, "commit": "c7",
+                     "summary": "Deleted the project DUMMY"}
+    remove_result = {"project": "dummy", "title": "DUMMY", "removed": ["Power: 6 V"],
+                     "commit": "c8", "summary": "Removed from DUMMY's spec: Power: 6 V"}
+
+    def delete_project(self, project):
+        self.calls.append(("delete_project", project))
+        return self.delete_result
+
+    def remove_spec(self, project, line):
+        self.calls.append(("remove_spec", project, line))
+        return self.remove_result
 
     def undo(self, expect=None):
         self.calls.append(("undo", expect))
@@ -126,14 +147,20 @@ class DeskViewTests(unittest.TestCase):
         card = self.ui.cards()[0]
         self.assertEqual([i["kind"] for i in card["items"]], ["reminder", "task"])
 
-    def test_agenda_caps_at_six_and_counts_more(self):
+    def test_agenda_card_gets_every_item_to_scroll(self):
         self.client.items = [entry("t-%04d" % n, "item %d" % n) for n in range(9)]
         out = json.loads(self.view.run("agenda"))
         card = self.ui.cards()[0]
-        self.assertEqual(len(card["items"]), 6)
-        self.assertEqual(card["more"], 3)
-        self.assertEqual(len(out["items"]), 8)
+        self.assertEqual(len(card["items"]), 9)
+        self.assertEqual(card["more"], 0)
+        self.assertEqual(len(out["items"]), 8)  # the model still reads only the first few
         self.assertEqual(out["total"], 9)
+
+    def test_agenda_card_caps_a_huge_list_and_counts_more(self):
+        self.client.items = [entry("t-%04d" % n, "item %d" % n) for n in range(130)]
+        self.view.run("agenda")
+        card = self.ui.cards()[0]
+        self.assertEqual((len(card["items"]), card["more"]), (100, 30))
 
     def test_agenda_for_a_project_uses_its_title_and_hides_project_names(self):
         self.client.items = [entry("t-1", "a", project="dummy"), entry("t-2", "b", project="dummy")]
@@ -328,6 +355,116 @@ class DeskViewTests(unittest.TestCase):
         self.view._drain()
         self.assertEqual(self.ui.events[0], ("pill", "undone", "Reopened: buy tape", "c5"))
         self.assertEqual(self.ui.events[1][0], "card")
+
+    def test_open_without_a_part_shows_the_overview(self):
+        self.client.spec_sections = [
+            {"name": "", "lines": [{"key": "Wrist servo", "value": "MG996R"},
+                                   {"key": "About", "value": "A robot arm that hands me tools"},
+                                   {"key": "", "value": "PETG gripper"}]},
+            {"name": "Software", "lines": [{"key": "a", "value": "1"}, {"key": "b", "value": "2"},
+                                           {"key": "c", "value": "3"}]}]
+        self.client.items = [entry("t-%d" % n, "task %d" % n, project="dummy", label="Fri")
+                             for n in range(5)] + [entry("t-9", "elsewhere")]
+        self.client.journal_days = [{"date": "2026-12-03", "entries": ["one", "two", "three"]},
+                                    {"date": "2026-12-01", "entries": ["old"]}]
+        out = json.loads(self.view.run("open", project="dummy"))
+        self.assertEqual((out["shown"], out["part"]), ("dummy", "overview"))
+        card = self.ui.cards()[-1]
+        self.assertEqual((card["view"], card["part"], card["title"]), ("project", "overview", "DUMMY"))
+        self.assertEqual(card["about"], "A robot arm that hands me tools")
+        self.assertEqual([l["value"] for l in card["sections"][0]["lines"]],
+                         ["MG996R", "PETG gripper", "1", "2"])  # the about line isn't repeated
+        self.assertEqual([i["text"] for i in card["items"]], ["task 0", "task 1", "task 2"])
+        self.assertEqual((card["more"], card["open"], card["changed"]), (2, 5, "2026-12-03"))
+        self.assertTrue(all(set(i) <= {"id", "text", "kind", "label", "prio", "overdue", "project"}
+                            and i["project"] is None for i in card["items"]))
+        self.assertEqual(card["days"], [{"date": "2026-12-03", "entries": ["two", "three"]}])
+
+    def test_an_overview_without_about_tasks_or_journal(self):
+        self.client.spec_sections = []
+        self.client.items = []
+        self.client.journal_result = {"error": "boom", "status": 500}
+        self.view.run("open", project="dummy")
+        card = self.ui.cards()[-1]
+        self.assertEqual((card["about"], card["sections"], card["items"], card["days"],
+                          card["open"], card["more"]), ("", [], [], [], 0, 0))
+
+    def test_an_overview_whose_spec_fails_is_an_error(self):
+        self.client.view_result = {"error": "no project 'nope'", "status": 404}
+        out = json.loads(self.view.run("open", project="nope"))
+        self.assertEqual(out["error"], "no project 'nope'")
+        self.assertEqual(self.ui.cards(), [])
+
+    def test_reading_the_overview_reads_the_spec(self):
+        calls = []
+        self.client.read = lambda project, part: calls.append((project, part)) or '{"text": "x"}'
+        self.view.run("read", project="dummy", part="overview")
+        self.assertEqual(calls, [("dummy", "spec")])
+
+    def test_the_back_button_shows_the_projects(self):
+        self.view.run("open", project="dummy", part="journal")
+        self.view.clicked_projects()
+        self.view._drain()
+        card = self.ui.cards()[-1]
+        self.assertEqual(card["view"], "projects")
+        self.assertEqual([p["slug"] for p in card["projects"]], ["dummy", "appy"])
+        # a refresh now keeps the projects, and the next project opens on its overview
+        self.view._refresh_open()
+        self.assertEqual(self.ui.cards()[-1]["view"], "projects")
+        self.view.clicked_open("appy", "")
+        self.view._drain()
+        self.assertEqual(self.ui.cards()[-1]["part"], "overview")
+
+    def test_a_failed_back_click_shows_an_error_and_keeps_the_card(self):
+        self.view.run("open", project="dummy")
+        shown = self.ui.cards()[-1]
+        self.client.projects = lambda: None
+        self.view.clicked_projects()
+        self.view._drain()
+        self.assertIn(("error", UNREACHABLE_TEXT), self.ui.events)
+        self.assertEqual(self.ui.cards()[-1], shown)
+
+    def test_delete_project_shows_a_pill_and_the_projects(self):
+        self.view.run("open", project="dummy")
+        self.client.view_result = {"error": "no project 'dummy'", "status": 404}  # it's gone
+        self.client.projects_list = [p for p in self.client.projects_list if p["slug"] != "dummy"]
+        out = json.loads(self.view.run("delete_project", project="dummy"))
+        self.assertEqual((out["deleted"], out["title"], out["open_items_with_it"]), ("dummy", "DUMMY", 1))
+        self.assertIn(("pill", "delete", "Deleted the project DUMMY", "c7"), self.ui.events)
+        self.assertEqual(self.ui.about[-1]["what"], "project")
+        self.assertEqual(self.ui.about[-1]["detail"], "DUMMY")
+        self.assertEqual(self.seen[-1], self.client.projects_list)
+        card = self.ui.cards()[-1]
+        self.assertEqual((card["view"], [p["slug"] for p in card["projects"]]), ("projects", ["appy"]))
+
+    def test_delete_project_errors(self):
+        self.assertIn("needs project", json.loads(self.view.run("delete_project"))["error"])
+        self.client.delete_result = {"error": "no project 'nope'", "status": 404}
+        out = json.loads(self.view.run("delete_project", project="nope"))
+        self.assertEqual(out["error"], "no project 'nope'")
+        self.client.delete_result = None
+        self.assertEqual(json.loads(self.view.run("delete_project", project="x"))["error"],
+                         UNREACHABLE_TEXT)
+        self.assertFalse([e for e in self.ui.events if e[0] == "pill"])
+
+    def test_remove_spec_shows_a_pill_and_refreshes_the_spec(self):
+        self.view.run("open", project="dummy", part="spec")
+        before = len(self.ui.cards())
+        out = json.loads(self.view.run("remove_spec", project="dummy", text="Power"))
+        self.assertEqual(out, {"ok": True, "project": "dummy", "removed": ["Power: 6 V"]})
+        self.assertIn(("remove_spec", "dummy", "Power"), self.client.calls)
+        self.assertIn(("pill", "delete", "Removed from DUMMY's spec: Power: 6 V", "c8"), self.ui.events)
+        self.assertEqual((self.ui.about[-1]["what"], self.ui.about[-1]["detail"]), ("spec", "Power: 6 V"))
+        self.assertEqual(len(self.ui.cards()), before + 1)  # the open spec re-sent
+
+    def test_remove_spec_errors(self):
+        for args in ({}, {"project": "dummy"}, {"project": "dummy", "text": "  "}):
+            with self.subTest(args):
+                self.assertIn("needs project and text", json.loads(self.view.run("remove_spec", **args))["error"])
+        self.client.remove_result = {"error": "no spec line 'x' in DUMMY", "status": 404}
+        self.assertEqual(json.loads(self.view.run("remove_spec", project="dummy", text="x"))["error"],
+                         "no spec line 'x' in DUMMY")
+        self.assertFalse([e for e in self.ui.events if e[0] == "pill"])
 
     def test_clicked_open_switches_to_the_project_view(self):
         self.view.clicked_open("dummy", "journal")

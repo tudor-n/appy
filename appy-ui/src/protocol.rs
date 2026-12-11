@@ -280,6 +280,8 @@ pub enum DeskView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeskPart {
+    /// What the project is and does, at a glance (made by desk_view.py).
+    Overview,
     #[default]
     Spec,
     Tasks,
@@ -314,6 +316,15 @@ pub struct DeskCard {
     pub days: Vec<JournalDay>,
     #[serde(default)]
     pub lines: Vec<NoteLine>,
+    /// The overview: what the project is and does (its spec's `about` line, maybe empty),
+    /// its open tasks and when it last changed. It also fills `sections` (a few spec
+    /// facts), `items` + `more` (the next tasks) and `days` (the newest journal day).
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub open: u32,
+    #[serde(default)]
+    pub changed: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -459,6 +470,8 @@ pub enum ClientEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         part: Option<DeskPart>,
     },
+    /// Show the projects list (the project view's back button).
+    DeskProjects,
     /// Undo the newest desk change, or exactly `commits` (newest first).
     DeskUndo {
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -847,6 +860,14 @@ mod tests {
         );
         assert_eq!(tasks.part, DeskPart::Tasks);
 
+        let overview = card(
+            r#"{"type":"widget","widget":"desk","view":"project","slug":"dummy","title":"DUMMY","part":"overview","about":"A robot arm","sections":[],"items":[],"more":0,"open":4,"changed":"2026-12-03","days":[]}"#,
+        );
+        assert_eq!(
+            (overview.part, overview.about.as_str(), overview.open, overview.changed.as_str()),
+            (DeskPart::Overview, "A robot arm", 4, "2026-12-03")
+        );
+
         // A view this UI doesn't know still parses
         let odd = card(r#"{"type":"widget","widget":"desk","view":"calendar"}"#);
         assert_eq!(odd.view, DeskView::Unknown);
@@ -882,6 +903,8 @@ mod tests {
         assert_eq!(json, r#"{"type":"desk_done","id":"t-1"}"#);
         let json = serde_json::to_string(&ClientEvent::DeskUndone { id: "t-1".into() }).unwrap();
         assert_eq!(json, r#"{"type":"desk_undone","id":"t-1"}"#);
+        let json = serde_json::to_string(&ClientEvent::DeskProjects).unwrap();
+        assert_eq!(json, r#"{"type":"desk_projects"}"#);
         let json = serde_json::to_string(&ClientEvent::DeskOpen {
             slug: "dummy".into(),
             part: None,

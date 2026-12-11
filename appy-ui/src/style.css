@@ -317,6 +317,26 @@ button.effort-opt.active:hover {
     font-size: 12px;
     font-weight: 600;
 }
+/* The project view's way back to the projects list */
+button.desk-back {
+    background-image: none;
+    background-color: transparent;
+    color: #000000;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    border-radius: 999px;
+    min-height: 0;
+    min-width: 0;
+    margin: -2px 0 -2px -6px;
+    padding: 0 7px 1px 7px;
+    font-size: 16px;
+    font-weight: 600;
+    transition: background-color 160ms ease;
+}
+button.desk-back:hover {
+    background-color: rgba(0, 0, 0, 0.08);
+}
 .desk-tabs {
     margin-bottom: 6px;
 }
@@ -432,6 +452,33 @@ button.desk-row.struck .desk-text {
 }
 .desk-lines {
     margin-left: 6px;
+}
+/* The overview: what the project is and does, then how it stands */
+.desk-about {
+    font-size: 12.5px;
+    margin-bottom: 6px;
+}
+.desk-status {
+    margin: 6px 0 0 0;
+}
+/* The desk card's body scrolls (a long to-do list): unlike the rest of the overlay, it
+   shows a slim scrollbar so that's plain */
+.desk-card scrollbar {
+    opacity: 1;
+    background: transparent;
+    border: none;
+    margin-left: 4px;
+}
+.desk-card scrollbar slider {
+    min-width: 4px;
+    min-height: 24px;
+    border: none;
+    border-radius: 999px;
+    background-color: rgba(0, 0, 0, 0.22);
+}
+.desk-card scrollbar slider:hover,
+.desk-card scrollbar.dragging slider {
+    background-color: rgba(0, 0, 0, 0.36);
 }
 
 /* Memory review panel: what the consolidator learned, floating above (or below) the

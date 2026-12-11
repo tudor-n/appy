@@ -497,7 +497,8 @@ DESK_TOOL_SCHEMAS = [
                     "text": {"type": "string", "description": (
                         "One short sentence. For spec: Key: value, one fact per line, several "
                         "facts on several lines (e.g. \"Wrist servo: MG996R, 180°\\nFrame: "
-                        "aluminium\"); the same key later replaces the old value.")},
+                        "aluminium\"); the same key later replaces the old value. About: says what the "
+                        "project is and does (its overview).")},
                     "project": {"type": "string"},
                     "due": {"type": "string"},
                     "remind": {"type": "string"},
@@ -514,22 +515,26 @@ DESK_TOOL_SCHEMAS = [
             "name": "desk",
             "description": (
                 "Show or change things on the desk. agenda: what is due, open or to do (project optional). "
-                "projects: list them. open: put a project's spec/tasks/journal/notes on the "
-                "card (project + part; show my fifi tasks is open fifi tasks); close: close the card. read/search: get text for "
+                "projects: list them. open: put a project's overview/spec/tasks/journal/notes on the "
+                "card (project + part, overview if none; show my fifi tasks is open fifi tasks); close: close the card. read/search: get text for "
                 "yourself to answer a question. done: tick an item off (mark X as done). change/delete: an existing item. "
                 "done/change/delete take its id or query words (never search first to move, tick or change something); change sets due, remind (a new "
                 "date; push/reschedule a reminder = remind), prio, or move_to (to move an item to another project). rename: give a project "
-                "a new name (project + text, the new name). project is a slug from [Projects]."
+                "a new name (project + text, the new name). delete_project: delete a whole project with "
+                "everything in it, only when asked to delete the project itself (Undo brings it back). "
+                "remove_spec: take a line out of a project's spec (project + text, the line's key). "
+                "project is a slug from [Projects]."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
                                "enum": ["agenda", "projects", "open", "close", "search", "read",
-                                        "done", "change", "delete", "rename"]},
+                                        "done", "change", "delete", "rename", "delete_project",
+                                        "remove_spec"]},
                     "project": {"type": "string"},
                     "query": {"type": "string"},
-                    "part": {"type": "string", "enum": ["spec", "tasks", "journal", "notes"]},
+                    "part": {"type": "string", "enum": ["overview", "spec", "tasks", "journal", "notes"]},
                     "id": {"type": "string", "description": "Item id, e.g. t-1a2b."},
                     "due": {"type": "string"},
                     "remind": {"type": "string", "description": "New reminder date: push the dentist to Tuesday sets remind."},
@@ -1866,6 +1871,16 @@ _DESK_RENAME = re.compile(
     r"\s*[?.!]*\s*$", re.IGNORECASE)
 
 
+# "delete the fifi project", "get rid of project fifi": only with the word "project" and
+# only a project's name besides ("delete the servo task from the dummy project" is an item)
+_DESK_DELETE_PROJECT = re.compile(
+    _LEAD + r"(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+    r"(?:delete|remove|get\s+rid\s+of|scrap|trash|drop)\s+(?:the\s+|my\s+)?"
+    r"(?:project\s+(?P<a>.+?)|(?P<b>.+?)\s+project)"
+    r"(?:[\s,]+(?:please|pls|thanks|thank\s+you|bud|buddy|appy))*\s*[?.!]*\s*$",
+    re.IGNORECASE)
+
+
 # "mark the servo order as done", "tick off the dentist", "cross the filament task off":
 # seen live, Gemma filed "Servo order: done" as a new task instead
 # The item: no comma, no verb or "when" ("check if the lamp is off", "Mark is done with his
@@ -1952,6 +1967,8 @@ def desk_call(text: str, now: datetime.datetime | None = None) -> ForcedCall | N
     if (renamed := _DESK_RENAME.match(text)) and (call := _rename_call(
             renamed.group("old") or renamed.group("old2"), renamed.group("new") or renamed.group("new2"))):
         return call
+    if (gone := _DESK_DELETE_PROJECT.match(text)) and (slug := _project_named(gone["a"] or gone["b"])):
+        return ForcedCall("desk", {"action": "delete_project", "project": slug})
     if (opened := _DESK_OPEN.match(text)) and (call := _open_call(opened.group("what"))):
         return call
     if _DESK_CLOSE.match(text) and _desk.is_open():

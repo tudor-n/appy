@@ -15,7 +15,7 @@ from typing import Callable, Optional
 
 from desk_client import UNREACHABLE, is_outage
 
-AGENDA_SHOWN = 6  # items on the card
+AGENDA_SHOWN = 100  # items on the card (it scrolls); past this, "+ N more"
 AGENDA_LISTED = 8  # items named in a tool result
 UNREACHABLE_TEXT = json.loads(UNREACHABLE)["error"]
 ITEM_FIELDS = ("text", "due", "remind", "prio", "move_to")
@@ -23,6 +23,14 @@ PILL_KINDS = {"done": "done", "undone": "undone", "change": "change", "delete": 
 CARD_ITEM_FIELDS = ("id", "text", "kind", "label", "prio", "overdue", "project")
 DESK_KINDS = {"add", "undo", *PILL_KINDS.values()}  # every `kind` of a desk_committed pill
 MATCHES_LISTED = 8  # candidates named when query words match several items
+# The overview tab: the spec line that says what the project is and does (its key, any of
+# these, case-blind), then a few more spec facts, the next open tasks and the newest
+# journal day's last entries
+ABOUT_KEYS = ("about", "description", "summary", "purpose", "what it is", "what it does",
+              "goal")
+OVERVIEW_FACTS = 4
+OVERVIEW_NEXT = 3
+OVERVIEW_LATEST = 2
 # Words in a query that don't pick out an item ("tick off the servo task")
 _QUERY_FILLER = frozenset({"the", "a", "an", "my", "to", "of", "for", "on", "in", "task",
                            "reminder", "item", "todo"})
@@ -47,6 +55,21 @@ def _add_detail(data: dict, text: str, summary: str) -> str:
     return (f"{project}: " if project else "") + text + (f" · {when}" if when else "")
 
 
+def _about_and_facts(sections: list) -> tuple:
+    """The overview's description (the first spec line keyed like `ABOUT_KEYS`, else "")
+    and the first `OVERVIEW_FACTS` other spec lines, as one unnamed section (or none)."""
+    about, facts = "", []
+    for section in sections:
+        for line in section.get("lines") or []:
+            if not isinstance(line, dict):
+                continue
+            if not about and str(line.get("key") or "").strip().lower() in ABOUT_KEYS:
+                about = str(line.get("value") or "")
+            elif len(facts) < OVERVIEW_FACTS:
+                facts.append(line)
+    return about, ([{"name": "", "lines": facts}] if facts else [])
+
+
 def _agenda_line(item: dict) -> str:
     """"Buy filament (Fri) #t-1a2b": the id lets the model tick it off or change it."""
     label = f" ({item['label']})" if item.get("label") else ""
@@ -63,7 +86,7 @@ class DeskView:
         self._view = "agenda"  # "agenda" | "projects" | "project"
         self._filter: Optional[str] = None  # agenda's project filter
         self._slug: Optional[str] = None  # the project view's project
-        self._part = "spec"
+        self._part = "overview"
         self._payload: Optional[dict] = None  # what the card shows now
         self._projects: list = []
         self._jobs: queue.Queue = queue.Queue()
@@ -130,8 +153,9 @@ class DeskView:
     def _run(self, action: str, args: dict) -> str:
         if action == "search":
             return self.client.search(args.get("query", ""), args.get("project"))
-        if action == "read":
-            return self.client.read(args.get("project", ""), args.get("part", "spec"))
+        if action == "read":  # (the overview is only a card: its text is the spec's)
+            part = args.get("part") or "spec"
+            return self.client.read(args.get("project", ""), "spec" if part == "overview" else part)
         if action == "close":
             with self._lock:
                 self._open, self._payload = False, None
@@ -144,11 +168,15 @@ class DeskView:
         if action == "open":
             if not args.get("project"):
                 return _err("open needs a project")
-            return self._show("project", None, args["project"], args.get("part") or "spec")
+            return self._show("project", None, args["project"], args.get("part") or "overview")
         if action in PILL_KINDS:
             return self._item_action(action, args)
         if action == "rename":
             return self._rename(args)
+        if action == "delete_project":
+            return self._delete_project(args)
+        if action == "remove_spec":
+            return self._remove_spec(args)
         return _err(f"unknown desk action {action}")
 
     def _rename(self, args: dict) -> str:
@@ -174,6 +202,43 @@ class DeskView:
         self._refresh_open(fresh=False)  # just refreshed
         return json.dumps({"renamed": result.get("was"), "to": result.get("project"),
                            "title": result.get("title")})
+
+    def _delete_project(self, args: dict) -> str:
+        """delete_project: project. Its pill's Undo brings the whole project back; an open
+        card showing it falls back to the projects."""
+        if not args.get("project"):
+            return _err("delete_project needs project (which one)")
+        result = self.client.delete_project(args["project"])
+        if result is None:
+            return _err(UNREACHABLE_TEXT)
+        if "error" in result:
+            return json.dumps(_error(result))
+        title = str(result.get("title") or result.get("project") or "")
+        if result.get("commit"):
+            self.ui.desk_committed("delete", str(result.get("summary") or ""),
+                                   str(result["commit"]), what="project", detail=title)
+        self.refresh_projects()
+        self._refresh_open(fresh=False)  # just refreshed
+        return json.dumps({"deleted": result.get("project"), "title": title,
+                           "open_items_with_it": result.get("open", 0),
+                           "undo": "the pill's Undo brings it back"})
+
+    def _remove_spec(self, args: dict) -> str:
+        """remove_spec: project + text (the line's key, or a plain line's text)."""
+        if not args.get("project") or not str(args.get("text") or "").strip():
+            return _err("remove_spec needs project and text (the spec line's key)")
+        result = self.client.remove_spec(args["project"], str(args["text"]))
+        if result is None:
+            return _err(UNREACHABLE_TEXT)
+        if "error" in result:
+            return json.dumps(_error(result))
+        removed = [str(line) for line in result.get("removed") or []]
+        if result.get("commit"):
+            self.ui.desk_committed("delete", str(result.get("summary") or ""),
+                                   str(result["commit"]), what="spec",
+                                   detail="; ".join(removed))
+        self._refresh_open()
+        return json.dumps({"ok": True, "project": result.get("project"), "removed": removed})
 
     def _item_action(self, action: str, args: dict) -> str:
         id = str(args.get("id") or "").lstrip("#")  # as the agenda lines show it
@@ -238,8 +303,12 @@ class DeskView:
     def clicked_undone(self, id: str) -> None:
         self._jobs.put(("item", id, "undone"))
 
-    def clicked_open(self, slug: str, part: str = "spec") -> None:
-        self._jobs.put(("open", slug, part or "spec"))
+    def clicked_open(self, slug: str, part: str = "overview") -> None:
+        self._jobs.put(("open", slug, part or "overview"))
+
+    def clicked_projects(self) -> None:
+        """The project view's back button: the projects list."""
+        self._jobs.put(("projects",))
 
     def undo(self, commits: Optional[list] = None) -> None:
         """Undo the newest desk change, or exactly `commits` (newest first), stopping at
@@ -281,6 +350,11 @@ class DeskView:
             if "error" in result:
                 self.ui.desk_error(result["error"])
                 self._resend()
+        elif kind == "projects":
+            result = json.loads(self._show("projects", None, None, None))
+            if "error" in result:
+                self.ui.desk_error(result["error"])
+                self._resend()
         elif kind == "undo":
             for expect in job[1] or [None]:
                 if not self._undo_one(expect):
@@ -316,7 +390,7 @@ class DeskView:
             payload, result = built["payload"], built["result"]
             self._view, self._filter, self._slug = view, project, slug
             if view == "project":
-                self._part = part or "spec"
+                self._part = part or "overview"
             self._open, self._payload = True, payload
             self.ui.desk_card(payload)
             return json.dumps({**result, "card": "open"})
@@ -352,7 +426,7 @@ class DeskView:
             result = {"shown": "agenda", "items": [_agenda_line(i) for i in items[:AGENDA_LISTED]],
                       "total": total}
             return {"payload": payload, "result": result}
-        data = self.client.view(slug, part)
+        data = self._overview(slug) if part == "overview" else self.client.view(slug, part)
         if data is None:
             return {"error": UNREACHABLE_TEXT}
         if "error" in data:
@@ -361,14 +435,37 @@ class DeskView:
         if fresh:
             self.refresh_projects()  # open_items / changed must be current
         info = next((p for p in self._projects if p["slug"] == found), {})
-        if "items" in data:  # the tasks tab: only what the card draws
+        if "items" in data:  # the tasks tab (and the overview): only what the card draws
             data = {**data, "items": [{k: i[k] for k in CARD_ITEM_FIELDS if k in i}
                                       for i in data["items"]]}
+        if part == "overview":
+            data = {**data, "changed": info.get("changed", "")}
         payload = {**data, "view": "project", "slug": data.get("slug", slug),
                    "title": data.get("title") or slug, "part": data.get("part", part)}
         result = {"shown": payload["slug"], "part": payload["part"],
                   "open_items": info.get("open", 0), "changed": info.get("changed", "")}
         return {"payload": payload, "result": result}
+
+    def _overview(self, slug: str) -> Optional[dict]:
+        """The overview tab, made here from the spec, tasks and journal views (so the Mac
+        needs nothing new). Only the spec has to answer; without the others it just shows
+        less."""
+        spec = self.client.view(slug, "spec")
+        if spec is None or "error" in spec:
+            return spec
+        found = spec.get("slug", slug)
+        about, facts = _about_and_facts(spec.get("sections") or [])
+        tasks = self.client.agenda(found)
+        items = list(tasks.get("items") or []) if tasks and "error" not in tasks else []
+        journal = self.client.view(found, "journal")
+        days = list(journal.get("days") or []) if journal and "error" not in journal else []
+        return {"slug": found, "title": spec.get("title") or found, "part": "overview",
+                "about": about, "sections": facts,
+                "items": [{**i, "project": None} for i in items[:OVERVIEW_NEXT]],
+                "more": max(0, len(items) - OVERVIEW_NEXT), "open": len(items),
+                "days": [{"date": d.get("date", ""),
+                          "entries": list(d.get("entries") or [])[-OVERVIEW_LATEST:]}
+                         for d in days[:1]]}
 
     def _title(self, slug: str) -> str:
         for _ in range(2):

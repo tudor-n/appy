@@ -1,5 +1,5 @@
-//! The desk card: to-do list, projects list, or one project with tabs (one card that
-//! switches views). It pops out of Appy like the weather and music cards, but stays up
+//! The desk card: to-do list, projects list, or one project with tabs, overview first,
+//! and a back button to the projects (one card that switches views). It pops out of Appy like the weather and music cards, but stays up
 //! until the backend closes it, and a new card replaces its content in place.
 //!
 //! Also the desk pills' bursts (`DeskBurst`), which chat.rs draws like memory pills.
@@ -19,8 +19,6 @@ use gtk4::{
 use crate::card::CardShell;
 use crate::protocol::{ClientEvent, DeskCard, DeskKind, DeskPart, DeskView};
 
-/// Rows on the to-do card before "+ N more".
-pub const AGENDA_ROWS: usize = 6;
 /// A ticked row can be clicked again to un-tick it for this long; then it fades out.
 pub const UNDO_WINDOW: Duration = Duration::from_millis(1500);
 /// Desk changes this close together share one pill in the chat.
@@ -29,9 +27,11 @@ pub const BURST_WINDOW: Duration = Duration::from_secs(4);
 const LIST_WIDTH: i32 = 240;
 const PROJECT_WIDTH: i32 = 320;
 /// The body scrolls past these: the project view ends up about 420 px tall with its
-/// header and tabs; a long projects list scrolls too.
+/// header and tabs; a long projects list scrolls too. The to-do list shows about eight
+/// rows, the last one cut in half so it reads as "there's more: scroll".
 const PROJECT_BODY_MAX: i32 = 340;
 const LIST_BODY_MAX: i32 = 360;
+const AGENDA_BODY_MAX: i32 = 196;
 /// How long a ticked row takes to fade out (matches `.desk-row.fading` in style.css).
 const FADE: Duration = Duration::from_millis(300);
 /// A row that a refresh adds unfolds in this long (and fades in, style.css `.desk-entry`);
@@ -47,7 +47,8 @@ const UNFOLD_MS: u32 = 180;
 /// How much of the way to its new width the card goes each frame (list ↔ project view);
 /// the same exponential ease the cards move with.
 const WIDTH_EASE: f64 = 0.28;
-const TABS: [(DeskPart, &str); 4] = [
+const TABS: [(DeskPart, &str); 5] = [
+    (DeskPart::Overview, "overview"),
     (DeskPart::Spec, "spec"),
     (DeskPart::Tasks, "tasks"),
     (DeskPart::Journal, "journal"),
@@ -75,20 +76,20 @@ pub enum RowModel {
     More(u32),
 }
 
-/// The to-do rows of an agenda card (or a project's tasks tab); none for other views.
-/// The agenda shows at most `AGENDA_ROWS`, then "+ N more"; the tasks tab scrolls.
+/// The to-do rows of an agenda card (or a project's tasks tab, or the next tasks on its
+/// overview); none for other views. Every item sent is drawn (the body scrolls), then
+/// "+ N more" for the ones the backend left out.
 pub fn rows(card: &DeskCard) -> Vec<RowModel> {
-    let shown = match (card.view, card.part) {
-        (DeskView::Agenda | DeskView::Unknown, _) => AGENDA_ROWS,
-        (DeskView::Project, DeskPart::Tasks) => usize::MAX,
+    match (card.view, card.part) {
+        (DeskView::Agenda | DeskView::Unknown, _) => {}
+        (DeskView::Project, DeskPart::Tasks | DeskPart::Overview) => {}
         _ => return Vec::new(),
-    };
+    }
     let first = card.items.first().map(|i| &i.project);
     let mixed = card.items.iter().any(|i| Some(&i.project) != first);
     let mut rows: Vec<RowModel> = card
         .items
         .iter()
-        .take(shown)
         .map(|i| RowModel::Item {
             id: i.id.clone(),
             text: i.text.clone(),
@@ -99,9 +100,8 @@ pub fn rows(card: &DeskCard) -> Vec<RowModel> {
             project: i.project.clone().filter(|_| mixed),
         })
         .collect();
-    let more = card.more + card.items.len().saturating_sub(shown) as u32;
-    if more > 0 {
-        rows.push(RowModel::More(more));
+    if card.more > 0 {
+        rows.push(RowModel::More(card.more));
     }
     rows
 }
@@ -141,6 +141,16 @@ pub fn project_meta(open: u32, changed: &str, today: &str) -> String {
     match age(changed, today) {
         ago if ago.is_empty() => open,
         ago => format!("{open} · {ago}"),
+    }
+}
+
+/// The overview's status line: "3 open · changed 2d ago" ("Nothing open", "changed today").
+pub fn overview_status(open: u32, changed: &str, today: &str) -> String {
+    let open = if open == 0 { "Nothing open".to_string() } else { format!("{open} open") };
+    match age(changed, today) {
+        ago if ago.is_empty() => open,
+        ago if ago == "today" => format!("{open} · changed today"),
+        ago => format!("{open} · changed {ago} ago"),
     }
 }
 
@@ -189,11 +199,12 @@ pub struct Ticked {
     rows: HashMap<String, Struck>,
 }
 
-/// The to-do list a card shows (an agenda, or a project's tasks), if any.
+/// The to-do list a card shows (an agenda, a project's tasks or its next ones), if any.
 fn list_key(card: &DeskCard) -> Option<String> {
     match (card.view, card.part) {
         (DeskView::Agenda | DeskView::Unknown, _) => Some(format!("agenda:{}", card.title)),
         (DeskView::Project, DeskPart::Tasks) => Some(format!("tasks:{}", card.slug)),
+        (DeskView::Project, DeskPart::Overview) => Some(format!("overview:{}", card.slug)),
         _ => None,
     }
 }
@@ -324,6 +335,8 @@ fn phrase(kind: DeskKind, what: &str, n: usize) -> String {
         (DeskKind::Undone, _) => format!("Reopened {}", counted(what, n)),
         (DeskKind::Change, "project") => format!("Renamed {}", counted(what, n)),
         (DeskKind::Change, _) => format!("Changed {}", counted(what, n)),
+        (DeskKind::Delete, "spec") if n == 1 => "Removed a spec line".to_string(),
+        (DeskKind::Delete, "spec") => format!("Removed {n} spec lines"),
         (DeskKind::Delete, _) => format!("Deleted {}", counted(what, n)),
         (DeskKind::Undo, _) => format!("Undid {}", counted("change", n)),
         (DeskKind::Other, _) => format!("Made {}", counted("change", n)),
@@ -451,6 +464,8 @@ pub struct DeskCardUi {
 }
 
 struct Inner {
+    /// The project view's way back to the projects list.
+    back: Button,
     title: Label,
     count: Label,
     tabs: GtkBox,
@@ -477,8 +492,16 @@ impl DeskCardUi {
         title.add_css_class("desk-title");
         let count = Label::new(None);
         count.add_css_class("desk-count");
+        let back = Button::with_label("‹");
+        back.add_css_class("desk-back");
+        back.set_focus_on_click(false);
+        back.set_valign(Align::Center);
+        back.set_tooltip_text(Some("All projects"));
+        back.set_cursor_from_name(Some("pointer"));
+        back.set_visible(false);
         let header = GtkBox::new(Orientation::Horizontal, 6);
         header.add_css_class("desk-header");
+        header.append(&back);
         header.append(&title);
         header.append(&count);
 
@@ -489,6 +512,9 @@ impl DeskCardUi {
         let scrolled = ScrolledWindow::builder()
             .hscrollbar_policy(PolicyType::Never)
             .vscrollbar_policy(PolicyType::Automatic)
+            // a real scrollbar beside the rows (only when they overflow), not one drawn
+            // over their labels
+            .overlay_scrolling(false)
             .propagate_natural_height(true)
             .max_content_height(LIST_BODY_MAX)
             .build();
@@ -521,10 +547,8 @@ impl DeskCardUi {
         motion.connect_leave(move |_| h.set(false));
         shell.root.add_controller(motion);
 
-        Self {
-            shell,
-            hovered,
-            inner: Rc::new(Inner {
+        let inner = Rc::new(Inner {
+                back,
                 title,
                 count,
                 tabs,
@@ -536,8 +560,16 @@ impl DeskCardUi {
                 widening: Rc::new(Cell::new(false)),
                 on_send: RefCell::new(None),
                 ticked: Rc::new(RefCell::new(Ticked::default())),
-            }),
-        }
+            });
+        // The sender is set after this (`set_on_send`): look it up at click time
+        let weak = Rc::downgrade(&inner);
+        inner.back.connect_clicked(move |_| {
+            let send = weak.upgrade().and_then(|inner| inner.on_send.borrow().clone());
+            if let Some(send) = send {
+                send(ClientEvent::DeskProjects);
+            }
+        });
+        Self { shell, hovered, inner }
     }
 
     /// Where clicks go (the App sends them to the backend).
@@ -567,9 +599,12 @@ impl DeskCardUi {
         // On screen, everything eases into the new view; popping in, it's just set
         let animate = self.shell.is_present();
         self.ease_width(if project { PROJECT_WIDTH } else { LIST_WIDTH }, animate);
-        inner
-            .scrolled
-            .set_max_content_height(if project { PROJECT_BODY_MAX } else { LIST_BODY_MAX });
+        inner.scrolled.set_max_content_height(match card.view {
+            DeskView::Project => PROJECT_BODY_MAX,
+            DeskView::Projects => LIST_BODY_MAX,
+            DeskView::Agenda | DeskView::Unknown => AGENDA_BODY_MAX,
+        });
+        inner.back.set_visible(project);
 
         let (title, count) = match card.view {
             DeskView::Projects => ("Projects", Some(card.projects.len() as u32)),
@@ -595,6 +630,7 @@ impl DeskCardUi {
         body.add_css_class("desk-body");
         match (card.view, card.part) {
             (DeskView::Projects, _) => self.fill_projects(&body, card),
+            (DeskView::Project, DeskPart::Overview) => self.fill_overview(&body, card),
             (DeskView::Project, DeskPart::Spec) => fill_spec(&body, card),
             (DeskView::Project, DeskPart::Journal) => fill_journal(&body, card),
             (DeskView::Project, DeskPart::Notes) => fill_notes(&body, card),
@@ -759,11 +795,7 @@ impl DeskCardUi {
 
     /// One row per project: click it to open that project.
     fn fill_projects(&self, body: &GtkBox, card: &DeskCard) {
-        let today = glib::DateTime::now_local()
-            .ok()
-            .and_then(|d| d.format("%Y-%m-%d").ok())
-            .map(|d| d.to_string())
-            .unwrap_or_default();
+        let today = today();
         for p in &card.projects {
             let row = GtkBox::new(Orientation::Horizontal, 8);
             let title = Label::builder()
@@ -783,6 +815,52 @@ impl DeskCardUi {
             entry(body, &format!("project:{}", p.slug), &button);
         }
     }
+
+    /// What the project is and does (its spec's about line), a few spec facts, how it
+    /// stands, the next tasks (tickable, like the to-do list) and the latest journal day.
+    fn fill_overview(&self, body: &GtkBox, card: &DeskCard) {
+        if card.about.is_empty() {
+            let none = wrapped("No description yet. Tell Appy what it's for.");
+            none.add_css_class("desk-dim");
+            entry(body, "about:", &none);
+        } else {
+            let about = wrapped(&card.about);
+            about.add_css_class("desk-about");
+            entry(body, &format!("about:{}", card.about), &about);
+        }
+        let keys = SizeGroup::new(SizeGroupMode::Horizontal);
+        for line in card.sections.iter().flat_map(|s| &s.lines) {
+            let row = if line.key.is_empty() {
+                key_row(None, &format!("• {}", line.value), &keys)
+            } else {
+                key_row(Some(&line.key), &line.value, &keys)
+            };
+            entry(body, &format!("spec:{}:{}", line.key, line.value), &row);
+        }
+        let status = dim_label(&overview_status(card.open, &card.changed, &today()));
+        status.set_xalign(0.0);
+        status.add_css_class("desk-status");
+        entry(body, &format!("status:{}", status.text()), &status);
+        if !card.items.is_empty() {
+            entry(body, "heading:next", &heading("Next up"));
+            self.fill_rows(body, card);
+        }
+        for day in card.days.iter().take(1) {
+            entry(body, &format!("day:{}", day.date), &heading(&format!("Latest · {}", day.date)));
+            for text in &day.entries {
+                entry(body, &format!("entry:{}:{text}", day.date), &wrapped(&format!("– {text}")));
+            }
+        }
+    }
+}
+
+/// Today as YYYY-MM-DD, local time ("" if the clock can't say).
+fn today() -> String {
+    glib::DateTime::now_local()
+        .ok()
+        .and_then(|d| d.format("%Y-%m-%d").ok())
+        .map(|d| d.to_string())
+        .unwrap_or_default()
 }
 
 /// The spec by section, as `key  value` lines (a plain bullet without a key); one entry
@@ -1179,11 +1257,35 @@ mod tests {
     }
 
     #[test]
-    fn desk_agenda_shows_at_most_six_rows() {
-        let items = (0..8).map(|i| item(&format!("t-{i}"), "", "normal", None)).collect();
-        let rows = rows(&agenda(items, 1));
-        assert_eq!(rows.len(), AGENDA_ROWS + 1);
-        assert_eq!(rows[AGENDA_ROWS], RowModel::More(3));
+    fn desk_agenda_shows_every_row_it_is_sent() {
+        let items = (0..20).map(|i| item(&format!("t-{i}"), "", "normal", None)).collect();
+        let all = rows(&agenda(items, 0));
+        assert_eq!(all.len(), 20);
+        assert!(all.iter().all(|r| matches!(r, RowModel::Item { .. })));
+        // past the backend's cap: "+ N more" for what it left out
+        let items = (0..3).map(|i| item(&format!("t-{i}"), "", "normal", None)).collect();
+        let capped = rows(&agenda(items, 5));
+        assert_eq!((capped.len(), &capped[3]), (4, &RowModel::More(5)));
+    }
+
+    #[test]
+    fn desk_overview_status() {
+        assert_eq!(overview_status(3, "2026-12-01", "2026-12-03"), "3 open · changed 2d ago");
+        assert_eq!(overview_status(0, "2026-12-03", "2026-12-03"), "Nothing open · changed today");
+        assert_eq!(overview_status(1, "", "2026-12-03"), "1 open");
+    }
+
+    #[test]
+    fn desk_overview_rows_are_its_next_tasks() {
+        let json = r#"{"view":"project","slug":"dummy","title":"DUMMY","part":"overview",
+            "about":"An arm","items":[{"id":"t-1","text":"a","label":"Fri","prio":"normal",
+            "overdue":false,"project":null}],"more":2,"open":3}"#;
+        let overview: DeskCard = serde_json::from_str(json).unwrap();
+        let next = rows(&overview);
+        assert_eq!(next.len(), 2);
+        assert_eq!(row(&next[0]), ("t-1", "Fri", false, None));
+        assert_eq!(next[1], RowModel::More(2));
+        assert_eq!(list_key(&overview).as_deref(), Some("overview:dummy"));
     }
 
     #[test]
@@ -1395,6 +1497,8 @@ mod tests {
             (DeskKind::Change, "reminder", "Changed a reminder"),
             (DeskKind::Change, "project", "Renamed a project"),
             (DeskKind::Delete, "task", "Deleted a task"),
+            (DeskKind::Delete, "project", "Deleted a project"),
+            (DeskKind::Delete, "spec", "Removed a spec line"),
             (DeskKind::Undo, "", "Undid a desk change"),
             (DeskKind::Other, "", "Made a desk change"),
             (DeskKind::Add, "", "Added an item"),

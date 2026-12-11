@@ -172,9 +172,9 @@ class ProtocolDriftTests(unittest.TestCase):
             view = DeskView(Client(desk), ui)
             for action, args in (("agenda", {}), ("agenda", {"project": "dummy"}), ("projects", {}),
                                  *(("open", {"project": "dummy", "part": p})
-                                   for p in ("spec", "tasks", "journal", "notes"))):
+                                   for p in ("overview", "spec", "tasks", "journal", "notes"))):
                 self.assertNotIn("error", json.loads(view.run(action, **args)), (action, args))
-        self.assertEqual(len(ui.cards), 7)
+        self.assertEqual(len(ui.cards), 8)
 
         def check(obj, struct):
             self.assertLessEqual(set(obj), rust_struct_fields(struct), (struct, obj))
@@ -199,7 +199,8 @@ class ProtocolDriftTests(unittest.TestCase):
         self.assertEqual(keys_seen, rust_struct_fields("DeskCard"))
         self.assertEqual(set(rust_enum("DeskView").values()) - {"unknown"},
                          {"agenda", "projects", "project"})
-        self.assertEqual(set(rust_enum("DeskPart").values()), {"spec", "tasks", "journal", "notes"})
+        self.assertEqual(set(rust_enum("DeskPart").values()),
+                         {"overview", "spec", "tasks", "journal", "notes"})
 
 
 if __name__ == "__main__":

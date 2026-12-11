@@ -70,6 +70,14 @@ class DeskClientTests(unittest.TestCase):
         self.assertNotIn("error", res)
         self.assertIsInstance(self.desk.undo(), dict)
 
+    def test_delete_project_and_remove_spec(self):
+        self.desk.add(kind="spec", text="Power: 6 V", project="dummy")
+        self.assertEqual(self.desk.remove_spec("dummy", "Power")["removed"], ["Power: 6 V"])
+        self.assertEqual(self.desk.remove_spec("dummy", "Power")["status"], 404)
+        self.assertEqual(self.desk.delete_project("dummy")["project"], "dummy")
+        self.assertIsNone(self.down().delete_project("dummy"))
+        self.assertIsNone(self.down().remove_spec("dummy", "x"))
+
     def test_error_answers(self):
         res = self.desk.item("t-nope", "done")
         self.assertIn("error", res)
