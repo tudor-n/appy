@@ -333,6 +333,9 @@ def main():
             readers["printer"] = printer.summary
         return readers
 
+    # The seeds come later (greeting_seeds.start below): a hello from the cameras before
+    # then gets one at its turn
+    greeting_seeds.expect()
     # APPY_PRESENCE=0 turns it off; without the cameras he's always "in the room"
     presence = presence_pkg.build(
         queue_self_started, tools.current_mode, state=room_state,
@@ -515,8 +518,8 @@ def main():
                                 getattr(spoken, "utterance", None)))
 
     threading.Thread(target=_voice_forwarder, daemon=True).start()
-    # Pre-heat the LLM server's KV cache in the background
-    threading.Thread(target=agent.preheat, daemon=True).start()
+    # Pre-heat the LLM server's KV cache in the background; the first turn waits for it
+    agent.preheat_async()
     tools.prefetch()
 
     agent.report_context()  # the compact ring starts empty: no conversation yet
@@ -577,6 +580,7 @@ def main():
                     continue
                 turn_started()
                 tools.new_turn("")
+                user_input = greeting_seeds.fill_later(user_input)  # a hello from before the seeds
                 # logged as "presence": the memory side leaves those prompts out (it's Appy's own
                 # prompt, not something Tudor said)
                 log.user(text=user_input,

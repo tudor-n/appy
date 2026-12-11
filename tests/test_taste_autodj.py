@@ -872,6 +872,60 @@ class DJRadioTests(AutoDJTestCase):
         self.assertEqual(self.plays(), [("play", "appy-id", "spotify:artist:kenny", None)])
         self.assertEqual(self.radio.named("start"), [])
 
+    # Spotify's track search as it answered live on 11 Dec: 5 hits at most, `artist:"Prince"`
+    # mostly other artists; the plain name has more of his
+    PRINCE = {"name": "Prince", "uri": "spotify:artist:prince"}
+
+    @staticmethod
+    def song(title, n, artist="Prince"):
+        return {"name": title, "uri": f"spotify:track:p{n}", "artist": artist, "artists": [artist],
+                "album_uri": f"spotify:album:p{n}"}
+
+    def prince_dj(self, playing=("As The Years Go Passing By", "Albert King")):
+        searches = {
+            ('artist:"Prince"', "track"): [self.song("Purple Rain", 1), self.song("Rechazame", 90, "Prince Royce"),
+                                           self.song("Corazón Sin Cara", 91, "Prince Royce"),
+                                           self.song("Sometimes", 92, "Mattyeux")],
+            ("Prince", "track"): [self.song("When Doves Cry", 2), self.song("Purple Rain", 1),
+                                  self.song("Kiss", 3), self.song("Prince Ali", 93, "Will Smith"),
+                                  self.song("Let's Go Crazy", 4)],
+            ("Kiss Prince", "track"): [self.song("Kiss", 3)],
+            ("Prince", "artist"): [self.PRINCE],
+        }
+        self.sp.search = lambda q, kind, limit=5: (self.sp.calls.append(("search", q, kind))
+                                                   or list(searches.get((q, kind), [])))
+        return self.dj(FakeRiff(now={"title": playing[0], "artist": playing[1]}))
+
+    def test_an_artist_play_finds_their_songs_by_their_plain_name_too(self):
+        # Seen live 11 Dec: only Purple Rain was theirs, so Avenged Sevenfold came right after it
+        self.prince_dj().play_music("Prince", "artist")
+        self.assertEqual(self.radio.named("start"), [("start", "spotify:track:p1",
+                                                      ["spotify:track:p2", "spotify:track:p3"], "appy-id")])
+
+    def test_an_artist_play_skips_their_songs_already_queued(self):
+        dj = self.prince_dj()
+        dj.play_music("Kiss Prince", "track", queue=True)
+        dj.play_music("Prince", "artist")
+        start = self.radio.named("start")[0]
+        self.assertEqual(start[1], "spotify:track:p1")
+        self.assertNotIn("spotify:track:p3", start[2])
+
+    def test_queueing_an_artist_queues_one_of_their_songs_not_lined_up_yet(self):
+        # Seen live 11 Dec: "queue kiss by prince and then something else by prince": the
+        # second came as kind "vibe", and a vibe or artist couldn't be queued at all
+        dj = self.prince_dj(playing=("Purple Rain", "Prince"))
+        dj.play_music("Kiss Prince", "track", queue=True)
+        for kind in ("artist", "vibe"):
+            with self.subTest(kind=kind):
+                raw = dj.play_music("Prince", kind, queue=True)
+                assert_no_ids(self, raw)
+                self.assertTrue(json.loads(raw)["queued"])
+        self.assertEqual([c[1] for c in self.sp.calls if c[0] == "queue"],
+                         ["spotify:track:p3", "spotify:track:p2", "spotify:track:p4"])
+        self.assertEqual(json.loads(dj.play_music("Prince", "artist", queue=True)),
+                         {"error": "I've lined up every song of Prince's I could find."})
+        self.assertEqual((self.radio.calls, self.plays()), ([], []))  # nothing else changed
+
     def test_vibe_without_auto_dj_is_an_error(self):
         dj = DJ(FakeRiff(), self.sp, sleep=lambda s: None)
         self.assertIn("error", json.loads(dj.play_music("chill", "vibe")))

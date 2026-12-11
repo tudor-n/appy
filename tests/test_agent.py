@@ -3,7 +3,9 @@ import inspect
 import io
 import json
 import threading
+import time
 import unittest
+from unittest import mock
 
 import httpx
 import openai
@@ -956,6 +958,56 @@ class ContextSizeTests(unittest.TestCase):
         client.scripts = [completion("", prompt_tokens=round(self.preheat_estimate(agent) * 1.2))]
         agent.preheat()
         self.assertAlmostEqual(agent.token_ratio, 0.8, places=2)
+
+    def test_the_first_turn_waits_for_the_preheat(self):
+        # Seen live 11 Dec: the hello was sent beside the preheat, both read the whole prompt
+        # at once on a cold cache and the hello took 30 s; after the preheat it's ~17 s
+        agent, client, _, _ = make_agent([])
+        release, order = threading.Event(), []
+
+        def responder(kwargs):
+            if kwargs.get("max_tokens") == 1:
+                release.wait(5)
+                order.append("preheat")
+                return completion("", prompt_tokens=100)
+            order.append("turn")
+            return iter([text_chunk("Hi."), usage_chunk(120, 5)])
+
+        client.responder = responder
+        agent.preheat_async()
+        turn = threading.Thread(target=run_quietly, args=(agent, "hi"))
+        turn.start()
+        time.sleep(0.05)
+        self.assertEqual(order, [])  # the turn is held while the preheat runs
+        release.set()
+        turn.join(5)
+        self.assertEqual(order, ["preheat", "turn"])
+
+    def test_a_turn_waits_for_the_preheat_only_so_long(self):
+        agent, client, _, _ = make_agent([])
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def responder(kwargs):
+            if kwargs.get("max_tokens") == 1:
+                release.wait(5)
+                return completion("", prompt_tokens=100)
+            return iter([text_chunk("Hi."), usage_chunk(120, 5)])
+
+        client.responder = responder
+        with mock.patch("agent.PREHEAT_WAIT_S", 0.05):
+            agent.preheat_async()
+            started = time.monotonic()
+            run_quietly(agent, "hi")
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(agent.last_reply(), "Hi.")
+
+    def test_a_turn_without_a_preheat_does_not_wait(self):
+        agent, _, _, _ = make_agent([[text_chunk("Hi.")]])
+        with mock.patch("agent.PREHEAT_WAIT_S", 60):
+            started = time.monotonic()
+            run_quietly(agent, "hi")
+        self.assertLess(time.monotonic() - started, 1)
 
     def test_failed_preheat_falls_back_to_the_estimate(self):
         agent, _, _, ui = make_agent([ConnectionError("down")], compact_at=16000)
