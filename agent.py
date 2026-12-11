@@ -54,6 +54,9 @@ REASONING_HEADROOM = 3000
 # the slowest prompt processing seen (~5.5k uncached tokens, ~15 s; a full 16k context
 # would be ~45 s). The OpenAI client's default was 600 s.
 MODEL_IDLE_TIMEOUT_S = 90
+# A turn waits this long for a running preheat (preheat_async): sent beside it, both read
+# the whole prompt at once on a cold cache (live 11 Dec: the hello took 30 s, ~17 s after it)
+PREHEAT_WAIT_S = 30.0
 # How many turns back a tool call still makes a time-only message ("and at 5 pm?") a
 # follow-up to it.
 RECENT_TURNS = 3
@@ -217,6 +220,8 @@ class Agent:
         # preheat runs on its own thread: the count's fields change, and the count is
         # reported, under this lock, so a late report can't overwrite a newer one
         self._count_lock = threading.RLock()
+        self._preheated = threading.Event()  # cleared while preheat_async's preheat runs
+        self._preheated.set()
         # Memory changes since the last turn (approved, edited, undone, auto-saved). The
         # system prompt's memory is built once at startup, so these ride along with the
         # next user message instead.
@@ -252,6 +257,17 @@ class Agent:
     def recent_tools(self) -> frozenset[str]:
         """Tools called in any of the last RECENT_TURNS turns."""
         return frozenset().union(*self._recent_turn_tools)
+
+    def preheat_async(self) -> None:
+        """preheat on its own thread; turns wait for it (up to PREHEAT_WAIT_S)."""
+        self._preheated.clear()
+
+        def run():
+            try:
+                self.preheat()
+            finally:
+                self._preheated.set()
+        threading.Thread(target=run, daemon=True).start()
 
     def preheat(self):
         """Send a 1-token request so the server caches the system prompt + tool schemas.
@@ -353,6 +369,7 @@ class Agent:
         `force` (a tools.ForcedCall) makes the first round call that tool: the model
         picks the arguments, and if it skips the call anyway the agent makes it itself
         with `force.fallback_args` (see tools.forced_call for why)."""
+        self._preheated.wait(PREHEAT_WAIT_S)
         checkpoint = len(self.messages)
         with self._memory_lock:
             notes, self._memory_notes = self._memory_notes, []

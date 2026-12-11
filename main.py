@@ -518,8 +518,8 @@ def main():
                                 getattr(spoken, "utterance", None)))
 
     threading.Thread(target=_voice_forwarder, daemon=True).start()
-    # Pre-heat the LLM server's KV cache in the background
-    threading.Thread(target=agent.preheat, daemon=True).start()
+    # Pre-heat the LLM server's KV cache in the background; the first turn waits for it
+    agent.preheat_async()
     tools.prefetch()
 
     agent.report_context()  # the compact ring starts empty: no conversation yet
