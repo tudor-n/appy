@@ -303,6 +303,59 @@ class HelloTests(unittest.TestCase):
     def test_without_seeds_the_hello_is_unchanged(self):
         gs.install(None)
         self.assertTrue(hello_turn(None, True, "desk", "banter", 21).endswith("something is due soon."))
+        self.assertEqual(gs.fill_later("[presence] Greet him."), "[presence] Greet him.")
+
+
+class EarlyHelloTests(unittest.TestCase):
+    """Seen live 11 Dec: the camera saw Tudor in Appy's first second, before main.py had
+    made the seeds, so the first hello of the day had none ("Still at the desk after all
+    this time?"). A hello built before the seeds are in is filled at its turn."""
+
+    def setUp(self):
+        capture_stdout(self)
+        self.addCleanup(gs.install, None)
+        self.addCleanup(gs.expect, False)
+        self.gathered = threading.Event()
+
+    def seeds(self):
+        def slow():  # the first gathering: desk, memory and the weather over the network
+            self.gathered.wait(5)
+            return [A]
+        return gs.GreetingSeeds([slow], Path(tempfile.mkdtemp()) / "s.json", rng=random.Random(3))
+
+    def test_a_hello_before_the_seeds_exist_gets_one_at_its_turn(self):
+        gs.expect()  # main.py, before presence starts
+        text = hello_turn(None, True, "desk", "banter", 15)
+        self.assertNotIn("could mention", text)
+        s = self.seeds()
+        gs.install(s)
+        s.refresh_async()
+        threading.Timer(0.05, self.gathered.set).start()
+        body, note = gs.split_note(gs.fill_later(text, wait_s=2))
+        self.assertTrue(body.endswith("something is due soon."))
+        self.assertIn("Fifi passed her health check", note)
+
+    def test_a_hello_while_the_first_gathering_runs_waits_for_it_at_its_turn(self):
+        gs.expect()
+        s = self.seeds()
+        gs.install(s)
+        s.refresh_async()
+        text = hello_turn(None, True, "desk", "banter", 15)  # the camera's thread: no waiting
+        self.gathered.set()
+        self.assertIn("Fifi passed her health check", gs.fill_later(text, wait_s=2))
+
+    def test_a_gathering_that_takes_too_long_leaves_the_hello_without_a_seed(self):
+        gs.expect()
+        text = hello_turn(None, True, "desk", "banter", 15)
+        gs.install(self.seeds())  # never gathered
+        filled = gs.fill_later(text, wait_s=0.01)
+        self.assertTrue(filled.endswith("something is due soon."), filled)
+        self.gathered.set()
+
+    def test_other_turns_are_left_alone(self):
+        gs.expect()
+        for text in ("[presence] Tudor just came back.", "turn on the lamp", ""):
+            self.assertEqual(gs.fill_later(text, wait_s=0), text)
 
 
 class AgentHintTests(unittest.TestCase):

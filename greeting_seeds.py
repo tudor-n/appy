@@ -43,6 +43,9 @@ WEATHER_FRESH_S = 45 * 60  # an older gathering's weather isn't used
 MEMO_S = 30             # one greeting, one seed: hello_with_news builds the hello twice
 JOURNAL_DAYS = 7        # journal entries this recent count as "lately"
 MAX_CHARS = 220         # a seed is one thing, not a paragraph
+# A hello built before the seeds were in waits this long at its turn for the first gathering
+# (desk, memory, weather; the model's first reply takes longer than that anyway)
+LATER_WAIT_S = 5.0
 
 # Progress and facts over open to-dos
 JOURNAL_WEIGHT = 4.0    # a win; any other journal entry half that
@@ -365,6 +368,9 @@ class GreetingSeeds:
 # -- Appy's wiring -------------------------------------------------------------------------
 
 _active: GreetingSeeds | None = None
+_expected = False
+# hello_note's stand-in while the seeds aren't in yet: fill_later swaps it at the turn
+LATER = "[greeting seed: at the turn]"
 
 
 def install(seeds: GreetingSeeds | None) -> None:
@@ -373,10 +379,33 @@ def install(seeds: GreetingSeeds | None) -> None:
     _active = seeds
 
 
+def expect(on: bool = True) -> None:
+    """main.py, before presence starts: seeds are coming (install), so a hello built before
+    they're gathered gets LATER, filled at its turn. Seen live 11 Dec: the camera saw Tudor
+    in Appy's first second, before the seeds existed, and the day's first hello had none."""
+    global _expected
+    _expected = on
+
+
 def hello_note() -> str:
     """The seed note for presence's hello ("" without one), to go after its text as its own
-    paragraph (main.py splits it off with split_note)."""
-    return note(_active.pick("hello")) if _active is not None else ""
+    paragraph (main.py splits it off with split_note). LATER while expected seeds aren't
+    gathered yet: this runs on the camera's thread, which never waits."""
+    if _active is not None and _active.wait_refreshed(0):
+        return note(_active.pick("hello"))
+    return LATER if _expected or _active is not None else ""
+
+
+def fill_later(text: str, wait_s: float = LATER_WAIT_S) -> str:
+    """`text` with a trailing LATER swapped for a seed note, waiting up to `wait_s` for the
+    first gathering (main.py, at the turn); without one, just taken off. Else `text`."""
+    tail = "\n\n" + LATER
+    if not text.endswith(tail):
+        return text
+    head = text[:-len(tail)]
+    seeds = _active
+    seed = note(seeds.pick("hello")) if seeds is not None and seeds.wait_refreshed(wait_s) else ""
+    return head + (f"\n\n{seed}" if seed else "")
 
 
 def start(desk, memory_context: Callable[[], dict | None] | None, get_weather: Callable[[], str],
