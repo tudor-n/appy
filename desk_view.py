@@ -13,7 +13,9 @@ import re
 import threading
 from typing import Callable, Optional
 
+import desk_tidy
 from desk_client import UNREACHABLE, is_outage
+from desk_tidy import ABOUT_KEYS
 
 AGENDA_SHOWN = 100  # items on the card (it scrolls); past this, "+ N more"
 AGENDA_LISTED = 8  # items named in a tool result
@@ -29,8 +31,6 @@ MATCHES_LISTED = 8  # candidates named when query words match several items
 # The overview tab: the spec line that says what the project is and does (its key, any of
 # these, case-blind), then a few more spec facts, the next open tasks and the newest
 # journal day's last entries
-ABOUT_KEYS = ("about", "description", "summary", "purpose", "what it is", "what it does",
-              "goal")
 OVERVIEW_FACTS = 4
 OVERVIEW_NEXT = 3
 OVERVIEW_LATEST = 2
@@ -87,6 +87,23 @@ def _without_about(sections: list) -> list:
     return out
 
 
+def _several(raws: list) -> str:
+    """One result for entries filed one by one: the last one's, every summary, how many
+    went in (the first error, if any did not)."""
+    done = []
+    for raw in raws:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return raw
+        if not isinstance(data, dict) or "error" in data:
+            return json.dumps({**(data if isinstance(data, dict) else {}),
+                               "filed_before_it": len(done)})
+        done.append(data)
+    return json.dumps({**done[-1], "entries": len(done),
+                       "summary": "; ".join(str(d.get("summary") or "") for d in done)})
+
+
 def _agenda_line(item: dict) -> str:
     """"Buy filament (Fri) #t-1a2b": the id lets the model tick it off or change it."""
     label = f" ({item['label']})" if item.get("label") else ""
@@ -137,6 +154,24 @@ class DeskView:
         return self._noticed(self._add(**fields))
 
     def _add(self, **fields) -> str:
+        """File it, tidied (desk_tidy): a note or journal entry per item, a spec line only
+        with its key."""
+        kind, text = str(fields.get("kind") or ""), str(fields.get("text") or "")
+        if kind == "spec":
+            if problem := desk_tidy.spec_problem(text):
+                return _err(problem)
+            fields["text"] = "\n".join(desk_tidy.tidy_spec_line(l) for l in desk_tidy.spec_lines(text))
+        elif kind in ("task", "reminder"):
+            fields["text"] = desk_tidy.tidy_task(text)
+        elif kind in ("note", "journal"):
+            parts = desk_tidy.entries(text) or [text]
+            if len(parts) > 1:  # each its own change: the pills group them, Undo takes all
+                raws = [self._add_one(**{**fields, "text": part}) for part in parts]
+                return _several(raws)
+            fields["text"] = parts[0]
+        return self._add_one(**fields)
+
+    def _add_one(self, **fields) -> str:
         raw = self.client.add(**fields)
         try:
             data = json.loads(raw)

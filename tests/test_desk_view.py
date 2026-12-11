@@ -210,6 +210,36 @@ class DeskViewTests(unittest.TestCase):
         self.view.add(kind="task", text="y")
         self.assertEqual([e[0] for e in self.ui.events], ["pill", "card"])
 
+    def test_add_tidies_what_it_files(self):
+        # live 11 Dec: "Feature idea: A. Feature idea: B." went in as one note
+        out = json.loads(self.view.add(kind="note", project="appy",
+                                       text="Feature idea: desktop visibility. feature idea: more proactivity."))
+        adds = [c[1] for c in self.client.calls if c[0] == "add"]
+        self.assertEqual([a["text"] for a in adds],
+                         ["Feature idea: desktop visibility.", "Feature idea: more proactivity."])
+        self.assertEqual(out["entries"], 2)
+        self.assertEqual([e[1] for e in self.ui.events if e[0] == "pill"], ["add", "add"])
+        self.client.calls.clear()
+        self.view.add(kind="task", text="buy wrapping paper.")
+        self.view.add(kind="spec", project="fifi",
+                      text="Description: compact rover. she delivers snacks.\nMotors: 2x N20.")
+        self.assertEqual([c[1]["text"] for c in self.client.calls if c[0] == "add"],
+                         ["Buy wrapping paper",
+                          "Description: Compact rover. She delivers snacks.\nMotors: 2x N20"])
+
+    def test_a_spec_line_without_a_key_goes_back_to_the_model(self):
+        out = json.loads(self.view.add(kind="spec", project="workshop",
+                                       text="Custom 3D-printed PETG holder for the clamp."))
+        self.assertIn("has no key", out["error"])
+        self.assertFalse([c for c in self.client.calls if c[0] == "add"])
+        self.assertEqual(self.ui.events, [])  # bad input: the model fixes it, no pill
+
+    def test_entries_filed_one_by_one_stop_at_an_error(self):
+        results = iter([json.dumps(self.client.add_result), json.dumps({"error": "boom", "status": 500})])
+        self.client.add = lambda **f: next(results)
+        out = json.loads(self.view.add(kind="note", project="appy", text="one\ntwo"))
+        self.assertEqual((out["error"], out["filed_before_it"]), ("boom", 1))
+
     def test_add_that_creates_a_project_refreshes_projects(self):
         self.client.add_result = {**self.client.add_result, "created_project": True}
         self.view.add(kind="task", text="x", project="newone")
@@ -624,9 +654,9 @@ class DeskViewTests(unittest.TestCase):
                                   "project": "lumen", "title": "Lumen", "summary": "Spec: Lumen · A, B"}
         self.view.add(kind="spec", text="LED: warm\nPSU: 12 V", project="lumen")
         self.assertEqual(self.ui.about, [
-            {"what": "task", "detail": "DUMMY: buy tape", "new_project": ""},
-            {"what": "task", "detail": "DUMMY: buy tape · due Fri", "new_project": ""},
-            {"what": "task", "detail": "call mom", "new_project": ""},
+            {"what": "task", "detail": "DUMMY: Buy tape", "new_project": ""},
+            {"what": "task", "detail": "DUMMY: Buy tape · due Fri", "new_project": ""},
+            {"what": "task", "detail": "Call mom", "new_project": ""},
             {"what": "spec", "detail": "Lumen: LED: warm; PSU: 12 V", "new_project": "Lumen"}])
 
     def test_item_and_rename_pills_say_what_changed(self):
