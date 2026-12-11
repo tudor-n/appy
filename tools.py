@@ -497,7 +497,8 @@ DESK_TOOL_SCHEMAS = [
                     "text": {"type": "string", "description": (
                         "One short sentence. For spec: Key: value, one fact per line, several "
                         "facts on several lines (e.g. \"Wrist servo: MG996R, 180°\\nFrame: "
-                        "aluminium\"); the same key later replaces the old value.")},
+                        "aluminium\"); the same key later replaces the old value. About: says what the "
+                        "project is and does (its overview).")},
                     "project": {"type": "string"},
                     "due": {"type": "string"},
                     "remind": {"type": "string"},
@@ -514,8 +515,8 @@ DESK_TOOL_SCHEMAS = [
             "name": "desk",
             "description": (
                 "Show or change things on the desk. agenda: what is due, open or to do (project optional). "
-                "projects: list them. open: put a project's spec/tasks/journal/notes on the "
-                "card (project + part; show my fifi tasks is open fifi tasks); close: close the card. read/search: get text for "
+                "projects: list them. open: put a project's overview/spec/tasks/journal/notes on the "
+                "card (project + part, overview if none; show my fifi tasks is open fifi tasks); close: close the card. read/search: get text for "
                 "yourself to answer a question. done: tick an item off (mark X as done). change/delete: an existing item. "
                 "done/change/delete take its id or query words (never search first to move, tick or change something); change sets due, remind (a new "
                 "date; push/reschedule a reminder = remind), prio, or move_to (to move an item to another project). rename: give a project "
@@ -529,7 +530,7 @@ DESK_TOOL_SCHEMAS = [
                                         "done", "change", "delete", "rename"]},
                     "project": {"type": "string"},
                     "query": {"type": "string"},
-                    "part": {"type": "string", "enum": ["spec", "tasks", "journal", "notes"]},
+                    "part": {"type": "string", "enum": ["overview", "spec", "tasks", "journal", "notes"]},
                     "id": {"type": "string", "description": "Item id, e.g. t-1a2b."},
                     "due": {"type": "string"},
                     "remind": {"type": "string", "description": "New reminder date: push the dentist to Tuesday sets remind."},

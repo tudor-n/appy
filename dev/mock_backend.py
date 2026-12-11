@@ -182,7 +182,13 @@ DESK_ITEMS = [
     {"id": "t-1e2f", "text": "Flash the new ESP32 firmware", "kind": "task", "label": "Dec 9", "prio": "normal", "overdue": False, "project": "dummy"},
     {"id": "t-3a4b", "text": "Buy kapton tape", "kind": "task", "label": "", "prio": "normal", "overdue": False, "project": None},
     {"id": "t-5c6d", "text": "Back up the NAS", "kind": "task", "label": "", "prio": "low", "overdue": False, "project": "workbench"},
+    {"id": "t-7e8f", "text": "Tighten the gripper's finger screws", "kind": "task", "label": "", "prio": "normal", "overdue": False, "project": "dummy"},
+    {"id": "t-9a0b", "text": "Label the drawer of resistors", "kind": "task", "label": "", "prio": "low", "overdue": False, "project": "workbench"},
+    {"id": "r-1c2d", "text": "Pick up the parcel", "kind": "reminder", "label": "Sat", "prio": "normal", "overdue": False, "project": None},
+    {"id": "t-3e4f", "text": "Calibrate the bed again", "kind": "task", "label": "", "prio": "normal", "overdue": False, "project": "workbench"},
 ]
+DESK_ABOUT = {"dummy": "A desk robot arm that hands me tools and holds parts while I solder. "
+                       "Voice-driven, ESP32 brain, printed in PETG."}
 DESK_TITLES = {"dummy": "Dummy", "fifi": "Fifi", "workbench": "Workbench", "appy": "Appy"}
 DESK_SPEC = [
     {"name": "Hardware", "lines": [{"key": "Wrist servo", "value": "MG996R"},
@@ -229,7 +235,7 @@ class MockDesk:
     def agenda(self) -> dict:
         items = self._items()
         return {"type": "widget", "widget": "desk", "view": "agenda", "title": "TO DO",
-                "items": items[:6], "more": max(0, len(items) - 6)}
+                "items": items[:100], "more": max(0, len(items) - 100)}
 
     def projects(self) -> dict:
         today = ["2026-12-03", "2026-12-01", "2026-11-26", "2026-11-12"]
@@ -237,10 +243,19 @@ class MockDesk:
             {"slug": slug, "title": title, "open": len(self._items(slug)), "changed": day}
             for (slug, title), day in zip(DESK_TITLES.items(), today)]}
 
-    def project(self, slug: str, part: str = "spec") -> dict:
+    def project(self, slug: str, part: str = "overview") -> dict:
         card = {"type": "widget", "widget": "desk", "view": "project", "slug": slug,
                 "title": DESK_TITLES.get(slug, slug), "part": part}
-        if part == "tasks":
+        if part == "overview":  # as desk_view.py makes it
+            items = self._items(slug)
+            facts = [l for s in (DESK_SPEC if slug == "dummy" else []) for l in s["lines"]][:4]
+            days = DESK_JOURNAL[:1] if slug == "dummy" else []
+            card.update(about=DESK_ABOUT.get(slug, ""),
+                        sections=[{"name": "", "lines": facts}] if facts else [],
+                        items=items[:3], more=max(0, len(items) - 3), open=len(items),
+                        changed="2026-12-03" if slug == "dummy" else "",
+                        days=[{"date": d["date"], "entries": d["entries"][-2:]} for d in days])
+        elif part == "tasks":
             card.update(items=self._items(slug), more=0)
         elif part == "journal":
             card["days"] = DESK_JOURNAL if slug == "dummy" else []
@@ -259,13 +274,18 @@ class MockDesk:
             return
         if self.view["view"] == "agenda":
             await self.show(ws, self.agenda())
+        elif self.view["view"] == "projects":
+            await self.show(ws, self.projects())
         elif self.view["view"] == "project":
             await self.show(ws, self.project(self.view["slug"], self.view["part"]))
 
     async def clicked(self, ws: WebSocket, data: dict) -> None:
         kind = data["type"]
         if kind == "desk_open":
-            await self.show(ws, self.project(data["slug"], data.get("part") or "spec"))
+            await self.show(ws, self.project(data["slug"], data.get("part") or "overview"))
+            return
+        if kind == "desk_projects":
+            await self.show(ws, self.projects())
             return
         if kind == "desk_undo":
             await ws.send_json({"type": "desk_committed", "kind": "undo",
@@ -319,6 +339,9 @@ async def play_desk(ws: WebSocket, desk: MockDesk) -> None:
         ({"type": "desk_card_close"}, 2.0),
         (desk.agenda(), 0.0),
     ]
+    if os.getenv("MOCK_DESK_SCENARIO") == "views":  # the to-do list, overviews, projects
+        steps = [(desk.agenda(), 6.0), (desk.project("dummy"), 6.0),
+                 (desk.project("fifi"), 4.0), (desk.projects(), 4.0)]
     if os.getenv("MOCK_DESK_SCENARIO") == "rows":  # just rows coming and going
         steps = [(desk.project("dummy", "tasks"), 4.0),
                  (lambda: desk.added("t-9e9e", "Order more PETG", "dummy"), 4.0),

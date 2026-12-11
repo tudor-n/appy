@@ -135,6 +135,10 @@ def main():
         if desk_box["view"]:
             desk_box["view"].clicked_open(slug, part)
 
+    def on_desk_projects():
+        if desk_box["view"]:
+            desk_box["view"].clicked_projects()
+
     def on_desk_undo(commits):
         if desk_box["view"]:
             desk_box["view"].undo(commits)
@@ -152,6 +156,7 @@ def main():
         on_desk_done=on_desk_done,
         on_desk_undone=on_desk_undone,
         on_desk_open=on_desk_open,
+        on_desk_projects=on_desk_projects,
         on_desk_undo=on_desk_undo,
     )
     ui.start()

@@ -180,7 +180,7 @@ class DeskToolTests(unittest.TestCase):
                          ["agenda", "projects", "open", "close", "search", "read", "done",
                           "change", "delete", "rename"])
         self.assertEqual(by["desk"]["properties"]["part"]["enum"],
-                         ["spec", "tasks", "journal", "notes"])
+                         ["overview", "spec", "tasks", "journal", "notes"])
         self.assertNotIn("said", by["desk_add"]["properties"])
         self.assertEqual(len(tools.TOOL_SCHEMAS + tools.DESK_TOOL_SCHEMAS),
                          len(tools.TOOL_SCHEMAS) + 2)

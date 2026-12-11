@@ -127,6 +127,7 @@ class UiBridgeTests(unittest.TestCase):
         bridge = UiBridge(on_desk_done=lambda i: calls.append(("done", i)),
                           on_desk_undone=lambda i: calls.append(("undone", i)),
                           on_desk_open=lambda s, p: calls.append(("open", s, p)),
+                          on_desk_projects=lambda: calls.append(("projects",)),
                           on_desk_undo=lambda c: calls.append(("undo", c)))
         with TestClient(bridge.app).websocket_connect("/ws") as ws:
             ws.send_json({"type": "desk_done", "id": "t-aaaa"})
@@ -134,12 +135,14 @@ class UiBridgeTests(unittest.TestCase):
             ws.send_json({"type": "desk_done"})  # malformed: ignored
             ws.send_json({"type": "desk_open", "slug": "dummy", "part": "journal"})
             ws.send_json({"type": "desk_open", "slug": "dummy"})
+            ws.send_json({"type": "desk_projects"})
             ws.send_json({"type": "desk_undo"})
             ws.send_json({"type": "desk_undo", "commits": ["c2", "c1"]})
             ws.send_json({"type": "desk_undo", "commits": [3]})
             ws.send_json({"type": "user_text", "text": "  "})
         self.assertEqual(calls, [("done", "t-aaaa"), ("undone", "t-aaaa"),
-                                 ("open", "dummy", "journal"), ("open", "dummy", "spec"),
+                                 ("open", "dummy", "journal"), ("open", "dummy", "overview"),
+                                 ("projects",),
                                  ("undo", None), ("undo", ["c2", "c1"])])
 
     def test_desk_card_is_replayed_until_closed(self):

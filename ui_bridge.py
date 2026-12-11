@@ -26,6 +26,7 @@ class UiBridge:
         on_desk_done: Optional[Callable[[str], None]] = None,
         on_desk_undone: Optional[Callable[[str], None]] = None,
         on_desk_open: Optional[Callable[[str, str], None]] = None,
+        on_desk_projects: Optional[Callable[[], None]] = None,
         on_desk_undo: Optional[Callable[[Optional[list]], None]] = None,
     ):
         self.app = FastAPI()
@@ -42,6 +43,7 @@ class UiBridge:
         self.on_desk_done = on_desk_done
         self.on_desk_undone = on_desk_undone
         self.on_desk_open = on_desk_open
+        self.on_desk_projects = on_desk_projects
         self.on_desk_undo = on_desk_undo
         # The auto-approve setting, replayed too (the panel pill's menu shows it)
         self.last_settings: Optional[dict] = None
@@ -126,7 +128,9 @@ class UiBridge:
                         slug, part = data.get("slug"), data.get("part")
                         if isinstance(slug, str) and slug:
                             self.on_desk_open(slug, part if isinstance(part, str) and part
-                                              else "spec")
+                                              else "overview")
+                    elif kind == "desk_projects" and self.on_desk_projects:
+                        self.on_desk_projects()
                     elif kind == "desk_undo" and self.on_desk_undo:
                         commits = data.get("commits")
                         if commits is None:
