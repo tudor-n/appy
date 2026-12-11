@@ -55,7 +55,9 @@ class FakeClient:
             return None
         if isinstance(self.agenda_result, dict):
             return self.agenda_result
-        items = [i for i in self.items if project in (None, i["project"])]
+        # as the Mac's: "general" is the items of no project
+        items = [i for i in self.items
+                 if project is None or i["project"] == (None if project == "general" else project)]
         return {"items": items, "total": len(items)}
 
     def projects(self):
@@ -513,6 +515,35 @@ class DeskViewTests(unittest.TestCase):
                                             {"name": "Power", "lines": [{"key": "Battery", "value": "2S"}]}])
         self.view.run("open", project="fifi")
         self.assertEqual(self.ui.cards()[-1]["about"], "A rover")
+
+    def test_opening_general_shows_its_to_do_list(self):
+        # live 11 Dec: General opened as a project: "open_items": 0 (it isn't in the projects
+        # list), so Appy said it was empty; and its overview/spec/journal tabs can't load
+        self.client.items = [entry("t-1111", "buy tape", label="today"), entry("t-3333", "homework"),
+                             entry("t-2222", "flash firmware", project="dummy")]
+        for part in (None, "tasks", "overview", "spec", "journal"):
+            with self.subTest(part):
+                self.client.calls.clear()
+                out = json.loads(self.view.run("open", project="General", part=part))
+                self.assertEqual((out["shown"], out["total"]), ("agenda", 2))
+                self.assertEqual(out["items"], ["buy tape (today) #t-1111", "homework #t-3333"])
+                card = self.ui.cards()[-1]
+                self.assertEqual((card["view"], card["title"]), ("agenda", "General"))
+                self.assertEqual([i["text"] for i in card["items"]], ["buy tape", "homework"])
+                self.assertIn(("agenda", "general"), self.client.calls)
+        self.view.run("open", project="general", part="notes")  # notes: General has those
+        self.assertEqual((self.ui.cards()[-1]["view"], self.ui.cards()[-1]["part"]), ("project", "notes"))
+        self.view.clicked_open("general", "tasks")  # its tasks tab, clicked
+        self.view._drain()
+        self.assertEqual(self.ui.cards()[-1]["view"], "agenda")
+
+    def test_a_tasks_tab_tells_the_model_what_is_on_it(self):
+        self.client.view_result = {"slug": "dummy", "title": "DUMMY", "part": "tasks", "more": 0,
+                                   "items": [entry("t-2222", "flash firmware", project="dummy", label="Fri"),
+                                             entry("t-4444", "oil the base", project="dummy")]}
+        out = json.loads(self.view.run("open", project="dummy", part="tasks"))
+        self.assertEqual(out["open_items"], 2)  # what the card shows, not the projects list's 1
+        self.assertEqual(out["items"], ["flash firmware (Fri) #t-2222", "oil the base #t-4444"])
 
     def test_open_spec_names_the_keys_on_the_card(self):
         self.assertIsNone(self.view.open_spec())

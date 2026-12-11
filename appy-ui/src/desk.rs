@@ -621,7 +621,12 @@ impl DeskCardUi {
         clear(&inner.tabs);
         inner.tabs.set_visible(project);
         if project {
+            // General isn't a project: it has tasks and notes, no overview, spec or journal
+            let general = card.slug == "general";
             for (part, name) in TABS {
+                if general && !matches!(part, DeskPart::Tasks | DeskPart::Notes) {
+                    continue;
+                }
                 inner.tabs.append(&self.tab(&card.slug, part, name, part == card.part));
             }
         }

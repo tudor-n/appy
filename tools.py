@@ -1787,7 +1787,7 @@ def reminder_call(text: str, now: datetime.datetime) -> ForcedCall | None:
                                    "text": what}, pinned=("remind", "kind"))
 
 
-_SHOW = r"(?:show|bring\s+up|open|pull\s+up|display)\s+(?:me\s+)?"
+_SHOW = r"(?:show|bring\s+up|open\s+up|open|pull\s+up|display)\s+(?:me\s+)?"
 # "what do I need to do" ends there (bar a filler): "...to do to flash the ESP32" isn't the
 # agenda, and neither is "the list of songs"
 _AGENDA_END = (r"(?:[\s,]+(?:then|now|next|today|tomorrow|this\s+week|please|pls|right\s+now"
@@ -1824,6 +1824,8 @@ def _open_call(what: str) -> ForcedCall | None:
             part, what = name, what[:m.start()]
             break
     words = [w for w in re.findall(r"[a-z0-9]+", what.lower()) if w not in ("s", "the", "my", "project")]
+    if words == ["general"]:  # not a project, but on the desk ("open up general tasks")
+        return ForcedCall("desk", {"action": "open", "project": "general", **({"part": part} if part else {})})
     slug = known_project(" ".join(words))
     if not words or slug is None or not set(words) <= _desk_matcher.get(slug, set()):
         return None

@@ -185,7 +185,7 @@ class DeskView:
         if action == "open":
             if not args.get("project"):
                 return _err("open needs a project")
-            return self._show("project", None, args["project"], args.get("part") or "overview")
+            return self._open_project(args["project"], args.get("part") or "overview")
         if action in PILL_KINDS:
             return self._item_action(action, args)
         if action == "rename":
@@ -398,7 +398,7 @@ class DeskView:
                 self.ui.desk_error(result["error"])
                 self._resend()  # so buttons the click disabled come back
         elif kind == "open":  # a click: nobody reads the result, so no projects refresh
-            result = json.loads(self._show("project", None, job[1], job[2], fresh=False))
+            result = json.loads(self._open_project(job[1], job[2], fresh=False))
             if "error" in result:
                 self.ui.desk_error(result["error"])
                 self._resend()
@@ -429,6 +429,15 @@ class DeskView:
         return expect is None  # nothing left to undo
 
     # -- the card ----------------------------------------------------------------------
+
+    def _open_project(self, project: str, part: str, fresh: bool = True) -> str:
+        """Open a project on `part`. General isn't a project (no spec, journal or overview):
+        its tasks show as its own to-do list, which also tells the model what's on it (live
+        11 Dec: opened as a project, it reported "open_items": 0 and Appy called it empty).
+        Its notes still open as a project's tab."""
+        if str(project).strip().lower() == "general" and part != "notes":
+            return self._show("agenda", "general", None, None, fresh=fresh)
+        return self._show("project", None, project, part, fresh=fresh)
 
     def _show(self, view: str, project: Optional[str], slug: Optional[str],
               part: Optional[str], fresh: bool = True) -> str:
@@ -494,10 +503,14 @@ class DeskView:
                                       for i in data["items"]]}
         if part == "overview":
             data = {**data, "changed": info.get("changed", "")}
+        tasks = data.get("items") if part == "tasks" else None
         payload = {**data, "view": "project", "slug": data.get("slug", slug),
                    "title": data.get("title") or slug, "part": data.get("part", part)}
         result = {"shown": payload["slug"], "part": payload["part"],
                   "open_items": info.get("open", 0), "changed": info.get("changed", "")}
+        if tasks is not None:  # what the card shows: the count, and the items by name
+            result.update(open_items=len(tasks) + int(data.get("more") or 0),
+                          items=[_agenda_line(i) for i in tasks[:AGENDA_LISTED]])
         return {"payload": payload, "result": result}
 
     def _overview(self, slug: str) -> Optional[dict]:
@@ -522,6 +535,8 @@ class DeskView:
                          for d in days[:1]]}
 
     def _title(self, slug: str) -> str:
+        if slug == "general":
+            return "General"
         for _ in range(2):
             for p in self._projects:
                 if p["slug"] == slug:

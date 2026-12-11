@@ -76,6 +76,21 @@ class DeskToolTests(unittest.TestCase):
         self.assertEqual(self.forced("show me fifi's specs"),
                          ForcedCall("desk", {"action": "open", "project": "fifi", "part": "spec"}))
 
+    def test_forced_open_general_and_open_up(self):
+        # live 11 Dec: "open up general tasks" twice; the second got "It's already open.
+        # There are no tasks" with no call
+        for text, part in (("open up general tasks", "tasks"), ("show me the general tasks", "tasks"),
+                           ("bring up general", None), ("open general notes", "notes")):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall(
+                    "desk", {"action": "open", "project": "general", **({"part": part} if part else {})}))
+        self.assertEqual(self.forced("open up dummy"),
+                         ForcedCall("desk", {"action": "open", "project": "dummy"}))
+        self.assertEqual(self.forced("open up my tasks"), ForcedCall("desk", {"action": "agenda"}))
+        for text in ("open up general relativity", "show me general knowledge"):
+            with self.subTest(text):
+                self.assertIsNone(self.forced(text))
+
     def test_forced_close_only_when_open(self):
         for text in ("close it", "hide the list", "put it away"):
             with self.subTest(text):
