@@ -73,6 +73,20 @@ def _about_and_facts(sections: list) -> tuple:
     return about, ([{"name": "", "lines": facts}] if facts else [])
 
 
+def _without_about(sections: list) -> list:
+    """The spec tab's sections without the description (`ABOUT_KEYS`): it shows on the
+    overview only, though the spec file keeps it (Appy reads it there; Undo works). A
+    section left with nothing goes too."""
+    out = []
+    for section in sections:
+        lines = section.get("lines") or []
+        kept = [l for l in lines if not (isinstance(l, dict) and
+                                         str(l.get("key") or "").strip().lower() in ABOUT_KEYS)]
+        if kept or not lines:
+            out.append({**section, "lines": kept})
+    return out
+
+
 def _agenda_line(item: dict) -> str:
     """"Buy filament (Fri) #t-1a2b": the id lets the model tick it off or change it."""
     label = f" ({item['label']})" if item.get("label") else ""
@@ -469,6 +483,8 @@ class DeskView:
             return {"error": UNREACHABLE_TEXT}
         if "error" in data:
             return _error(data)
+        if part == "spec" and "sections" in data:
+            data = {**data, "sections": _without_about(data["sections"])}
         found = data.get("slug", slug)
         if fresh:
             self.refresh_projects()  # open_items / changed must be current

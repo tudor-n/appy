@@ -500,6 +500,20 @@ class DeskViewTests(unittest.TestCase):
         self.assertTrue(out["ok"])  # the query found the item: its text changes
         self.assertFalse([c for c in self.client.calls if c[0] == "add"])
 
+    def test_the_spec_tab_leaves_the_description_to_the_overview(self):
+        # Tudor, 11 Dec: the description lives in the overview only
+        self.client.spec_sections = [
+            {"name": "", "lines": [{"key": "Description", "value": "A rover"},
+                                   {"key": "Wheels", "value": "4"}]},
+            {"name": "Old", "lines": [{"key": "about", "value": "older words"}]},
+            {"name": "Power", "lines": [{"key": "Battery", "value": "2S"}]}]
+        self.view.run("open", project="fifi", part="spec")
+        card = self.ui.cards()[-1]
+        self.assertEqual(card["sections"], [{"name": "", "lines": [{"key": "Wheels", "value": "4"}]},
+                                            {"name": "Power", "lines": [{"key": "Battery", "value": "2S"}]}])
+        self.view.run("open", project="fifi")
+        self.assertEqual(self.ui.cards()[-1]["about"], "A rover")
+
     def test_open_spec_names_the_keys_on_the_card(self):
         self.assertIsNone(self.view.open_spec())
         self.client.spec_sections = [{"name": "", "lines": [{"key": "Version", "value": "jv4.3.3"},
