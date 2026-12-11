@@ -21,7 +21,10 @@ UNREACHABLE_TEXT = json.loads(UNREACHABLE)["error"]
 ITEM_FIELDS = ("text", "due", "remind", "prio", "move_to")
 PILL_KINDS = {"done": "done", "undone": "undone", "change": "change", "delete": "delete"}
 CARD_ITEM_FIELDS = ("id", "text", "kind", "label", "prio", "overdue", "project")
-DESK_KINDS = {"add", "undo", *PILL_KINDS.values()}  # every `kind` of a desk_committed pill
+DESK_KINDS = {"add", "undo", *PILL_KINDS.values()}
+_ITEM_ID = re.compile(r"^[tr]-[0-9a-z]+$")
+# A spec line, "Key: value" (what desk_add kind spec takes)
+_SPEC_LINE = re.compile(r"^\s*(?:-\s*)?[^:\n]{1,40}:\s*\S")  # every `kind` of a desk_committed pill
 MATCHES_LISTED = 8  # candidates named when query words match several items
 # The overview tab: the spec line that says what the project is and does (its key, any of
 # these, case-blind), then a few more spec facts, the next open tasks and the newest
@@ -242,6 +245,16 @@ class DeskView:
 
     def _item_action(self, action: str, args: dict) -> str:
         id = str(args.get("id") or "").lstrip("#")  # as the agenda lines show it
+        if (action == "change" and _SPEC_LINE.match(str(args.get("text") or ""))
+                and not _ITEM_ID.match(id)):
+            # live 11 Dec: "Version: jv4.3.4" sent as a change, four times (id "jv4.3.3", the
+            # query "Version: jv4.3.3"...), each failing. Spec lines aren't items: unless the
+            # query finds one, this is the spec update the model meant
+            found = self._find(str(args["query"]), args.get("project")) \
+                if args.get("query") and not id else {}
+            if "id" not in found:
+                return self._spec_change(args)
+            id = found["id"]
         if not id:
             if not args.get("query"):
                 return _err(f"{action} needs an id or query words")
@@ -254,6 +267,31 @@ class DeskView:
         if "error" in result:
             return json.dumps(result)
         return json.dumps({"ok": True, "summary": result["summary"]})
+
+    def _spec_change(self, args: dict) -> str:
+        """A `change` to a spec line: desk_add kind spec (the same key replaces the old line),
+        in the named project or the one the card shows."""
+        with self._lock:
+            shown = self._slug if self._open and self._view == "project" else None
+        project = args.get("project") or shown
+        if not project:
+            return _err("spec lines aren't items: use desk_add kind spec with the project and "
+                        "'Key: value'")
+        text = str(args["text"]).strip().removeprefix("- ").strip()
+        return self._add(kind="spec", text=text, project=project)
+
+    def open_spec(self) -> Optional[tuple]:
+        """(slug, keys) when the card shows a project's spec or overview, else None."""
+        with self._lock:
+            p = self._payload
+            if not (self._open and self._view == "project" and p
+                    and p.get("part") in ("spec", "overview")):
+                return None
+            keys = [str(line["key"]) for s in p.get("sections") or []
+                    for line in s.get("lines") or [] if isinstance(line, dict) and line.get("key")]
+            if p.get("about"):
+                keys.insert(0, "About")
+            return p.get("slug"), keys
 
     def _find(self, query: str, project: Optional[str]) -> dict:
         """{"id": ...} for the one open item whose text has every word of `query` (each

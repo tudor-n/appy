@@ -213,9 +213,7 @@ pub struct ActiveStatus {
 impl ActiveStatus {
     fn finish(self) {
         let took = self.started.elapsed();
-        // The overlay always starts on "loading"; when the brain turns out to be up
-        // already, there was no loading to report ("loaded for 0s")
-        if self.state == AppyState::Booting && took < Duration::from_secs(1) {
+        if !keeps_status_pill(took) {
             if let Some(pill) = self.label.parent()
                 && let Some(log) = pill.parent().and_downcast::<gtk4::Box>()
             {
@@ -233,6 +231,15 @@ impl ActiveStatus {
             pill.remove_css_class("live");
         }
     }
+}
+
+/// Whether a finished status pill stays in the chat. One that lasted under a second goes:
+/// it would only say "for 0s". The overlay always starts on "loading" and the brain is
+/// often up already ("loaded for 0s"); and after a line spoken before a tool call, the
+/// brain reports "thinking" again only once that line has been heard, so the tool round
+/// mostly ran while Appy talked and its pill read "thought for 0s" (live 11 Dec).
+pub fn keeps_status_pill(took: Duration) -> bool {
+    took >= Duration::from_secs(1)
 }
 
 /// Animations are tuned in 60 Hz frames. The frame loop runs at the screen's own rate
@@ -462,6 +469,17 @@ impl Blink {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_status_pill_under_a_second_is_dropped() {
+        // what would read "thought for 0s" / "loaded for 0s" goes; "for 1s" and up stay
+        assert!(!keeps_status_pill(Duration::from_millis(0)));
+        assert!(!keeps_status_pill(Duration::from_millis(999)));
+        assert!(keeps_status_pill(Duration::from_millis(1000)));
+        assert!(keeps_status_pill(Duration::from_secs(4)));
+        assert_eq!(format_duration(Duration::from_millis(999)), "0s");
+    }
+
     use super::*;
 
     fn ms(n: u64) -> Duration {

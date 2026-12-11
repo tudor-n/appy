@@ -25,6 +25,11 @@ class FakeView:
     def projects(self):
         return []
 
+    spec = None  # (slug, keys) of the project whose spec the card shows
+
+    def open_spec(self):
+        return self.spec
+
 
 PROJECTS = [{"slug": "dummy", "title": "Dummy robot arm"}, {"slug": "fifi", "title": "Fifi"}]
 
@@ -241,6 +246,41 @@ class DeskToolTests(unittest.TestCase):
                      "Dummy's frame is aluminium", "Fifi uses a PCA servo driver"):
             with self.subTest(text):
                 self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+
+    def test_appy_told_his_own_build_forces_desk_add(self):
+        # live 11 Dec: "update. you are running on jv4.3.4 now." went to desk change x4,
+        # all failing, then "I've updated the version" with no call at all
+        tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])
+        for text in ("update. you are running on jv4.3.4 now.", "you're on jv4.3.4 now",
+                     "Hey Appy, you are now running on 4.3.4", "you're running jv4.3.4",
+                     "your version is jv4.3.4 now", "btw your model is Gemma 4 26B now",
+                     "you're at v4.3.4"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+        for text in ("you're 2 minutes late", "you are on fire today", "you're at 50 percent",
+                     "are you on jv4.3.4", "you're on jv4.3.4?", "you are running late",
+                     "your joke is 10 out of 10", "your build is broken", "your model is weird"):
+            with self.subTest(text):
+                self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
+        tools.set_desk_projects(PROJECTS)  # no appy project: nothing to file it under
+        self.assertIsNone(self.forced("you're on jv4.3.4 now"))
+
+    def test_a_line_of_the_open_spec_forces_desk_add(self):
+        # live 11 Dec, with Appy's spec open: "Version  jv4.3.3" got "I've updated the
+        # version to jv4.3.4" and no call
+        tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])
+        self.view.spec = ("appy", ["Version", "Model", "Context window"])
+        for text in ("Version  jv4.3.3", "version: jv4.3.4", "context window 24k",
+                     "Model Gemma 4 26B-A4B"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+        for text in ("version?", "what's the version", "versions are confusing",
+                     "the version is wrong, look at it", "Model looks good",
+                     "version jv4.3.4 is out, by the way, I tested it all evening long"):
+            with self.subTest(text):
+                self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
+        self.view.spec = None  # the card shows no spec: an ordinary message
+        self.assertIsNone(self.forced("Version  jv4.3.3"))
 
     def test_other_sentences_do_not_force_a_spec(self):
         tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])

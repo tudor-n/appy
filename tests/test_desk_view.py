@@ -466,6 +466,57 @@ class DeskViewTests(unittest.TestCase):
                          "no spec line 'x' in DUMMY")
         self.assertFalse([e for e in self.ui.events if e[0] == "pill"])
 
+    def test_a_change_to_a_spec_line_updates_the_spec(self):
+        # live 11 Dec: four `change` calls for "Version: jv4.3.4" on Appy's spec, all failing
+        for args in ({"id": "jv4.3.3", "project": "appy", "text": "Version: jv4.3.4"},
+                     {"project": "appy", "text": "Version: jv4.3.4"},
+                     {"query": "Version: jv4.3.3", "project": "appy", "text": "Version: jv4.3.4"}):
+            with self.subTest(args):
+                self.client.calls.clear()
+                out = json.loads(self.view.run("change", **args))
+                self.assertEqual(out["kind"], "task")  # (the fake's add answer, passed on)
+                self.assertEqual(self.client.calls[-1], ("add", {"kind": "spec", "project": "appy",
+                                                                 "text": "Version: jv4.3.4"}))
+                self.assertFalse([c for c in self.client.calls if c[0] == "item"])
+
+    def test_a_spec_change_without_a_project_uses_the_open_one(self):
+        self.view.run("open", project="appy", part="spec")
+        self.client.calls.clear()
+        self.view.run("change", query="Version: jv4.3.3", text="Version: jv4.3.4")
+        self.assertIn(("add", {"kind": "spec", "project": "appy", "text": "Version: jv4.3.4"}),
+                      self.client.calls)
+
+    def test_a_spec_change_with_no_project_at_all_says_how(self):
+        out = json.loads(self.view.run("change", query="Version: jv4.3.3", text="Version: jv4.3.4"))
+        self.assertIn("desk_add kind spec", out["error"])
+        self.assertFalse([c for c in self.client.calls if c[0] in ("add", "item")])
+
+    def test_a_change_to_an_item_stays_an_item_change(self):
+        out = json.loads(self.view.run("change", id="t-1111", text="Buy: tape and glue"))
+        self.assertTrue(out["ok"])
+        self.assertEqual([c[:3] for c in self.client.calls if c[0] == "item"],
+                         [("item", "t-1111", "change")])
+        out = json.loads(self.view.run("change", query="buy tape", text="buy: tape"))
+        self.assertTrue(out["ok"])  # the query found the item: its text changes
+        self.assertFalse([c for c in self.client.calls if c[0] == "add"])
+
+    def test_open_spec_names_the_keys_on_the_card(self):
+        self.assertIsNone(self.view.open_spec())
+        self.client.spec_sections = [{"name": "", "lines": [{"key": "Version", "value": "jv4.3.3"},
+                                                            {"key": "", "value": "PETG"}]},
+                                     {"name": "Brain", "lines": [{"key": "Model", "value": "Gemma"}]}]
+        self.view.run("open", project="appy", part="spec")
+        self.assertEqual(self.view.open_spec(), ("appy", ["Version", "Model"]))
+        self.client.spec_sections = [{"name": "", "lines": [{"key": "About", "value": "me"},
+                                                            {"key": "Version", "value": "jv4.3.3"}]}]
+        self.view.run("open", project="appy")  # the overview: its facts, and its about line
+        self.assertEqual(self.view.open_spec(), ("appy", ["About", "Version"]))
+        self.view.run("open", project="appy", part="journal")
+        self.assertIsNone(self.view.open_spec())
+        self.view.run("open", project="appy", part="spec")
+        self.view.run("close")
+        self.assertIsNone(self.view.open_spec())
+
     def test_clicked_open_switches_to_the_project_view(self):
         self.view.clicked_open("dummy", "journal")
         self.view._drain()
