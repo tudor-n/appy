@@ -1787,7 +1787,7 @@ def reminder_call(text: str, now: datetime.datetime) -> ForcedCall | None:
                                    "text": what}, pinned=("remind", "kind"))
 
 
-_SHOW = r"(?:show|bring\s+up|open|pull\s+up|display)\s+(?:me\s+)?"
+_SHOW = r"(?:show|bring\s+up|open\s+up|open|pull\s+up|display)\s+(?:me\s+)?"
 # "what do I need to do" ends there (bar a filler): "...to do to flash the ESP32" isn't the
 # agenda, and neither is "the list of songs"
 _AGENDA_END = (r"(?:[\s,]+(?:then|now|next|today|tomorrow|this\s+week|please|pls|right\s+now"
@@ -1824,6 +1824,8 @@ def _open_call(what: str) -> ForcedCall | None:
             part, what = name, what[:m.start()]
             break
     words = [w for w in re.findall(r"[a-z0-9]+", what.lower()) if w not in ("s", "the", "my", "project")]
+    if words == ["general"]:  # not a project, but on the desk ("open up general tasks")
+        return ForcedCall("desk", {"action": "open", "project": "general", **({"part": part} if part else {})})
     slug = known_project(" ".join(words))
     if not words or slug is None or not set(words) <= _desk_matcher.get(slug, set()):
         return None
@@ -2002,6 +2004,19 @@ def _spec_value(text: str) -> bool:
 
 _VOCATIVE = re.compile(r"^\s*(?:(?:hey|ok|okay|yo)\s+)?appy\b[,!.:]?\s*", re.IGNORECASE)
 _APPY_SUBJECT = re.compile(r"^appy(?:'s)?\s+(?:is|runs|uses|has)\b|^appy's\b", re.IGNORECASE)
+# Appy told his own build, as "you": "you're on jv4.3.4 now", "your model is Gemma 4" (live
+# 11 Dec: "update. you are running on jv4.3.4 now." went to four failing desk changes, then
+# "I've updated the version" with no call). Only a version-looking value after "you're on/at/
+# running", or a build word after "your": "you're on fire", "you're 2 minutes late" aren't
+_APPY_YOU = re.compile(
+    r"^(?:(?:update|fyi|btw|so|ok(?:ay)?|heads\s+up)[.:,!]?\s+)*"
+    r"(?:you(?:'re|\s+are)\s+(?:now\s+)?(?:running\s+(?:on\s+)?|on\s+|at\s+)(?:version\s+)?"
+    r"[a-z]{0,2}\d+(?:\.\d+)+\b"
+    r"|your\s+(?:version|build|model|release|context(?:\s+window)?)\s+is\s+(?=[^?]*\d))",
+    re.IGNORECASE)
+# A short line of the spec the desk card shows, by its key: "Version  jv4.3.3" (live 11 Dec,
+# with Appy's spec open: "I've updated the version" and no call)
+OPEN_SPEC_WORDS = 8
 # A question with its "?" lost in speech-to-text ("what do I have to do to flash the ESP32 on
 # dummy") is not a spec to file
 _QUESTION_START = re.compile(
@@ -2019,13 +2034,17 @@ def desk_spec_call(text: str) -> ForcedCall | None:
     project and holds an exact-looking value. The model picks the kind and the project."""
     if _desk is None or text.rstrip().endswith("?"):
         return None
+    if _names_open_spec_line(text):
+        return ForcedCall("desk_add", None)
     # A leading "Hey Appy," is Tudor talking to Appy, not naming the appy project
     said = _VOCATIVE.sub("", text, count=1)
     # ("Appy is on 4.2" loses its "Appy" to the vocative strip, and is still a statement)
     asked = _LEAD_FILLER.sub("", said.lstrip(), count=1)
     if _QUESTION_START.match(asked) and not _APPY_SUBJECT.match(text.strip()):
         return None
-    if not _FACT_VERB.search(said) or not _spec_value(said) or not _names_project(text):
+    told_appy = "appy" in _desk_slugs and _APPY_YOU.match(said.strip())  # (its value: a digit)
+    if not _FACT_VERB.search(said) or not (_spec_value(said) or told_appy) \
+            or not _names_project(text):
         return None
     return ForcedCall("desk_add", None)
 
@@ -2038,7 +2057,23 @@ def _names_project(text: str) -> bool:
     said = _VOCATIVE.sub("", text, count=1)
     if known_project(said) is not None:
         return True
-    return "appy" in _desk_slugs and any(_APPY_SUBJECT.match(t.strip()) for t in (text, said))
+    return "appy" in _desk_slugs and (any(_APPY_SUBJECT.match(t.strip()) for t in (text, said))
+                                      or bool(_APPY_YOU.match(said.strip())))
+
+
+def _names_open_spec_line(text: str) -> bool:
+    """A short message that starts with a key of the spec the desk card shows, then a value
+    ("Version  jv4.3.3", "context window: 24k")."""
+    spec = getattr(_desk, "open_spec", lambda: None)()
+    if not spec or len(text.split()) > OPEN_SPEC_WORDS:
+        return False
+    said = text.strip().lower()
+    for key in (str(k).strip().lower() for k in spec[1]):
+        rest = said[len(key):] if key and said.startswith(key) else ""
+        # then a value: a digit or an exact-looking one ("Model looks good" isn't)
+        if re.match(r"\s*:\s*\S|\s+\S", rest) and (re.search(r"\d", rest) or _spec_value(rest)):
+            return True
+    return False
 
 
 def forced_call(user_text: str, recent_tools: frozenset[str],

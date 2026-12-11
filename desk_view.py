@@ -13,7 +13,9 @@ import re
 import threading
 from typing import Callable, Optional
 
+import desk_tidy
 from desk_client import UNREACHABLE, is_outage
+from desk_tidy import ABOUT_KEYS
 
 AGENDA_SHOWN = 100  # items on the card (it scrolls); past this, "+ N more"
 AGENDA_LISTED = 8  # items named in a tool result
@@ -21,13 +23,14 @@ UNREACHABLE_TEXT = json.loads(UNREACHABLE)["error"]
 ITEM_FIELDS = ("text", "due", "remind", "prio", "move_to")
 PILL_KINDS = {"done": "done", "undone": "undone", "change": "change", "delete": "delete"}
 CARD_ITEM_FIELDS = ("id", "text", "kind", "label", "prio", "overdue", "project")
-DESK_KINDS = {"add", "undo", *PILL_KINDS.values()}  # every `kind` of a desk_committed pill
+DESK_KINDS = {"add", "undo", *PILL_KINDS.values()}
+_ITEM_ID = re.compile(r"^[tr]-[0-9a-z]+$")
+# A spec line, "Key: value" (what desk_add kind spec takes)
+_SPEC_LINE = re.compile(r"^\s*(?:-\s*)?[^:\n]{1,40}:\s*\S")  # every `kind` of a desk_committed pill
 MATCHES_LISTED = 8  # candidates named when query words match several items
 # The overview tab: the spec line that says what the project is and does (its key, any of
 # these, case-blind), then a few more spec facts, the next open tasks and the newest
 # journal day's last entries
-ABOUT_KEYS = ("about", "description", "summary", "purpose", "what it is", "what it does",
-              "goal")
 OVERVIEW_FACTS = 4
 OVERVIEW_NEXT = 3
 OVERVIEW_LATEST = 2
@@ -68,6 +71,37 @@ def _about_and_facts(sections: list) -> tuple:
             elif len(facts) < OVERVIEW_FACTS:
                 facts.append(line)
     return about, ([{"name": "", "lines": facts}] if facts else [])
+
+
+def _without_about(sections: list) -> list:
+    """The spec tab's sections without the description (`ABOUT_KEYS`): it shows on the
+    overview only, though the spec file keeps it (Appy reads it there; Undo works). A
+    section left with nothing goes too."""
+    out = []
+    for section in sections:
+        lines = section.get("lines") or []
+        kept = [l for l in lines if not (isinstance(l, dict) and
+                                         str(l.get("key") or "").strip().lower() in ABOUT_KEYS)]
+        if kept or not lines:
+            out.append({**section, "lines": kept})
+    return out
+
+
+def _several(raws: list) -> str:
+    """One result for entries filed one by one: the last one's, every summary, how many
+    went in (the first error, if any did not)."""
+    done = []
+    for raw in raws:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return raw
+        if not isinstance(data, dict) or "error" in data:
+            return json.dumps({**(data if isinstance(data, dict) else {}),
+                               "filed_before_it": len(done)})
+        done.append(data)
+    return json.dumps({**done[-1], "entries": len(done),
+                       "summary": "; ".join(str(d.get("summary") or "") for d in done)})
 
 
 def _agenda_line(item: dict) -> str:
@@ -120,6 +154,24 @@ class DeskView:
         return self._noticed(self._add(**fields))
 
     def _add(self, **fields) -> str:
+        """File it, tidied (desk_tidy): a note or journal entry per item, a spec line only
+        with its key."""
+        kind, text = str(fields.get("kind") or ""), str(fields.get("text") or "")
+        if kind == "spec":
+            if problem := desk_tidy.spec_problem(text):
+                return _err(problem)
+            fields["text"] = "\n".join(desk_tidy.tidy_spec_line(l) for l in desk_tidy.spec_lines(text))
+        elif kind in ("task", "reminder"):
+            fields["text"] = desk_tidy.tidy_task(text)
+        elif kind in ("note", "journal"):
+            parts = desk_tidy.entries(text) or [text]
+            if len(parts) > 1:  # each its own change: the pills group them, Undo takes all
+                raws = [self._add_one(**{**fields, "text": part}) for part in parts]
+                return _several(raws)
+            fields["text"] = parts[0]
+        return self._add_one(**fields)
+
+    def _add_one(self, **fields) -> str:
         raw = self.client.add(**fields)
         try:
             data = json.loads(raw)
@@ -168,7 +220,7 @@ class DeskView:
         if action == "open":
             if not args.get("project"):
                 return _err("open needs a project")
-            return self._show("project", None, args["project"], args.get("part") or "overview")
+            return self._open_project(args["project"], args.get("part") or "overview")
         if action in PILL_KINDS:
             return self._item_action(action, args)
         if action == "rename":
@@ -242,6 +294,16 @@ class DeskView:
 
     def _item_action(self, action: str, args: dict) -> str:
         id = str(args.get("id") or "").lstrip("#")  # as the agenda lines show it
+        if (action == "change" and _SPEC_LINE.match(str(args.get("text") or ""))
+                and not _ITEM_ID.match(id)):
+            # live 11 Dec: "Version: jv4.3.4" sent as a change, four times (id "jv4.3.3", the
+            # query "Version: jv4.3.3"...), each failing. Spec lines aren't items: unless the
+            # query finds one, this is the spec update the model meant
+            found = self._find(str(args["query"]), args.get("project")) \
+                if args.get("query") and not id else {}
+            if "id" not in found:
+                return self._spec_change(args)
+            id = found["id"]
         if not id:
             if not args.get("query"):
                 return _err(f"{action} needs an id or query words")
@@ -254,6 +316,31 @@ class DeskView:
         if "error" in result:
             return json.dumps(result)
         return json.dumps({"ok": True, "summary": result["summary"]})
+
+    def _spec_change(self, args: dict) -> str:
+        """A `change` to a spec line: desk_add kind spec (the same key replaces the old line),
+        in the named project or the one the card shows."""
+        with self._lock:
+            shown = self._slug if self._open and self._view == "project" else None
+        project = args.get("project") or shown
+        if not project:
+            return _err("spec lines aren't items: use desk_add kind spec with the project and "
+                        "'Key: value'")
+        text = str(args["text"]).strip().removeprefix("- ").strip()
+        return self._add(kind="spec", text=text, project=project)
+
+    def open_spec(self) -> Optional[tuple]:
+        """(slug, keys) when the card shows a project's spec or overview, else None."""
+        with self._lock:
+            p = self._payload
+            if not (self._open and self._view == "project" and p
+                    and p.get("part") in ("spec", "overview")):
+                return None
+            keys = [str(line["key"]) for s in p.get("sections") or []
+                    for line in s.get("lines") or [] if isinstance(line, dict) and line.get("key")]
+            if p.get("about"):
+                keys.insert(0, "About")
+            return p.get("slug"), keys
 
     def _find(self, query: str, project: Optional[str]) -> dict:
         """{"id": ...} for the one open item whose text has every word of `query` (each
@@ -346,7 +433,7 @@ class DeskView:
                 self.ui.desk_error(result["error"])
                 self._resend()  # so buttons the click disabled come back
         elif kind == "open":  # a click: nobody reads the result, so no projects refresh
-            result = json.loads(self._show("project", None, job[1], job[2], fresh=False))
+            result = json.loads(self._open_project(job[1], job[2], fresh=False))
             if "error" in result:
                 self.ui.desk_error(result["error"])
                 self._resend()
@@ -377,6 +464,15 @@ class DeskView:
         return expect is None  # nothing left to undo
 
     # -- the card ----------------------------------------------------------------------
+
+    def _open_project(self, project: str, part: str, fresh: bool = True) -> str:
+        """Open a project on `part`. General isn't a project (no spec, journal or overview):
+        its tasks show as its own to-do list, which also tells the model what's on it (live
+        11 Dec: opened as a project, it reported "open_items": 0 and Appy called it empty).
+        Its notes still open as a project's tab."""
+        if str(project).strip().lower() == "general" and part != "notes":
+            return self._show("agenda", "general", None, None, fresh=fresh)
+        return self._show("project", None, project, part, fresh=fresh)
 
     def _show(self, view: str, project: Optional[str], slug: Optional[str],
               part: Optional[str], fresh: bool = True) -> str:
@@ -431,6 +527,8 @@ class DeskView:
             return {"error": UNREACHABLE_TEXT}
         if "error" in data:
             return _error(data)
+        if part == "spec" and "sections" in data:
+            data = {**data, "sections": _without_about(data["sections"])}
         found = data.get("slug", slug)
         if fresh:
             self.refresh_projects()  # open_items / changed must be current
@@ -440,10 +538,14 @@ class DeskView:
                                       for i in data["items"]]}
         if part == "overview":
             data = {**data, "changed": info.get("changed", "")}
+        tasks = data.get("items") if part == "tasks" else None
         payload = {**data, "view": "project", "slug": data.get("slug", slug),
                    "title": data.get("title") or slug, "part": data.get("part", part)}
         result = {"shown": payload["slug"], "part": payload["part"],
                   "open_items": info.get("open", 0), "changed": info.get("changed", "")}
+        if tasks is not None:  # what the card shows: the count, and the items by name
+            result.update(open_items=len(tasks) + int(data.get("more") or 0),
+                          items=[_agenda_line(i) for i in tasks[:AGENDA_LISTED]])
         return {"payload": payload, "result": result}
 
     def _overview(self, slug: str) -> Optional[dict]:
@@ -468,6 +570,8 @@ class DeskView:
                          for d in days[:1]]}
 
     def _title(self, slug: str) -> str:
+        if slug == "general":
+            return "General"
         for _ in range(2):
             for p in self._projects:
                 if p["slug"] == slug:

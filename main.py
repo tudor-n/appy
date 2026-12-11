@@ -395,7 +395,7 @@ def main():
         if attacher and name in ("memory_remember", "memory_forget", "music_dislike"):
             # a new or changed note: re-read the index off the turn's thread
             threading.Thread(target=attacher.refresh, daemon=True).start()
-        if spec_box["attacher"] and name == "desk_add":  # a spec changed: attach it afresh
+        if spec_box["attacher"] and name in ("desk_add", "desk"):  # a spec changed: attach it afresh
             try:
                 added = json.loads(result)
             except ValueError:

@@ -55,7 +55,9 @@ class FakeClient:
             return None
         if isinstance(self.agenda_result, dict):
             return self.agenda_result
-        items = [i for i in self.items if project in (None, i["project"])]
+        # as the Mac's: "general" is the items of no project
+        items = [i for i in self.items
+                 if project is None or i["project"] == (None if project == "general" else project)]
         return {"items": items, "total": len(items)}
 
     def projects(self):
@@ -207,6 +209,36 @@ class DeskViewTests(unittest.TestCase):
         self.ui.events.clear()
         self.view.add(kind="task", text="y")
         self.assertEqual([e[0] for e in self.ui.events], ["pill", "card"])
+
+    def test_add_tidies_what_it_files(self):
+        # live 11 Dec: "Feature idea: A. Feature idea: B." went in as one note
+        out = json.loads(self.view.add(kind="note", project="appy",
+                                       text="Feature idea: desktop visibility. feature idea: more proactivity."))
+        adds = [c[1] for c in self.client.calls if c[0] == "add"]
+        self.assertEqual([a["text"] for a in adds],
+                         ["Feature idea: desktop visibility.", "Feature idea: more proactivity."])
+        self.assertEqual(out["entries"], 2)
+        self.assertEqual([e[1] for e in self.ui.events if e[0] == "pill"], ["add", "add"])
+        self.client.calls.clear()
+        self.view.add(kind="task", text="buy wrapping paper.")
+        self.view.add(kind="spec", project="fifi",
+                      text="Description: compact rover. she delivers snacks.\nMotors: 2x N20.")
+        self.assertEqual([c[1]["text"] for c in self.client.calls if c[0] == "add"],
+                         ["Buy wrapping paper",
+                          "Description: Compact rover. She delivers snacks.\nMotors: 2x N20"])
+
+    def test_a_spec_line_without_a_key_goes_back_to_the_model(self):
+        out = json.loads(self.view.add(kind="spec", project="workshop",
+                                       text="Custom 3D-printed PETG holder for the clamp."))
+        self.assertIn("has no key", out["error"])
+        self.assertFalse([c for c in self.client.calls if c[0] == "add"])
+        self.assertEqual(self.ui.events, [])  # bad input: the model fixes it, no pill
+
+    def test_entries_filed_one_by_one_stop_at_an_error(self):
+        results = iter([json.dumps(self.client.add_result), json.dumps({"error": "boom", "status": 500})])
+        self.client.add = lambda **f: next(results)
+        out = json.loads(self.view.add(kind="note", project="appy", text="one\ntwo"))
+        self.assertEqual((out["error"], out["filed_before_it"]), ("boom", 1))
 
     def test_add_that_creates_a_project_refreshes_projects(self):
         self.client.add_result = {**self.client.add_result, "created_project": True}
@@ -466,6 +498,100 @@ class DeskViewTests(unittest.TestCase):
                          "no spec line 'x' in DUMMY")
         self.assertFalse([e for e in self.ui.events if e[0] == "pill"])
 
+    def test_a_change_to_a_spec_line_updates_the_spec(self):
+        # live 11 Dec: four `change` calls for "Version: jv4.3.4" on Appy's spec, all failing
+        for args in ({"id": "jv4.3.3", "project": "appy", "text": "Version: jv4.3.4"},
+                     {"project": "appy", "text": "Version: jv4.3.4"},
+                     {"query": "Version: jv4.3.3", "project": "appy", "text": "Version: jv4.3.4"}):
+            with self.subTest(args):
+                self.client.calls.clear()
+                out = json.loads(self.view.run("change", **args))
+                self.assertEqual(out["kind"], "task")  # (the fake's add answer, passed on)
+                self.assertEqual(self.client.calls[-1], ("add", {"kind": "spec", "project": "appy",
+                                                                 "text": "Version: jv4.3.4"}))
+                self.assertFalse([c for c in self.client.calls if c[0] == "item"])
+
+    def test_a_spec_change_without_a_project_uses_the_open_one(self):
+        self.view.run("open", project="appy", part="spec")
+        self.client.calls.clear()
+        self.view.run("change", query="Version: jv4.3.3", text="Version: jv4.3.4")
+        self.assertIn(("add", {"kind": "spec", "project": "appy", "text": "Version: jv4.3.4"}),
+                      self.client.calls)
+
+    def test_a_spec_change_with_no_project_at_all_says_how(self):
+        out = json.loads(self.view.run("change", query="Version: jv4.3.3", text="Version: jv4.3.4"))
+        self.assertIn("desk_add kind spec", out["error"])
+        self.assertFalse([c for c in self.client.calls if c[0] in ("add", "item")])
+
+    def test_a_change_to_an_item_stays_an_item_change(self):
+        out = json.loads(self.view.run("change", id="t-1111", text="Buy: tape and glue"))
+        self.assertTrue(out["ok"])
+        self.assertEqual([c[:3] for c in self.client.calls if c[0] == "item"],
+                         [("item", "t-1111", "change")])
+        out = json.loads(self.view.run("change", query="buy tape", text="buy: tape"))
+        self.assertTrue(out["ok"])  # the query found the item: its text changes
+        self.assertFalse([c for c in self.client.calls if c[0] == "add"])
+
+    def test_the_spec_tab_leaves_the_description_to_the_overview(self):
+        # Tudor, 11 Dec: the description lives in the overview only
+        self.client.spec_sections = [
+            {"name": "", "lines": [{"key": "Description", "value": "A rover"},
+                                   {"key": "Wheels", "value": "4"}]},
+            {"name": "Old", "lines": [{"key": "about", "value": "older words"}]},
+            {"name": "Power", "lines": [{"key": "Battery", "value": "2S"}]}]
+        self.view.run("open", project="fifi", part="spec")
+        card = self.ui.cards()[-1]
+        self.assertEqual(card["sections"], [{"name": "", "lines": [{"key": "Wheels", "value": "4"}]},
+                                            {"name": "Power", "lines": [{"key": "Battery", "value": "2S"}]}])
+        self.view.run("open", project="fifi")
+        self.assertEqual(self.ui.cards()[-1]["about"], "A rover")
+
+    def test_opening_general_shows_its_to_do_list(self):
+        # live 11 Dec: General opened as a project: "open_items": 0 (it isn't in the projects
+        # list), so Appy said it was empty; and its overview/spec/journal tabs can't load
+        self.client.items = [entry("t-1111", "buy tape", label="today"), entry("t-3333", "homework"),
+                             entry("t-2222", "flash firmware", project="dummy")]
+        for part in (None, "tasks", "overview", "spec", "journal"):
+            with self.subTest(part):
+                self.client.calls.clear()
+                out = json.loads(self.view.run("open", project="General", part=part))
+                self.assertEqual((out["shown"], out["total"]), ("agenda", 2))
+                self.assertEqual(out["items"], ["buy tape (today) #t-1111", "homework #t-3333"])
+                card = self.ui.cards()[-1]
+                self.assertEqual((card["view"], card["title"]), ("agenda", "General"))
+                self.assertEqual([i["text"] for i in card["items"]], ["buy tape", "homework"])
+                self.assertIn(("agenda", "general"), self.client.calls)
+        self.view.run("open", project="general", part="notes")  # notes: General has those
+        self.assertEqual((self.ui.cards()[-1]["view"], self.ui.cards()[-1]["part"]), ("project", "notes"))
+        self.view.clicked_open("general", "tasks")  # its tasks tab, clicked
+        self.view._drain()
+        self.assertEqual(self.ui.cards()[-1]["view"], "agenda")
+
+    def test_a_tasks_tab_tells_the_model_what_is_on_it(self):
+        self.client.view_result = {"slug": "dummy", "title": "DUMMY", "part": "tasks", "more": 0,
+                                   "items": [entry("t-2222", "flash firmware", project="dummy", label="Fri"),
+                                             entry("t-4444", "oil the base", project="dummy")]}
+        out = json.loads(self.view.run("open", project="dummy", part="tasks"))
+        self.assertEqual(out["open_items"], 2)  # what the card shows, not the projects list's 1
+        self.assertEqual(out["items"], ["flash firmware (Fri) #t-2222", "oil the base #t-4444"])
+
+    def test_open_spec_names_the_keys_on_the_card(self):
+        self.assertIsNone(self.view.open_spec())
+        self.client.spec_sections = [{"name": "", "lines": [{"key": "Version", "value": "jv4.3.3"},
+                                                            {"key": "", "value": "PETG"}]},
+                                     {"name": "Brain", "lines": [{"key": "Model", "value": "Gemma"}]}]
+        self.view.run("open", project="appy", part="spec")
+        self.assertEqual(self.view.open_spec(), ("appy", ["Version", "Model"]))
+        self.client.spec_sections = [{"name": "", "lines": [{"key": "About", "value": "me"},
+                                                            {"key": "Version", "value": "jv4.3.3"}]}]
+        self.view.run("open", project="appy")  # the overview: its facts, and its about line
+        self.assertEqual(self.view.open_spec(), ("appy", ["About", "Version"]))
+        self.view.run("open", project="appy", part="journal")
+        self.assertIsNone(self.view.open_spec())
+        self.view.run("open", project="appy", part="spec")
+        self.view.run("close")
+        self.assertIsNone(self.view.open_spec())
+
     def test_clicked_open_switches_to_the_project_view(self):
         self.view.clicked_open("dummy", "journal")
         self.view._drain()
@@ -528,9 +654,9 @@ class DeskViewTests(unittest.TestCase):
                                   "project": "lumen", "title": "Lumen", "summary": "Spec: Lumen · A, B"}
         self.view.add(kind="spec", text="LED: warm\nPSU: 12 V", project="lumen")
         self.assertEqual(self.ui.about, [
-            {"what": "task", "detail": "DUMMY: buy tape", "new_project": ""},
-            {"what": "task", "detail": "DUMMY: buy tape · due Fri", "new_project": ""},
-            {"what": "task", "detail": "call mom", "new_project": ""},
+            {"what": "task", "detail": "DUMMY: Buy tape", "new_project": ""},
+            {"what": "task", "detail": "DUMMY: Buy tape · due Fri", "new_project": ""},
+            {"what": "task", "detail": "Call mom", "new_project": ""},
             {"what": "spec", "detail": "Lumen: LED: warm; PSU: 12 V", "new_project": "Lumen"}])
 
     def test_item_and_rename_pills_say_what_changed(self):
