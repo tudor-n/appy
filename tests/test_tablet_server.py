@@ -309,6 +309,37 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(conn.getresponse().status, 400)
         conn.close()
 
+    def test_a_bad_content_length_is_refused(self):
+        import socket
+        for length in ("-1", "-5", "x", "1e3", "\xb2"):
+            s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+            s.sendall((f"POST /api/tablet/pair HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                       f"Content-Type: application/json\r\nContent-Length: {length}\r\n\r\n")
+                      .encode())
+            try:
+                head = s.recv(200)
+            finally:
+                s.close()
+            self.assertTrue(head.startswith(b"HTTP/1.0 400"), (length, head))
+
+    def test_a_stalled_peer_times_out(self):
+        import socket
+        self.assertGreater(server_mod._Handler.timeout, server_mod.WAIT_S)
+        with mock.patch.object(server_mod._Handler, "timeout", 0.5):
+            s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+            s.sendall((f"POST /api/tablet/pair HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                       "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{").encode())
+            t0 = time.monotonic()
+            try:
+                s.recv(200)  # the server gives up and closes (or answers), well before 5 s
+            finally:
+                s.close()
+            self.assertLess(time.monotonic() - t0, 4)
+            # the long-poll waits on a Condition, not the socket: the timeout doesn't cut it short
+            v = self.call("GET", "/api/tablet/state")[1]["version"]
+            threading.Timer(1.0, self.t.changed).start()
+            self.assertEqual(self.call("GET", f"/api/tablet/wait?since={v}")[1], {"version": v + 1})
+
     def test_unknown(self):
         self.assertEqual(self.call("GET", "/nope")[0], 404)
 

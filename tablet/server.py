@@ -96,6 +96,10 @@ def manifest() -> str:
 class _Handler(BaseHTTPRequestHandler):
     server_version = "AppyTablet"
     tablet = None  # set per server by serve()
+    # a socket timeout: a peer that stalls mid-request (or idles on a kept-alive connection)
+    # frees its thread. The long-polls wait on a Condition, not the socket, so it doesn't cut
+    # them short.
+    timeout = 30
 
     def log_message(self, fmt, *args):  # quiet: the tablet polls all day
         pass
@@ -129,10 +133,11 @@ class _Handler(BaseHTTPRequestHandler):
         return jar[COOKIE].value if COOKIE in jar else None
 
     def _body(self) -> dict:
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            raise ValueError("bad Content-Length") from None
+        raw_length = (self.headers.get("Content-Length") or "0").strip()
+        # digits only: a negative length would pass BODY_MAX and read until the peer hangs up
+        if not (raw_length.isascii() and raw_length.isdigit()):
+            raise ValueError("bad Content-Length")
+        length = int(raw_length)
         if length > BODY_MAX:
             raise ValueError("the request is too big")
         raw = self.rfile.read(length) if length else b""
