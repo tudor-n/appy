@@ -373,8 +373,8 @@ class StartTests(Base):
             self.stopped = True
 
     class Scripts:
-        def __init__(self, fail=False):
-            self.fail, self.ran, self.unloaded = fail, [], []
+        def __init__(self, fail=False, run_fails=False):
+            self.fail, self.run_fails, self.ran, self.unloaded = fail, run_fails, [], []
 
         def load(self, path, name):
             if self.fail:
@@ -382,6 +382,8 @@ class StartTests(Base):
             return 5
 
         def run(self, script_id):
+            if self.run_fails:
+                raise OSError("run failed")
             self.ran.append(script_id)
 
         def unload(self, name):
@@ -405,6 +407,14 @@ class StartTests(Base):
     def test_kwin_failing_lets_go_of_the_name(self):
         a, service = self.make(), self.Service()
         self.assertFalse(a.start(scripts=self.Scripts(fail=True), service=service))
+        self.assertTrue(service.stopped)
+        self.assertFalse(a.watching)
+
+    # Review finding 7: a script loaded but not run isn't left in KWin
+    def test_a_script_that_wont_run_is_unloaded(self):
+        a, scripts, service = self.make(), self.Scripts(run_fails=True), self.Service()
+        self.assertFalse(a.start(scripts=scripts, service=service))
+        self.assertEqual(scripts.unloaded, ["appy-activity"])
         self.assertTrue(service.stopped)
         self.assertFalse(a.watching)
 

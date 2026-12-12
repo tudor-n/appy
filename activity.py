@@ -551,6 +551,10 @@ class Activity:
             self._scripts.run(self._scripts.load(kwin.SCRIPTS / "activity.js", kwin.ACTIVITY_SCRIPT))
         except Exception as exc:
             print(f"[activity] couldn't load the KWin script: {type(exc).__name__}: {exc}")
+            try:  # loaded but not run: don't leave it in KWin
+                self._scripts.unload(kwin.ACTIVITY_SCRIPT)
+            except Exception:
+                pass
             self._service.stop()
             self._service = self._scripts = None
             return False
