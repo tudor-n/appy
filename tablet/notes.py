@@ -98,6 +98,12 @@ class Notes:
             self._notes.append(note)
             return self._public(note), True
 
+    def by_client(self, client_id: str) -> dict | None:
+        """The note sent with this client id, if it is still there."""
+        with self._lock:
+            n = next((n for n in self._notes if n.get("client_id") == client_id), None)
+            return self._public(n) if n else None
+
     def delete(self, note_id: str) -> bool:
         with self._lock:
             if not any(n["id"] == note_id for n in self._notes):
