@@ -152,6 +152,7 @@ class Activity:
         self._output: str | None = None
         self._stretch: tuple[str, float] | None = None  # (place, start)
         self._left: dict[str, tuple[float, float]] = {}  # place -> (its stretch's start, left at)
+        self._gone: tuple[str | None, float] | None = None  # (place, when) nothing came to the front
         self._switches: deque = deque(maxlen=SWITCHES_KEPT)
         self._opened: deque = deque(maxlen=SWITCHES_KEPT)
         self._listeners: list[Callable[[str, dict], None]] = []
@@ -209,9 +210,13 @@ class Activity:
                 if self._counts(e.get("active")):
                     self._activate(e["active"], now)
             elif kind == "activated":
-                if self._counts(e.get("window")):
+                w = e.get("window")
+                if self._counts(w):
                     self._accrue(now)
-                    self._activate(e["window"], now)
+                    self._activate(w, now)
+                elif not w or w.get("desktop"):  # nothing active, or the bare desktop
+                    self._leave(now)
+                # the overlay, panels and popups: he's still in what he was in
             elif kind in ("caption", "output"):
                 w = e.get("window")
                 if self._counts(w):
@@ -234,7 +239,10 @@ class Activity:
                         self._day["opened"].setdefault(new_app, datetime.fromtimestamp(now).strftime("%H:%M"))
                         self._tell("opened", {"app": new_app})
             elif kind == "removed":
-                self._windows.pop(str((e.get("window") or {}).get("id")), None)
+                wid = str((e.get("window") or {}).get("id"))
+                self._windows.pop(wid, None)
+                if self._current and self._current["window"]["id"] == wid:
+                    self._leave(now)
             elif kind == "screens":
                 self._screens = list(e.get("screens") or [])
             elif kind == "done":
@@ -247,8 +255,19 @@ class Activity:
             return
         self._windows[str(w.get("id"))] = self._clean(w)
 
+    def _leave(self, now: float) -> None:
+        """Nothing is in front now (its window closed, the bare desktop): count its time, keep
+        where he was for a moment (back within STRETCH_GRACE_S: the stretch goes on)."""
+        self._accrue(now)
+        if self._current is not None:
+            self._gone = (self.place(), now)
+            self._current = None
+
     def _activate(self, w: dict, now: float) -> None:
         before = self.place()
+        if before is None and self._gone and now - self._gone[1] <= STRETCH_GRACE_S:
+            before = self._gone[0]
+        self._gone = None
         if self.is_private(w):
             self._windows.pop(str(w.get("id")), None)
             self._current = None

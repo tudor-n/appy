@@ -103,7 +103,7 @@ class CurrentTests(Base):
         a.event({"kind": "activated", "window": KONSOLE2})
         self.assertEqual(a.current()["project"], "RobotArmControl")
         self.assertEqual(a.active_output(), "HDMI-A-3")
-        a.event({"kind": "activated", "window": None})  # the desktop: nothing changes
+        a.event({"kind": "activated", "window": win("{p}", "plasmashell", 50, normal=False)})  # a panel
         self.assertEqual(a.current()["project"], "RobotArmControl")
 
     def test_the_overlay_and_panels_dont_change_the_current_app(self):
@@ -113,6 +113,50 @@ class CurrentTests(Base):
         a.event({"kind": "activated", "window": win("{o2}", "dev.appy.overlay", 900)})
         self.assertEqual(a.current()["app"], "the terminal")
         self.assertNotIn("{o2}", [w["id"] for w in a.windows()])
+
+    # Review finding 6: a closed window, or nothing active, isn't still "VS Code, 40 min"
+    def test_closing_the_current_window_clears_it(self):
+        a = self.make()
+        vscode = win("{v}", "code", 400, "x - Visual Studio Code")
+        self.hello(a, active=vscode, windows=(vscode, FIREFOX))
+        self.later(a, 30)
+        a.event({"kind": "removed", "window": vscode})
+        self.later(a, 2400)
+        self.assertIsNone(a.current())
+        self.assertEqual(a.hint(), "")
+        self.assertAlmostEqual(a.today()["apps"]["VS Code"], 30, delta=1)
+        self.assertNotIn("{v}", [w["id"] for w in a.windows()])
+        self.assertFalse(any(w["active"] for w in a.windows()))
+
+    def test_closing_another_window_keeps_the_current_one(self):
+        a = self.make()
+        self.hello(a)
+        a.event({"kind": "removed", "window": FIREFOX})
+        self.assertEqual(a.current()["app"], "the terminal")
+
+    def test_nothing_active_or_the_bare_desktop_clears_it(self):
+        desktop = {**win("{d}", "plasmashell", 50, normal=False), "desktop": True}
+        for gone in (None, desktop):
+            a = self.make()
+            self.hello(a)
+            self.later(a, 60)
+            a.event({"kind": "activated", "window": gone})
+            self.later(a, 600)
+            self.assertIsNone(a.current(), gone)
+            self.assertEqual(a.hint(), "", gone)
+            self.assertAlmostEqual(a.today()["apps"]["the terminal"], 60, delta=1)
+
+    def test_a_moment_on_the_desktop_keeps_the_stretch_and_counts_the_switch(self):
+        a = self.make()
+        self.hello(a)
+        self.later(a, 1800)
+        a.event({"kind": "activated", "window": None})
+        self.later(a, 30)
+        a.event({"kind": "activated", "window": KONSOLE})
+        self.assertGreaterEqual(a.stretch()[1], 1830)
+        a.event({"kind": "activated", "window": None})
+        a.event({"kind": "activated", "window": FIREFOX})
+        self.assertEqual(a.today()["switches"], 1)
 
     def test_no_hint_before_anything_is_known(self):
         self.assertEqual(self.make().hint(), "")

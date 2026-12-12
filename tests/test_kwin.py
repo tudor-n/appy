@@ -118,6 +118,10 @@ class ScriptTextTests(unittest.TestCase):
         self.assertNotIn("__IDS__", text)
         self.assertIn(kwin.SERVICE, kwin.script_text("activity"))
 
+    def test_the_watcher_tells_the_bare_desktop_apart(self):
+        # activity.py clears the current app on it, and not on a panel
+        self.assertIn("desktop: !!w.desktopWindow", kwin.script_text("activity"))
+
     @unittest.skipUnless(shutil.which("node"), "node isn't installed")
     def test_scripts_parse(self):
         for path in sorted(kwin.SCRIPTS.glob("*.js")):
