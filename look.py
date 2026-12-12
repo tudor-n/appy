@@ -144,11 +144,14 @@ def describe(client, model: str, jpeg: bytes, what: str, app: str | None) -> str
     url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
     prompt = PROMPT.format(what=what, app=f" ({app} is in front)" if app else "")
     try:
-        resp = client.chat.completions.create(
+        # Once, not the client's 2 retries: a timed-out look would block ~3 x TIMEOUT_S and post
+        # the image three times
+        side = client.with_options(max_retries=0, timeout=TIMEOUT_S)
+        resp = side.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": [{"type": "text", "text": prompt},
                                                    {"type": "image_url", "image_url": {"url": url}}]}],
-            max_tokens=MAX_TOKENS, temperature=0.2, reasoning_effort="none", timeout=TIMEOUT_S)
+            max_tokens=MAX_TOKENS, temperature=0.2, reasoning_effort="none")
         text = (resp.choices[0].message.content or "").strip()
     except Exception as exc:  # transport, timeout: one type for the caller
         raise LookError(f"the model didn't answer ({type(exc).__name__})") from exc
