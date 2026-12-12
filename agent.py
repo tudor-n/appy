@@ -1,5 +1,6 @@
 """The conversation loop: stream a reply from the LLM, speak it, run tools, repeat."""
 import json
+import re
 import threading
 from pathlib import Path
 from collections import deque
@@ -725,6 +726,7 @@ class Agent:
         chunker = SpeechChunker()
         tool_calls: dict[int, dict] = {}
         reply = ""
+        misfiled, content_seen = "", False  # reasoning_content with reasoning off (below)
         self.last_written_call = None
         probe, started = "", hold  # the start of an unheld reply, until it's clear it isn't a call
 
@@ -786,13 +788,26 @@ class Agent:
                 if delta.tool_calls:
                     _accumulate_tool_calls(tool_calls, delta.tool_calls)
                 if delta.content:
+                    content_seen = True
                     text = tags.feed(hidden.feed(delta.content))
                     if text:
                         gate(text)
+                elif effort == "none" and (thought := getattr(delta, "reasoning_content", None)):
+                    misfiled += thought
         except openai.APITimeoutError:
             if not force_tool:
                 raise
             finish = "timeout"  # the caller falls back as for a skipped call
+
+        if misfiled.strip() and not content_seen and not tool_calls:
+            # With reasoning off there's no thinking to file: live (12 Dec, after a tool result)
+            # Gemma opened with a broken channel marker ("ekthought", "ekle") and LM Studio filed
+            # the whole answer as reasoning_content, leaving content empty ("lost my train of
+            # thought" instead of the answer, 4 of 6). That text is the answer
+            print("[the answer came as reasoning; said as the answer] ", end="", flush=True)
+            text = tags.feed(hidden.feed(_BROKEN_MARKER.sub("", misfiled, count=1)))
+            if text:
+                gate(text)
 
         # A very short reply may still be held back waiting for a closing "]"
         leftover = tags.feed(hidden.flush()) + tags.flush()
@@ -816,6 +831,10 @@ class Agent:
         if self.last_written_call and calls:
             reply = ""  # a real call came too: the written one is never shown
         return drop_repeats(reply.strip(), said), expression, calls, finish
+
+
+# The broken start of Gemma's thinking channel that sends an answer to reasoning_content
+_BROKEN_MARKER = re.compile(r"^\s*(?:ek\w*|thought)(?=\s|\[)\s*")
 
 
 def _written_key(name: str, args: dict) -> tuple[str, str]:

@@ -4,6 +4,7 @@ import io
 import json
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -1615,3 +1616,48 @@ class LastReplyTests(unittest.TestCase):
         self.assertEqual(a.last_reply(), "Want the lamp on?")
         a.messages.append({"role": "user", "content": "sure"})
         self.assertEqual(a.last_reply(), "")
+
+
+def reasoning_chunk(content: str):
+    """LM Studio's `reasoning_content` delta (what it parses as Gemma's thinking)."""
+    delta = SimpleNamespace(content=None, tool_calls=None, reasoning_content=content)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+
+class MisfiledAnswerTests(unittest.TestCase):
+    """Live, 12 Dec (4.5 mock main, "what apps have I got open?", 4 of 6): after a tool result
+    Gemma opened with a broken channel marker ("ekthought", "ekle") and LM Studio filed the whole
+    answer as reasoning_content: content came back empty and Appy said "lost my train of thought"
+    instead of the answer. With reasoning off, that text is the answer."""
+
+    def run_round(self, chunks, effort="none"):
+        agent, _, speaker, _ = make_agent([chunks])
+        run_quietly(agent, "what apps have I got open?", effort=effort)
+        return agent, speaker
+
+    def test_the_answer_filed_as_reasoning_is_said(self):
+        agent, speaker = self.run_round([reasoning_chunk(p) for p in
+                                         ("\n", "ek", "th", "ought", "\n", "[happy]", " You've got",
+                                          " Firefox and Konsole open.")] + [finish_chunk("stop")])
+        self.assertEqual(agent.last_reply(), "You've got Firefox and Konsole open.")
+        self.assertEqual(" ".join(speaker.spoken).strip(), "You've got Firefox and Konsole open.")
+        self.assertNotIn(agent_mod.EMPTY_REPLY_FALLBACK, " ".join(speaker.spoken))
+
+    def test_other_broken_markers(self):
+        for parts in (("\n", "ek", "le", "[neutral]", " Hi there."), ("ekthought", "\n", "Hi there."),
+                      ("Hi there.",)):
+            agent, _ = self.run_round([reasoning_chunk(p) for p in parts] + [finish_chunk("stop")])
+            self.assertEqual(agent.last_reply(), "Hi there.", parts)
+
+    def test_content_wins(self):
+        agent, speaker = self.run_round([reasoning_chunk("ekthought\n"), text_chunk("[neutral] Real answer."),
+                                         finish_chunk("stop")])
+        self.assertEqual(agent.last_reply(), "Real answer.")
+        self.assertNotIn("ekthought", " ".join(speaker.spoken))
+
+    def test_real_reasoning_is_never_said(self):
+        # with reasoning on, reasoning_content is real thinking: never spoken, even with no answer
+        agent, speaker = self.run_round([reasoning_chunk("Tudor wants the apps. I should list them."),
+                                         finish_chunk("stop")], effort="low")
+        self.assertNotIn("I should list them", " ".join(speaker.spoken))
+        self.assertNotIn("I should list them", agent.last_reply())
