@@ -128,7 +128,7 @@ def self_started_waits(pending: list[str], talking_since: float | None, now: flo
     """Whether a never-stale turn should wait (it's put back on the queue): a turn of his is
     queued behind it, or he started talking and his turn isn't in yet (for at most
     TALKING_WAIT_MAX_S after it was queued)."""
-    if any(source in ("voice", "text") for source in pending):
+    if any(source in ("voice", "text", "dummy_ear") for source in pending):  # Dummy's mic: his too
         return True
     if queued_at is not None and now - queued_at > TALKING_WAIT_MAX_S:
         return False
@@ -444,8 +444,16 @@ def main():
     robots = Robots.build(
         power_strip, tools.current_mode,
         queue_turn=lambda text: queue_self_started("robot", text),
-        put_heard=lambda text: (robots.heard_now(text, "dummy_ear"),
-                                turn_queue.put(("dummy_ear", text, time.monotonic()))))
+        put_heard=lambda text: on_dummy_heard(text))
+
+    def on_dummy_heard(text: str):
+        """A line from Dummy's mic, the moment it's heard: a stop goes out now; if it isn't Appy's
+        own voice, Tudor's talking (the quiet before an opener is over, as for Appy's ear)."""
+        robots.heard_now(text, "dummy_ear")
+        if not robots.hears_appy():
+            presence.heard_speech(music_now["playing"])
+        turn_queue.put(("dummy_ear", text, time.monotonic()))
+
     tools.set_robots(robots)
     # where Tudor is goes to Dummy (his personality): every move and arrival, and every 60 s
     robots.place = presence.place
@@ -726,6 +734,7 @@ def main():
         tools.new_turn(user_text)
         log.user(text=user_text, source=source)
         ear.pause()
+        robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
         # a status turn like any other: takes back a typed message's queue_turn, and a spoken
         # one's "listening"; "idle" at the end, as run_turn's finally does
         status.begin_turn(queued=source == "text")
@@ -741,6 +750,7 @@ def main():
         finally:
             status.set_phase("idle")
             ear.resume(grace=ECHO_GRACE_S)
+            robots.turn_done()
             ducker.release("user")
             turn_done()
 

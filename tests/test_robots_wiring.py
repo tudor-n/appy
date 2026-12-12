@@ -251,6 +251,11 @@ class BanterWiringTests(unittest.TestCase):
         self.assertIn("overeager puppy", r.hint("is dummy awake", "voice"))
         self.assertIn("overeager puppy", r.hint("[robot] Dummy finished", "robot"))
         self.assertEqual(r.hint("what's the weather", "voice"), "")
+        # QA 12 Dec: Appy's own openers and news lines that name Dummy got the banter framing
+        for source in ("proactive", "startup", "presence", "whiteboard", "tablet"):
+            self.assertEqual(r.hint("[presence] Switched on at the workbench: Dummy and the USB ports.",
+                                    source), "", source)
+        self.assertIn("overeager puppy", r.hint("tell dummy to wave", "text"))
         r.pump.up = False
         self.assertEqual(r.hint("is dummy awake", "voice"), "")
         r.pump.up, box["mode"] = True, "focus"
@@ -306,6 +311,28 @@ class MainWiringSourceTests(unittest.TestCase):
         self.assertIn("robots.hint(user_input, source)", src)
         self.assertIn("presence.on_place(robots.place_changed)", src)
         self.assertIn("robots.place = presence.place", src)
+
+    def test_ready_made_lines_open_dummys_echo_window_too(self):
+        # QA 12 Dec: say_ready ("copy that", "pair the tablet") spoke without telling the robots,
+        # so Dummy's mic took Appy's voice for Tudor's
+        import inspect
+        import main
+        src = inspect.getsource(main.main)
+        body = src[src.index("    def say_ready("):src.index("\n\n", src.index("    def say_ready("))]
+        self.assertLess(body.index("ear.pause()"), body.index("robots.turn_started()"))
+        self.assertLess(body.index("robots.turn_started()"), body.index("speaker.speak(line)"))
+        self.assertLess(body.index("ear.resume("), body.index("robots.turn_done()"))
+
+    def test_dummys_mic_is_tudor_talking_too(self):
+        # QA 12 Dec: a line from Dummy's mic didn't end the quiet before an opener, and a news
+        # line didn't wait for it like for his own ear's
+        import inspect
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("if not robots.hears_appy():", src)
+        hook = src[src.index("    def on_dummy_heard("):src.index("\n\n", src.index("    def on_dummy_heard("))]
+        self.assertIn('presence.heard_speech(music_now["playing"])', hook)
+        self.assertTrue(main.self_started_waits(["dummy_ear"], None, 1000.0))
 
 
 class EventTests(unittest.TestCase):

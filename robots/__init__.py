@@ -158,8 +158,11 @@ class Robots:
     # ---------- Appy's own lines, for Dummy ----------
     def hint(self, text: str, source: str) -> str:
         """The framing for a turn about Dummy (banter, while he's there), else ""."""
+        # only his turns and Dummy's reports: an opener or a news line of Appy's own that names
+        # Dummy ("Dummy and the USB ports are still on") isn't banter (QA 12 Dec)
         if (self.mode() != "banter" or self.dummy is None or self.pump is None or not self.pump.up
-                or not (source == "robot" or names_robot(text or "") == "dummy")):
+                or not (source == "robot"
+                        or (source in ("voice", "text") and names_robot(text or "") == "dummy"))):
             return ""
         return self.banter.hint()
 
@@ -183,6 +186,11 @@ class Robots:
         if r.stop:
             self.stop(r.stop)
         return r
+
+    def hears_appy(self) -> bool:
+        """Whether Dummy's mic is hearing Appy talk right now (or just did): what it brings then
+        isn't Tudor."""
+        return self.router.echo(self.router.clock())
 
     def turn_started(self, text: str = "", source: str = "") -> None:
         """Appy starts talking: the router's echo window, and Dummy's ear ignores what it hears
