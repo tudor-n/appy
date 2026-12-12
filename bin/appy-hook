@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""appy-hook: Claude Code's hooks and status line, told to Appy (4.5 piece 3).
+
+    python3 -I -S appy-hook event        a hook (SessionStart, UserPromptSubmit, Notification,
+                                         Stop, StopFailure, SessionEnd): its JSON on stdin
+    python3 -I -S appy-hook statusline   the status line: posts rate_limits, prints a line
+
+Posts to Appy's loopback endpoint (claude_server.py, port 8004; --port or APPY_CLAUDE_PORT).
+Modelled on ATLAS's hook_client.py. It must never slow Claude down or show up in it: a ~1 s
+budget, always exit 0, and `event` writes nothing at all (Appy down included). Standard library
+only, and nothing from Appy is imported: it runs from any Python, with -I -S.
+
+Only the fields Appy reads are sent (no prompts, messages or tool input), plus the pid of the
+`claude` process above this one, so Appy can tell whether Tudor is looking at that session.
+"""
+import http.client
+import json
+import os
+import sys
+from datetime import datetime
+
+PORT = 8004
+SENT = ("hook_event_name", "session_id", "cwd", "source", "reason", "notification_type",
+        "transcript_path")
+CONNECT_TIMEOUT_S = 0.25
+EVENT_TIMEOUT_S = 1.0
+USAGE_TIMEOUT_S = 0.5
+MAX_UP = 12  # parents walked looking for claude
+
+
+def filter_event(d):
+    return {k: d[k] for k in SENT if isinstance(d.get(k), str)}
+
+
+def _read_proc(pid):
+    """(ppid, comm, argv) of a process, or None."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            raw = f.read().decode("utf-8", "replace")
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+    except OSError:
+        return None
+    head, _, rest = raw.rpartition(")")
+    fields = rest.split()
+    if len(fields) < 2:
+        return None
+    return int(fields[1]), head.partition("(")[2], argv
+
+
+def _is_claude(comm, argv):
+    if comm == "claude":
+        return True
+    # an npm install runs as `node …/bin/claude`
+    return comm == "node" and any(os.path.basename(a) == "claude" for a in argv[:2])
+
+
+def claude_pid(start, read=_read_proc):
+    """The first `claude` process at or above `start` (this hook's parent), or None."""
+    pid = start
+    for _ in range(MAX_UP):
+        if pid is None or pid <= 1:
+            return None
+        info = read(pid)
+        if info is None:
+            return None
+        ppid, comm, argv = info
+        if _is_claude(comm, argv):
+            return pid
+        pid = ppid
+    return None
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def statusline_text(d):
+    """"appy-44 · Opus · 5h 42% ↻16:40 · 7d 13%"; parts only when known."""
+    parts = []
+    ws = d.get("workspace")
+    folder = ws.get("current_dir") if isinstance(ws, dict) else None
+    folder = folder if isinstance(folder, str) else d.get("cwd")
+    if isinstance(folder, str) and folder.strip("/"):
+        parts.append(os.path.basename(folder.rstrip("/")))
+    model = d.get("model")
+    if isinstance(model, dict) and isinstance(model.get("display_name"), str):
+        parts.append(model["display_name"])
+    rl = d.get("rate_limits")
+    if isinstance(rl, dict):
+        five = rl.get("five_hour")
+        if isinstance(five, dict) and _num(five.get("used_percentage")):
+            s = f"5h {five['used_percentage']:.0f}%"
+            if _num(five.get("resets_at")):
+                try:
+                    s += f" ↻{datetime.fromtimestamp(five['resets_at']):%H:%M}"
+                except (OverflowError, OSError, ValueError):
+                    pass
+            parts.append(s)
+        seven = rl.get("seven_day")
+        if isinstance(seven, dict) and _num(seven.get("used_percentage")):
+            parts.append(f"7d {seven['used_percentage']:.0f}%")
+    return " · ".join(parts) if parts else "Claude Code"
+
+
+def _post(port, path, payload, timeout):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=CONNECT_TIMEOUT_S)
+    try:
+        conn.connect()
+        conn.sock.settimeout(timeout)
+        conn.request("POST", path, body=json.dumps(payload).encode("utf-8"),
+                     headers={"Content-Type": "application/json"})
+        conn.getresponse().read()
+    finally:
+        conn.close()
+
+
+def _port(argv, env):
+    if "--port" in argv:
+        i = argv.index("--port")
+        return int(argv[i + 1])
+    return int(env.get("APPY_CLAUDE_PORT") or PORT)
+
+
+def _payload(stdin):
+    raw = stdin.buffer.read()
+    try:
+        d = json.loads(raw.decode("utf-8"))
+    except Exception:
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def main(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, env=os.environ):
+    mode = argv[0] if argv else ""
+    try:
+        if mode == "event":
+            d = _payload(stdin)
+            out = filter_event(d)
+            out["claude_pid"] = claude_pid(os.getppid())
+            _post(_port(argv, env), "/api/claude/event", out, EVENT_TIMEOUT_S)
+        elif mode == "statusline":
+            d = _payload(stdin)
+            try:
+                if isinstance(d.get("rate_limits"), dict):
+                    _post(_port(argv, env), "/api/claude/usage",
+                          {"rate_limits": d["rate_limits"], "session_id": d.get("session_id")},
+                          USAGE_TIMEOUT_S)
+            except BaseException:
+                pass
+            stdout.buffer.write(statusline_text(d).encode("utf-8") + b"\n")
+            stdout.buffer.flush()
+    except BaseException:
+        pass  # never in Claude's way
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
