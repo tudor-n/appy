@@ -114,6 +114,7 @@ class RobotToolsTests(unittest.TestCase):
             out = json.loads(tools.run_tool("apps", json.dumps({"action": "close", "name": name})))
             self.assertIn("dummy_power", out["error"], name)
             self.assertIn("don't say it's back up", out["error"], name)
+            self.assertTrue(out["error"].startswith("Nothing was closed"), name)  # live: "I've closed the window"
         self.assertEqual(Apps.ran, [])
         f = self.forced("close dummy")
         self.assertNotEqual(f and f.name, "apps")

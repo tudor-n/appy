@@ -954,9 +954,9 @@ def look(at: str = "screen") -> str:
 # then say it was back up. Closing it by itself could drop an arm that's holding itself up
 _DUMMY_APP_NAMES = re.compile(r"\b(?:dumm(?:y|ie)|dumby|(?:robot(?:ic)?\s+)?arm)\b", re.IGNORECASE)
 DUMMY_APP_CLOSE_ERROR = (
-    "Dummy's app is the robots' to open and close: use dummy_power (on=false parks him and closes "
-    "it, on=true opens it and wakes him). If it froze, Tudor restarts it himself: say so, don't "
-    "say it's back up.")
+    "Nothing was closed: Dummy's app is the robots' to open and close. Use dummy_power (on=false "
+    "parks him and closes it, on=true opens it and wakes him). If it froze, Tudor restarts it "
+    "himself: say so, don't say it's back up.")
 
 
 def _dummy_app(name: str) -> bool:
