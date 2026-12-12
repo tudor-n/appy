@@ -59,7 +59,12 @@ class WhiteboardToolTests(unittest.TestCase):
                               ("can you capture the white board please", None),
                               ("what's on the whiteboard?", None),
                               ("take a picture of the whiteboard for appy", "appy"),
-                              ("scan my whiteboard into the dummy project", "dummy")):
+                              ("scan my whiteboard into the dummy project", "dummy"),
+                              ("grab the whiteboard for fifi", "fifi"),
+                              ("read the whiteboard", None),
+                              ("take a picture of the whiteboard", None),
+                              ("snap the whiteboard for Dummy", "dummy"),
+                              ("can you read the whiteboard?", None)):
             call = tools.forced_call(said, frozenset())
             self.assertIsNotNone(call, said)
             self.assertEqual(call.name, "whiteboard", said)
@@ -75,6 +80,17 @@ class WhiteboardToolTests(unittest.TestCase):
                      "the board is fried", "what was on the whiteboard?",
                      "did you grab the whiteboard?", "get the whiteboard markers",
                      "I need a bigger whiteboard"):
+            call = tools.forced_call(said, frozenset())
+            self.assertTrue(call is None or call.name != "whiteboard", said)
+
+    def test_desk_and_reminder_requests_about_a_whiteboard_arent_the_route(self):
+        for said in ("remind me to get a new whiteboard", "file a task to clean the whiteboard",
+                     "add a task: get a bigger whiteboard",
+                     "I need to get a whiteboard for the office",
+                     "note down that the whiteboard needs replacing",
+                     "take the whiteboard down tomorrow",
+                     "remind me at 5 to read the whiteboard"):
+            self.assertIsNone(tools.whiteboard_call(said), said)
             call = tools.forced_call(said, frozenset())
             self.assertTrue(call is None or call.name != "whiteboard", said)
 

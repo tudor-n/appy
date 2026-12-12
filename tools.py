@@ -846,14 +846,24 @@ def whiteboard(project: str | None = None) -> str:
 
 # "grab the whiteboard (for fifi)": Gemma skips tools for requests like this (the weather's
 # follow-ups, agent.py's measurements), so it's forced. Only "whiteboard" counts: "the board" is
-# as often a PCB. Not about the tablet ("show the last whiteboard"), nor the past ("what was on
-# the whiteboard?": the history answers that).
+# as often a PCB. The verb must take the board itself ("read the whiteboard", "take a picture of
+# the whiteboard"), so "file a task to clean the whiteboard" and "take the whiteboard down" aren't
+# it, and bare get/take aren't verbs here. Not when it's a desk or reminder request ("remind me
+# at 5 to read the whiteboard", "I need a new whiteboard"): those go on to desk_call. Not about
+# the tablet ("show the last whiteboard"), nor the past ("what was on the whiteboard?": the
+# history answers that).
 _WB = r"white\s?-?board\b(?!\s*(?:markers?|pens?|eraser|cleaner|wipes?)\b)"
+_WB_THE = r"(?:(?:the|my|that|this|our)\s+)?" + _WB
+_WB_PHOTO_OF = r"(?:a|an|the)\s+(?:quick\s+)?(?:photo|picture|pic|snapshot|shot|image|copy)\s+of\s+"
 _WHITEBOARD_ASK = re.compile(
-    r"\b(?:grab|read|capture|scan|snap|take|get|save|file|transcribe|photograph|shoot|copy\s+down"
-    r"|write\s+up|note\s+down)\b(?:\s+[\w']+){0,4}?\s+(?:(?:the|my|that|this)\s+)?" + _WB
+    r"\b(?:grab|read|capture|scan|snap|save|file|transcribe|photograph|shoot|copy\s+down"
+    r"|write\s+up|note\s+down)(?:\s+me)?\s+(?:" + _WB_PHOTO_OF + ")?" + _WB_THE
+    + r"|\btake\s+(?:me\s+)?" + _WB_PHOTO_OF + _WB_THE
     + r"|\bwhat'?s\s+(?:on|written\s+on)\s+(?:the|my)\s+" + _WB, re.IGNORECASE)
-_WHITEBOARD_NOT = re.compile(r"\b(?:tablet|show|put|send|was|were|did)\b", re.IGNORECASE)
+_WHITEBOARD_NOT = re.compile(
+    r"\b(?:tablet|show|put|send|was|were|did|remind(?:er|ers)?|tasks?|to-?dos?|buy|order|need"
+    r"|new|bigger|another|clean(?:ing|ed)?|wipe|erase|replac(?:e|ed|ing)|tomorrow|tonight"
+    r"|later)\b", re.IGNORECASE)
 _FOR_PROJECT = re.compile(r"\b(?:for|under|into|in|to)\s+(?:the\s+|my\s+)?([\w-]+)", re.IGNORECASE)
 
 
