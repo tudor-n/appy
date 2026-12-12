@@ -30,6 +30,8 @@ Python and Rust lists of expressions, efforts or states drift apart.
 | `memory_error` | `text` | A memory action failed (e.g. an undo refused because something newer changed memory, or the Mac unreachable). Shown as a notice pill in the chat. |
 | `widget` (`widget: "desk"`) | `view` (`agenda`, `projects`, `project`) + that view's fields. `agenda`: `title`, `items` (`{id, text, kind, label, prio, overdue, project}`; `kind` is `task` or `reminder`; `project` is the project's title or null), `more` (items left out: the card gets up to 100 and scrolls). `projects`: `projects` (`{slug, title, open, changed}`). `project`: `slug`, `title`, `part` (`overview`, `spec`, `tasks`, `journal`, `notes`) and by part: `overview` has `about` (the spec's About/Description/Summary/Purpose/Goal line, or ""; the `spec` tab leaves that line out), `sections` (a few other spec lines), `items` + `more` (the next open tasks), `open`, `changed` and `days` (the newest journal day's last entries); the others `sections` (`{name, lines: [{key, value}]}`; the spec's one list is the section named `""`, drawn without a heading), `items` + `more` (tasks), `days` (`{date, entries}`), `lines` (`{date, text}`, notes) | The desk card: tasks, projects or one project's tab. Sent again (and replayed to a client that connects later) whenever the open card changes. It opens and closes only when asked, or by a click on a project row, tab or the back button. An unknown `view` is drawn as the agenda. |
 | `desk_committed` | `kind` (`add`, `done`, `undone`, `change`, `delete`, `undo`), `summary`, `commit`, `what`, `detail`, `new_project` (all three optional) | A desk change, as a chat pill. `commit` lets its Undo name exactly that change. `what` (`task`, `reminder`, `note`, `journal`, `spec`, `project`) lets the pill count changes ("Filed 2 tasks", "Marked a task done · created a project"); `detail` is the change's line when the pill unfolds (else `summary`); `new_project` is the title of a project the change made. |
+| `widget` (`widget: "usage"`) | `five_hour`, `seven_day` (each `{pct, resets_at}` or null: `pct` is the percent used, null once that window has reset since the last reading; `resets_at` is Unix seconds), `updated_at` (Unix seconds or null: when the numbers came in), `sticky` (bool) | Claude's plan usage (`claude_usage.py`): two bars with their percentage and "resets 16:40" / "resets Mon 09:00", and "updated N min ago" when the numbers are over 10 minutes old. A bar turns warm from 80%. `sticky: true` (he asked for it): it stays until `usage_card_close` or a click, and is replayed to a UI that connects later. `sticky: false` (announced, running hot): it flies back after ~14 s like the weather card; a non-sticky card doesn't take the stickiness away from one already up. It sits beside Appy clear of the weather/music column, the desk card and the chat. |
+| `usage_card_close` | — | The usage card was asked to close ("put it away"). Also sent on connect while no sticky usage card is up. |
 | `desk_card_close` | — | The desk card was asked to close. Also sent on connect while no card is open, so a card left by an earlier brain run closes. |
 | `desk_error` | `text` | A desk action failed (a click, an undo): shown in the chat. |
 | `note`       | `id`, `text`, `at` (`"14:02"`)            | A note typed on the workbench tablet. Shown on Appy's side as a "from the tablet · 14:02" bubble; clicking it copies `text` to the clipboard (the header says "copied" for 2 s). Not replayed to UIs that connect later. |
@@ -66,6 +68,7 @@ that connects mid-boot still shows "loading…" and the mascot's loading bar.
 | `desk_open` | `slug`, `part` (optional: `overview` (the default), `spec`, `tasks`, `journal`, `notes`) | A click on a project row or tab: the backend answers with a new desk card. |
 | `desk_projects` | — | The project view's back button: the backend answers with the projects card. |
 | `desk_undo` | `commits` (optional: the changes to undo, newest first) | A desk pill's Undo: revert the newest desk change, or exactly `commits` (each as `expect`), stopping with a `desk_error` at the first that can't be undone. |
+| `usage_card_closed` | — | The usage card was clicked away, so the brain no longer takes "put it away" for it. |
 
 ## Tablet server (HTTP, port 8003)
 
@@ -90,6 +93,18 @@ must be `application/json` (415). Errors are `{"error": "..."}` with 400 (bad in
 | `POST /api/tablet/requests/<id>/dismiss` | SKIP. `{"ok": true}`. |
 | `POST /api/requests` `{title, items, cwd?}` (loopback) | 201 `{"request": {id, title, items, project, status: "open", …}}`. `bin/appy-request` sends it. |
 | `GET /api/requests/<id>?wait=<s>` (loopback) | The request, once it's `answered` (with `answer`, the note's text) or `dismissed`, or after `wait` seconds (at most 60). |
+
+## Claude Code endpoint (HTTP, 127.0.0.1:8004)
+
+`claude_server.py`, for `bin/appy-hook` (README, "Claude Code"). Loopback only: a non-loopback
+peer, a `Host` that isn't an IP address or `localhost`, or any `Origin` is 403; anything but POST
+405; a body that isn't `application/json` 415, bigger than 64 KB 413, not a JSON object 400.
+`APPY_CLAUDE_PORT` moves it.
+
+| Request | Response |
+|---------|----------|
+| `POST /api/claude/event` `{hook_event_name, session_id, cwd?, source?, reason?, notification_type?, agent_id?, entrypoint?, claude_pid?}` | `{"ok": true}`; 400 without `session_id` / `hook_event_name`. `appy-hook event` sends only these fields of a hook's payload; `agent_id` is set when the hook fired inside a subagent; `entrypoint` is `CLAUDE_CODE_ENTRYPOINT` (`sdk-…` sessions are ignored); `claude_pid` is the `claude` process above the hook (int or null). `PostToolUse` comes on every tool call: it only moves a waiting session on. |
+| `POST /api/claude/usage` `{rate_limits: {five_hour?, seven_day?: {used_percentage, resets_at}}, session_id?}` | `{"ok": true}`; 400 when `rate_limits` isn't an object. Out-of-order readings are ignored (usage only rises inside a window). |
 
 ## Panel pill bridge (HTTP, 127.0.0.1:8002)
 

@@ -319,7 +319,9 @@ Builds on 4.4 PR 3 and ships after it. Screen activity becomes:
 - **Never slows Claude down:** ~1 s timeout, always exits 0, says nothing when Appy is down.
 - **Switching over:** the settings entries are switched from ATLAS's client to `appy-hook`, **only
   with Tudor's OK at the time**, after backing up the file. No other key in that file changes.
-  `PostToolUse` is dropped (my call): it fires on every tool call and Appy doesn't need it.
+  ~~`PostToolUse` is dropped (my call): it fires on every tool call and Appy doesn't need it.~~
+  Re-added (async) in PR 3's review fixes: without it Appy couldn't tell a waiting session was
+  answered (the transcript's time guessed wrong both ways); Appy keeps it in memory only.
 - **Session tracker** (`claude_sessions.py`, after ATLAS's `agents.py`): one row per
   `session_id`, holding:
   - the working directory, the project (the worktree's repo name) and the branch;

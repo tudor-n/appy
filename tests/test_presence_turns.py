@@ -82,6 +82,9 @@ class RemarkGoldenTests(unittest.TestCase):
         for (place, hour, state, back, offer, skip), want in GOLDEN:
             got = remark_turn(place, hour, state, back, offer=offer,
                               angles=Angles(random.Random(5)), skip=skip)
+            # the one change since (mock-main QA, 12 Dec): no name in a remark
+            want = want.replace("[presence] Tudor just settled", "[presence] He just settled") \
+                + " Don't call him by name."
             self.assertEqual(got, want)
 
 
@@ -108,6 +111,18 @@ class OpenerPromptTests(unittest.TestCase):
             self.assertTrue(text.startswith("[presence] "), text)
             self.assertIn("Don't call him by name.", text)
             self.assertNotIn("Tudor", text)
+
+    def test_the_idle_devices_line_names_the_things_not_the_strip(self):
+        # QA 12 Dec: "Dummy and the USB ports on the workbench's power strip" came back as
+        # "Dummy and the power strip" (6 of 6)
+        from presence.turns import event_turn
+        text = event_turn("devices_idle", "desk", 16, offer_music=False,
+                          devices="Dummy and the USB ports")
+        self.assertNotIn("power strip", text)
+        self.assertIn("naming exactly those (Dummy and the USB ports)", text)
+        only_usb = event_turn("devices_idle", "desk", 16, offer_music=False, devices="the USB ports")
+        self.assertIn("since: the USB ports.", only_usb)
+        self.assertNotIn("Dummy", only_usb)
 
     def test_each_kind_has_its_own_angle(self):
         from presence.turns import opener_turn
@@ -189,6 +204,22 @@ class UsbThingsTests(unittest.TestCase):
         self.assertIn(THINGS, yes_note(["usb"]))
         self.assertEqual(offered_in("Want me to charge the tablet?", ["usb", "music"]), ["usb"])
         self.assertEqual(offered_in("Magnifier light on?", ["power"]), ["power"])
+
+
+class NoNameTests(unittest.TestCase):
+    """Tudor, 12 Dec: "less name calling, more sir/boss". mock-main QA: remarks and break nudges
+    still said "Afternoon, Tudor." in 8 of 76 live replies; they were the lines without it."""
+
+    def test_remark_break_and_printer_lines_say_no_name(self):
+        from presence import turns
+        lines = [turns.remark_turn("workbench", 15, {}),
+                 turns.remark_turn("desk", 15, {}, back=("workbench", 12)),
+                 turns.break_turn("desk", 70, 15)]
+        bye = [f for n, f in vars(turns).items() if n.startswith("bye") and callable(f)]
+        lines += [text for text in (bye[0]("banter"),) if text] if bye else []
+        for text in lines:
+            self.assertIn("Don't call him by name.", text)
+            self.assertNotIn("Tudor", text)
 
 
 class ScreenPromptTests(unittest.TestCase):

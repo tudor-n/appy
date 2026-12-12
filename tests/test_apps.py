@@ -155,6 +155,10 @@ class AppsTests(unittest.TestCase):
                        win("{f}", "firefox", 60, "", app="Firefox", active=True)])
         result = self.run_(a, "close", "the slicer")
         self.assertEqual(result["closing"], "Bambu Studio")
+        # QA 12 Dec: "restart it" closed the app and Appy said "it's back up": closing says it
+        # isn't reopened, and how to restart
+        self.assertIn("It isn't reopened", result["note"])
+        self.assertIn("apps open", result["note"])
         name, js = self.kwin.ran[0]
         self.assertEqual(name, "appy-close")
         self.assertIn('["{b}"]', js)

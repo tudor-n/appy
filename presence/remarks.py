@@ -190,6 +190,7 @@ class Remarks:
         self.openers, self._hour = openers, hour
         self._rng = rng or random.Random()
         self.topics = None  # presence.topics.OpenerTopics, once main.py has made them
+        self.loose = None  # loose_ends.LooseEnds: told when a loose-end question was said
         self.screen = None  # presence.screen.ScreenWatch (4.5 PR 5), once main.py has made it
         self._screen_ev = None                  # the screen event the pending line is about
         self._screen_err: str | None = None     # the last failure reading it (logged once)

@@ -210,6 +210,17 @@ class DeskViewTests(unittest.TestCase):
         self.view.add(kind="task", text="y")
         self.assertEqual([e[0] for e in self.ui.events], ["pill", "card"])
 
+    def test_file_note_sends_the_body_as_one_note(self):
+        self.client.add_result = {"kind": "note", "commit": "c9", "project": "fifi",
+                                  "title": "Fifi", "summary": "Noted in Fifi", "body_lines": 3}
+        out = json.loads(self.view.file_note("Whiteboard, 12 Dec: plan. Next: wires.",
+                                             "a\nb\nc", "fifi", said="grab the whiteboard"))
+        self.assertEqual(out["body_lines"], 3)
+        self.assertEqual(self.client.calls, [("add", {
+            "kind": "note", "text": "Whiteboard, 12 Dec: plan. Next: wires.", "body": "a\nb\nc",
+            "project": "fifi", "said": "grab the whiteboard"})])  # one note, not split
+        self.assertEqual(self.ui.events, [("pill", "add", "Noted in Fifi", "c9")])
+
     def test_add_tidies_what_it_files(self):
         # live 11 Dec: "Feature idea: A. Feature idea: B." went in as one note
         out = json.loads(self.view.add(kind="note", project="appy",

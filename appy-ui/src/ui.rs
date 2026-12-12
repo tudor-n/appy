@@ -21,6 +21,7 @@ use crate::mascot;
 use crate::card::{CardKind, CardShell, CARD_SIZE};
 use crate::desk::DeskCardUi;
 use crate::music::MusicCard;
+use crate::usage::UsageCardUi;
 use crate::weather::WeatherCard;
 
 const STYLE: &str = include_str!("style.css");
@@ -48,11 +49,13 @@ pub struct Ui {
     pub music_card: MusicCard,
     /// The desk card (to-do, projects, a project): placed by tick.rs like the others.
     pub desk: DeskCardUi,
+    /// Claude's plan usage: placed by tick.rs beside the others.
+    pub usage: UsageCardUi,
     shell_pos: Rc<Cell<(i32, i32)>>,
     /// The shell's rect (x, y, w, h) in the last layout. Widget bounds on the stage are
     /// from that layout, which lags `shell_pos` by a frame while the shell moves.
     shell_laid_out: Rc<Cell<(i32, i32, i32, i32)>>,
-    card_pos: [Rc<Cell<(i32, i32)>>; 3],
+    card_pos: [Rc<Cell<(i32, i32)>>; 4],
     memory_pos: Rc<Cell<(i32, i32)>>,
     /// Rewritten every frame while wobbling; layered above the static stylesheet.
     pub wobble_css: CssProvider,
@@ -108,6 +111,7 @@ impl Ui {
         let card = WeatherCard::new();
         let music_card = MusicCard::new();
         let desk = DeskCardUi::new();
+        let usage = UsageCardUi::new();
 
         let filler = GtkBox::new(Orientation::Vertical, 0);
         filler.set_hexpand(true);
@@ -121,18 +125,20 @@ impl Ui {
         stage.add_overlay(&card.shell.root);
         stage.add_overlay(&music_card.shell.root);
         stage.add_overlay(&desk.shell.root);
+        stage.add_overlay(&usage.shell.root);
         stage.add_overlay(&memory.root);
 
         let shell_pos = Rc::new(Cell::new((0, 0)));
         let shell_laid_out = Rc::new(Cell::new((0, 0, 0, 0)));
-        let card_pos: [Rc<Cell<(i32, i32)>>; 3] = Default::default();
+        let card_pos: [Rc<Cell<(i32, i32)>>; 4] = Default::default();
         let memory_pos = Rc::new(Cell::new((0, 0)));
         stage.connect_get_child_position({
-            let (root, card_root, music_root, desk_root, memory_root) = (
+            let (root, card_root, music_root, desk_root, usage_root, memory_root) = (
                 root.clone(),
                 card.shell.root.clone(),
                 music_card.shell.root.clone(),
                 desk.shell.root.clone(),
+                usage.shell.root.clone(),
                 memory.root.clone(),
             );
             let (shell_pos, card_pos, memory_pos) =
@@ -147,6 +153,8 @@ impl Ui {
                     card_pos[CardKind::Music.index()].get()
                 } else if child == desk_root.upcast_ref::<gtk4::Widget>() {
                     card_pos[CardKind::Desk.index()].get()
+                } else if child == usage_root.upcast_ref::<gtk4::Widget>() {
+                    card_pos[CardKind::Usage.index()].get()
                 } else if child == memory_root.upcast_ref::<gtk4::Widget>() {
                     memory_pos.get()
                 } else {
@@ -154,6 +162,7 @@ impl Ui {
                 };
                 if child == memory_root.upcast_ref::<gtk4::Widget>()
                     || child == desk_root.upcast_ref::<gtk4::Widget>()
+                    || child == usage_root.upcast_ref::<gtk4::Widget>()
                 {
                     let (w, h) = natural_height_size(child);
                     return Some(Rectangle::new(x, y, w, h));
@@ -182,6 +191,7 @@ impl Ui {
             card,
             music_card,
             desk,
+            usage,
             shell_pos,
             shell_laid_out,
             card_pos,
@@ -207,6 +217,7 @@ impl Ui {
             CardKind::Weather => &self.card.shell,
             CardKind::Music => &self.music_card.shell,
             CardKind::Desk => &self.desk.shell,
+            CardKind::Usage => &self.usage.shell,
         }
     }
 
@@ -215,6 +226,10 @@ impl Ui {
         match kind {
             CardKind::Desk => {
                 let (w, h) = natural_height_size(self.desk.shell.root.upcast_ref());
+                (w as f64, h as f64)
+            }
+            CardKind::Usage => {
+                let (w, h) = natural_height_size(self.usage.shell.root.upcast_ref());
                 (w as f64, h as f64)
             }
             _ => (CARD_SIZE, CARD_SIZE),

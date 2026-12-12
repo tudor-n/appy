@@ -72,11 +72,13 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
     kinds = Kinds(rng)  # the opener kinds take turns, across openers
 
     marks: list[tuple[str, str]] = []  # what the queued corner remark told about the printer
+    asked: list[dict] = []  # the loose end the queued opener asks about (4.4 PR 4)
 
     def say(kind: str, place: str, minutes: int, came_from: str | None = None) -> None:
         try:
             hour = datetime.now().hour
             marks.clear()
+            asked.clear()
             if kind in ("opener", "event", "backoff"):
                 text = proactive(kind, place, hour, came_from)
                 if text:
@@ -130,7 +132,10 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             remarks.opener_is("screen")  # held to the desk until it's said
             remarks.screen.used(screen)
             return opener_turn("screen", screen.text, place, hour)
-        topic = topics.pick(kind) if kind not in (None, "room") else None
+        # at the workbench, Dummy's loose ends first (spec PR 4: place-aware)
+        prefer = (lambda t: (t.data or {}).get("project") == "dummy") \
+            if kind == "loose_end" and place == "workbench" else None
+        topic = topics.pick(kind, prefer) if kind not in (None, "room") else None
         if kind is None or (kind != "room" and topic is None):
             remarks.skip_opener()  # nothing worth saying: no opener, and the clock moves on
             return None
@@ -138,6 +143,8 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             offer, skip = remarks.offers.plan()
             remarks.offering(offer_keys(place, now, skip) if offer else [])
             return room_turn(place, hour, now, offer, skip)
+        if kind == "loose_end" and topic.data:
+            asked.append(topic.data)
         return opener_turn(kind, topics.render(topic), place, hour)
 
     def screen_line(place: str, hour: int) -> str | None:
@@ -166,6 +173,13 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
 
     def on_result(said: bool) -> None:  # a said corner remark told the printer's news
         done, marks[:] = list(marks), []
+        threads, asked[:] = list(asked), []
+        if said and remarks.loose is not None:  # a loose-end question was said
+            for thread in threads:
+                try:
+                    remarks.loose.said(thread)
+                except Exception as exc:
+                    print(f"[presence] loose end said: {type(exc).__name__}: {exc}")
         if said and on_printer_said is not None:
             for job, kind in done:
                 try:

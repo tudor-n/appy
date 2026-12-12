@@ -527,7 +527,8 @@ APPS_TOOL_SCHEMAS = [
             "name": "apps",
             "description": (
                 "Open or close an app on the laptop when Tudor asks, or list what's open. "
-                "Closing is like clicking its X: save prompts still show."
+                "Closing is like clicking its X: save prompts still show. To restart one: close, "
+                "then open."
             ),
             "parameters": {
                 "type": "object",
@@ -536,6 +537,26 @@ APPS_TOOL_SCHEMAS = [
                     "name": {"type": "string"},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+]
+
+# Sent to the model only while whiteboard capture is on (main.py, APPY_WHITEBOARD; whiteboard/)
+WHITEBOARD_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "whiteboard",
+            "description": (
+                "Capture the whiteboard, only when he asks for the whiteboard (grab / read "
+                "it), never for what Dummy or a camera sees: it runs in the background, files it "
+                "on the desk and puts it on the tablet; you get the result later. project: a "
+                "slug from [Projects] if he names one."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"project": {"type": "string"}},
             },
         },
     },
@@ -855,12 +876,107 @@ def set_apps(apps_) -> None:
     _apps = apps_
 
 
+# Live, 12 Dec (mock main): "check out this song, it's sick" made Gemma call look, 2 of 2. A turn
+# about the music that doesn't name the screen gets no screenshot (the router never forces those)
+_LOOK_MUSIC = re.compile(r"\b(?:songs?|tracks?|tunes?|music|album|playlist|beat|banger|listen\w*)\b",
+                         re.IGNORECASE)
+_LOOK_SCREEN_WORDS = re.compile(r"\b(?:screens?|monitor|window|look(?:ing)?|see)\b", re.IGNORECASE)
+# QA 12 Dec: "look at Dummy" and "take a look at the arm" made Gemma take a screenshot (6 of 6),
+# then describe the robot from it. A turn about a robot that doesn't name the screen gets none
+_LOOK_ROBOT = re.compile(r"\b(?:dummy|dummie|dumby|fifi|robots?|(?:the|robot|robotic)\s+arm)\b",
+                         re.IGNORECASE)
+_LOOK_ON_SCREEN = re.compile(r"\b(?:screens?|monitor|window|display|app|tab|laptop)\b", re.IGNORECASE)
+LOOK_ROBOT_ERROR = ("He means the robot itself, on the workbench, not his screen: a screenshot "
+                    "can't show it. Answer without looking, and don't describe what you can't see.")
+
+
+def about_a_robot(text: str) -> bool:
+    """The turn is about Dummy or fifi themselves, not something on the screen."""
+    return bool(_LOOK_ROBOT.search(text)) and not _LOOK_ON_SCREEN.search(text)
+
+
 def look(at: str = "screen") -> str:
-    return _look.look(at) if _look else json.dumps({"error": "Looking at the screen is off."})
+    if not _look:
+        return json.dumps({"error": "Looking at the screen is off."})
+    said = _turn["text"]
+    if _LOOK_MUSIC.search(said) and not _LOOK_SCREEN_WORDS.search(said):
+        return json.dumps({"error": "He's talking about the music, not his screen: answer without "
+                                    "looking."})
+    if about_a_robot(said):
+        return json.dumps({"error": LOOK_ROBOT_ERROR})
+    return _look.look(at)
 
 
 def apps(action: str = "", name: str = "") -> str:
     return _apps.run(action, name) if _apps else json.dumps({"error": "Apps aren't set up."})
+
+
+_whiteboard = None  # the whiteboard job (whiteboard.job.Whiteboard), set by main()
+
+
+def set_whiteboard(job) -> None:
+    global _whiteboard
+    _whiteboard = job
+
+
+def project_slug(name: str | None) -> str | None:
+    """The desk project `name` means (its slug, or words that name it), None for General or one
+    the desk doesn't have: the whiteboard files there rather than making a new project."""
+    said = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")
+    if not said or said == "general":
+        return None
+    if said in _desk_slugs:
+        return said
+    return known_project(str(name))
+
+
+# QA 12 Dec (real Gemma): "what can Dummy see right now?" and "what does Dummy's camera show?"
+# started a capture (6 of 9), which files a desk note. A turn that doesn't name the board gets none
+_WB_NAMED = re.compile(r"\b(?:white\s?-?)?board\b", re.IGNORECASE)
+
+
+def whiteboard(project: str | None = None) -> str:
+    if _whiteboard is None:
+        return json.dumps({"error": "Whiteboard capture is off."})
+    said = _turn["text"]
+    if said and not _WB_NAMED.search(said):
+        return json.dumps({"error": "He didn't ask for the whiteboard, and a capture files it on "
+                                    "the desk: answer without it. You can't see through Dummy's "
+                                    "camera otherwise."})
+    return _whiteboard.start(project_slug(project))
+
+
+# "grab the whiteboard (for fifi)": Gemma skips tools for requests like this (the weather's
+# follow-ups, agent.py's measurements), so it's forced. Only "whiteboard" counts: "the board" is
+# as often a PCB. The verb must take the board itself ("read the whiteboard", "take a picture of
+# the whiteboard"), so "file a task to clean the whiteboard" and "take the whiteboard down" aren't
+# it, and bare get/take aren't verbs here. Not when it's a desk or reminder request ("remind me
+# at 5 to read the whiteboard", "I need a new whiteboard"): those go on to desk_call. Not about
+# the tablet ("show the last whiteboard"), nor the past ("what was on the whiteboard?": the
+# history answers that).
+_WB = r"white\s?-?board\b(?!\s*(?:markers?|pens?|eraser|cleaner|wipes?)\b)"
+_WB_THE = r"(?:(?:the|my|that|this|our)\s+)?" + _WB
+_WB_PHOTO_OF = r"(?:a|an|the)\s+(?:quick\s+)?(?:photo|picture|pic|snapshot|shot|image|copy)\s+of\s+"
+_WHITEBOARD_ASK = re.compile(
+    r"\b(?:grab|read|capture|scan|snap|save|file|transcribe|photograph|shoot|copy\s+down"
+    r"|write\s+up|note\s+down)(?:\s+me)?\s+(?:" + _WB_PHOTO_OF + ")?" + _WB_THE
+    + r"|\btake\s+(?:me\s+)?" + _WB_PHOTO_OF + _WB_THE
+    + r"|\bwhat'?s\s+(?:on|written\s+on)\s+(?:the|my)\s+" + _WB, re.IGNORECASE)
+_WHITEBOARD_NOT = re.compile(
+    r"\b(?:tablet|show|put|send|was|were|did|remind(?:er|ers)?|tasks?|to-?dos?|buy|order|need"
+    r"|new|bigger|another|clean(?:ing|ed)?|wipe|erase|replac(?:e|ed|ing)|tomorrow|tonight"
+    r"|later)\b", re.IGNORECASE)
+_FOR_PROJECT = re.compile(r"\b(?:for|under|into|in|to)\s+(?:the\s+|my\s+)?([\w-]+)", re.IGNORECASE)
+
+
+def whiteboard_call(text: str) -> ForcedCall | None:
+    if not _WHITEBOARD_ASK.search(text) or _WHITEBOARD_NOT.search(text):
+        return None
+    slug = next((s for m in _FOR_PROJECT.finditer(text) if (s := project_slug(m[1]))), None)
+    slug = slug or known_project(text)
+    if slug:
+        return ForcedCall("whiteboard", {"project": slug}, pinned=("project",))
+    return ForcedCall("whiteboard", {})
 
 
 _presence = None  # the presence hub (presence.Hub), set by main()
@@ -955,6 +1071,7 @@ TOOL_MAP = {
     "show_on_tablet": show_on_tablet,
     "look": look,
     "apps": apps,
+    "whiteboard": whiteboard,
 }
 
 # Words that make a message about the weather. "cold"/"hot"/"warm" only about outside ("is it
@@ -2198,6 +2315,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
+    if _whiteboard is not None and (board := whiteboard_call(text)):  # before "file ..." desk routes
+        return board
     if desk := desk_call(text, now):
         return desk
     if _memory is not None and (forget := _FORGET.match(text)):
@@ -2350,7 +2469,7 @@ def look_call(text: str, recent_tools: frozenset[str]) -> ForcedCall | None:
             asked = riff is None or riff() != "playing"
         except Exception:
             asked = True
-    if not asked or _LOOK_NOT.search(text) or _LOOK_LATER.search(text):
+    if not asked or _LOOK_NOT.search(text) or _LOOK_LATER.search(text) or about_a_robot(text):
         return None
     at = "screens" if _BOTH_SCREENS.search(text) else "window" if _A_WINDOW.search(text) else "screen"
     return ForcedCall("look", {"at": at})
@@ -2364,10 +2483,13 @@ _APP_OPEN = re.compile(_SCREEN_LEAD + r"(?:open(?:\s+up)?|launch|fire\s+up|start
                        r"(?P<name>.+?)" + _SCREEN_END, re.IGNORECASE)
 _APP_CLOSE = re.compile(_SCREEN_LEAD + r"(?:close|quit|exit|shut(?:\s+down)?|kill)\s+(?P<name>.+?)"
                         + _SCREEN_END, re.IGNORECASE)
+_ON_LAPTOP = r"(?:\s+on\s+(?:my|the)\s+(?:laptop|screens?|computer|desktop))?"
 _APP_LIST = re.compile(
-    _SCREEN_LEAD + r"(?:what(?:'s|\s+is)\s+(?:open|running)(?:\s+on\s+(?:my|the)\s+(?:laptop|screens?|computer|desktop))?"
-    r"|what\s+(?:apps|windows|programs)\s+(?:are|do\s+i\s+have)\s+(?:open|running)(?:\s+(?:right\s+)?now)?"
-    r"|(?:list|show\s+me)\s+(?:my\s+|the\s+)?open\s+(?:apps|windows))" + _SCREEN_END, re.IGNORECASE)
+    _SCREEN_LEAD + r"(?:what(?:'s|\s+is)\s+(?:open|running)" + _ON_LAPTOP
+    + r"|(?:what|which)\s+(?:apps|windows|programs)\s+(?:are|do\s+i\s+have|have\s+i(?:\s+got)?"
+    r"|i(?:'ve|\s+have)\s+got)\s+(?:open|running)(?:\s+(?:right\s+)?now)?" + _ON_LAPTOP
+    + r"|what(?:'ve|\s+have)\s+i\s+got\s+(?:open|running)" + _ON_LAPTOP
+    + r"|(?:list|show\s+me)\s+(?:my\s+|the\s+)?open\s+(?:apps|windows))" + _SCREEN_END, re.IGNORECASE)
 
 
 def apps_call(text: str) -> ForcedCall | None:

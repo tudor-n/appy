@@ -30,6 +30,7 @@ GENERAL = "general"
 READ_CAP = 4800
 MAX_HITS = 15
 MAX_TEXT = 500
+MAX_BODY = 20000
 MAX_SAID = 2000
 GITIGNORE = "log/\n"
 NO_TIME_NOTE = "no time given: put it on the list as a task"
@@ -78,6 +79,19 @@ def _check_text(text) -> str:
     if len(text) > MAX_TEXT:
         raise VaultError(400, "that's too long (max %d characters)" % MAX_TEXT)
     return text
+
+
+def _check_body(body) -> "list[str] | None":
+    """A note's body as its indented lines, or None when there's none. Multi-line on purpose
+    (a whiteboard's Markdown and Mermaid), so it isn't _clean'ed; it sits indented under the
+    note's line, where the one-line formats can't mistake it for a note or an item."""
+    text = str(body if body is not None else "").replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip():
+        return None
+    if len(text) > MAX_BODY:
+        raise VaultError(400, "the body is too long (max %d characters)" % MAX_BODY)
+    lines = text.strip("\n").split("\n")
+    return [df.BODY_INDENT + l.rstrip() if l.strip() else "" for l in lines]
 
 
 def _phrase(when: str, today: datetime.date) -> str:
@@ -414,7 +428,9 @@ class Desk:
     # -- add ---------------------------------------------------------------------------
 
     def add(self, kind, text, project=None, due=None, remind=None, prio=None, section=None,
-            said="", session="", now=None) -> dict:
+            said="", session="", now=None, body=None) -> dict:
+        """`body`: only for a note, its extra lines (a whiteboard's Markdown), kept indented
+        under the note's line."""
         now = now or datetime.datetime.now()
         today = now.date()
         if kind not in KINDS:
@@ -423,6 +439,9 @@ class Desk:
         facts = ([_check_text(f) for f in df.spec_lines(str(text or ""))]
                  if kind == "spec" else [])
         text = _check_text(text)
+        body_lines = _check_body(body)
+        if body_lines and kind != "note":
+            raise VaultError(400, "only a note takes a body")
         due, remind, prio = _when(due), _when(remind), _prio(prio)
         note = ""
         if kind == "reminder" and not remind:
@@ -443,7 +462,10 @@ class Desk:
         elif kind == "note":
             rel = self._rel(slug, "notes")
             new = df.append_dated(tx.read(rel), title, today, text, journal=False)
-            tx.staged[rel], line = new, new.rstrip("\n").rsplit("\n", 1)[-1]
+            line = new.rstrip("\n").rsplit("\n", 1)[-1]
+            if body_lines:
+                new = new.rstrip("\n") + "\n" + "\n".join(body_lines) + "\n"
+            tx.staged[rel] = new
             summary = "Noted in %s" % title
         elif kind == "journal":
             rel = self._rel(slug, "journal")
@@ -474,10 +496,13 @@ class Desk:
         sid = _session(session)
         sha = tx.commit("desk: %s %s: %s" % (kind, slug, text[:60]), "session=" + sid)
         self._log(now, sid, said, rel, line)
-        return {"id": item.id if kind in ("task", "reminder") else None, "kind": kind,
-                "project": None if slug == GENERAL else slug, "title": title, "file": rel,
-                "line": line, "created_project": created, "replaced": replaced,
-                "commit": sha, "summary": summary, "note": note}
+        out = {"id": item.id if kind in ("task", "reminder") else None, "kind": kind,
+               "project": None if slug == GENERAL else slug, "title": title, "file": rel,
+               "line": line, "created_project": created, "replaced": replaced,
+               "commit": sha, "summary": summary, "note": note}
+        if body_lines:
+            out["body_lines"] = len(body_lines)  # the laptop knows this Mac kept the body
+        return out
 
     def _log(self, now: datetime.datetime, sid: str, said, rel: str, line: str) -> None:
         path = self.root / "log" / (now.strftime("%Y-%m") + ".md")
@@ -600,7 +625,11 @@ class Desk:
                 lines.append("## " + day["date"])
                 lines += ["- " + e for e in reversed(day["entries"])]
         elif part == "notes":
-            lines = ["- %s%s%s" % (n["date"], df.SEP, n["text"]) for n in df.parse_notes(text)]
+            lines = []
+            for n in df.parse_notes(text, with_body=True):
+                lines.append("- %s%s%s" % (n["date"], df.SEP, n["text"]))
+                lines += [df.BODY_INDENT + l if l else "" for l in n.get("body", "").split("\n")
+                          if "body" in n]
         else:
             lines = text.splitlines()
         kept, size = [], 0

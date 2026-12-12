@@ -28,6 +28,33 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(r["summary"], "Filed under Dummy · due Sat")
         self.assertTrue(self.desk.git.undo_target()[1].startswith("desk: "))
 
+    def test_a_note_with_a_body(self):
+        body = "Fifi plan\n\n```mermaid\nflowchart LR\n```"
+        r = self.desk.add("note", "Whiteboard, 3 Dec: Fifi plan", project="fifi", body=body, now=NOW)
+        self.assertEqual(r["body_lines"], 5)
+        text = (self.root / "projects/fifi/notes.md").read_text()
+        self.assertIn("- 2026-12-03 · Whiteboard, 3 Dec: Fifi plan\n    Fifi plan\n\n"
+                      "    ```mermaid\n    flowchart LR\n    ```\n", text)
+        self.desk.add("note", "later", project="fifi", now=NOW)
+        text = (self.root / "projects/fifi/notes.md").read_text()
+        self.assertTrue(text.endswith("    ```\n- 2026-12-03 · later\n"))
+        # the card's lines stay one per note; desk read shows the body; search finds its words
+        self.assertEqual([n["text"] for n in self.desk.view("fifi", "notes")["lines"]],
+                         ["later", "Whiteboard, 3 Dec: Fifi plan"])
+        self.assertNotIn("body", self.desk.view("fifi", "notes")["lines"][1])
+        read = self.desk.read("fifi", "notes")["text"]
+        self.assertIn("- 2026-12-03 · Whiteboard, 3 Dec: Fifi plan\n    Fifi plan\n", read)
+        self.assertTrue(self.desk.search("flowchart")["hits"])
+
+    def test_only_a_note_takes_a_body(self):
+        with self.assertRaises(VaultError) as caught:
+            self.desk.add("task", "x", body="y", now=NOW)
+        self.assertIn("only a note takes a body", caught.exception.message)
+        with self.assertRaises(VaultError):
+            self.desk.add("note", "x", body="y" * 20001, now=NOW)
+        r = self.desk.add("note", "plain", body="  ", now=NOW)  # an empty body is no body
+        self.assertNotIn("body_lines", r)
+
     def test_reminder_without_date_becomes_task(self):
         r = self.desk.add("reminder", "Call the dentist", now=NOW)
         self.assertEqual(r["kind"], "task"); self.assertIn("no time given", r["note"])

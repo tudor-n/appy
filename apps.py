@@ -350,7 +350,9 @@ class Apps:
             return {"error": "That window's gone already."}
         print(f"[apps] closing {target['app']}")
         return {"closing": target["app"],
-                "note": "Asked it to close, like clicking its X: if it has unsaved work it asks him first."}
+                "note": "Asked it to close, like clicking its X: if it has unsaved work it asks him first. "
+                        "It isn't reopened: to restart it, call apps open next, and don't say it's back "
+                        "until that says so."}
 
     # -- list ---------------------------------------------------------------------------------
     def _list(self) -> dict:

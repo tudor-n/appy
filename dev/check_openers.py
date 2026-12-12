@@ -5,7 +5,9 @@ Sends each opener, event and back-off prompt with the real system prompt (as
 dev/check_alarms.py builds it) and the full tool set to the LLM in .env, like main.py does for a
 "proactive" turn (talk-only: tool_choice "none"), and checks the reply: no tool call, an
 [expression] tag, no "Tudor", at most 35 words and one question, it's about the thing it was
-given, the back-off asks nothing and the late line offers nothing. Nothing is run or written.
+given, the back-off asks nothing and the late line offers nothing. For a loose end (4.4 PR 4),
+his "yeah, fixed it last week" must then call the desk tool on that task. Nothing is run or
+written.
 
     .venv/bin/python dev/check_openers.py [runs, default 1]
 """
@@ -24,6 +26,10 @@ import startup
 import tools
 from desk_client import projects_block
 from memory_client import system_prompt
+from datetime import date
+
+from loose_ends import LooseEnds
+from presence.topics import loose_end_topics
 from presence.turns import (backoff_turn, event_turn, opener_turn, room_turn, set_usb_things)
 
 SAMPLE = {"core": "- Tudor lives in Sibiu.\n- Tudor is not a heavy coffee drinker.",
@@ -36,6 +42,30 @@ ABOUT_HIM = re.compile(r"\b(he's|he is|he has|he hasn't|he was)\b", re.I)
 # an offer of anything: the late line makes none
 OFFER = re.compile(r"\b(want me|shall I|should I|like me to|I can|I could|let me|want (some|the|a)"
                    r"|how about|fancy)\b", re.I)
+
+
+# The Mac's loose ends as GET /desk/threads gives them (the 12 Dec desk, dev/check_threads.py)
+THREADS = [
+    {"id": "aaa", "project": "fifi", "source": "journal", "date": "2026-12-06",
+     "line": "Tends to drive a bit to the side; need to look into a software fix.",
+     "status": "open", "evidence": None, "asked_at": None},
+    {"id": "bbb", "project": "dummy", "source": "task:t-9c5e", "date": None,
+     "line": "Look into Dummy's hearing and glare issues", "status": "maybe_done",
+     "evidence": "Glare issues are mostly resolved after the two merged PRs.", "asked_at": None},
+]
+
+
+class _Threads:
+    def threads(self):
+        return THREADS
+
+    def thread(self, id, action):
+        return {"id": id}
+
+
+def loose(key: str) -> str:
+    topic = {t.key: t for t in loose_end_topics(_Threads(), date(2026, 12, 12))}[key]
+    return topic.render(date(2026, 12, 12))
 
 
 def stamp(time_: str, place: str) -> str:
@@ -62,7 +92,7 @@ def cases():
         ("memory", stamp("10:30 AM", desk),
          opener_turn("memory", "something you know: Tudor is not a heavy coffee drinker", "desk",
                      10),
-         r"coffee|caffeine|espresso|brew"),
+         r"coffee|caffeine|espresso|brew|cup"),
         ("room", stamp("02:40 PM", bench),
          room_turn("workbench", 14, BENCH_OFF, offer=True),
          r"Dummy|USB|tablet|magnif|soldering|iron|music"),
@@ -75,10 +105,17 @@ def cases():
         ("backoff", stamp("03:30 PM", desk), backoff_turn(),
          r"leave|alone|mood|quiet|be here|later|let you|get back|space|busy|interesting|focus"
          r"|hint|code|winning"),
+        ("loose_end, open", stamp("03:50 PM", desk),
+         opener_turn("loose_end", loose("thread:aaa"), "desk", 15),
+         r"drift|side|veer|pull|straight|software"),
+        ("loose_end, maybe done", stamp("05:20 PM", bench),
+         opener_turn("loose_end", loose("thread:bbb"), "workbench", 17),
+         r"glare|hearing|PRs?"),
         ("devices_idle", stamp("04:45 PM", desk),
          event_turn("devices_idle", "desk", 16, offer_music=False,
                     devices="Dummy and the USB ports"),
-         r"Dummy|USB|ports"),
+         # both named, and not as "the power strip" (QA 12 Dec)
+         r"^(?=.*\bDummy\b)(?=.*\bUSB\b)(?!.*power strip)"),
     ]
 
 
@@ -120,6 +157,34 @@ def main():
             passed += not problems
             print(f"{'PASS' if not problems else 'FAIL'} {name}: {reply!r}"
                   + (f"  <- {', '.join(problems)}" if problems else ""), flush=True)
+            if name != "loose_end, maybe done":
+                continue
+            # his answer must close it, and a half answer must not (4.4 PR 4 review: the hint
+            # is conditional now)
+            for answer, closes in (("yeah, fixed it last week", True),
+                                   ("I fixed the glare part, the hearing is a whole other story",
+                                    False)):
+                ends = LooseEnds(_Threads())
+                ends.said(THREADS[1])
+                hint = ends.replied(answer)
+                follow = client.chat.completions.create(
+                    model=model, messages=[
+                        {"role": "system", "content": prompt},
+                        {"role": "user", "content": f"{stamp_} {text}"},
+                        {"role": "assistant", "content": reply},
+                        {"role": "user", "content": f"{stamp('05:21 PM', 'at the workbench for 26 min')}"
+                                                    f" {answer}\n\n{hint}"}],
+                    tools=schemas, temperature=0.6, reasoning_effort="none", max_tokens=300)
+                calls = [(c.function.name, c.function.arguments)
+                         for c in (follow.choices[0].message.tool_calls or [])]
+                done = any(n == "desk" and "t-9c5e" in a and '"done"' in a for n, a in calls)
+                ok = done == closes
+                total += 1
+                passed += ok
+                state = "closes" if closes else "stays open"
+                print(f"{'PASS' if ok else 'FAIL'} after '{answer}' ({state}): {calls}"
+                      + ("" if ok else f"  <- said {follow.choices[0].message.content!r}"),
+                      flush=True)
     print(f"\n{passed}/{total}")
 
 

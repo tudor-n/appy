@@ -25,6 +25,11 @@ class Hub:
         # main.py: whether the printer is what the corner is about (printer.py); None: no printer
         self.corner_busy: Callable[[], bool | None] | None = None
 
+    def bench_camera(self):
+        """The workbench camera presence holds (presence.cameras.BenchCamera), or None: the
+        whiteboard borrows it for a full-size still when Dummy's server isn't running."""
+        return self.watcher.camera("bench") if self.watcher is not None else None
+
     def stop(self) -> None:
         if self.watcher is not None:
             self.watcher.stop()
@@ -89,6 +94,12 @@ class Hub:
         keys, line = got
         return yes_note(offered_in(line, keys))
 
+    def place(self) -> str | None:
+        """Where he is ("desk", "workbench", "corner", "doorway", "out"), or None while the
+        camera can't see (or there are no cameras)."""
+        p = self._live()
+        return None if p is None else p.place()
+
     def heard(self) -> None:
         if p := self._live():
             p.heard()
@@ -114,10 +125,12 @@ class Hub:
         if self.remarks is not None:
             self.remarks.devices(on)
 
-    def set_topics(self, topics) -> None:
-        """What openers talk about (presence.topics.OpenerTopics)."""
+    def set_topics(self, topics, loose=None) -> None:
+        """What openers talk about (presence.topics.OpenerTopics), and who hears that a
+        loose-end question was said (loose_ends.LooseEnds, 4.4 PR 4)."""
         if self.remarks is not None:
             self.remarks.topics = topics
+            self.remarks.loose = loose
 
     def set_screen(self, screen) -> None:
         """What screen remarks read (presence.screen.ScreenWatch; 4.5 PR 5). None: none."""

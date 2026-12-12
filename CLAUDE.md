@@ -38,6 +38,10 @@ The Bambu A1 over local MQTT: `printer.py` (the connection, the summary, print e
 
 The workbench tablet as Appy's screen (`tablet/`): `hub.py` (the `Tablet`: what's shown, notes, requests, pairing codes, the long-poll), `server.py` (the stdlib HTTP server on 8003 and its LAN guard), `store.py` (SHOWN items, `add_image`/`add_text`), `markdown.py` (Markdown to blocks the page draws with text nodes), `mermaid.py` (`render_mermaid`, `Diagrams` with one model fix), `notes.py` (notes, measurement requests), `pairing.py`, `view.py` (the page's state), `clipboard.py` (Klipper), `voice.py` ("pair the tablet", "copy that", the note line, the request turn), `web/` (the page: ES5 only, text as text nodes, `node --test tablet/web/tablet.test.mjs`). `bin/appy-request` posts a measurement request. Tests never talk to the real tablet, Klipper or Chrome.
 
+## Whiteboard
+
+Whiteboard capture (`whiteboard/`): `frames.py` (Dummy's full frame, else Appy's own camera borrowed from presence), `board.py` (OpenCV: sharpest frame, board check, corners, cleanup, crops), `read.py` (the Gemma side call, to-do rules, the Markdown), `job.py` (the background job: one at a time, desk filing, tablet, "copy that", the camera reminder), `lines.py` (the self-started turns, source `whiteboard`). `dev/check_whiteboard.py` is the live check. Tests never open a camera or call the Mac.
+
 ## Presence
 
 Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and workbench cameras, sharing the workbench one with Dummy), `models.py` (YOLO person detector, YuNet/SFace faces), `tracker.py` (who is who across frames), `places.py` (desk, workbench, corner, out), `hub.py` (what Appy asks; a blind camera means "in the room"), `watcher.py` (the camera loop), `turns.py` (hello, bye, remark and break turns), `byes.py` (the ready-made bye lines), `remarks.py` (when a place remark or break nudge is due), `state.py` (what's on, for a remark's offer), `scene.py` (the hallway and furniture the detector takes for people), `setup.py` (`appy --setup-presence`). Tests never open a real camera.
@@ -45,3 +49,11 @@ Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and w
 ## Screen sight
 
 `look.py` (the `look` tool: Spectacle screenshot, cropped to the active window's monitor, described by Gemma in a side call), `activity.py` (what Tudor is in, from a KWin script's window events: current app, Claude Code project, today's time, the `now` hint, `is_looking_at` for Claude sessions), `kwin.py` (KWin scripting and the `org.appy.Activity` D-Bus service), `kwin_scripts/` (the watcher, close and raise scripts), `apps.py` (the `apps` tool: open via .desktop matching, close via `closeWindow()`, list). `presence/screen.py` (screen remarks: the stretch, opened-app and back-to-a-project event lines and the `screen` opener kind, said through 4.4's opener machinery in `presence/remarks.py`). Tests never touch the real bus, KWin, Spectacle or the Mac.
+
+## Claude Code
+
+Claude Code sessions and plan usage (`bin/appy-hook` posts hooks and the status line to
+`claude_server.py`, 127.0.0.1:8004): `claude_sessions.py` (the tracker), `claude_usage.py` (the
+usage store, the `usage` card, "show my usage"), `claude_news.py` (when "needs you", "finished"
+and running hot are said), `claude_watch.py` (wires them, the tablet badge). Tests never touch
+the real `~/.claude`; `dev/claude_settings.py` only prints the proposed settings.
