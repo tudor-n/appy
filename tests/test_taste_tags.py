@@ -182,6 +182,10 @@ class JsonLLMTests(unittest.TestCase):
             finish_reason="length", message=SimpleNamespace(content='{"a": 1}'))])
         with self.assertRaises(LLMError):
             JsonLLM(c, "m").complete_json("hi", {})
+        from taste.llm import LLMCutOff
+        with self.assertRaises(LLMCutOff) as caught:
+            JsonLLM(c, "m").complete_json("hi", {})
+        self.assertIn("cut off at max_tokens", str(caught.exception))
 
     def test_failures_become_llm_error(self):
         for kw in ({"content": "not json"}, {"content": "[1]"}, {"content": None},

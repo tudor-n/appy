@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 
 from tablet.mermaid import SHOW_BUDGET_S
-from taste.llm import LLMError
+from taste.llm import LLMCutOff, LLMError
 from whiteboard import board
 from whiteboard.frames import CaptureError
 from whiteboard.lines import (NOT_A_BOARD, REMINDER_TURN, problem_turn, result_turn,
@@ -47,6 +47,10 @@ REMIND_AFTER_S = 15 * 60
 REMIND_EVERY_S = 60.0
 REMIND_FOR_S = 2 * 3600           # stop looking after this
 SAME_VIEW = 0.6
+
+# what a read that ran past its limit on a small board counts as: all of it unreadable
+CUT_OFF_READING = {"is_whiteboard": True, "title": "", "lines": [], "todos": [], "diagrams": [],
+                   "unreadable": ["all of it (the read ran on past its limit)"]}
 
 STARTED = {"started": True, "note": ("Reading the whiteboard in the background; the result "
                                      "comes in a minute. Just say a short 'on it'.")}
@@ -234,6 +238,13 @@ class Whiteboard:
         t = time.monotonic()
         try:
             reading = read_board(self.llm, board.to_jpeg(_fit(clean, READ_WIDTH), 90))
+        except LLMCutOff as exc:
+            if found.size[0] >= SMALL_BOARD_PX:  # a long board, maybe: the read failed
+                raise ReadFailed(str(exc), frame) from exc
+            # T1, one live run: on a board 503 px wide it wrote lines of "[?] [?] [?]" past
+            # its limit; there can't be that much legible writing on a board this small
+            print(f"[whiteboard] the read ran on past its limit on a {found.size[0]} px board")
+            reading = dict(CUT_OFF_READING, unreadable=list(CUT_OFF_READING["unreadable"]))
         except LLMError as exc:
             raise ReadFailed(str(exc) or "the model didn't answer", frame) from exc
         finally:

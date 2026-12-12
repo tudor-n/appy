@@ -22,6 +22,10 @@ class LLMError(Exception):
     """The model call failed: transport, unparseable JSON, or not an object."""
 
 
+class LLMCutOff(LLMError):
+    """The reply ran past max_tokens."""
+
+
 class JsonLLM:
     def __init__(self, client, model: str, max_tokens: int = 4000):
         self._client = client
@@ -50,11 +54,12 @@ class JsonLLM:
                 **extra,
             )
             choice = resp.choices[0]
-            if getattr(choice, "finish_reason", None) == "length":
-                raise ValueError("the reply was cut off at max_tokens")
-            data = json.loads(choice.message.content)
+            cut = getattr(choice, "finish_reason", None) == "length"
+            data = None if cut else json.loads(choice.message.content)
         except Exception as e:  # transport, bad JSON, empty reply: one type for callers
             raise LLMError(f"{type(e).__name__}: {e}") from e
+        if cut:
+            raise LLMCutOff("ValueError: the reply was cut off at max_tokens")
         if not isinstance(data, dict):
             raise LLMError("the model didn't answer with a JSON object")
         return data

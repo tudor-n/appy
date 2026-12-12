@@ -385,6 +385,22 @@ class JobTests(unittest.TestCase):
         self.assertIn("not on the tablet (it's off)", turn)
         self.assertEqual(self.desk.notes, [])
 
+    def test_a_read_cut_off_on_a_small_board_is_an_unreadable_board(self):
+        """T1, one live run: on a board 503 px wide the read ran on (lines of "[?] [?] [?]")
+        past its token limit."""
+        from taste.llm import LLMCutOff
+        llm = FakeLLM(error=LLMCutOff("ValueError: the reply was cut off at max_tokens"))
+        cap = self.make(llm=llm).process([scene()])
+        self.assertTrue(cap.unreadable_board)
+        self.make(llm=llm).start("fifi")
+        self.assertIn("couldn't read most of it", self.queued[0][1])
+        self.assertEqual(self.desk.notes, [])
+        # on a large board it may be a long one: the read failed, as before
+        import cv2
+        self.queued.clear()
+        self.make(camera=FakeCamera(frames=[cv2.resize(scene(), (1920, 1080))]), llm=llm).start()
+        self.assertIn("couldn't read the board (ValueError: the reply was cut off", self.queued[0][1])
+
     def test_a_readable_board_is_filed_as_before(self):
         cap = self.make().process([scene()])
         self.assertFalse(cap.unreadable_board)
