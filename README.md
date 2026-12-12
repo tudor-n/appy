@@ -374,7 +374,10 @@ keyboard.
   base"`). The checklist shows at the top of NOTES; fill in what you have and SEND, or SKIP.
   Appy says one line about it if you're in the room and not in focus mode. The answers become a
   tablet note (a copyable bubble). With `--wait` the command waits up to 9 minutes and prints
-  the answers, so the session gets them directly. It exits non-zero when Appy isn't running.
+  the answers, so the session gets them directly; Claude Code must run it with a 600000 ms Bash
+  timeout (its default 2 minutes cuts the wait short). `--wait-for <id>` waits again on a
+  request already sent, without sending it twice (the id is printed when it's sent). It exits
+  non-zero when Appy isn't running.
 - **Switches:** `APPY_TABLET=0` turns it all off (no server, no tool). `APPY_TABLET_HOST`
   (default `0.0.0.0`) is the address it listens on; `127.0.0.1` keeps it to the laptop.
   `APPY_DUMMY_URL` (default `http://127.0.0.1:8080`) is where Dummy's server is checked.
