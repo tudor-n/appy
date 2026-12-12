@@ -177,7 +177,15 @@ Another session is designing Dummy's mood engine (`life.py`, RobotArmControl bra
 - A step from Appy also reports when the arm has arrived, and `dummy` waits (up to 20 s) for the
   previous request to finish, so chained requests don't cut each other off (found by the end-to-end
   test against Dummy's sim server).
-- The power strip tool refuses to switch Dummy's outlet (or "all") off while he isn't limp.
+- The power strip tool refuses to switch Dummy's outlet (or "all") off while he isn't limp, or
+  while his app is closed (nobody can tell then); bedtime with the app closed needs a limp
+  reading from the last 30 s.
+- After the whole-branch review: stops are caught the moment either ear hears them (before the
+  turn queue and the music filter), in more forms ("Dummy, no, stop!"), and cancel a wake-up
+  still booting; the dummy tool answers "busy" rather than cutting off a running job; the two-ear
+  dedupe compares heard times; Dummy's mic can't quit Appy; Appy tells Dummy when it talks
+  (`POST /appy/talking`) so his ear ignores Appy's voice in focus; a job a STOP or Live-off cut
+  short is reported not done; the forced intents need a command word.
 
 ## Left to the builder
 
