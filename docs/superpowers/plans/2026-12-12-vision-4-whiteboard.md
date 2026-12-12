@@ -179,3 +179,24 @@ class Whiteboard:
 - Not verified live: a real board (T1, needs Tudor), Appy's own 1080p grab of the bench camera
   (Dummy's server was running; not to be stopped), the desk filing against the Mac (dry run only;
   the body needs `appy_memory` deployed), the tablet showing the group, Klipper.
+
+### Review fixes
+
+- **Merged `feat/vision-tablet`** (its review fixes). `tablet/mermaid.py` conflicted (both sides
+  made `draw_src`); the tablet's side is taken. The job gives all of a capture's diagrams one
+  `SHOW_BUDGET_S` deadline (`draw_src(src, deadline)`, the same budget a tablet `show()` gets);
+  past it, or with `MermaidUnavailable`, no fix is asked for and the crop is shown.
+- **Forced route:** the verb must take the board itself (`grab|read|capture|scan|snap|save|file|
+  transcribe|photograph|shoot|copy down|write up|note down` + optional "a photo/picture/snapshot
+  of" + optional determiner + whiteboard; `take` only with "a picture of"; `get` is gone), and
+  desk/reminder words (remind, task, to-do, buy, order, need, new, bigger, clean, wipe, replace,
+  tomorrow, tonight, later) keep it off, so "remind me at 5 to read the whiteboard" and "file a
+  task to clean the whiteboard" reach `desk_call`.
+- **Tasks in the line:** `result_turn` goes by the filed count: all, "N of M to-dos as tasks (the
+  rest didn't file; they're in the note)", or, with none filed, the to-dos are in the note only.
+- **To-dos:** under a TODO / "To do:" heading a section that starts with a plain line takes plain
+  lines until a blank or heading-like line (`#...`, ends in ":", all caps, one capitalised word);
+  a bulleted section still ends at the first plain line. "(todo)" marks a line. The model's pick
+  is kept for a line in a TODO section or marked "(todo)" (this replaces the "only the code
+  rules decide" note above for those lines); a plain list without a heading still gives none.
+- **Tablet in the line:** `_show` gives a reason like `_file` ("it's off" / "couldn't show it").
