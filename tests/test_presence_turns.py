@@ -109,6 +109,18 @@ class OpenerPromptTests(unittest.TestCase):
             self.assertIn("Don't call him by name.", text)
             self.assertNotIn("Tudor", text)
 
+    def test_the_idle_devices_line_names_the_things_not_the_strip(self):
+        # QA 12 Dec: "Dummy and the USB ports on the workbench's power strip" came back as
+        # "Dummy and the power strip" (6 of 6)
+        from presence.turns import event_turn
+        text = event_turn("devices_idle", "desk", 16, offer_music=False,
+                          devices="Dummy and the USB ports")
+        self.assertNotIn("power strip", text)
+        self.assertIn("naming exactly those (Dummy and the USB ports)", text)
+        only_usb = event_turn("devices_idle", "desk", 16, offer_music=False, devices="the USB ports")
+        self.assertIn("since: the USB ports.", only_usb)
+        self.assertNotIn("Dummy", only_usb)
+
     def test_each_kind_has_its_own_angle(self):
         from presence.turns import opener_turn
         texts = {kind: opener_turn(kind, "the thing", "desk", 15)

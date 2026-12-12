@@ -440,11 +440,13 @@ def event_turn(event: str, place: str, hour: int, offer_music: bool, clock_text:
     if event == "devices_idle":
         # live check 12 Dec: told "he hasn't been at the workbench", 2 of 3 replies talked
         # about him ("He's definitely abandoned the workbench"): the facts leave him out
-        return (f"[presence] {devices or 'Dummy and the USB ports'} on the workbench's power "
-                f"strip have been on for over an hour, with nobody at the workbench since; he's "
-                f"{where}. Say one short, spoken line to him about it, in your own words, naming "
-                f"what's on; you may ask whether to switch it off, as one yes/no question. No "
-                f"other offer. {NO_NAME}")
+        # QA 12 Dec: told "Dummy and the USB ports on the workbench's power strip", 6 of 6
+        # replies said "Dummy and the power strip": the strip isn't named, the things are
+        on = devices or "Dummy and the USB ports"
+        return (f"[presence] Switched on at the workbench for over an hour, with nobody at the "
+                f"workbench since: {on}. He's {where}. Say one short, spoken line to him about "
+                f"it, in your own words, naming exactly those ({on}); you may ask whether to "
+                f"switch them off, as one yes/no question. No other offer. {NO_NAME}")
     raise ValueError(f"unknown event: {event}")
 
 
