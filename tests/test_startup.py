@@ -243,6 +243,17 @@ class WiringTests(unittest.TestCase):
         self.assertIn("presence.appy_spoke(source)", src)
         self.assertIn("if source in TALK_ONLY:  # HEARING-WORKAROUND(respeaker)", src)
         self.assertIn(".music(own or riffs, by_him=", src)
+
+    def test_main_wires_loose_ends(self):
+        # 4.4 PR 4: the Mac's loose ends are an opener kind, and his answer gets their hint
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn('"loose_end": lambda: loose_end_topics(desk_client, date.today())', src)
+        self.assertIn("presence.set_topics(topics, loose)", src)
+        self.assertIn("loose.replied(user_input) if loose else", src)
+
     def test_main_reports_an_alarm_said_only_with_a_reply(self):
         import inspect
 

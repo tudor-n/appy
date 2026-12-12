@@ -22,7 +22,7 @@ from typing import Callable
 
 from presence.remarks import REPLY_S
 
-KINDS = ("room", "moment", "follow_up", "idea", "memory")
+KINDS = ("room", "moment", "follow_up", "idea", "memory", "loose_end")  # loose_end: 4.4 PR 4
 
 
 class OpenerClock:

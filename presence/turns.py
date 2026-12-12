@@ -387,6 +387,13 @@ _OPENER_ANGLES = {
     "follow_up": "ask how it's holding up or how it turned out",
     "idea": "share an idea or opinion of your own about it, then ask what he thinks",
     "memory": "bring it up casually, to get a chat going",
+    # 4.4 PR 4 (Tudor, 12 Dec: "that way it won't sound annoying... acting like a secretary")
+    # live check 12 Dec: told "if a later line says...", 1 of 1 asked a vague "those sensor
+    # issues"; the thing is named, and the later line is said back
+    "loose_end": "ask about it in one short, natural question that could close it, naming it "
+                 "plainly in its own words; you're his partner checking in, not a secretary "
+                 "reading a list. If a later line says it's partly or mostly done, mention that "
+                 "and ask whether the rest is sorted too",
 }
 
 

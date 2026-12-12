@@ -176,9 +176,10 @@ class ReviewFixTests(ClockBase):
 class KindsTests(unittest.TestCase):
     def test_kinds_rotate_without_repeats(self):
         kinds = Kinds(random.Random(3))
-        picks = [kinds.pick(list(KINDS)) for _ in range(50)]
-        for start in range(0, 50, 5):  # every round of five has each kind once
-            self.assertEqual(sorted(picks[start:start + 5]), sorted(KINDS))
+        n = len(KINDS)  # six since 4.4 PR 4's loose_end
+        picks = [kinds.pick(list(KINDS)) for _ in range(10 * n)]
+        for start in range(0, 10 * n, n):  # every round has each kind once
+            self.assertEqual(sorted(picks[start:start + n]), sorted(KINDS))
         for a, b in zip(picks, picks[1:]):
             self.assertNotEqual(a, b)
 

@@ -114,10 +114,12 @@ class Hub:
         if self.remarks is not None:
             self.remarks.devices(on)
 
-    def set_topics(self, topics) -> None:
-        """What openers talk about (presence.topics.OpenerTopics)."""
+    def set_topics(self, topics, loose=None) -> None:
+        """What openers talk about (presence.topics.OpenerTopics), and who hears that a
+        loose-end question was said (loose_ends.LooseEnds, 4.4 PR 4)."""
         if self.remarks is not None:
             self.remarks.topics = topics
+            self.remarks.loose = loose
 
     def place_line(self) -> str | None:
         p = self._live()
