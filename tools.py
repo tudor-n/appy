@@ -943,11 +943,33 @@ def look(at: str = "screen") -> str:
         return json.dumps({"error": "He's talking about the music, not his screen: answer without "
                                     "looking."})
     if about_a_robot(said):
-        return json.dumps({"error": LOOK_ROBOT_ERROR})
+        return json.dumps({"error": LOOK_ROBOT_ERROR + (
+            " robot_status tells whether Dummy is on, awake, busy or holding something."
+            if _robots is not None and _robots.dummy is not None else "")})
     return _look.look(at)
 
 
+# Dummy's app is his: the robots open it at wake-up and close it at bedtime, in order (Live,
+# start pose, parking). QA 12 Dec: "Dummy's app froze, restart it" made Gemma close it with apps,
+# then say it was back up. Closing it by itself could drop an arm that's holding itself up
+_DUMMY_APP_NAMES = re.compile(r"\b(?:dumm(?:y|ie)|dumby|(?:robot(?:ic)?\s+)?arm)\b", re.IGNORECASE)
+DUMMY_APP_CLOSE_ERROR = (
+    "Dummy's app is the robots' to open and close: use dummy_power (on=false parks him and closes "
+    "it, on=true opens it and wakes him). If it froze, Tudor restarts it himself: say so, don't "
+    "say it's back up.")
+
+
+def _dummy_app(name: str) -> bool:
+    if _DUMMY_APP_NAMES.search(name or ""):
+        return True
+    from apps import ALIASES, _norm
+    return ALIASES.get(_norm(name or "")) == "dev.dummy.desktop"
+
+
 def apps(action: str = "", name: str = "") -> str:
+    if (str(action or "").strip().lower() == "close" and _robots is not None
+            and _robots.dummy is not None and _dummy_app(str(name or ""))):
+        return json.dumps({"error": DUMMY_APP_CLOSE_ERROR})
     return _apps.run(action, name) if _apps else json.dumps({"error": "Apps aren't set up."})
 
 
@@ -2545,7 +2567,8 @@ def apps_call(text: str) -> ForcedCall | None:
         return ForcedCall("apps", {"action": "list"}) if getattr(_apps, "watching", False) else None
     if (opened := _APP_OPEN.match(text)) and _apps.index.confident(opened["name"]):
         return ForcedCall("apps", {"action": "open", "name": opened["name"]})
-    if (closed := _APP_CLOSE.match(text)) and _apps.is_open(closed["name"], strong=True):
+    if (closed := _APP_CLOSE.match(text)) and _apps.is_open(closed["name"], strong=True) and not (
+            _robots is not None and _robots.dummy is not None and _dummy_app(closed["name"])):
         return ForcedCall("apps", {"action": "close", "name": closed["name"]})
     return None
 

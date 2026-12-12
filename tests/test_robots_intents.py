@@ -45,6 +45,17 @@ class RobotRequestTests(unittest.TestCase):
                      "Dummy, you're a good boy"]:
             self.assertIsNone(robot_request(text), text)
 
+    def test_looking_at_him_is_his_status_not_a_screenshot(self):
+        # QA 12 Dec (real Gemma): "look at Dummy" / "take a look at the arm" took a screenshot,
+        # 6 of 6, and described the arm from it
+        status = ("robot_status", {"robot": "dummy"})
+        for text in ["look at Dummy", "Appy, take a look at the arm", "take a look at the arm, does it look straight?",
+                     "have a look at the robot arm", "check on dummy", "can you look at dummy please"]:
+            self.assertEqual(robot_request(text), status, text)
+        for text in ["look at Dummy's app on my screen", "look at the arm in this video",
+                     "look at the armchair", "look at this"]:
+            self.assertNotEqual(robot_request(text), status, text)
+
 
 if __name__ == "__main__":
     unittest.main()

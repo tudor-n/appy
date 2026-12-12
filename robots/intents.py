@@ -35,9 +35,21 @@ _TELL = re.compile(
 _ADDRESS = re.compile(_LEAD + rf"{_DUMMY}\W*{_POLITE}(?P<what>(?:{_VERBS})\b.*?)\W*$", re.IGNORECASE)
 
 
+# "look at Dummy", "take a look at the arm": how he is, from his own state (QA 12 Dec: Gemma took
+# a screenshot 6 of 6 and described the arm from it). Not "look at Dummy's app on my screen"
+_LOOK_AT = re.compile(
+    _LEAD + r"(?:(?:take|have)\s+a\s+(?:quick\s+|little\s+)?look\s+at|look\s+at|check\s+(?:on|up\s+on))\s+"
+    rf"(?:{_DUMMY}|the\s+(?:robot(?:ic)?\s+)?arm|the\s+robot)(?!'s|\w)(?P<rest>.*)$",
+    re.IGNORECASE)
+_ON_SCREEN = re.compile(r"\b(?:screens?|monitor|window|display|app|tab|laptop|video|photo|picture)\b",
+                        re.IGNORECASE)
+
+
 def robot_request(text: str) -> tuple[str, dict] | None:
     """(tool, args) for a clear request about Dummy, or None."""
     said = text.replace("’", "'").strip()
+    if (m := _LOOK_AT.match(said)) and not _ON_SCREEN.search(m["rest"]):
+        return "robot_status", {"robot": "dummy"}
     if _SLEEP.match(said):
         return "dummy_power", {"on": False}
     if _WAKE.match(said):
