@@ -159,6 +159,26 @@ New package `robots/`:
 `POST /appy/say`, `POST /appy/stop`, `GET /appy/events`, the trips as phrases ("bring it to
 desk 2", "come to desk 1", "go home"), stop always works, the Pico keeps all the safety.
 
+### Dummy's personality (agreed with the Dummy-life session, 12 Dec)
+
+Another session is designing Dummy's mood engine (`life.py`, RobotArmControl branch
+`feat/dummy-life`, built on top of `feat/appy-link`). It uses this API as-is (no WebSocket):
+- `POST /appy/say` carries an optional `intent`: `tudor_asked` (Appy's default: Tudor's relayed
+  request), `appy_own`, `appy_tease`, `appy_praise`. A phrase that isn't a command but has an intent
+  other than `tudor_asked` goes to `server.APPY_ON_UNMATCHED` (life.py's hook).
+- Dummy emits `report {did, why, at, mood}` events. Appy may answer one with a line (a talk-only
+  turn, banter only, at most one a minute) but **never sends a new tease or order in reply to a
+  report**: one comeback per exchange. Today Appy only ever sends `tudor_asked`.
+- `Link.mode == "focus"` means no attitude and no comebacks.
+- `POST /appy/presence` (Tudor's place) will be added by that session.
+
+## Built as (12 Dec)
+
+- A step from Appy also reports when the arm has arrived, and `dummy` waits (up to 20 s) for the
+  previous request to finish, so chained requests don't cut each other off (found by the end-to-end
+  test against Dummy's sim server).
+- The power strip tool refuses to switch Dummy's outlet (or "all") off while he isn't limp.
+
 ## Left to the builder
 
 Exact timeouts; message wording; the gesture's keyframes; how the self-started turn's text
