@@ -159,3 +159,19 @@
   - "at most one question, only at the end".
 
   After the fixes: 18/18, then 18/18 again.
+
+## Review fixes
+
+A review of the PR found seven problems; each got a failing test, then the fix, then a commit.
+
+1. **"N h straight" counted time he wasn't at the laptop** (high). `Activity.stretch()` was wall-clock time since the window came to the front: an hour out of the room or an overnight suspend counted, and so did half an hour at the workbench (the simulated afternoon said "Claude Code on fifi, 1 h 30 min straight" at ~210 min, after the bench break).
+   - `activity.py`: the stretch starts over when presence has him away (`counting` False) longer than the 120 s grace, or no tick came for that long (the laptop slept). `stretch()` and the hint are honest now; today's totals are unchanged.
+   - The workbench isn't "away" for Activity (he's in the room, and PR 2 counts that time), so `Remarks.tick` tells `ScreenWatch.where(place, now)`, and a stretch is capped at his time at the desk (a trip under 120 s keeps it). After a restart, a stretch counts from when the cameras first see him at the desk.
+2. **Place and totals from different readings** (high). The place came from `stretch()`, the project from `current()`, in two lock acquisitions; a Konsole tab switch changed the project on a tick without moving the stretch ("3 h in Claude Code on appy today", from fifi's total), and "the terminal" stayed the stretch's name after `claude` started. `Activity.on_screen()` returns place, stretch, its start, `current` and the place's total today under one lock; `tick()` moves the stretch when the place changes (the time since the last tick counts for the old place).
+3. **The stretch line ignored the shared key** (medium). It now checks `screen:<day>:<place>`. That alone left the 90-min line almost never said (the screen opener, 10 min in, had the place first: 0 of 20 simulated afternoons), so **the screen opener now has its own key, `screen-opener:<day>:<place>`, and takes a place only under an hour in** (`OPENER_MAX_S`). It still skips a place an event already had today. The stretch line comes at least half an hour after an opener about the same place, and nothing follows an event line about it. The afternoon names each screen opener's place now (it logged a plain "screen") and checks this; 20 of 20 runs have the appy stretch line.
+4. **A queued screen opener could be said after he left the desk** (low-medium). `say()` tells the rules the opener's kind (`Remarks.opener_is`); `still_wanted()` holds a screen opener to the desk as it does a screen event.
+5. **`printer_now` said "idle" with a print maybe on the bed** (low). Finished or failed (already told) and cancelled now say "the 3D printer isn't printing"; idle and off are mapped explicitly; another state gives None.
+6. **Repeats across 05:00** (low). Each said line leaves a mark in memory: the stretch's (place, start) or the open's (when, app). Nothing is said again about a marked stretch or open when the keys' day turns. This replaces the `_stretch_told` place and its reset rule.
+7. **`APPY_SCREEN_APPS`** (low). `none`, `-`, `0` or `off` means no notable apps (no "opened" lines; the rest stays on). The README says the names are the ones Appy gives apps. KiCad's editors and tools (`pcbnew`, `eeschema`, … and `org.kicad.*`) are "KiCad" in `activity.FRIENDLY`.
+
+**After the fixes:** 2,395 Python tests and 125 Rust tests pass. In the simulated afternoon (20 seeds, answering everything) each run has the appy stretch line, Bambu opened and back to fifi once each, no fifi stretch, and any second line about a place comes ≥ 30 min after an opener. `dev/check_screen_remarks.py 2` against the Mac: 12/12.
