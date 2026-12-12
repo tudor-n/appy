@@ -289,6 +289,9 @@ class ScreenAfternoonTests(unittest.TestCase):
                          "screen:back:Claude Code on fifi"):
                 self.assertEqual(screen.count(what), 1, (seed, got))
             self.assertEqual(len(screen), len(set(screen)), (seed, got))  # nothing twice
+            # fifi: 30 min at the desk, 30 at the workbench, 60 at the desk: no 90-min stretch
+            # (review: it was said at ~210 min, counting the workbench)
+            self.assertNotIn("screen:stretch:Claude Code on fifi", screen, (seed, got))
             self.assertLessEqual(len(screen), 6, (seed, got))
             self.assertGreaterEqual(switches, 25)               # many switches, few lines
             self.assertEqual([g for g in got if g[1].startswith("screen")

@@ -289,6 +289,40 @@ class EventsTests(Base):
         a.event({"kind": "activated", "window": KONSOLE})
         self.assertLess(a.stretch()[1], 60)
 
+    def test_away_from_the_laptop_ends_the_stretch(self):
+        # review (4.5 PR 5): 30 min on appy, out of the room an hour with the window still in
+        # front, back: not "1 h 30 min straight"
+        a = self.make()
+        self.hello(a)
+        self.later(a, 1800)
+        self.counting[0] = False
+        self.later(a, 3600)
+        self.counting[0] = True
+        self.later(a, 60)
+        place, seconds = a.stretch()
+        self.assertEqual(place, "Claude Code on appy")
+        self.assertLessEqual(seconds, 90)
+        self.assertNotRegex(a.hint(), r"\d h")
+
+    def test_a_short_absence_keeps_the_stretch(self):
+        a = self.make()
+        self.hello(a)
+        self.later(a, 1800)
+        self.counting[0] = False
+        self.later(a, 90)
+        self.counting[0] = True
+        self.later(a, 30)
+        self.assertGreaterEqual(a.stretch()[1], 1900)
+
+    def test_a_suspend_ends_the_stretch(self):
+        # review (4.5 PR 5): an overnight suspend isn't "10 h straight"
+        a = self.make()
+        self.hello(a)
+        self.later(a, 1800)
+        self.later(a, 10 * 3600, ticks=False)  # asleep: no ticks
+        self.later(a, 60)
+        self.assertLessEqual(a.stretch()[1], 90)
+
     def test_opened_and_switch_events(self):
         a = self.make()
         got = []

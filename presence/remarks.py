@@ -226,6 +226,11 @@ class Remarks:
     def tick(self, place: str) -> None:
         with self._lock:
             now = self._clock()
+            if self.screen is not None:  # a stretch only counts time at the desk (4.5 PR 5)
+                try:
+                    self.screen.where(place, now)
+                except Exception as exc:
+                    self._log(f"[presence] screen: {type(exc).__name__}: {exc}")
             if place != self._place:
                 self._trip(place, now)
                 self._place, self._since = place, now

@@ -918,9 +918,21 @@ class ScreenInRemarksTests(RemarksBase):
         self.activity.show("the terminal", "appy")
         self.stay("workbench", 2 * 3600)                # the laptop says appy; he's not there
         self.assertEqual(self.screen(), [])
+        self.activity.show("KiCad", opened=True)
         self.stay("desk", 10)                           # not settled yet
         self.assertEqual(self.screen(), [])
         self.stay("desk", 60)
+        self.assertEqual(len(self.screen()), 1)
+
+    def test_time_at_the_workbench_isnt_a_stretch(self):
+        # review (4.5 PR 5): 30 min at the desk, an hour at the workbench with appy still on
+        # the laptop, back: the stretch starts over (it was "1 h 30 min straight")
+        self.activity.show("the terminal", "appy")
+        self.stay("desk", 30 * 60)
+        self.stay("workbench", 3600)
+        self.stay("desk", 85 * 60)
+        self.assertEqual(self.screen(), [])
+        self.stay("desk", 6 * 60)
         self.assertEqual(len(self.screen()), 1)
 
     def test_a_screen_line_isnt_wanted_away_from_the_desk(self):

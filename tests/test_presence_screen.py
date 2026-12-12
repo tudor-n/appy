@@ -55,6 +55,27 @@ class EventTests(ScreenBase):
             self.a.show("the terminal", "appy")
         self.assertEqual(self.w.event().kind, "stretch")  # 96 min, one stretch
 
+    def test_only_time_at_the_desk_is_a_stretch(self):
+        # review (4.5 PR 5): the laptop showed fifi through 30 min at the workbench; back at
+        # the desk, that isn't "1 h 30 min straight"
+        self.a.show("the terminal", "fifi")
+        self.w.where("desk", self.t)
+        self.wait(30 * 60)
+        self.w.where("workbench", self.t)
+        self.wait(60)
+        self.w.where("desk", self.t)                    # a minute away: still the stretch
+        self.wait(30 * 60)
+        self.w.where("workbench", self.t)
+        self.wait(30 * 60)
+        self.w.where("desk", self.t)
+        self.wait(60 * 60)
+        self.w.where("desk", self.t)
+        self.assertIsNone(self.w.event())               # 2 h 1 min on screen, 1 h at the desk
+        self.assertIn("for the last 1 h", self.w.topic().text)
+        self.wait(30 * 60)
+        self.w.where("desk", self.t)
+        self.assertIn("1 h 30 min", self.w.event().fact)
+
     def test_opened_notable_app_in_front(self):
         self.a.show("Bambu Studio", cls="bambu-studio", opened=True)
         self.wait(120)

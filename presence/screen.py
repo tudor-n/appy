@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Callable
 
-from activity import MESSENGERS, effective_day, span
+from activity import MESSENGERS, STRETCH_GRACE_S, effective_day, span
 from presence.topics import Topic
 
 STRETCH_S = 90 * 60       # a long stretch in one place
@@ -68,6 +68,11 @@ class ScreenWatch:
         self._lock = threading.Lock()
         self._stretch_told: str | None = None    # the place whose stretch was said
         self._away: dict[tuple[str, str], int | None] = {}  # (day, project): days away
+        # where presence has him (where(), the remark rules' clock): a stretch only counts the
+        # time he's been at the desk (review: the workbench counted while the laptop showed fifi)
+        self._desk_since: float | None = None
+        self._off_desk: float | None = None
+        self._now = 0.0
 
     # -- events ----------------------------------------------------------------------------
 
@@ -78,7 +83,7 @@ class ScreenWatch:
             cur = self.activity.current()
             if got is None or cur is None or self._quiet(cur):
                 return None
-            place, seconds = got
+            place, seconds = got[0], self._held(got[1])
             day = self._today().isoformat()
             if self._stretch_told == place and seconds < STRETCH_S:
                 # that stretch ended: back at it with a fresh one (a detour elsewhere doesn't
@@ -131,6 +136,28 @@ class ScreenWatch:
             if ev.kind == "stretch":
                 self._stretch_told = ev.place
 
+    # -- where he is ---------------------------------------------------------------------------
+
+    def where(self, place: str, now: float) -> None:
+        """Remarks.tick: where presence has him now (`now` on its clock). Away from the desk
+        longer than STRETCH_GRACE_S, the time before doesn't count toward a stretch: the window
+        stays in front while he's at the workbench."""
+        with self._lock:
+            if place == "desk":
+                if self._desk_since is None or (self._off_desk is not None
+                                                and now - self._off_desk > STRETCH_GRACE_S):
+                    self._desk_since = now
+                self._off_desk = None
+            elif self._off_desk is None:
+                self._off_desk = now
+            self._now = now
+
+    def _held(self, seconds: float) -> float:
+        """The stretch's `seconds`, no more than he's been at the desk (if presence says)."""
+        if self._desk_since is None:
+            return seconds
+        return min(seconds, self._now - self._desk_since)
+
     # -- the `screen` opener -----------------------------------------------------------------
 
     def topic(self) -> Topic | None:
@@ -140,7 +167,7 @@ class ScreenWatch:
             cur = self.activity.current()
             if got is None or cur is None or self._quiet(cur):
                 return None
-            place, seconds = got
+            place, seconds = got[0], self._held(got[1])
             if seconds < OPENER_MIN_S:
                 return None
             key = f"screen:{self._today().isoformat()}:{place}"

@@ -153,6 +153,7 @@ class Activity:
         self._stretch: tuple[str, float] | None = None  # (place, start)
         self._left: dict[str, tuple[float, float]] = {}  # place -> (its stretch's start, left at)
         self._gone: tuple[str | None, float] | None = None  # (place, when) nothing came to the front
+        self._away_since: float | None = None  # first tick that found him away (counting False)
         self._switches: deque = deque(maxlen=SWITCHES_KEPT)
         self._opened: deque = deque(maxlen=SWITCHES_KEPT)
         self._listeners: list[Callable[[str, dict], None]] = []
@@ -378,8 +379,17 @@ class Activity:
         return False
 
     # -- time -------------------------------------------------------------------------------------
+    def _restart_stretch(self, now: float) -> None:
+        """He wasn't at the laptop for longer than STRETCH_GRACE_S (away, or it slept): what's
+        in front now starts a fresh stretch, and no detour carries an old one on (4.5 PR 5
+        review: "1 h 30 min straight" after an hour out of the room, "10 h" after a night)."""
+        self._left, self._gone = {}, None
+        self._stretch = (self.place(), now) if self._current is not None else None
+
     def _accrue(self, now: float) -> None:
         gap, self._last = now - self._last, now
+        if gap > STRETCH_GRACE_S:  # the laptop slept (no ticks)
+            self._restart_stretch(now)
         if gap <= 0 or gap > MAX_GAP_S:
             return
         day = effective_day(now)
@@ -394,7 +404,13 @@ class Activity:
         except Exception:
             counting = True
         if not counting:
+            if self._away_since is None:
+                self._away_since = now
             return
+        if self._away_since is not None:
+            if now - self._away_since > STRETCH_GRACE_S:
+                self._restart_stretch(now)
+            self._away_since = None
         apps = self._day["apps"]
         apps[cur["app"]] = round(apps.get(cur["app"], 0) + gap, 1)
         if cur["project"]:
@@ -452,7 +468,8 @@ class Activity:
             return {**self._current, "window": dict(self._current["window"])}
 
     def stretch(self) -> tuple[str, float] | None:
-        """(place, seconds) in the same place, a detour shorter than STRETCH_GRACE_S kept."""
+        """(place, seconds) in the same place, a detour shorter than STRETCH_GRACE_S kept. Away
+        from the laptop (presence, `counting`) or asleep longer than that starts it over."""
         with self._lock:
             if self._current is None or self._stretch is None:
                 return None
