@@ -97,11 +97,11 @@ class ClaudeWatch:
 
 
 def build(env=os.environ, *, ui, tablet, presence, activity, mode: Callable[[], str],
-          queue: Callable[[str, str], None], usage_path: Path = DATA, port: int | None = None,
-          claude_root: Path = Path.home() / ".claude") -> ClaudeWatch:
+          queue: Callable[[str, str], None], usage_path: Path = DATA,
+          port: int | None = None) -> ClaudeWatch:
     """Made and started (the endpoint and the news loop); a taken port (a second Appy) leaves
     it without an endpoint, printed, and Appy runs on."""
-    sessions = Sessions(claude_root=claude_root)
+    sessions = Sessions()
     usage = UsageStore(usage_path)
     news = None
     if env.get("APPY_CLAUDE_WATCH", "1").strip() != "0":

@@ -58,11 +58,11 @@ activity API, Rust/GTK4 (`appy-ui`), glib `DateTime` for local times on the card
   newer, smaller one); saying it again closes the desk.
 - **Project** = the worktree's top folder name ("appy-44"), as in the spec's examples; the main
   repo's name is kept too. Names and branches are cut to `[\w.\-/ ]`, 40 chars.
-- **Without PostToolUse** a waiting session isn't told when he approves. Before a "needs you"
-  line (first or repeat) the session's transcript (`transcript_path`, only under
-  `~/.claude/`) is checked: written after the wait began (+3 s) means he answered, the session
-  is `running` again, nothing said. A first "needs you" settles 5 s first (also the merge
-  window), so a prompt he answers at once isn't announced.
+- **Answered** (changed in the review fixes; the transcript-mtime check this plan first had was
+  unreliable both ways and is gone): `PostToolUse` is hooked again (async). A PostToolUse of the
+  same thread (`agent_id`), or a prompt, Stop or StopFailure, moves a waiting session on and
+  withdraws its "needs you" line wherever it is (pending, kept, queued). A first "needs you"
+  settles 5 s first (also the merge window), so a prompt he answers at once isn't announced.
 - **The repeat** is for `waiting` only; a failure is said once.
 - **Without the window watcher** (`APPY_ACTIVITY=0` or a second Appy) he counts as not looking,
   so "finished" is said as ATLAS did. Presence blind or off counts as "at the desk".
@@ -75,7 +75,7 @@ activity API, Rust/GTK4 (`appy-ui`), glib `DateTime` for local times on the card
 ## Review Focus
 
 - A permission prompt answered at the terminal within a second or two: no line, no repeat
-  (Task 2: transcript newer → running; Task 3: settle).
+  (its PostToolUse → running; Task 3: settle).
 - Readings out of order from several sessions (an older, lower one after a newer one): never
   moves the card backwards (Task 2 usage test).
 - Appy restarted mid-window at 85%: no second 80% warning (warned set persisted, Task 2).
@@ -97,6 +97,7 @@ activity API, Rust/GTK4 (`appy-ui`), glib `DateTime` for local times on the card
   `read_branch(cwd) -> str | None`; `project_of(cwd) -> tuple[str, str]` (project, repo).
 - `@dataclass Session`: `id, cwd, project, repo, branch, state, since (wall s), kind,
   turn_started (wall s | None), pid (int | None), transcript (str | None), last_event`.
+  (Review fixes: `transcript`, `claude_root` and `.answered()` are gone; `agent` added.)
 - `Sessions(on_change=None, clock=time.time, claude_root=Path.home()/".claude")`:
   `.event(payload: dict) -> bool` (ValueError for missing `session_id`/`hook_event_name`),
   `.get(sid) -> Session | None` (a copy), `.all() -> list[Session]`, `.needing() -> list[Session]`
@@ -276,7 +277,6 @@ and expression), `.card_closed()`, `.stop()`; `badge_text(n) -> str | None` ("1 
   endpoint): badge, needs-you, finished, hot card, show / put away, SessionEnd.
 - Not verified: the overlay's usage card on screen (no display test allowed while Tudor's away;
   it builds and its helpers are unit-tested), the real hooks (settings.json is Tudor's to
-  switch), and whether Claude Code writes the transcript while a permission prompt waits (the
-  "answered" check assumes it doesn't; a write there would only cost a repeat line).
+  switch). (The transcript "answered" check noted here first was replaced in the review fixes.)
 - `tests.test_agent.ContextSizeTests.test_preheat_racing_a_turn_keeps_the_turns_ratio` fails
   now and then on the base branch too (a timing race, not touched here).

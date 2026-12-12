@@ -73,8 +73,7 @@ class WatchTests(unittest.TestCase):
             env=env or {}, ui=self.ui, tablet=self.tablet, presence=FakePresence("desk"),
             activity=None, mode=lambda: "banter",
             queue=lambda source, text: self.queued.append((source, text)),
-            usage_path=Path(self.tmp.name) / "u.json", port=0,
-            claude_root=Path(self.tmp.name) / ".claude")
+            usage_path=Path(self.tmp.name) / "u.json", port=0)
         self.addCleanup(watch.stop)
         return watch
 
@@ -195,9 +194,10 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(json.dumps(current), before)  # not changed in place
         self.assertEqual({k: v for k, v in new.items() if k not in ("hooks", "statusLine")},
                          {"model": "opus", "theme": "dark", "enabledPlugins": {"x": True}})
-        self.assertNotIn("PostToolUse", new["hooks"])
-        self.assertEqual(set(new["hooks"]), {"SessionStart", "UserPromptSubmit", "Notification",
-                                             "Stop", "StopFailure", "SessionEnd"})
+        # PostToolUse is back (review): it tells Appy a waiting session was answered
+        self.assertEqual(set(new["hooks"]), {"SessionStart", "UserPromptSubmit", "PostToolUse",
+                                             "Notification", "Stop", "StopFailure", "SessionEnd"})
+        self.assertTrue(new["hooks"]["PostToolUse"][0]["hooks"][0]["async"])
         for name, entry in new["hooks"].items():
             (command,) = entry[0]["hooks"]
             self.assertEqual(command["args"], ["-I", "-S", "/appy/bin/appy-hook", "event"])
@@ -234,6 +234,7 @@ class MainWiringTests(unittest.TestCase):
         self.assertIn("claude_news.hello_result(said)", src)
         self.assertIn("claude_news.hello_result(False)", src)
         self.assertIn("claude.show_hot_card()", src)
+        self.assertIn("claude_news.recheck()", src)  # answered meanwhile: withdrawn
         self.assertIn("claude.stop()", src)
         self.assertIn('("remark", "printer", "tablet", "claude")', src)  # logged as presence
 

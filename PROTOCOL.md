@@ -103,7 +103,7 @@ peer, a `Host` that isn't an IP address or `localhost`, or any `Origin` is 403; 
 
 | Request | Response |
 |---------|----------|
-| `POST /api/claude/event` `{hook_event_name, session_id, cwd?, source?, reason?, notification_type?, transcript_path?, claude_pid?}` | `{"ok": true}`; 400 without `session_id` / `hook_event_name`. `appy-hook event` sends only these fields of a hook's payload; `claude_pid` is the `claude` process above the hook (int or null). |
+| `POST /api/claude/event` `{hook_event_name, session_id, cwd?, source?, reason?, notification_type?, agent_id?, claude_pid?}` | `{"ok": true}`; 400 without `session_id` / `hook_event_name`. `appy-hook event` sends only these fields of a hook's payload; `agent_id` is set when the hook fired inside a subagent; `claude_pid` is the `claude` process above the hook (int or null). `PostToolUse` comes on every tool call: it only moves a waiting session on. |
 | `POST /api/claude/usage` `{rate_limits: {five_hour?, seven_day?: {used_percentage, resets_at}}, session_id?}` | `{"ok": true}`; 400 when `rate_limits` isn't an object. Out-of-order readings are ignored (usage only rises inside a window). |
 
 ## Panel pill bridge (HTTP, 127.0.0.1:8002)

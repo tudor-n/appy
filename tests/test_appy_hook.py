@@ -64,8 +64,12 @@ class HookTests(unittest.TestCase):
             "prompt": "my prompt", "transcript_path": "/home/t/.claude/p/t.jsonl",
             "source": 5, "tool_input": {"a": 1}})
         self.assertEqual(out, {"hook_event_name": "Notification", "session_id": "s", "cwd": "/x",
-                               "notification_type": "permission_prompt",
-                               "transcript_path": "/home/t/.claude/p/t.jsonl"})
+                               "notification_type": "permission_prompt"})
+        sub = self.mod.filter_event({"hook_event_name": "PostToolUse", "session_id": "s",
+                                     "agent_id": "a1", "tool_name": "Bash",
+                                     "tool_input": {"command": "rm"}, "tool_response": "x"})
+        self.assertEqual(sub, {"hook_event_name": "PostToolUse", "session_id": "s",
+                               "agent_id": "a1"})
 
     def test_claude_pid_walks_up(self):
         procs = {500: (400, "python3", ["python3"]), 400: (300, "sh", ["sh"]),

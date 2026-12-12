@@ -71,12 +71,12 @@ def main() -> int:
         watch = claude_watch.build(
             env={}, ui=Ui(), tablet=Tablet(), presence=Presence(), activity=None,
             mode=lambda: "banter", queue=lambda source, text: print(f"  queued {source!r}: {text}"),
-            usage_path=Path(tmp) / "usage.json", port=args.port, claude_root=Path(tmp) / ".claude")
+            usage_path=Path(tmp) / "usage.json", port=args.port)
         port = watch.port
         print(f"endpoint on 127.0.0.1:{port}")
         cwd = str(ROOT)
         base = {"session_id": "0b6e-replay", "cwd": cwd,
-                "transcript_path": f"{tmp}/.claude/projects/x/0b6e-replay.jsonl"}
+                "transcript_path": f"{tmp}/.claude/projects/x/0b6e-replay.jsonl"}  # not sent
         steps = [
             ("event", {**base, "hook_event_name": "SessionStart", "source": "startup"}),
             ("event", {**base, "hook_event_name": "UserPromptSubmit", "prompt": "build PR 3",
@@ -92,6 +92,16 @@ def main() -> int:
         time.sleep(claude_news.SETTLE_S + claude_news.MERGE_S + 1)
         if watch.news:
             watch.news.result(True)
+        print("event: PostToolUse (he approved it; the tool ran)")
+        run_hook(port, "event", {**base, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                 "tool_input": {"command": "ls"}, "tool_response": {}})
+        print(f"  state: {watch.sessions.get(base['session_id']).state}")
+        print("event: Notification, answered at once (PostToolUse 1 s later): nothing is said")
+        run_hook(port, "event", {**base, "hook_event_name": "Notification",
+                                 "notification_type": "permission_prompt"})
+        time.sleep(1)
+        run_hook(port, "event", {**base, "hook_event_name": "PostToolUse", "tool_name": "Edit"})
+        time.sleep(claude_news.SETTLE_S + claude_news.MERGE_S)
         print("event: Stop")
         run_hook(port, "event", {**base, "hook_event_name": "Stop", "stop_hook_active": False})
         time.sleep(claude_news.MERGE_S + 1)

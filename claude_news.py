@@ -3,9 +3,13 @@
 Like printer_news.py, it queues self-started "claude" turns and main.py reports back
 (`result`, `hello_result`). The rules:
 - **Needs you** (a permission prompt, a question, input, a failure): always said, in focus mode
-  too, after SETTLE_S (a prompt he answers at once isn't announced). A session still waiting
-  REPEAT_S after it was said gets one more line, never a third. Dropped because he spoke, it
-  comes again once he's quiet: it's never lost to the stale rule.
+  too, after SETTLE_S (a prompt he answers at once isn't announced: its PostToolUse, or a prompt
+  or Stop, moves the session on first). A session still waiting REPEAT_S after it was said gets
+  one more line, never a third. Dropped because he spoke, it comes again once he's quiet: it's
+  never lost to the stale rule. Answered at any point (pending, kept for the hello, queued), the
+  line is withdrawn: `changed` drops it, and main asks `recheck()` just before saying a queued one.
+  Not caught: a tool he approves within SETTLE_S that then runs longer than that (a long Bash
+  command): its PostToolUse comes only when it's done, so that wait is still announced once.
 - **Finished:** only a turn that ran FINISH_MIN_S or more, of a session he isn't looking at
   (main's `looking`: the active window and presence at the desk). Banter only (it waits out focus
   mode while it's still true); dropped because he spoke, it's gone.
@@ -15,7 +19,7 @@ Like printer_news.py, it queues self-started "claude" turns and main.py reports 
 - **Out of the room:** they wait; back, the hello takes them (`take_kept`), else after
   HELLO_WAIT_S they come on their own as one "while you were out" turn, never dropped as stale.
 - Every line is checked again just before it goes: the session still in the state it was said
-  for (and not answered), the window still hot.
+  for, the window still hot.
 Only the project, the branch and the state reach the prompt; never the payload's text.
 """
 from __future__ import annotations
@@ -152,9 +156,14 @@ class ClaudeNews:
                 item = Item("finished", sid, now, now, session.project, session.branch,
                             state="finished", since=session.since, minutes=int(round(ran / 60)))
         with self._lock:
+            # whatever was said or due for its old state is withdrawn (answered, moved on)
             self._told.pop(sid, None)
             self._pending.pop(sid, None)
             self._kept.pop(sid, None)
+            self._hello = [i for i in self._hello if i.key != sid]
+            if self._in_flight is not None:
+                self._in_flight = ([i for i in self._in_flight[0] if i.key != sid],
+                                   self._in_flight[1])
             if item is not None:
                 self._pending[sid] = item
 
@@ -240,9 +249,21 @@ class ClaudeNews:
             return False
         if item.kind == "finished":
             return item.away or not self._is_looking(row)
-        if row.state == "waiting" and self._sessions.answered(item.key):
-            return False
         return True
+
+    def recheck(self) -> str | None:
+        """Just before main says the queued line: the turn's prompt again, from the lines still
+        true (answered or moved on since: withdrawn), or None when none is (main drops it)."""
+        with self._lock:
+            if self._in_flight is None:
+                return None
+            items, at = self._in_flight
+        items = [i for i in items if self._relevant(i)]
+        with self._lock:
+            if self._in_flight is None or self._in_flight[1] != at:
+                return None
+            self._in_flight = (items, at) if items else None
+        return claude_turn(items) if items else None
 
     def _put_back(self, items: list[Item], now: float) -> None:
         """Caller holds the lock: a line that wasn't said. Needs-you, hot and the while-you-were-

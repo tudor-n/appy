@@ -181,46 +181,67 @@ class StateTests(unittest.TestCase):
 
 
 class AnsweredTests(unittest.TestCase):
+    """A wait is answered by the session's next PostToolUse (the tool ran), prompt or stop.
+    No transcript is read (review: its mtime was unreliable both ways)."""
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name) / ".claude"
-        (self.root / "projects").mkdir(parents=True)
-        self.transcript = self.root / "projects" / "t.jsonl"
-        self.transcript.write_text("{}\n")
-        self.clock = Clock(time.time())
-        self.s = Sessions(clock=self.clock, claude_root=self.root)
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def _wait(self, path):
-        os.utime(path, (self.clock.t - 10, self.clock.t - 10))
-        self.s.event(ev("UserPromptSubmit", cwd="/tmp", transcript_path=str(path)))
+        self.clock = Clock()
+        self.changes = []
+        self.s = Sessions(on_change=lambda row, before: self.changes.append((row.state, before)),
+                          clock=self.clock)
+        self.s.event(ev("UserPromptSubmit", cwd="/tmp"))
         self.s.event(ev("Notification", notification_type="permission_prompt"))
 
-    def test_untouched_transcript_is_still_waiting(self):
-        self._wait(self.transcript)
-        self.assertFalse(self.s.answered("s1"))
-        self.assertEqual(self.s.get("s1").state, "waiting")
-
-    def test_written_after_the_wait_means_answered(self):
-        self._wait(self.transcript)
-        os.utime(self.transcript, (self.clock.t + 20, self.clock.t + 20))
-        changes = []
-        self.s.on_change = lambda row, before: changes.append(row.state)
-        self.assertTrue(self.s.answered("s1"))
+    def test_post_tool_use_answers_a_wait(self):
+        self.clock.t += 2
+        self.assertTrue(self.s.event(ev("PostToolUse")))
         self.assertEqual(self.s.get("s1").state, "running")
-        self.assertEqual(changes, ["running"])
+        self.assertEqual(self.changes[-1], ("running", "waiting"))
 
-    def test_a_transcript_outside_claude_is_not_read(self):
-        other = Path(self.tmp.name) / "elsewhere.jsonl"
-        other.write_text("{}\n")
-        self._wait(other)
-        os.utime(other, (self.clock.t + 20, self.clock.t + 20))
-        self.assertFalse(self.s.answered("s1"))
+    def test_a_prompt_or_a_stop_answers_it_too(self):
+        for name, state in (("UserPromptSubmit", "running"), ("Stop", "finished"),
+                            ("StopFailure", "failed")):
+            self.s.event(ev("Notification", notification_type="permission_prompt"))
+            self.s.event(ev(name))
+            self.assertEqual(self.s.get("s1").state, state, name)
 
-    def test_unknown_session(self):
-        self.assertFalse(self.s.answered("nope"))
+    def test_post_tool_use_while_running_changes_nothing(self):
+        self.s.event(ev("PostToolUse"))
+        n = len(self.changes)
+        for _ in range(50):
+            self.assertFalse(self.s.event(ev("PostToolUse")))
+        self.assertEqual(len(self.changes), n)
+        self.assertFalse(self.s.event(ev("PostToolUse", sid="unknown")))
+        self.assertIsNone(self.s.get("unknown"))  # never makes a row
+
+    def test_post_tool_use_is_cheap(self):
+        # it fires on every tool call: no repo lookups, nothing read from disk
+        real = claude_sessions.project_of
+        claude_sessions.project_of = lambda cwd: (_ for _ in ()).throw(AssertionError("disk"))
+        try:
+            self.s.event(ev("PostToolUse", cwd="/tmp/elsewhere"))
+            self.s.event(ev("PostToolUse", cwd="/tmp/elsewhere"))
+        finally:
+            claude_sessions.project_of = real
+
+    def test_a_subagents_tool_doesnt_answer_the_main_threads_wait(self):
+        # a background subagent keeps calling tools while the main thread waits on him
+        self.assertFalse(self.s.event(ev("PostToolUse", agent_id="a1")))
+        self.assertEqual(self.s.get("s1").state, "waiting")
+        self.s.event(ev("PostToolUse"))
+        self.assertEqual(self.s.get("s1").state, "running")
+
+    def test_a_subagents_wait_is_answered_by_its_own_tool(self):
+        self.s.event(ev("Notification", notification_type="permission_prompt", agent_id="a1"))
+        self.assertFalse(self.s.event(ev("PostToolUse", agent_id="a2")))
+        self.assertFalse(self.s.event(ev("PostToolUse")))
+        self.assertEqual(self.s.get("s1").state, "waiting")
+        self.assertTrue(self.s.event(ev("PostToolUse", agent_id="a1")))
+        self.assertEqual(self.s.get("s1").state, "running")
+
+    def test_no_transcript_is_kept(self):
+        self.s.event(ev("UserPromptSubmit", transcript_path="/home/t/.claude/p/t.jsonl"))
+        self.assertFalse(hasattr(self.s.get("s1"), "transcript"))
+        self.assertFalse(hasattr(self.s, "answered"))
 
 
 if __name__ == "__main__":

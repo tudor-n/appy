@@ -450,8 +450,8 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
 `docs/superpowers/specs/2026-12-12-vision-design.md`), as ATLAS did.
 
 - **The hook:** `bin/appy-hook` (standard library only, run as `python3 -I -S`). `appy-hook event`
-  posts a hook's few fields (event, session, folder, notification type, transcript path; never
-  the prompt or messages) plus the pid of the `claude` process above it to
+  posts a hook's few fields (event, session, folder, notification type, subagent id; never
+  the prompt, messages or tool input) plus the pid of the `claude` process above it to
   `http://127.0.0.1:8004/api/claude/event`. `appy-hook statusline` posts the status line's
   `rate_limits` to `/api/claude/usage` and prints the status line,
   `appy-44 · Opus · 5h 42% ↻16:40 · 7d 13%`. It never slows Claude down: ~1 s at most, always
@@ -465,8 +465,12 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
 - **What he says** (`claude_news.py`, a self-started turn like the printer news):
   - "Claude on appy-44 needs your permission": always, in focus mode too, about 5 s after it
     asks (one you answer straight away isn't announced). Still waiting 10 minutes later: once
-    more, never a third time. PostToolUse isn't hooked, so "answered" is read from the session's
-    transcript file being written again.
+    more, never a third time. Answered means the session moved on: the tool ran (PostToolUse, of
+    the same thread: a background subagent's tools don't count), or a new prompt or a stop; a
+    line still due or queued for it is then dropped. A second prompt in the same turn is a new
+    wait with its own line. One case still slips through: a tool you approve within those 5 s
+    that then runs longer (a long Bash command) is announced once, since its PostToolUse only
+    comes when it's done.
   - "Finished": only for a turn that ran over a minute, and only when you're not looking at that
     session (its terminal or editor in front, from the window watcher, and presence has you at the
     desk). In focus mode it waits for banter.
@@ -489,9 +493,9 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
 
 **Switching the hooks from ATLAS to Appy (once, by hand, when you're happy with it).** Back the
 file up first (`cp ~/.claude/settings.json ~/.claude/settings.json.bak-atlas`), then replace the
-`hooks` and `statusLine` keys with these, leaving every other key as it is. `PostToolUse` goes
-(it fires on every tool call and Appy doesn't need it). The paths assume Appy runs from
-`~/dev/appy-main`:
+`hooks` and `statusLine` keys with these, leaving every other key as it is. `PostToolUse` stays
+(async, so it never holds Claude up): it's how Appy knows a waiting session was answered. The
+paths assume Appy runs from `~/dev/appy-main`:
 
 ```json
 {
@@ -514,6 +518,24 @@ file up first (`cp ~/.claude/settings.json ~/.claude/settings.json.bak-atlas`), 
       }
     ],
     "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
       {
         "hooks": [
           {

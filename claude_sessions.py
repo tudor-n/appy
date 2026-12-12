@@ -4,18 +4,21 @@ One row per `session_id`: its folder, project (the worktree's top folder, "appy-
 ("appy"), branch, state and when its turn started. States:
 - `running` from a prompt (UserPromptSubmit);
 - `waiting` from a Notification of permission_prompt, elicitation_dialog or agent_needs_input;
+  every one is a new wait (its own `since`), a second prompt in the same turn included;
+- back to `running` from a PostToolUse while waiting: he answered and the tool ran. Only the
+  same thread's: a background subagent's tools (its `agent_id`) don't answer the main thread's
+  prompt. A prompt, Stop or StopFailure answers it too;
 - `finished` from Stop, `failed` from StopFailure;
 - gone at SessionEnd (on_change sees "gone").
-`idle` is a session that started and has had no prompt yet.
+`idle` is a session that started and has had no prompt yet. PostToolUse fires on every tool call:
+it never reads the disk and only touches a waiting row. Sessions run by the Agent SDK (an
+`entrypoint` of `sdk-…`) are ignored, as ATLAS did.
 
 The payload comes from outside: cwd and the rest are only used to find the repo on disk, and
-only the cleaned project, repo and branch names (clean_name) ever reach a prompt. PostToolUse
-isn't hooked, so a waiting session isn't told when Tudor answers it; `answered()` reads the
-session's transcript's time (only under ~/.claude) to find that out.
+only the cleaned project, repo and branch names (clean_name) ever reach a prompt.
 """
 from __future__ import annotations
 
-import os
 import re
 import threading
 import time
@@ -26,8 +29,6 @@ from typing import Callable
 WAIT_NOTIFICATIONS = ("permission_prompt", "elicitation_dialog", "agent_needs_input")
 KEEP_STATE_SOURCES = ("resume", "clear", "compact", "fork")
 NAME_MAX = 40
-# The transcript written this long after a wait began: he answered it (the tool ran)
-ANSWER_GRACE_S = 3.0
 STALE_S = 12 * 3600  # a row with no event for this long is forgotten (a crashed session)
 _NOT_NAME = re.compile(r"[^\w.\-/ ]+")
 _HEX40 = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -106,7 +107,7 @@ class Session:
     kind: str = ""               # the notification type for `waiting`, "stop_failure" for `failed`
     turn_started: float | None = None
     pid: int | None = None       # the claude process (appy-hook finds it), for is_looking_at
-    transcript: str | None = None
+    agent: str | None = None     # the subagent a wait came from (None: the main thread)
     last_event: float = 0.0
 
 
@@ -114,13 +115,17 @@ def _s(v) -> str | None:
     return v if isinstance(v, str) and v else None
 
 
+def _agent(payload: dict) -> str | None:
+    """The subagent a hook fired in (Claude Code's `agent_id`); None for the main thread."""
+    agent = _s(payload.get("agent_id"))
+    return agent[:NAME_MAX * 2] if agent else None
+
+
 class Sessions:
     def __init__(self, on_change: Callable[[Session, str | None], None] | None = None,
-                 clock: Callable[[], float] = time.time,
-                 claude_root: Path = Path.home() / ".claude"):
+                 clock: Callable[[], float] = time.time):
         self.on_change = on_change
         self._clock = clock
-        self._root = claude_root
         self._rows: dict[str, Session] = {}
         self._lock = threading.Lock()
 
@@ -135,6 +140,12 @@ class Sessions:
         now = self._clock()
         with self._lock:
             row = self._rows.get(sid)
+            if name == "PostToolUse":  # every tool call: the cheap path
+                if row is None:
+                    return False
+                row.last_event = now
+                if row.state != "waiting" or row.agent != _agent(payload):
+                    return False
             if name == "SessionEnd":
                 if row is None:
                     return False
@@ -163,6 +174,7 @@ class Sessions:
                     # or a question in the same turn): its own "since" and its own line
                     if target != row.state or before is None or target == "waiting":
                         row.state, row.since, row.kind = target, now, kind
+                        row.agent = _agent(payload) if target == "waiting" else None
                         change = (replace(row), before)
                 if change is None:
                     return False
@@ -171,7 +183,7 @@ class Sessions:
 
     @staticmethod
     def _target(name: str, payload: dict, row: Session | None) -> tuple[str | None, str]:
-        if name == "UserPromptSubmit":
+        if name in ("UserPromptSubmit", "PostToolUse"):
             return "running", ""
         if name == "Stop":
             return "finished", ""
@@ -196,8 +208,6 @@ class Sessions:
         pid = payload.get("claude_pid")
         if type(pid) is int and pid > 0:
             row.pid = pid
-        if transcript := _s(payload.get("transcript_path")):
-            row.transcript = transcript
 
     def _tell(self, row: Session, before: str | None) -> None:
         if self.on_change is None:
@@ -220,38 +230,6 @@ class Sessions:
     def needing(self) -> list[Session]:
         """The sessions waiting on him: a prompt or question, or a failure."""
         return [r for r in self.all() if r.state in ("waiting", "failed")]
-
-    def _transcript_time(self, path: str | None) -> float | None:
-        if not path:
-            return None
-        try:
-            real, root = os.path.realpath(path), os.path.realpath(self._root)
-            if not real.startswith(root + os.sep) or not real.endswith(".jsonl"):
-                return None
-            return os.stat(real).st_mtime
-        except (OSError, ValueError):
-            return None
-
-    def answered(self, sid: str) -> bool:
-        """Whether a waiting session has moved on (its transcript was written after the wait
-        began): it's `running` again, silently as far as lines go (on_change still hears it)."""
-        with self._lock:
-            row = self._rows.get(sid)
-            if row is None or row.state != "waiting":
-                return False
-            path, since = row.transcript, row.since
-        written = self._transcript_time(path)
-        if written is None or written <= since + ANSWER_GRACE_S:
-            return False
-        with self._lock:
-            row = self._rows.get(sid)
-            if row is None or row.state != "waiting" or row.since != since:
-                return False
-            before = row.state
-            row.state, row.since, row.kind = "running", self._clock(), ""
-            change = replace(row)
-        self._tell(change, before)
-        return True
 
     def prune(self, max_age_s: float = STALE_S) -> None:
         now = self._clock()

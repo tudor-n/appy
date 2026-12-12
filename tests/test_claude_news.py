@@ -20,14 +20,6 @@ class Clock:
         return self.t
 
 
-class FakeSessions(Sessions):
-    """Real tracking; `answered` set by the test."""
-    answered_ids: set = set()
-
-    def answered(self, sid):
-        return sid in self.answered_ids
-
-
 class NewsTests(unittest.TestCase):
     def setUp(self):
         self.mono = Clock(100.0)
@@ -36,8 +28,7 @@ class NewsTests(unittest.TestCase):
         self.mode = "banter"
         self.present = True
         self.looking = set()
-        self.sessions = FakeSessions(clock=self.wall)
-        self.sessions.answered_ids = set()
+        self.sessions = Sessions(clock=self.wall)
         self.tmp = tempfile.TemporaryDirectory()
         self.usage = UsageStore(Path(self.tmp.name) / "u.json", now=self.wall)
         self.news = ClaudeNews(lambda source, text: self.queued.append((source, text)),
@@ -83,8 +74,54 @@ class NewsTests(unittest.TestCase):
     def test_answered_meanwhile_is_not_said(self):
         self.prompt()
         self.wait()
-        self.sessions.answered_ids.add("s1")
+        self.advance(2)
+        self.ev("PostToolUse")  # approved at once: the tool ran
         self.advance(10)
+        self.assertEqual(self.queued, [])
+
+    def test_answered_with_a_stop_is_not_said(self):
+        self.prompt()
+        self.wait(kind="elicitation_dialog")
+        self.advance(2)
+        self.ev("Stop")
+        self.advance(10)
+        self.assertEqual(self.queued, [])
+
+    def test_answered_while_queued_is_withdrawn(self):
+        # queued (in main's turn queue) but not said yet: main asks again just before saying it
+        self.prompt()
+        self.prompt(sid="s2", cwd="/tmp/dummy")
+        self.wait()
+        self.wait(sid="s2", cwd="/tmp/dummy")
+        self.advance(8)
+        self.assertEqual(len(self.queued), 1)
+        self.ev("PostToolUse")
+        text = self.news.recheck()
+        self.assertNotIn("appy-44", text)
+        self.assertIn("dummy", text)
+        self.ev("PostToolUse", sid="s2", cwd="/tmp/dummy")
+        self.assertIsNone(self.news.recheck())
+        self.news.result(False)  # nothing to put back
+        self.advance(30)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_recheck_keeps_a_line_still_true(self):
+        self.prompt()
+        self.wait()
+        self.advance(8)
+        self.assertEqual(self.news.recheck(), self.queued[0][1])
+
+    def test_answered_after_the_hello_took_it_isnt_kept_again(self):
+        self.prompt()
+        self.present = False
+        self.wait()
+        self.advance(10)
+        self.present = True
+        self.advance(1)
+        self.assertIn("permission", self.news.take_kept())
+        self.ev("PostToolUse")
+        self.news.hello_result(False)
+        self.advance(claude_news.HELLO_WAIT_S + 5)
         self.assertEqual(self.queued, [])
 
     def test_a_question_and_a_failure(self):
@@ -145,7 +182,7 @@ class NewsTests(unittest.TestCase):
         self.wait()
         self.advance(8)
         self.news.result(True)
-        self.sessions.answered_ids.add("s1")
+        self.ev("PostToolUse")
         self.advance(claude_news.REPEAT_S + 30, step=5)
         self.assertEqual(len(self.queued), 1)
 

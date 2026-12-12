@@ -688,6 +688,12 @@ def main():
                     print("[remark] dropped: no longer fits")
                     presence.remark_result(False)
                     continue
+                if source == "claude" and claude_news:
+                    # answered or moved on since it was queued: that line is withdrawn
+                    user_input = claude_news.recheck()
+                    if not user_input:
+                        print("[claude] dropped: answered meanwhile")
+                        continue
                 turn_started()
                 tools.new_turn("")
                 user_input = greeting_seeds.fill_later(user_input)  # a hello from before the seeds

@@ -6,8 +6,8 @@ writes. Tudor applies it by hand, after a backup (README, "Claude Code").
     python dev/claude_settings.py [--settings PATH] [--hook PATH] [--python PATH] [--json]
 
 --json prints the whole proposed file instead of the diff.
-Every other key in the file stays as it is. PostToolUse is dropped: it fires on every tool
-call and Appy doesn't need it.
+Every other key in the file stays as it is. PostToolUse is kept (async): it tells Appy that a
+session waiting on Tudor was answered (the tool ran).
 """
 import argparse
 import copy
@@ -18,11 +18,10 @@ from pathlib import Path
 
 HOOK = "/home/tudor/dev/appy-main/bin/appy-hook"
 PYTHON = "/usr/bin/python3"
-# (event, async): as ATLAS had them. The prompt and the notifications go async (they must never
-# hold Claude up); Stop and the rest stay in order behind them
-EVENTS = (("SessionStart", False), ("UserPromptSubmit", True), ("Notification", True),
-          ("Stop", False), ("StopFailure", False), ("SessionEnd", False))
-DROPPED = ("PostToolUse",)
+# (event, async): as ATLAS had them. The prompt, every tool call and the notifications go async
+# (they must never hold Claude up); Stop and the rest stay in order behind them
+EVENTS = (("SessionStart", False), ("UserPromptSubmit", True), ("PostToolUse", True),
+          ("Notification", True), ("Stop", False), ("StopFailure", False), ("SessionEnd", False))
 
 
 def hook_entry(python: str, hook: str, run_async: bool) -> list:
@@ -36,8 +35,6 @@ def hook_entry(python: str, hook: str, run_async: bool) -> list:
 def proposed_settings(current: dict, hook: str = HOOK, python: str = PYTHON) -> dict:
     out = copy.deepcopy(current)
     hooks = out.get("hooks") if isinstance(out.get("hooks"), dict) else {}
-    for name in DROPPED:
-        hooks.pop(name, None)
     for name, run_async in EVENTS:
         hooks[name] = hook_entry(python, hook, run_async)
     out["hooks"] = hooks
