@@ -48,17 +48,25 @@ class EventTests(ScreenBase):
         self.day = date(2026, 12, 13)
         self.assertEqual(self.w.event().kind, "stretch")  # the next day's
 
-    def test_no_stretch_line_about_a_place_the_opener_had(self):
-        # review (4.5 PR 5): "Claude Code on appy, for the last 50 min", then minutes later
-        # "1 h 30 min straight" about the same place
+    def test_the_opener_and_the_stretch_line_keep_apart(self):
+        # review (4.5 PR 5): the opener's "for the last 50 min", then the 90-min line minutes
+        # later about the same place. The opener takes a place only under an hour in, so the
+        # stretch line comes half an hour after it at the least; nothing comes after an event
         self.a.show("the terminal", "appy")
         self.wait(50 * 60)
         self.w.used(self.w.topic())
+        self.assertIsNone(self.w.topic())               # once a day
         self.wait(40 * 60)
-        self.assertIsNone(self.w.event())
-        self.a.show("KiCad")                            # no opener had KiCad: its line comes
-        self.wait(90 * 60)
-        self.assertEqual(self.w.event().place, "KiCad")
+        ev = self.w.event()
+        self.assertEqual((ev.kind, ev.place), ("stretch", "Claude Code on appy"))
+        self.a.show("KiCad")
+        self.wait(30 * 60)
+        self.assertIsNotNone(self.w.topic())
+        self.wait(30 * 60)
+        self.assertIsNone(self.w.topic())               # an hour in: the stretch line's place
+        self.wait(30 * 60)
+        self.w.told(self.w.event())
+        self.assertIsNone(self.w.topic())
 
     def test_a_detour_keeps_the_stretch_and_no_line_per_switch(self):
         self.a.show("the terminal", "appy")
@@ -83,10 +91,12 @@ class EventTests(ScreenBase):
         self.w.where("workbench", self.t)
         self.wait(30 * 60)
         self.w.where("desk", self.t)
-        self.wait(60 * 60)
+        self.wait(59 * 60)
+        self.w.where("desk", self.t)
+        self.assertIn("for the last 59 min", self.w.topic().text)
+        self.wait(60)
         self.w.where("desk", self.t)
         self.assertIsNone(self.w.event())               # 2 h 1 min on screen, 1 h at the desk
-        self.assertIn("for the last 1 h", self.w.topic().text)
         self.wait(30 * 60)
         self.w.where("desk", self.t)
         self.assertIn("1 h 30 min", self.w.event().fact)

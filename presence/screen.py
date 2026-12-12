@@ -6,12 +6,13 @@ the kinds' rotation, banter only and backing off are the scheduler's, as for eve
 
 Events, each one real fact:
 - a long stretch in one app or project (STRETCH_S, 90 min; a detour under 2 min doesn't end
-  it; only time at the desk counts), once per stretch, and not about a place already talked
-  about today (the opener's or an event's key);
+  it; only time at the desk counts), once per stretch, and not about a place another event
+  already had today;
 - a notable app just opened (NOTABLE, or APPY_SCREEN_APPS) and in front now;
 - back on a Claude Code project after AWAY_DAYS (3) days away, once settled on it (5 min).
 The `screen` opener: what he's on now, for how long (or today's total, when that's the bigger
-fact), after at least 10 min in it.
+fact), from 10 min to an hour in it (past that the place is the stretch line's, which then comes
+half an hour after the opener at the least), not about a place an event already had today.
 
 Never on a window switch (only polled state past a threshold), never a window title (only the
 place activity names: an app, "Claude Code on <repo>"), nothing about messengers (my call: his
@@ -36,6 +37,7 @@ AWAY_DAYS = 3             # back on a project after this many days away
 OPENED_WITHIN_S = 600     # an app opened this recently counts as "just opened"
 BACK_SETTLE_S = 300       # on the project this long first: a glance isn't coming back
 OPENER_MIN_S = 600        # in the place this long before it's "what he's on"
+OPENER_MAX_S = 3600       # past this, the place is the stretch line's (half an hour later)
 TOTAL_MIN_S = 3600        # today's total is the fact when it's at least this
 NOTABLE = ("Bambu Studio", "KiCad", "Dummy's app")
 
@@ -179,13 +181,17 @@ class ScreenWatch:
             if now is None or self._quiet(now["current"]):
                 return None
             place, seconds = now["place"], self._held(now["seconds"])
-            if seconds < OPENER_MIN_S:
+            # under an hour in: the 90-min line comes half an hour after it at the least (review:
+            # with the place's key, an opener 10 min in left no stretch line, 0 of 20 afternoons)
+            if not OPENER_MIN_S <= seconds < OPENER_MAX_S:
                 return None
-            key = f"screen:{self._today().isoformat()}:{place}"
+            day = self._today().isoformat()
+            key = f"screen-opener:{day}:{place}"
             mark = ("stretch", place, now["since"])
-            if not self._fresh(key) or mark in self._said:
+            if not self._fresh(key) or not self._fresh(f"screen:{day}:{place}") \
+                    or mark in self._said or ("opener",) + mark[1:] in self._said:
                 return None
-            self._topic_marks = {key: mark}
+            self._topic_marks = {key: ("opener",) + mark[1:]}
             total = now["total"] or 0
             if total >= TOTAL_MIN_S and total >= 2 * seconds:
                 text = f"on the laptop, he's spent {span(total)} in {place} today"
