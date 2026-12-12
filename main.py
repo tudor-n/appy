@@ -23,6 +23,9 @@ from tablet.clipboard import Copyable, Klipper
 from tablet.mermaid import Diagrams, llm_fixer
 from tablet.voice import note_line, request_turn, route as tablet_route
 import tools
+import whiteboard as whiteboard_pkg
+from whiteboard.frames import Camera as WhiteboardCamera
+from whiteboard.read import MAX_TOKENS as WHITEBOARD_MAX_TOKENS
 from agent import Agent, model_client
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
@@ -66,18 +69,30 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
-SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "tablet")
+SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "tablet", "whiteboard")
 # The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
-TALK_ONLY = ("presence", "remark", "printer", "tablet")
+TALK_ONLY = ("presence", "remark", "printer", "tablet", "whiteboard")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
+# ...except these: something he asked for (a whiteboard capture's result). Never dropped as
+# stale; they wait behind his turn instead (self_started_waits), and are said in focus mode too
+NEVER_STALE = ("whiteboard",)
+TALKING_S = 20.0  # speech started this recently and no turn yet: he's still talking
 
 
 def self_started_is_stale(queued_at: float, last_user_turn: float, now: float) -> bool:
     """Drop a self-started turn if Tudor spoke after it was queued (his turn answered for
     it: a greeting after he's already talking is odd) or it waited too long."""
     return last_user_turn >= queued_at or now - queued_at > SELF_STARTED_FRESH_S
+
+
+def self_started_waits(pending: list[str], talking_since: float | None, now: float) -> bool:
+    """Whether a never-stale turn should wait (it's put back on the queue): a turn of his is
+    queued behind it, or he started talking and his turn isn't in yet."""
+    if any(source in ("voice", "text") for source in pending):
+        return True
+    return talking_since is not None and now - talking_since < TALKING_S
 
 
 def load_system_prompt() -> str:
@@ -301,13 +316,17 @@ def main():
     speaker = Speaker(on_audio=on_audio)
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
     # re-send the real state so the mascot doesn't stay stuck listening.
+    talking = {"since": None}  # when he last started talking, until his turn is taken
+
     def on_speech_start():
+        talking["since"] = time.monotonic()
         turn_started()  # no remark while he's talking
         status.heard_speech()
         ui.wake()
         ducker.hold("user")
 
     def on_speech_discarded():
+        talking["since"] = None
         turn_done()
         status.speech_discarded()
         ducker.release("user")
@@ -505,6 +524,18 @@ def main():
                                                 max_tokens=1200))))
     tools.set_tablet(tablet)
 
+    # Whiteboard capture (APPY_WHITEBOARD=0 turns it off): a background job that reads the board
+    # through Dummy's camera, files it, shows it on the tablet and says one line when it's done
+    board_job = whiteboard_pkg.build(
+        camera=WhiteboardCamera(bench=presence.bench_camera,
+                                dummy=os.getenv("APPY_DUMMY_URL", "").strip() or "http://127.0.0.1:8080"),
+        llm=JsonLLM(client, model, max_tokens=WHITEBOARD_MAX_TOKENS),
+        diagrams=tablet.diagrams if tablet else Diagrams(fix=llm_fixer(JsonLLM(client, model,
+                                                                              max_tokens=1200))),
+        tablet=tablet, desk=desk_view, copyable=copyable, queue=queue_self_started,
+        present=presence.is_present, mode=tools.current_mode)
+    tools.set_whiteboard(board_job)
+
     agent = Agent(
         client,
         model=model,
@@ -516,7 +547,8 @@ def main():
                + (power_strip.schemas() if power_strip else [])
                + (led_strip.schemas() if led_strip else [])
                + (printer.schemas() if printer else [])
-               + (tools.TABLET_TOOL_SCHEMAS if tablet else [])),
+               + (tools.TABLET_TOOL_SCHEMAS if tablet else [])
+               + (tools.WHITEBOARD_TOOL_SCHEMAS if board_job else [])),
         speaker=speaker,
         ui=ui,
         status=status,
@@ -634,7 +666,18 @@ def main():
                 continue
             if source in SELF_STARTED:
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
-                if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
+                if source in NEVER_STALE:
+                    with turn_queue.mutex:
+                        pending = [item[0] for item in turn_queue.queue]
+                    if self_started_waits(pending, talking["since"], time.monotonic()):
+                        # behind his turn: back on the queue in a second, its time kept
+                        later = threading.Timer(1.0, turn_queue.put,
+                                                args=((source, user_input, queued_at),))
+                        later.daemon = True
+                        later.start()
+                        continue
+                if source not in NEVER_STALE and self_started_is_stale(
+                        queued_at, turn_times["user"], time.monotonic()):
                     print(f"[{source}] dropped: Tudor spoke meanwhile, or it waited too long")
                     if source == "remark":
                         presence.remark_result(False)  # still due: it comes in the next quiet minute
@@ -654,7 +697,8 @@ def main():
                 # logged as "presence": the memory side leaves those prompts out (it's Appy's own
                 # prompt, not something Tudor said)
                 log.user(text=user_input,
-                         source="presence" if source in ("remark", "printer", "tablet") else source)
+                         source="presence" if source in ("remark", "printer", "tablet", "whiteboard")
+                         else source)
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
@@ -699,6 +743,7 @@ def main():
             if not user_input:
                 continue
 
+            talking["since"] = None  # his turn is in
             if source == "voice":
                 ui.transcript(user_input, is_final=True)
             else:
@@ -767,6 +812,8 @@ def main():
             desk_view.stop()
         if tablet:
             tablet.stop()
+        if board_job:
+            board_job.stop()
         if memory:
             uploaded = memory.upload_log(log.path)
             print(f"[memory] log {'uploaded' if uploaded else 'kept locally'}")
