@@ -3,7 +3,7 @@
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
 ## jv4.5.4
-- Now and then, in a quiet moment while he's settled at the desk, you bring up what he's doing on the laptop yourself: a long stretch on one project, opening the slicer or KiCad, or coming back to a project after a few days away. Never on every window switch, and never anything from a browser or chat title.
+- Now and then you bring up what he's doing on the laptop yourself.
 
 ## jv4.5.3
 - "Grab the whiteboard": you read it through Dummy's camera and file it as a desk note, with its diagrams on the tablet.
