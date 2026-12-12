@@ -225,7 +225,19 @@ class JobTests(unittest.TestCase):
         self.queued.clear()
         self.make(desk=None, tablet=False).start()
         self.assertIn("not filed on the desk (the desk is off)", self.queued[0][1])
-        self.assertIn("not on the tablet", self.queued[0][1])
+        self.assertIn("not on the tablet (it's off)", self.queued[0][1])
+
+    def test_the_tablet_failing_isnt_called_off(self):
+        class Broken:
+            def add_image(self, *a, **k):
+                raise OSError("disk full")
+        wb = self.make()
+        wb.tablet = SimpleNamespace(store=Broken())
+        wb.start("fifi")
+        turn = self.queued[0][1]
+        self.assertIn("not on the tablet (couldn't show it)", turn)
+        self.assertNotIn("it's off", turn)
+        self.assertIn("filed under Fifi", turn)
 
     # -- what the line says about the tasks ---------------------------------------------------
     def test_every_task_failing_says_the_to_dos_are_in_the_note_only(self):

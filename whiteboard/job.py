@@ -209,7 +209,7 @@ class Whiteboard:
         saved = photo.with_suffix(".md")
         saved.write_text(md, encoding="utf-8")
         filed = self._file(cap, md, project, day, _home(photo))
-        shown = self._show(cap, day, photo.stem)
+        shown = self._show(cap, day, photo.stem)  # {"shown": bool, "unshown": why not}
         if self.copyable is not None:
             self.copyable.offer(md, "whiteboard")
         self._watch_board(cap.frame)
@@ -218,7 +218,7 @@ class Whiteboard:
             "title": r["title"], "lines": r["lines"], "todos": len(cap.todos),
             "drawn": sum(d["drawn"] for d in cap.diagrams),
             "undrawn": sum(not d["drawn"] for d in cap.diagrams),
-            "unreadable": len(r["unreadable"]), "shown": shown, "saved": _home(saved), **filed})
+            "unreadable": len(r["unreadable"]), "saved": _home(saved), **shown, **filed})
 
     def _file(self, cap: Capture, md: str, project: str | None, day: date, photo: str) -> dict:
         if self.desk is None:
@@ -248,11 +248,11 @@ class Whiteboard:
         return {"filed": True, "where": data.get("title") or "General",
                 "body_kept": "body_lines" in data, "tasks": tasks}
 
-    def _show(self, cap: Capture, day: date, name: str) -> bool:
+    def _show(self, cap: Capture, day: date, name: str) -> dict:
         """The group on the tablet: each diagram (or its cropped photo), the text, and the
         cleaned photo on top. Shown once, at the end."""
         if self.tablet is None:
-            return False
+            return {"shown": False, "unshown": "it's off"}
         store, group = self.tablet.store, f"whiteboard-{name}"
         title = cap.reading["title"] or "whiteboard"
         try:
@@ -270,10 +270,10 @@ class Whiteboard:
             store.add_text(SOURCE, text, caption=title, show=False, group=group)
             store.add_image(SOURCE, board.to_jpeg(cap.clean), caption=title, show=False, group=group)
             store.show_latest(SOURCE)
-            return True
+            return {"shown": True}
         except Exception as exc:
             print(f"[whiteboard] couldn't put it on the tablet: {type(exc).__name__}: {exc}")
-            return False
+            return {"shown": False, "unshown": "couldn't show it"}
 
     # -- "camera's still on the whiteboard" ------------------------------------------------------
     def _cancel_watch(self) -> None:

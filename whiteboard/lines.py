@@ -48,7 +48,8 @@ def _content(o: dict) -> str:
 def result_turn(o: dict) -> str:
     """`o`: title, lines, todos (count), drawn, undrawn, unreadable (count), filed (bool),
     where (project title), why (why not filed), body_kept, tasks (how many to-dos the desk
-    took as tasks), shown (on the tablet), saved (the .md on the laptop)."""
+    took as tasks), shown (on the tablet), unshown (why not: "it's off", "couldn't show it"),
+    saved (the .md on the laptop)."""
     facts = [f"title \"{o.get('title') or 'untitled'}\""]
     facts.append(_n(o.get("todos", 0), "to-do") if o.get("todos") else "no to-dos")
     if o.get("drawn"):
@@ -66,7 +67,8 @@ def result_turn(o: dict) -> str:
                          f"the full text is on the laptop at {o.get('saved')}")
     else:
         facts.append(f"not filed on the desk ({o.get('why') or 'the desk is off'})")
-    facts.append("it's on the tablet" if o.get("shown") else "not on the tablet (it's off)")
+    unshown = o.get("unshown") or "it's off"
+    facts.append("it's on the tablet" if o.get("shown") else f"not on the tablet ({unshown})")
     facts.append("\"copy that\" copies it as Markdown")
     content = _content(o)
     said = (f" What the board says, for his follow-ups (don't read it out): \"{content}\"."
