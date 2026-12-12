@@ -81,7 +81,7 @@ def _fact(item: Item, you: bool = True) -> str:
     who = f"Claude on {_name(item)}"
     if item.kind == "finished":
         return f"{who} finished its turn ({item.minutes} min)"
-    need = NEED_WORDS.get(item.need, "needs you")
+    need = NEED_WORDS.get(item.need, "needs him")
     if item.repeat:
         return f"{who} is still waiting: it {need}, since about ten minutes ago"
     return f"{who} {need}"
