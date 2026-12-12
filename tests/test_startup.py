@@ -70,6 +70,16 @@ class VersionTests(unittest.TestCase):
         self.assertIsNotNone(version)
         self.assertIn(version, startup.whats_new())
 
+    def test_every_documented_release_is_in_version_and_whats_new(self):
+        """QA 12 Dec: 4.5's PRs named jv4.5.x in docs/whats-new-4.5.md but left VERSION at jv4.4.3,
+        so Appy kept saying he was jv4.4.3 and never told 4.5's news."""
+        import re
+        version, sections = startup.read_version(), startup.whats_new()
+        for doc in sorted((startup.ROOT / "docs").glob("whats-new-*.md")):
+            for named in re.findall(r"\((jv\d+(?:\.\d+)+)\)", doc.read_text(encoding="utf-8")):
+                self.assertFalse(startup.is_newer(named, version), f"{doc.name}: {named} > {version}")
+                self.assertIn(named, sections, f"{doc.name}: {named} has no WHATS_NEW.md section")
+
 
 class _Draw:
     """A random.Random stand-in with a fixed draw."""
