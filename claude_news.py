@@ -96,8 +96,8 @@ def claude_turn(items: list[Item]) -> str:
     lead = ("Tudor just came back; while he was out: " if away else "Claude Code news for Tudor: ")
     how = ("Tell him in one short line, starting \"While you were out\"" if away else
            "Tell him in one short line")
-    return (f"[claude] {lead}" + "; ".join(facts) + f". {how}, naming each by its project; "
-            "no question, no advice.")
+    naming = ", naming each session by its project" if any(i.kind != "hot" for i in items) else ""
+    return f"[claude] {lead}" + "; ".join(facts) + f". {how}{naming}; no question, no advice."
 
 
 def kept_line(items: list[Item]) -> str:

@@ -1630,7 +1630,7 @@ class CacheFriendlyRequestTests(unittest.TestCase):
     def test_main_runs_presence_remark_printer_and_tablet_turns_talk_only(self):
         import main
 
-        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "tablet"})
+        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "tablet", "claude"})
         self.assertTrue(set(main.TALK_ONLY) <= set(main.SELF_STARTED))
         self.assertNotIn("alarm", main.TALK_ONLY)  # an alarm turn may act, as before
         # main() is one long loop with no seam to drive a turn through, so its wiring is

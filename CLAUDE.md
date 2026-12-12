@@ -45,3 +45,11 @@ Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and w
 ## Screen sight
 
 `look.py` (the `look` tool: Spectacle screenshot, cropped to the active window's monitor, described by Gemma in a side call), `activity.py` (what Tudor is in, from a KWin script's window events: current app, Claude Code project, today's time, the `now` hint, `is_looking_at` for Claude sessions), `kwin.py` (KWin scripting and the `org.appy.Activity` D-Bus service), `kwin_scripts/` (the watcher, close and raise scripts), `apps.py` (the `apps` tool: open via .desktop matching, close via `closeWindow()`, list). Tests never touch the real bus, KWin, Spectacle or the Mac.
+
+## Claude Code
+
+Claude Code sessions and plan usage (`bin/appy-hook` posts hooks and the status line to
+`claude_server.py`, 127.0.0.1:8004): `claude_sessions.py` (the tracker), `claude_usage.py` (the
+usage store, the `usage` card, "show my usage"), `claude_news.py` (when "needs you", "finished"
+and running hot are said), `claude_watch.py` (wires them, the tablet badge). Tests never touch
+the real `~/.claude`; `dev/claude_settings.py` only prints the proposed settings.
