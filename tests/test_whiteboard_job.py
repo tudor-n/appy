@@ -1,0 +1,286 @@
+import json
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+import whiteboard
+from taste.llm import LLMError
+from tablet.clipboard import Copyable
+from tablet.store import ShownStore
+from tests.fakes import capture_stdout
+from tests.test_whiteboard_board import clutter, scene
+from whiteboard import job as job_mod
+from whiteboard.frames import CaptureError
+from whiteboard.job import Whiteboard
+from whiteboard.lines import NOT_A_BOARD, REMINDER_TURN
+
+READING = {"is_whiteboard": True, "title": "Fifi plan",
+           "lines": ["Fifi plan", "- [ ] order PLA", "TODO: fix wrist", "wrist servo MG996R"],
+           "todos": [], "unreadable": ["a word under the box"],
+           "diagrams": [{"caption": "power", "mermaid": "flowchart LR\nA-->B", "box": [10, 10, 40, 40]},
+                        {"caption": "sketch", "mermaid": "flowchart ??", "box": [50, 50, 90, 90]}]}
+
+
+def png() -> bytes:
+    import cv2
+    return cv2.imencode(".png", np.full((80, 120, 3), 255, np.uint8))[1].tobytes()
+
+
+class FakeCamera:
+    def __init__(self, frames=None, error=None, preview=None):
+        self.frames, self.error, self.previews = frames, error, list(preview or [])
+
+    def grab(self):
+        if self.error:
+            raise CaptureError(self.error)
+        return self.frames if self.frames is not None else [scene(), scene()]
+
+    def preview(self):
+        return self.previews.pop(0) if self.previews else None
+
+
+class FakeLLM:
+    def __init__(self, answer=READING, error=None):
+        self.answer, self.error, self.calls = answer, error, 0
+
+    def complete_json(self, prompt, schema, timeout=None, images=None):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return json.loads(json.dumps(self.answer))
+
+
+class FakeDiagrams:
+    def draw_src(self, src):
+        return (png(), src + "\n%% fixed") if "??" not in src else (None, src)
+
+
+class FakeDesk:
+    def __init__(self, note=None, task_error=False):
+        self.notes, self.tasks = [], []
+        self.note = note if note is not None else {"kind": "note", "project": "fifi",
+                                                   "title": "Fifi", "commit": "c1", "body_lines": 9}
+        self.task_error = task_error
+
+    def file_note(self, text, body, project, said=""):
+        self.notes.append((text, body, project))
+        return json.dumps(self.note)
+
+    def add(self, **fields):
+        self.tasks.append(fields)
+        return json.dumps({"error": "nope"} if self.task_error else {"kind": "task", "commit": "c"})
+
+
+class Timers:
+    def __init__(self):
+        self.pending = []
+
+    def __call__(self, delay, fn):
+        t = SimpleNamespace(delay=delay, fn=fn, cancelled=False)
+        t.cancel = lambda: setattr(t, "cancelled", True)
+        self.pending.append(t)
+        return t
+
+    def fire(self):
+        t = self.pending.pop(0)
+        if not t.cancelled:
+            t.fn()
+        return t
+
+
+class JobTests(unittest.TestCase):
+    def setUp(self):
+        self.out = capture_stdout(self)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.queued = []
+        self.desk = FakeDesk()
+        self.store = ShownStore(self.root / "shown")
+        self.copyable = Copyable()
+        self.timers = Timers()
+        self.now = [0.0]
+        self.present, self.mode = True, "banter"
+        self.runs = []
+
+    def make(self, camera=None, llm=None, desk="default", tablet=True, run=None):
+        return Whiteboard(camera or FakeCamera(), llm or FakeLLM(), FakeDiagrams(),
+                          store_dir=self.root / "wb",
+                          tablet=SimpleNamespace(store=self.store) if tablet else None,
+                          desk=self.desk if desk == "default" else desk, copyable=self.copyable,
+                          queue=lambda source, text: self.queued.append((source, text)),
+                          present=lambda: self.present, mode=lambda: self.mode,
+                          clock=lambda: self.now[0], today=lambda: date(2026, 12, 12),
+                          run=run or (lambda fn, *a: fn(*a)), timer=self.timers)
+
+    def test_a_good_board_end_to_end(self):
+        wb = self.make()
+        out = json.loads(wb.start("fifi"))
+        self.assertTrue(out["started"])
+        self.assertIn("on it", out["note"])
+        # the desk: one note with the Markdown, a task per to-do, all in fifi
+        (text, body, project), = self.desk.notes
+        self.assertEqual(project, "fifi")
+        self.assertTrue(text.startswith("Whiteboard, 12 Dec: Fifi plan (photo: "))
+        self.assertIn("```mermaid\nflowchart LR\nA-->B\n%% fixed\n```", body)  # the fixed source
+        self.assertIn("couldn't turn this into a diagram", body)
+        self.assertNotIn("# Whiteboard", body)
+        self.assertEqual([t["text"] for t in self.desk.tasks], ["order PLA", "fix wrist"])
+        self.assertEqual({t["project"] for t in self.desk.tasks}, {"fifi"})
+        # kept on the laptop
+        photos = list((self.root / "wb").glob("2026-12-12-*.jpg"))
+        self.assertEqual(len(photos), 1)
+        self.assertRegex(photos[0].name, r"^2026-12-12-[0-9a-f]{6}\.jpg$")
+        self.assertTrue(photos[0].with_suffix(".md").read_text().startswith("# Whiteboard, 12 Dec"))
+        # the tablet: one group, the cleaned photo on top, shown once
+        shown = self.store.shown()
+        self.assertEqual(len(shown), 4)  # diagram, failed crop, text, photo
+        self.assertEqual(shown[0]["type"], "image")
+        self.assertEqual(shown[0]["caption"], "Fifi plan")
+        self.assertEqual(shown[1]["type"], "text")
+        self.assertIn("couldn't turn this into a diagram", shown[2]["caption"])
+        self.assertEqual(len({i["group"] for i in shown}), 1)
+        # "copy that", and the one line
+        self.assertEqual(self.copyable.recent()[1], "whiteboard")
+        self.assertIn("```mermaid", self.copyable.recent()[0])
+        (source, turn), = self.queued
+        self.assertEqual(source, "whiteboard")
+        for words in ("two to-dos", "one diagram drawn", "filed under Fifi", "on the tablet",
+                      "one part unreadable", "wrist servo MG996R"):
+            self.assertIn(words, turn)
+        self.assertFalse(wb.busy())
+
+    def test_one_job_at_a_time(self):
+        held = []
+        wb = self.make(run=lambda fn, *a: held.append((fn, a)))
+        self.assertTrue(json.loads(wb.start())["started"])
+        busy = json.loads(wb.start())
+        self.assertTrue(busy["busy"])
+        self.assertIn("still reading", busy["note"].lower())
+        self.assertEqual(len(held), 1)
+        fn, a = held[0]
+        fn(*a)
+        self.assertFalse(wb.busy())
+        self.assertTrue(json.loads(wb.start())["started"])
+
+    def test_general_when_no_project(self):
+        self.desk.note = {"kind": "note", "project": None, "title": "General", "body_lines": 3}
+        self.make().start(None)
+        self.assertIsNone(self.desk.notes[0][2])
+        self.assertIn("filed under General", self.queued[0][1])
+
+    def test_not_a_board(self):
+        self.make(camera=FakeCamera(frames=[clutter()])).start()
+        self.assertIn(NOT_A_BOARD, self.queued[0][1])
+        self.assertEqual(self.desk.notes, [])
+        no = dict(READING, is_whiteboard=False)
+        self.queued.clear()
+        self.make(llm=FakeLLM(no)).start()
+        self.assertIn(NOT_A_BOARD, self.queued[0][1])
+        self.assertEqual(self.desk.notes, [])
+
+    def test_a_capture_error_is_said(self):
+        self.make(camera=FakeCamera(error="Dummy's camera only gives me a small preview")).start()
+        self.assertIn("small preview", self.queued[0][1])
+
+    def test_the_model_failing_keeps_the_photo(self):
+        self.make(llm=FakeLLM(error=LLMError("timed out"))).start()
+        self.assertIn("couldn't read the board", self.queued[0][1])
+        self.assertEqual(len(list((self.root / "wb").glob("*.jpg"))), 1)
+        self.assertEqual(self.desk.notes, [])
+
+    def test_a_bug_still_ends_in_a_line(self):
+        class Broken(FakeCamera):
+            def grab(self):
+                raise RuntimeError("boom")
+        wb = self.make(camera=Broken())
+        wb.start()
+        self.assertIn("went wrong", self.queued[0][1])
+        self.assertFalse(wb.busy())
+
+    def test_an_old_mac_keeps_only_the_line(self):
+        self.desk.note = {"kind": "note", "project": "fifi", "title": "Fifi", "commit": "c1"}
+        self.make().start("fifi")
+        self.assertIn("the Mac's desk needs updating", self.queued[0][1])
+        self.assertIn(".md", self.queued[0][1])
+
+    def test_desk_unreachable_or_off(self):
+        self.desk.note = {"error": "the desk is unreachable right now"}
+        self.make().start("fifi")
+        self.assertIn("not filed on the desk (the desk is unreachable", self.queued[0][1])
+        self.assertIn("on the tablet", self.queued[0][1])
+        self.queued.clear()
+        self.make(desk=None, tablet=False).start()
+        self.assertIn("not filed on the desk (the desk is off)", self.queued[0][1])
+        self.assertIn("not on the tablet", self.queued[0][1])
+
+    # -- the reminder ------------------------------------------------------------------------
+    def test_still_on_the_board_after_15_minutes(self):
+        wb = self.make(camera=FakeCamera(preview=[scene()]))
+        wb.start()
+        self.queued.clear()
+        t = self.timers.pending[0]
+        self.assertEqual(t.delay, 15 * 60)
+        self.now[0] = 15 * 60
+        self.timers.fire()
+        self.assertEqual(self.queued, [("whiteboard", REMINDER_TURN)])
+        self.assertEqual(self.timers.pending, [])  # once
+
+    def test_turned_back_says_nothing(self):
+        wb = self.make(camera=FakeCamera(preview=[clutter()]))
+        wb.start()
+        self.queued.clear()
+        self.timers.fire()
+        self.assertEqual(self.queued, [])
+        self.assertEqual(self.timers.pending, [])
+
+    def test_waits_while_away_or_focused_then_says_it(self):
+        wb = self.make(camera=FakeCamera(preview=[scene(), scene(), scene()]))
+        wb.start()
+        self.queued.clear()
+        self.present = False
+        self.timers.fire()
+        self.mode, self.present = "focus", True
+        self.timers.fire()
+        self.assertEqual(self.queued, [])
+        self.assertEqual(self.timers.pending[0].delay, 60.0)
+        self.mode = "banter"
+        self.timers.fire()
+        self.assertEqual(self.queued, [("whiteboard", REMINDER_TURN)])
+
+    def test_no_frame_keeps_looking_then_gives_up(self):
+        wb = self.make(camera=FakeCamera(preview=[]))
+        wb.start()
+        self.queued.clear()
+        self.timers.fire()
+        self.assertEqual(len(self.timers.pending), 1)
+        self.now[0] = 3 * 3600
+        self.timers.fire()
+        self.assertEqual(self.timers.pending, [])
+        self.assertEqual(self.queued, [])
+
+    def test_a_new_capture_replaces_the_watch_and_stop_cancels(self):
+        wb = self.make(camera=FakeCamera(preview=[scene()]))
+        wb.start()
+        first = self.timers.pending[0]
+        wb.start()
+        self.assertTrue(first.cancelled)
+        wb.stop()
+        self.assertTrue(self.timers.pending[-1].cancelled)
+
+
+class BuildTests(unittest.TestCase):
+    def test_the_off_switch(self):
+        capture_stdout(self)
+        self.assertIsNone(whiteboard.build(env={"APPY_WHITEBOARD": "0"}, camera=None, llm=None,
+                                           diagrams=None))
+        wb = whiteboard.build(env={}, store_dir=Path("/tmp/x"), camera=None, llm=None, diagrams=None)
+        self.assertIsInstance(wb, job_mod.Whiteboard)
+
+
+if __name__ == "__main__":
+    unittest.main()

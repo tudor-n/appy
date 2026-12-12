@@ -83,25 +83,30 @@ class Diagrams:
         self.render = render
 
     def draw(self, src: str) -> bytes | None:
+        return self.draw_src(src)[0]
+
+    def draw_src(self, src: str) -> tuple[bytes | None, str]:
+        """(PNG, the source that drew it): the model's fix when the first try failed, so what's
+        filed is the diagram that renders. (None, src) when it couldn't be drawn."""
         try:
-            return self.render(src)
+            return self.render(src), src
         except MermaidError as exc:
             error = str(exc)
         print(f"[tablet] diagram didn't draw: {error.splitlines()[0] if error else '?'}")
         if self.fix is None:
-            return None
+            return None, src
         try:
             fixed = self.fix(src, error)
         except Exception as exc:  # the model being down must not break showing the rest
             print(f"[tablet] couldn't ask for a fix: {type(exc).__name__}: {exc}")
-            return None
+            return None, src
         if not fixed or not fixed.strip():
-            return None
+            return None, src
         try:
-            return self.render(fixed)
+            return self.render(fixed), fixed
         except MermaidError as exc:
             print(f"[tablet] the fixed diagram didn't draw either: {str(exc).splitlines()[0]}")
-            return None
+            return None, src
 
 
 FIX_PROMPT = """This Mermaid diagram fails to render. Fix only what's needed to make it valid \
