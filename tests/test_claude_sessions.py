@@ -111,7 +111,7 @@ class StateTests(unittest.TestCase):
         self.assertFalse(self.s.event(ev("Notification", notification_type="idle_prompt")))
         self.assertIsNone(self.s.get("s1"))
 
-    def test_stop_finishes_and_keeps_the_turn_start(self):
+    def test_stop_after_a_wait_finishes(self):
         self.s.event(ev("UserPromptSubmit", cwd="/tmp"))
         started = self.clock.t
         self.clock.t += 90
@@ -120,7 +120,6 @@ class StateTests(unittest.TestCase):
         self.s.event(ev("Stop"))
         row = self.s.get("s1")
         self.assertEqual(row.state, "finished")
-        self.assertEqual(row.turn_started, started)
         self.assertEqual(self.changes[-1], ("finished", "waiting"))
 
     def test_stop_failure_fails(self):
@@ -142,6 +141,27 @@ class StateTests(unittest.TestCase):
         self.s.event(ev("Stop"))
         self.s.event(ev("SessionStart", source="resume"))
         self.assertEqual(self.s.get("s1").state, "finished")
+
+    def test_sdk_sessions_are_ignored(self):
+        # ATLAS's agents._ignored: the Agent SDK's own sessions aren't Tudor's
+        self.assertFalse(self.s.event(ev("UserPromptSubmit", cwd="/tmp", entrypoint="sdk-py")))
+        self.assertFalse(self.s.event(ev("Notification", notification_type="permission_prompt",
+                                         entrypoint="sdk-ts")))
+        self.assertIsNone(self.s.get("s1"))
+        self.assertTrue(self.s.event(ev("UserPromptSubmit", cwd="/tmp", entrypoint="cli")))
+
+    def test_stop_ends_the_turn(self):
+        seen = []
+        self.s.on_change = lambda row, before: seen.append(row.turn_started)
+        self.s.event(ev("UserPromptSubmit", cwd="/tmp"))
+        started = self.clock.t
+        self.clock.t += 90
+        self.s.event(ev("Stop"))
+        self.assertEqual(seen[-1], started)  # the change still tells how long it ran
+        self.assertIsNone(self.s.get("s1").turn_started)
+        self.s.event(ev("UserPromptSubmit"))
+        self.s.event(ev("StopFailure"))
+        self.assertIsNone(self.s.get("s1").turn_started)
 
     def test_required_fields(self):
         with self.assertRaises(ValueError):

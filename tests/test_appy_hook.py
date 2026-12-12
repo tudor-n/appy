@@ -135,6 +135,16 @@ class HookToAppyTests(unittest.TestCase):
         self.assertNotIn("message", self.events[0])
         self.assertIn("claude_pid", self.events[0])  # None here: no claude above the test
 
+    def test_the_entrypoint_is_sent(self):
+        self.mod.main(["event", "--port", self.port],
+                      stdin=Stdin(b'{"hook_event_name": "Stop", "session_id": "s"}'),
+                      stdout=Stdout(), stderr=Stdout(), env={"CLAUDE_CODE_ENTRYPOINT": "sdk-py"})
+        self.assertEqual(self.events[0]["entrypoint"], "sdk-py")
+        self.mod.main(["event", "--port", self.port],
+                      stdin=Stdin(b'{"hook_event_name": "Stop", "session_id": "s"}'),
+                      stdout=Stdout(), stderr=Stdout(), env={})
+        self.assertNotIn("entrypoint", self.events[1])
+
     def test_statusline_posts_the_limits(self):
         out = Stdout()
         self.mod.main(["statusline", "--port", self.port], stdin=Stdin(json.dumps(STATUS).encode()),

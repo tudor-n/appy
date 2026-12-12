@@ -140,6 +140,9 @@ def main(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, env=os.env
         if mode == "event":
             d = _payload(stdin)
             out = filter_event(d)
+            entrypoint = env.get("CLAUDE_CODE_ENTRYPOINT")
+            if isinstance(entrypoint, str) and entrypoint:
+                out["entrypoint"] = entrypoint[:40]  # "cli", "sdk-py": Appy ignores the SDK's
             out["claude_pid"] = claude_pid(os.getppid())
             _post(_port(argv, env), "/api/claude/event", out, EVENT_TIMEOUT_S)
         elif mode == "statusline":

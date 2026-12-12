@@ -451,7 +451,8 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
 
 - **The hook:** `bin/appy-hook` (standard library only, run as `python3 -I -S`). `appy-hook event`
   posts a hook's few fields (event, session, folder, notification type, subagent id; never
-  the prompt, messages or tool input) plus the pid of the `claude` process above it to
+  the prompt, messages or tool input), its entrypoint (Agent SDK sessions, `sdk-…`, are
+  ignored) and the pid of the `claude` process above it to
   `http://127.0.0.1:8004/api/claude/event`. `appy-hook statusline` posts the status line's
   `rate_limits` to `/api/claude/usage` and prints the status line,
   `appy-44 · Opus · 5h 42% ↻16:40 · 7d 13%`. It never slows Claude down: ~1 s at most, always

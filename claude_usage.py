@@ -5,7 +5,8 @@ Rules carried over from ATLAS:
 - Every session posts its own last response's numbers, so readings come out of order. Usage only
   rises inside a window: a reading from an earlier window, or lower in the same one, is old.
 - A window whose `resets_at` has passed shows as reset (pct None).
-- Two readings whose resets are within SAME_WINDOW_S are the same window.
+- Two readings whose resets are within SAME_WINDOW_S are the same window (warnings included:
+  resets_at moves a little between readings).
 The numbers only refresh while a Claude Code session is open: the card and the line say how old
 they are past STALE_S. Running hot (HOT thresholds) is warned once per window per threshold,
 remembered in the same file so a restart doesn't warn again.
@@ -45,6 +46,18 @@ def _clean(raw) -> dict | None:
     return {"used_percentage": round(float(used), 2), "resets_at": resets}
 
 
+_WARNED = re.compile(r"^(five_hour|seven_day):(\d{1,12}):(\d{1,3})$")
+
+
+def _parse_warned(entry) -> tuple[str, int, int] | None:
+    """"five_hour:1797000000:80" -> ("five_hour", 1797000000, 80); None unless it's that shape,
+    a known window and threshold."""
+    m = _WARNED.match(entry) if isinstance(entry, str) else None
+    if not m or int(m.group(3)) not in HOT:
+        return None
+    return m.group(1), int(m.group(2)), int(m.group(3))
+
+
 def _older(new: dict, held: dict) -> bool:
     if abs(new["resets_at"] - held["resets_at"]) >= SAME_WINDOW_S:
         return new["resets_at"] < held["resets_at"]
@@ -56,7 +69,7 @@ class UsageStore:
         self.path, self.now = path, now
         self._lock = threading.Lock()
         self._data: dict[str, dict] = {}
-        self._warned: set[str] = set()  # "five_hour:<resets_at>:80"
+        self._warned: set[tuple[str, int, int]] = set()  # (window, resets_at, threshold)
         self.updated_at: float | None = None
         self._load()
 
@@ -74,11 +87,12 @@ class UsageStore:
         if _num(raw.get("updated_at")):
             self.updated_at = float(raw["updated_at"])
         warned = raw.get("warned")
-        if isinstance(warned, list):
-            self._warned = {w for w in warned if isinstance(w, str)}
+        if isinstance(warned, list):  # "five_hour:<resets_at>:80"; anything else is dropped
+            self._warned = {w for w in map(_parse_warned, warned) if w is not None}
 
     def _save(self) -> None:
-        out = {**self._data, "updated_at": self.updated_at, "warned": sorted(self._warned)}
+        out = {**self._data, "updated_at": self.updated_at,
+               "warned": sorted(f"{w}:{r}:{t}" for w, r, t in self._warned)}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_name(self.path.name + ".tmp")
@@ -104,7 +118,7 @@ class UsageStore:
             if seen:
                 self.updated_at = self.now()
             # windows that ended long ago can't warn again: keep the file small
-            self._warned = {k for k in self._warned if int(k.split(":")[1]) > self.now() - 8 * 86400}
+            self._warned = {k for k in self._warned if k[1] > self.now() - 8 * 86400}
             if seen:
                 self._save()
             return changed
@@ -139,20 +153,21 @@ class UsageStore:
     def is_warned(self, window: str, threshold: int, resets_at: int) -> bool:
         """Whether that threshold of that window was said already."""
         with self._lock:
-            return f"{window}:{resets_at}:{threshold}" in self._warned
+            return any(w == window and t == threshold and abs(r - resets_at) < SAME_WINDOW_S
+                       for w, r, t in self._warned)
 
     def warned(self, window: str, threshold: int, resets_at: int) -> None:
         """Said: that threshold (and the lower ones) won't be warned again in this window."""
         with self._lock:
             for t in HOT:
                 if t <= threshold:
-                    self._warned.add(f"{window}:{resets_at}:{t}")
+                    self._warned.add((window, resets_at, t))
             self._save()
 
     def still_hot(self, window: str, threshold: int, resets_at: int) -> bool:
         cur = self.windows().get(window)
-        return bool(cur and cur["resets_at"] == resets_at and cur["pct"] is not None
-                    and cur["pct"] >= threshold)
+        return bool(cur and abs(cur["resets_at"] - resets_at) < SAME_WINDOW_S
+                    and cur["pct"] is not None and cur["pct"] >= threshold)
 
 
 def card(store: UsageStore, sticky: bool) -> dict:

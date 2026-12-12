@@ -155,6 +155,9 @@ class Sessions:
         sid, name = _s(payload.get("session_id")), _s(payload.get("hook_event_name"))
         if not sid or not name:
             raise ValueError("session_id and hook_event_name are required strings")
+        entrypoint = payload.get("entrypoint")
+        if isinstance(entrypoint, str) and entrypoint.startswith("sdk-"):
+            return False  # the Agent SDK's own sessions (ATLAS's agents._ignored)
         now = self._clock()
         with self._lock:
             row = self._rows.get(sid)
@@ -194,6 +197,8 @@ class Sessions:
                         row.state, row.since, row.kind = target, now, kind
                         row.agent = _agent(payload) if target == "waiting" else None
                         change = (replace(row), before)
+                    if name in ("Stop", "StopFailure"):
+                        row.turn_started = None  # the turn is over; a later Stop has no start
                 if change is None:
                     return False
         self._tell(*change)

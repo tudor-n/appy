@@ -121,6 +121,28 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(store.is_warned("five_hour", 95, FIVE_RESET))
         self.assertFalse(store.is_warned("seven_day", 80, FIVE_RESET))
 
+    def test_a_reading_a_few_seconds_off_is_the_same_window(self):
+        # resets_at moves a little between readings: still the window that was warned
+        self.store.update(limits(85))
+        self.store.warned("five_hour", 80, FIVE_RESET)
+        self.store.update(limits(86, five_reset=FIVE_RESET + 7))
+        self.assertTrue(self.store.is_warned("five_hour", 80, FIVE_RESET + 7))
+        self.assertEqual(self.store.hot(), [])
+        self.assertTrue(self.store.still_hot("five_hour", 80, FIVE_RESET))
+        later = FIVE_RESET + 5 * 3600
+        self.assertFalse(self.store.is_warned("five_hour", 80, later))
+
+    def test_bad_warned_entries_are_dropped_on_load(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({"warned": [
+            "bad", "five_hour:x:80", "five_hour:123:80:9", 5, None, "hourly:1797000000:80",
+            "five_hour:1797000000:7", f"seven_day:{WEEK_RESET}:95"]}))
+        store = UsageStore(self.path, now=self.clock)
+        self.assertTrue(store.is_warned("seven_day", 95, WEEK_RESET))
+        store.update(limits(81))  # used to raise on "bad" (every post a 500)
+        saved = json.loads(self.path.read_text())["warned"]
+        self.assertEqual(saved, [f"seven_day:{WEEK_RESET}:95"])
+
     def test_still_hot(self):
         self.store.update(limits(85))
         self.assertTrue(self.store.still_hot("five_hour", 80, FIVE_RESET))

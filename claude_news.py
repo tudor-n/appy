@@ -30,6 +30,8 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable
 
+from claude_usage import SAME_WINDOW_S
+
 SETTLE_S = 5.0       # a "needs you" waits this long first: answered by then, nothing's said
 MERGE_S = 3.0        # lines this close together are one
 MERGE_MAX_S = 15.0   # ...but nothing waits longer than this for the merging to stop
@@ -181,7 +183,8 @@ class ClaudeNews:
                                     *(self._in_flight[0] if self._in_flight else ()),
                                     *self._hello)
                         if i is not None and i.key == key]
-                if any(i.threshold >= threshold and i.resets_at == resets_at for i in held):
+                if any(i.threshold >= threshold and abs(i.resets_at - resets_at) < SAME_WINDOW_S
+                       for i in held):
                     continue
                 self._kept.pop(key, None)
                 self._pending[key] = Item("hot", key, now, now, window=window, threshold=threshold,

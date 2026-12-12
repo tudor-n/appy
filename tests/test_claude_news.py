@@ -245,6 +245,22 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(len(self.queued), 1)
         self.assertIn("finished", self.queued[0][1])
 
+    def test_a_stop_without_a_new_prompt_isnt_a_finished_turn(self):
+        # review: a later Stop (after a wait with no new prompt) reused the old turn's start
+        self.prompt()
+        self.advance(90, step=5)
+        self.ev("Stop")
+        self.advance(4)
+        self.news.result(True)
+        self.wait(kind="agent_needs_input")
+        self.advance(8)
+        self.news.result(True)
+        self.assertEqual(len(self.queued), 2)
+        self.advance(90, step=5)
+        self.ev("Stop")
+        self.advance(10)
+        self.assertEqual(len(self.queued), 2)
+
     def test_a_short_turn_is_not(self):
         self.prompt()
         self.advance(30, step=5)
