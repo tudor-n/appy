@@ -22,7 +22,7 @@ class ReadBoardTests(unittest.TestCase):
         llm = FakeLLM({"is_whiteboard": True, "title": " Fifi plan ",
                        "lines": ["- order PLA", 3, "", "wrist servo"], "todos": ["order PLA", None],
                        "diagrams": [{"caption": "flow", "mermaid": "```mermaid\nflowchart LR\nA-->B\n```",
-                                     "box": [10, 20, 50, 60]},
+                                     "box": [100, 200, 500, 600]},
                                     {"caption": "empty", "mermaid": "  ", "box": []}],
                        "unreadable": ["a word under the box"]})
         got = read_board(llm, b"jpeg")
@@ -38,6 +38,23 @@ class ReadBoardTests(unittest.TestCase):
                                             "box": [10.0, 20.0, 50.0, 60.0]}])
         self.assertEqual(got["unreadable"], ["a word under the box"])
         self.assertTrue(got["is_whiteboard"])
+
+    def test_boxes_in_gemmas_thousandths_become_percent(self):
+        got = read_board(FakeLLM({"diagrams": [{"mermaid": "graph TD", "box": [546, 162, 947, 803]}]}), b"j")
+        self.assertEqual(got["diagrams"][0]["box"], [54.6, 16.2, 94.7, 80.3])
+        got = read_board(FakeLLM({"diagrams": [{"mermaid": "graph TD", "box": [5, 5, 2000, 90]}]}), b"j")
+        self.assertIsNone(got["diagrams"][0]["box"])
+
+    def test_diagram_labels_copied_into_the_lines_are_dropped(self):
+        got = read_board(FakeLLM({"lines": ["Fifi plan", "Camera", "Edge IR", "camera mount"],
+                                  "diagrams": [{"caption": "c", "box": [], "mermaid":
+                                                'flowchart TD\n A["Camera"] --> B[Edge IR]\n B --> C(Pi 5)'}]}), b"j")
+        self.assertEqual(got["lines"], ["Fifi plan", "camera mount"])
+
+    def test_a_checkbox_the_model_couldnt_spell(self):
+        got = read_board(FakeLLM({"lines": ["\x1a solder BNO085 header", "a\x07b"]}), b"j")
+        self.assertEqual(got["lines"], ["[ ] solder BNO085 header", "ab"])
+        self.assertEqual(sort_todos(got["lines"], []), ["solder BNO085 header"])
 
     def test_missing_keys_and_a_bad_box(self):
         got = read_board(FakeLLM({"diagrams": [{"mermaid": "graph TD\nA-->B", "box": [1, 2]}]}), b"j")
@@ -60,9 +77,13 @@ class TodoTests(unittest.TestCase):
     def test_code_rules_and_the_model_merge(self):
         lines = ["- [ ] order PLA", "[x] done thing", "TODO: fix wrist", "To do:", "- buy tape",
                  "Notes", "fix servo TODO", "☐ ring Mia", "☑ ticked", "todo - wire LEDs"]
-        got = sort_todos(lines, ["Order PLA.", "check the 5V rail"])
+        got = sort_todos(lines, ["Order PLA.", "check the 5V rail", "done thing"])
         self.assertEqual(got, ["order PLA", "fix wrist", "buy tape", "fix servo", "ring Mia",
                                "wire LEDs", "check the 5V rail"])
+
+    def test_the_model_doesnt_make_a_plain_line_a_todo(self):
+        """Live, 12 Dec: it listed "- ask Mia about the 5V rail" (no box, no TODO)."""
+        self.assertEqual(sort_todos(["- ask Mia about the 5V rail"], ["ask Mia about the 5V rail"]), [])
 
     def test_plain_lines_are_not_todos(self):
         self.assertEqual(sort_todos(["Fifi plan", "- servo: MG996R", "to do list soon"], []), [])

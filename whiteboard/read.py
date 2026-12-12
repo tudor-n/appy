@@ -5,7 +5,9 @@ tablet and the clipboard.
 To-dos: with reasoning off the model left `todos` empty on the synthetic board (spec,
 Feasibility), so the lines are sorted by code too: an open checkbox, a "TODO"/"to do:" lead,
 an upper-case TODO anywhere, or a list item under a "TODO"/"To do"/"To-dos" heading. A ticked
-box is done, not a to-do. The model's own picks are added after.
+box is done, not a to-do. The model's own picks count only for text that isn't on any line it
+transcribed: on the synthetic board it called a plain "- ask Mia ..." bullet a to-do (live,
+12 Dec), so for the lines the code rules decide.
 """
 from __future__ import annotations
 
@@ -21,7 +23,8 @@ Rules:
 - Copy the text exactly as written: the same words, spelling, numbers and capitals. Don't \
 correct, complete, reword or summarise anything.
 - "lines": one entry per written line, top to bottom, left to right. Keep list markers as \
-written at the start of a line (-, *, 1., a box like [ ] or [x]).
+written at the start of a line (-, *, 1.). Write a drawn checkbox as [ ] and a ticked one as \
+[x], in plain ASCII, never as a symbol.
 - Never guess. Text you can't read with confidence goes in "unreadable" (say where it is, \
 e.g. "two words under the diagram"); in "lines" put [?] where the unreadable word was.
 - "todos": only lines the board marks as to-dos (a checkbox, "TODO", "- [ ]"), without the \
@@ -29,8 +32,8 @@ marker. None marked: [].
 - "diagrams": each drawn diagram (boxes and arrows, a flow, a tree) as Mermaid: flowchart LR \
 or TD unless it is clearly another kind; node ids without spaces, the written words as \
 labels in quotes, e.g. A["Edge IR"] --> B["Pi 5"]. "caption": a few words naming it. "box": \
-where the diagram is in the photo, [left, top, right, bottom] in percent of the width and \
-height. Text inside a diagram goes in the diagram, not in "lines".
+where the diagram is in the photo, [left, top, right, bottom], each from 0 to 1000 (thousandths \
+of the width and height). Text inside a diagram goes in the diagram, not in "lines".
 - "title": the board's heading if it has one, else 2-5 words saying what it's about.
 - "is_whiteboard": false if this isn't a whiteboard with writing on it (a wall, a desk, a \
 blank board); then leave everything else empty.
@@ -58,10 +61,23 @@ READ_SCHEMA = {
 }
 
 
+# A drawn checkbox came back as U+001A at the start of its line, 3 runs in 3 (live, 12 Dec): a
+# leading control or replacement character is the box the model couldn't spell
+_BROKEN_MARK = re.compile(r"^[\x00-\x08\x0b-\x1f\x7f\ufffd]+\s*")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _line(text: str) -> str:
+    text = text.strip()
+    if _BROKEN_MARK.match(text):
+        text = "[ ] " + _BROKEN_MARK.sub("", text)
+    return _CONTROL.sub("", text).strip()
+
+
 def _strings(value) -> list[str]:
     if not isinstance(value, list):
         return []
-    return [v.strip() for v in value if isinstance(v, str) and v.strip()]
+    return [t for v in value if isinstance(v, str) and (t := _line(v))]
 
 
 def _box(value) -> list[float] | None:
@@ -71,13 +87,22 @@ def _box(value) -> list[float] | None:
         box = [float(v) for v in value]
     except (TypeError, ValueError):
         return None
-    if box[2] <= box[0] or box[3] <= box[1]:
+    box = [v / 10 for v in box]  # asked in thousandths, Gemma's own scale; kept as percent
+    if min(box) < 0 or max(box) > 100 or box[2] <= box[0] or box[3] <= box[1]:
         return None
     return box
 
 
 def unfence(src: str) -> str:
     return re.sub(r"^\s*```\s*(?:mermaid)?\s*\n?|\n?\s*```\s*$", "", src or "").strip()
+
+
+_LABEL = re.compile(r"""\[\s*"?([^"\]]+?)"?\s*\]|\(\s*"?([^")]+?)"?\s*\)|\{\s*"?([^"}]+?)"?\s*\}""")
+
+
+def labels(mermaid: str) -> set[str]:
+    """The node labels in a Mermaid source, lower-cased: A["Edge IR"] -> "edge ir"."""
+    return {next(g for g in m.groups() if g).strip().lower() for m in _LABEL.finditer(mermaid)}
 
 
 def normalise(data: dict) -> dict:
@@ -88,6 +113,9 @@ def normalise(data: dict) -> dict:
         diagrams.append({"caption": str(d.get("caption") or "").strip() or "diagram",
                          "mermaid": unfence(str(d["mermaid"])), "box": _box(d.get("box"))})
     lines = _strings(data.get("lines"))
+    # a diagram's box labels copied into the lines too (live, 12 Dec: one run in two)
+    in_diagrams = set().union(*(labels(d["mermaid"]) for d in diagrams)) if diagrams else set()
+    lines = [line for line in lines if line.lower() not in in_diagrams]
     seen = bool(lines or diagrams)
     return {"is_whiteboard": bool(data.get("is_whiteboard", seen)),
             "title": str(data.get("title") or "").strip(),
@@ -134,8 +162,10 @@ def sort_todos(lines: list[str], model_todos: list[str]) -> list[str]:
             in_section = False
         if _TODO_WORD.search(line) and "TODO" in line:
             found.append(_TODO_WORD.sub(" ", line))
+    on_lines = [_key(line) for line in lines]
+    extra = [t for t in model_todos if not any(_key(t) and _key(t) in k for k in on_lines)]
     out, seen = [], set()
-    for text in found + list(model_todos):
+    for text in found + extra:
         text = text.strip(" \t-:–—.").strip()
         if text and (k := _key(text)) and k not in seen:
             seen.add(k)
