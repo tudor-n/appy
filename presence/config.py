@@ -23,7 +23,7 @@ def load_door(path: Path = DATA / "presence.json") -> Box | None:
 
 
 def _update(path: Path, key: str, value) -> None:
-    """presence.json holds the doorway and the furniture: change one, keep the other."""
+    """presence.json holds the doorway and each camera's furniture: change one, keep the rest."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         data = data if isinstance(data, dict) else {}
@@ -40,23 +40,29 @@ def save_door(box: Box, path: Path = DATA / "presence.json") -> None:
     _update(path, "door", [round(v, 4) for v in box])
 
 
-def load_furniture(path: Path = DATA / "presence.json") -> list[Box]:
-    """Spots the detector takes for a person in an empty room (presence.scene)."""
+LAPTOP_FURNITURE = "furniture"
+BENCH_FURNITURE = "bench_furniture"  # the workbench camera's own spots (its chair)
+
+
+def load_furniture(path: Path = DATA / "presence.json", key: str = LAPTOP_FURNITURE) -> list[Box]:
+    """Spots the detector takes for a person in an empty room (presence.scene), per camera."""
     try:
-        spots = json.loads(path.read_text(encoding="utf-8")).get("furniture", [])
+        spots = json.loads(path.read_text(encoding="utf-8")).get(key, [])
         return [tuple(float(v) for v in s) for s in spots if len(s) == 4]
     except (OSError, ValueError, AttributeError, TypeError):
         return []
 
 
-def save_furniture(boxes: list[Box], path: Path = DATA / "presence.json") -> None:
-    _update(path, "furniture", [[round(v, 4) for v in b] for b in boxes])
+def save_furniture(boxes: list[Box], path: Path = DATA / "presence.json",
+                   key: str = LAPTOP_FURNITURE) -> None:
+    _update(path, key, [[round(v, 4) for v in b] for b in boxes])
 
 
-def furniture(path: Path = DATA / "presence.json"):
+def furniture(path: Path = DATA / "presence.json", key: str = LAPTOP_FURNITURE):
     """The furniture from setup, saving what Appy learns on top of it."""
     from presence.scene import Furniture
-    return Furniture(load_furniture(path), save=lambda boxes: save_furniture(boxes, path))
+    return Furniture(load_furniture(path, key),
+                     save=lambda boxes: save_furniture(boxes, path, key))
 
 
 def load_face(path: Path = DATA / "face.npy") -> np.ndarray | None:
