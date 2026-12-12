@@ -47,3 +47,145 @@ class YesNoteTests(unittest.TestCase):
         text = remark_turn("workbench", 21, {"dummy": False, "usb": False, "soldering_iron": False})
         self.assertIn("one or more", text)
         self.assertIn("not a choice", text)
+
+
+_PRINT = {"state": "printing", "file": "bracket.gcode", "percent": 40, "minutes_left": 30,
+          "asked": False, "light": False}
+# remark_turn's text before PR 3 pulled its facts and offers out into helpers: unchanged
+GOLDEN = [
+    (("desk", 15, {"led": False, "music": False, "tasks": ["Order filament"],
+                   "projects": ["Fifi", "Dummy"], "usb": False}, None, True, frozenset()),
+     "[presence] Tudor just settled at the coding desk; it's afternoon. Right now: the LED strip is off, no music is playing, today's tasks: Order filament. Say one short, spoken line: skip where he is: a short, warm aside instead. You can offer one or more things, only of: the LED strip (the lights), music, going over today's tasks, opening one of his projects on the desk (Fifi, Dummy); more than one as a single yes/no question for all of them (not a choice between them); no other question."),
+    (("workbench", 21, {"dummy": False, "usb": False, "soldering_iron": True, "music": True}, None,
+      True, frozenset({"music"})),
+     "[presence] Tudor just settled at the workbench; it's evening. Right now: music is playing, Dummy is off, the USB ports are off, the soldering iron's power supply is on. Say one short, spoken line: just two to five words. You can offer one or more things, only of: powering up Dummy and the USB ports; more than one as a single yes/no question for all of them (not a choice between them); no other question."),
+    (("desk", 22, {"led": True, "music": False}, ("workbench", 12), True, frozenset()),
+     '[presence] Tudor just settled back at the coding desk after 12 min at the workbench; it\'s evening. Right now: the LED strip is on, no music is playing. Say one short, spoken line: just two to five words; don\'t open with "back". You can offer one or more things, only of: music; more than one as a single yes/no question for all of them (not a choice between them); no other question.'),
+    (("corner", 14, {"lamp": False, "music": False, "printer": _PRINT}, None, True, frozenset()),
+     "[presence] Tudor just settled probably at the 3D printer (out of the cameras' view); it's afternoon. Right now: the lamp is off, no music is playing, the 3D printer is printing bracket.gcode: 40%, about 30 min left. Say one short, spoken line: tell him how it's going, in your own words. You may ask what it's for. You can offer one or more things, only of: the lamp, music, lighting up the printer; more than one as a single yes/no question for all of them (not a choice between them); no other question."),
+    (("corner", 10, {"lamp": True, "printer": {**_PRINT, "state": "finished", "news": True}}, None,
+      True, frozenset()),
+     "[presence] Tudor just settled probably at the 3D printer (out of the cameras' view); it's morning. Right now: the lamp is on, the 3D printer finished bracket.gcode; it's waiting on the bed. Say one short, spoken line: tell him how it's going, in your own words. You can offer to note it in its desk project. You can offer one or more things, only of: lighting up the printer; more than one as a single yes/no question for all of them (not a choice between them); no other question."),
+    (("workbench", 7, {}, None, False, frozenset()),
+     "[presence] Tudor just settled at the workbench; it's morning. Say one short, spoken line: skip where he is: a short, warm aside instead. Make no offer, and ask no question."),
+]
+
+USB_LOCATION = "all USB ports (one switch): Dummy's tablet charger and the magnifying glass light"
+THINGS = "Dummy's tablet charger and the magnifying glass light"
+
+
+class RemarkGoldenTests(unittest.TestCase):
+    def test_remark_turn_output_is_unchanged(self):
+        import random
+
+        from presence.turns import Angles, remark_turn
+        for (place, hour, state, back, offer, skip), want in GOLDEN:
+            got = remark_turn(place, hour, state, back, offer=offer,
+                              angles=Angles(random.Random(5)), skip=skip)
+            self.assertEqual(got, want)
+
+
+class OpenerPromptTests(unittest.TestCase):
+    def prompts(self):
+        from presence import turns
+        state = {"dummy": False, "usb": False, "soldering_iron": False, "music": False}
+        yield turns.opener_turn("moment", "from his Fifi journal, 6 days ago: Completed her first "
+                                "test", "desk", 15)
+        for kind in ("follow_up", "idea", "memory"):
+            yield turns.opener_turn(kind, "a thing", "workbench", 15)
+        yield turns.room_turn("workbench", 15, state, offer=True)
+        yield turns.room_turn("workbench", 15, state, offer=False)
+        yield turns.room_turn("corner", 15, {"lamp": True}, offer=True)
+        yield turns.event_turn("music_stopped", "desk", 15, offer_music=True)
+        yield turns.event_turn("music_stopped", "desk", 15, offer_music=False)
+        yield turns.event_turn("late", "desk", 23, offer_music=False, clock_text="23:40")
+        yield turns.event_turn("devices_idle", "desk", 16, offer_music=False,
+                               devices="Dummy and the USB ports")
+        yield turns.backoff_turn()
+
+    def test_every_new_prompt_keeps_his_name_out(self):
+        for text in self.prompts():
+            self.assertTrue(text.startswith("[presence] "), text)
+            self.assertIn("Don't call him by name.", text)
+            self.assertNotIn("Tudor", text)
+
+    def test_each_kind_has_its_own_angle(self):
+        from presence.turns import opener_turn
+        texts = {kind: opener_turn(kind, "the thing", "desk", 15)
+                 for kind in ("moment", "follow_up", "idea", "memory")}
+        self.assertIn("remember when", texts["moment"])
+        self.assertIn("holding up", texts["follow_up"])
+        self.assertIn("what he thinks", texts["idea"])
+        self.assertIn("casually", texts["memory"])
+        self.assertEqual(len(set(texts.values())), 4)
+        self.assertIn("The thing: the thing.", texts["idea"])
+        self.assertIn("At most one question.", texts["idea"])
+
+    def test_room_turn_reacts_to_what_is_on_and_offers(self):
+        from presence.turns import room_turn
+        text = room_turn("workbench", 15, {"dummy": False, "usb": False, "music": True}, offer=True)
+        self.assertIn("Right now: music is playing, Dummy is off, the USB ports are off.", text)
+        self.assertIn("powering up Dummy and the USB ports", text)
+        self.assertIn("not a choice", text)
+        quiet = room_turn("workbench", 15, {"dummy": False}, offer=False)
+        self.assertIn("Make no offer, and ask no question.", quiet)
+        skipped = room_turn("desk", 15, {"led": False, "music": False}, offer=True,
+                            skip=frozenset({"led"}))
+        self.assertNotIn("LED strip (the lights)", skipped)
+
+    def test_event_turns(self):
+        from presence.turns import event_turn
+        stopped = event_turn("music_stopped", "desk", 15, offer_music=True)
+        self.assertIn("music stopped", stopped)
+        self.assertIn("You can offer music, as one yes/no question; no other question.", stopped)
+        self.assertIn("Make no offer", event_turn("music_stopped", "desk", 15, offer_music=False))
+        late = event_turn("late", "workbench", 23, offer_music=False, clock_text="23:40")
+        self.assertIn("23:40", late)
+        self.assertIn("No offer.", late)
+        self.assertNotIn("music", late)
+
+    def test_backoff_has_no_question(self):
+        from presence.turns import backoff_turn
+        text = backoff_turn()
+        self.assertIn("didn't answer your last two lines", text)
+        self.assertIn("No question, no offer.", text)
+
+
+class UsbThingsTests(unittest.TestCase):
+    def tearDown(self):
+        from presence.turns import set_usb_things
+        set_usb_things(None)
+
+    def test_parses_the_strip_location(self):
+        from presence.turns import usb_things
+        self.assertEqual(usb_things(USB_LOCATION), THINGS)
+        self.assertIsNone(usb_things("all USB-A + USB-C ports (one switch)"))
+        self.assertIsNone(usb_things("all USB ports (one switch):  "))
+        self.assertIsNone(usb_things(""))
+
+    def test_the_power_offer_names_the_things(self):
+        import random
+
+        from presence.turns import READS, Angles, remark_turn, set_usb_things
+
+        def bench():  # the same angle each time
+            return remark_turn("workbench", 15, {"dummy": False, "usb": False}, offer=True,
+                               angles=Angles(random.Random(5)))
+        before = bench()
+        set_usb_things(THINGS)
+        text = remark_turn("workbench", 15, {"dummy": False, "usb": False}, offer=True)
+        self.assertIn(f"powering up Dummy and the USB ports ({THINGS})", text)
+        self.assertIn("usb", READS["desk"])
+        desk = remark_turn("desk", 15, {"usb": False}, offer=True)
+        self.assertIn(f"turning on the USB ports ({THINGS})", desk)
+        set_usb_things(None)
+        self.assertEqual(bench(), before)
+        self.assertNotIn("usb", READS["desk"])
+
+    def test_a_bare_yes_names_them(self):
+        from presence.turns import offered_in, set_usb_things, yes_note
+        set_usb_things(THINGS)
+        self.assertIn(THINGS, yes_note(["power"]))
+        self.assertIn(THINGS, yes_note(["usb"]))
+        self.assertEqual(offered_in("Want me to charge the tablet?", ["usb", "music"]), ["usb"])
+        self.assertEqual(offered_in("Magnifier light on?", ["power"]), ["power"])

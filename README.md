@@ -71,6 +71,37 @@ of `main.py`.
 cd appy-ui && cargo test
 ```
 
+## Version and startup
+
+`VERSION` holds Appy's version (`jv4.4.0`; "jv" is Jarvis version, on purpose) and
+`WHATS_NEW.md` a few lines per version for him to retell. Every release PR bumps both (a test
+checks `WHATS_NEW.md` has the current version). The version goes into the system prompt, so he
+always knows it.
+
+Every start greets Tudor (`startup.py`), in focus mode too: one real thing from memory or the
+desk, like the hellos. From the 3rd start of a day he sometimes teases him about the count; the
+first start on a newer version he tells what's new, once. Both are kept in
+`~/.local/share/appy/starts.json` (`{date, count, announced_version}`); the version counts as
+told only once the greeting was actually said.
+
+Only the checkout `~/.local/bin/appy` points into counts starts and announces versions, so
+running a dev copy doesn't use up the news. `APPY_OWN_STARTS=1` / `0` overrides that, and
+`APPY_STARTS_FILE` moves the state file (test runs). `dev/check_startup.py` checks the greeting
+against the real model.
+
+## Spoken reminders
+
+`alarms.py`: every 30 s Appy reads the desk's agenda and says the items whose `remind` time has
+come (a reminder, or a task with a remind time; a date-only one is due from 09:00), while Tudor
+is in the room, in banter and in focus mode (one short line there). While he's out they wait,
+and are said together when he's back. An alarm turn is never dropped as stale: it waits behind
+his turn, and runs talk-only (no tool calls in that turn; his "push it to 4" after it works as
+usual). Each fires once per remind time (kept in `~/.local/share/appy/alarms.json`), counted only
+once it was actually said: an LLM error, or quitting first, brings it back. Pushing a reminder
+makes it fire again at its new time. The first run ever takes reminders more than an hour old as
+already told. `APPY_ALARMS=0` turns them off.
+`dev/check_alarms.py` checks what the model says.
+
 ## Session logs and compaction
 
 Each run writes a JSONL log of the conversation to `~/.local/share/appy/logs/<session>.jsonl`
@@ -292,8 +323,8 @@ A person detector (YOLO11n) finds bodies, even from behind. A face check (YuNet 
 whether one is Tudor, and a tracker keeps that name while his back is turned. Strangers are
 ignored.
 
-**Hello and bye:** in banter mode Appy says hello the first time it sees him each day, and
-every time he comes back into the room. It says a short bye every time he
+**Hello and bye:** in banter mode Appy says hello every time he comes back into the room (the
+first sighting after a start says nothing: the start greets him, see "Version and startup"). It says a short bye every time he
 walks out: a ready-made line (`presence/byes.py`) whose audio is made at startup, so it plays the
 moment he steps through the door. Focus mode tracks but says nothing. Every turn's stamp
 says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).
@@ -312,6 +343,26 @@ tool) resets the hour, and nothing is said while he's on a break. These quick ti
 the live test and stayed (Tudor, v4.3.1: "it makes it feel quite alive"); `APPY_PRESENCE_CALM=1`
 switches to the calmer ones from the design (settle a minute, the corner two, quiet a minute,
 back at the desk after 10 min).
+
+**Openers** (`presence/openers.py`, `presence/topics.py`, 4.4; design in
+`docs/superpowers/specs/2026-12-12-proactivity-design.md`): in banter mode, while the cameras
+run, Appy starts conversations on his own. After a random quiet stretch (4-15 min at first,
+growing x1.5-2.5 after each one; anything Tudor says starts it over) he brings up one real
+thing, picked in code, taking turns between the kinds: a journal win or event ("remember
+when..."), a journal or note line about a fix or change ("how's the hot glue holding up?"), an
+idea of his own on a note or spec line, something from long-term memory, or what's on in the
+room (with the usual offers). A thing brought up isn't brought up again for about 3 days, shared
+with the greeting seeds. Any voice the ear hears breaks the quiet (a call, a visitor), except
+while music plays: then only his turns do. Event lines can come in any 30 s pause: the music
+stopped 10 min ago and stayed off, the first quiet moment after 21:00 and after midnight, and
+Dummy or the USB ports on for an hour while he stays away from the workbench (the strip is read
+every 5 min). Two of these lines unanswered (3 min each) and he says one dry "I'll leave you to
+it" line, then none of them for an hour, or until Tudor speaks first. Remarks, "back" lines, the
+break nudge, hellos and printer news don't count and are never silenced. `APPY_OPENERS=0` turns
+openers and event lines off. The USB ports' things come from the strip: in
+`~/nedis-strip/config.toml`, the `usb` outlet's location after a ":" (`location = "all USB ports
+(one switch): Dummy's tablet charger and the magnifying glass light"`); offers then name them,
+and the desk can offer the USB ports too. `dev/check_openers.py` checks what the model says.
 
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
