@@ -11,7 +11,8 @@ from pathlib import Path
 import claude_watch
 from claude_watch import badge_text, looking_at
 
-RESET = int(datetime(2026, 12, 12, 16, 40).timestamp())
+# two hours from now: a fixed 12 Dec 16:40 made the usage test fail once that time had passed
+RESET = int(datetime.now().timestamp()) + 2 * 3600
 
 
 class FakeUi:
