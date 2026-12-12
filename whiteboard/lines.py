@@ -38,6 +38,28 @@ def problem_turn(line: str) -> str:
             f"short line, in your words: \"{line}\" No greeting.")
 
 
+def unreadable_turn(o: dict) -> str:
+    """`o`: width (the board's, in the camera's pixels), small (below read.SMALL_BOARD_PX),
+    shown, unshown, photo (kept on the laptop)."""
+    if o.get("small"):
+        why = (f"the board is only {o.get('width')} px wide in the camera's picture, so the writing "
+               "is a few pixels high: the camera's too far away (the board's too small in the "
+               "picture); moving the camera closer to the board would fix it")
+        like = ("I can see the board but can't read most of it: it's too small in the picture. "
+                "Move the camera closer?")
+    else:
+        why = (f"the board is {o.get('width')} px wide in the picture, big enough, so probably "
+               "glare, faint marker or a blurry picture")
+        like = "I can see the board but can't read most of it: glare or faint marker, maybe."
+    unshown = o.get("unshown") or "it's off"
+    shown = ("the photo is on the tablet so he can see it" if o.get("shown")
+             else f"not on the tablet ({unshown})")
+    return ("[whiteboard] The whiteboard capture Tudor asked for: you could see the board but "
+            f"couldn't read most of it. The likely reason: {why}. Nothing was filed (not filed on "
+            f"the desk, no tasks); {shown}; the photo is kept at {o.get('photo')}. Tell him in one "
+            f"short line, like \"{like}\" No greeting.")
+
+
 def _content(o: dict) -> str:
     text = " / ".join(o.get("lines") or [])
     if len(text) > CONTENT_CHARS:

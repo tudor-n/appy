@@ -32,8 +32,10 @@ from tablet.mermaid import SHOW_BUDGET_S
 from taste.llm import LLMError
 from whiteboard import board
 from whiteboard.frames import CaptureError
-from whiteboard.lines import NOT_A_BOARD, REMINDER_TURN, problem_turn, result_turn
-from whiteboard.read import COULDNT, locate_board, markdown, note_title, read_board, sort_todos
+from whiteboard.lines import (NOT_A_BOARD, REMINDER_TURN, problem_turn, result_turn,
+                              unreadable_turn)
+from whiteboard.read import (COULDNT, SMALL_BOARD_PX, locate_board, markdown, mostly_unreadable,
+                             note_title, read_board, sort_todos)
 
 SOURCE = "whiteboard"
 SAID = "(whiteboard capture)"     # what the desk's log records as said
@@ -72,6 +74,7 @@ class Capture:
     todos: list[str]
     diagrams: list[dict]         # {caption, mermaid, drawn, png, crop}
     timings: dict[str, float] = field(default_factory=dict)
+    unreadable_board: bool = False  # most of it couldn't be read: shown, not filed
 
 
 def _thread(fn, *args) -> None:
@@ -197,7 +200,8 @@ class Whiteboard:
             diagrams.append({"caption": d["caption"], "mermaid": src, "drawn": png is not None,
                              "png": png, "crop": None if png else board.crop(clean, d["box"])})
         timings["diagrams"] = time.monotonic() - t
-        return Capture(frame, scores, found, straight, clean, reading, todos, diagrams, timings)
+        return Capture(frame, scores, found, straight, clean, reading, todos, diagrams, timings,
+                       mostly_unreadable(reading, found.size[0]))
 
     def _locate(self, frame: np.ndarray, timings: dict) -> board.Found:
         """Asks the model where the board is. Raises NotABoard when it says there's none; the
@@ -242,6 +246,8 @@ class Whiteboard:
         return photo
 
     def deliver(self, cap: Capture, project: str | None) -> str:
+        if cap.unreadable_board:
+            return self._deliver_unreadable(cap)
         day = self._today()
         photo = self._keep(cap.frame)
         md = markdown(cap.reading, cap.todos, cap.diagrams, day, _home(photo))
@@ -258,6 +264,32 @@ class Whiteboard:
             "drawn": sum(d["drawn"] for d in cap.diagrams),
             "undrawn": sum(not d["drawn"] for d in cap.diagrams),
             "unreadable": len(r["unreadable"]), "saved": _home(saved), **shown, **filed})
+
+    def _deliver_unreadable(self, cap: Capture) -> str:
+        """Most of it couldn't be read (T1: the board too small in the picture): no note full
+        of [?] on the desk, no tasks, nothing to copy; the photo is kept and shown, so he can
+        see what Appy saw, and the line says why."""
+        photo = self._keep(cap.frame)
+        width = cap.found.size[0]
+        print(f"[whiteboard] couldn't read most of it (the board is {width} px wide): not filed")
+        shown = self._show_photo(cap, photo.stem)
+        self._watch_board(cap.frame)
+        return unreadable_turn({"width": width, "small": width < SMALL_BOARD_PX,
+                                "photo": _home(photo), **shown})
+
+    def _show_photo(self, cap: Capture, name: str) -> dict:
+        if self.tablet is None:
+            return {"shown": False, "unshown": "it's off"}
+        title = cap.reading["title"] or "whiteboard"
+        try:
+            self.tablet.store.add_image(SOURCE, board.to_jpeg(cap.clean),
+                                        caption=f"{title}: couldn't read most of it", show=False,
+                                        group=f"whiteboard-{name}")
+            self.tablet.store.show_latest(SOURCE)
+            return {"shown": True}
+        except Exception as exc:
+            print(f"[whiteboard] couldn't put it on the tablet: {type(exc).__name__}: {exc}")
+            return {"shown": False, "unshown": "couldn't show it"}
 
     def _file(self, cap: Capture, md: str, project: str | None, day: date, photo: str) -> dict:
         if self.desk is None:

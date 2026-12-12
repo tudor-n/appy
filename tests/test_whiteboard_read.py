@@ -35,7 +35,7 @@ class ReadBoardTests(unittest.TestCase):
         self.assertEqual(got["lines"], ["- order PLA", "wrist servo"])
         self.assertEqual(got["todos"], ["order PLA"])
         self.assertEqual(got["diagrams"], [{"caption": "flow", "mermaid": "flowchart LR\nA-->B",
-                                            "box": [10.0, 20.0, 50.0, 60.0]}])
+                                            "box": [10.0, 20.0, 50.0, 60.0], "readable": True}])
         self.assertEqual(got["unreadable"], ["a word under the box"])
         self.assertTrue(got["is_whiteboard"])
 
@@ -99,6 +99,65 @@ class LocateTests(unittest.TestCase):
     def test_the_model_failing_raises(self):
         with self.assertRaises(LLMError):
             read.locate_board(FakeLLM(error=LLMError("down")), b"j")
+
+
+class UnreadableTests(unittest.TestCase):
+    """T1 (the real board, too far to read): "[?]", "???", "[-]", and on live runs
+    "[unreadable]" and "[box]" where the words were."""
+
+    def test_a_line_of_placeholders_is_unreadable(self):
+        for line in ("[?] [?] [?]", "[-] [?] [?] [?]", "???", "[unreadable] [unreadable]",
+                     "not [unreadable] [unreadable]", "[unreadable] --> [box] --> [unreadable]",
+                     "- [?] [?]", "[ ] ???", ""):
+            self.assertTrue(read.line_unreadable(line), line)
+        for line in ("Architecture [?] an", "it will not be in [unreadable]", "- [ ] order PLA",
+                     "[x] done", "Fifi v2 plan", "5V"):
+            self.assertFalse(read.line_unreadable(line), line)
+
+    def test_a_diagram_of_question_marks_is_unreadable(self):
+        for src in ('flowchart TD\nA["???"] --> B["???"]\nB --> C["???"]',
+                    'flowchart LR\nA["[?]"] --> B[""]', 'graph TD\nA[???] --> B(???)',
+                    'flowchart LR\nA["unreadable"] --> B["box"]\nB --> C["unreadable"]\nC --> D["unreadable"]'):
+            self.assertTrue(read.diagram_unreadable(src), src)
+        for src in ('flowchart LR\nA["Camera"] --> B["Edge IR"]', "graph TD\nA-->B",
+                    'flowchart LR\nA["Camera"] --> B["???"] --> C(Pi 5)'):
+            self.assertFalse(read.diagram_unreadable(src), src)
+
+    def test_normalise_marks_unreadable_diagrams_and_tidies_placeholders(self):
+        got = read.normalise({"lines": ["Plan [unreadable] in", "[illegible] [?]"], "diagrams": [
+            {"caption": "a", "mermaid": 'flowchart TD\nA["???"] --> B["???"]', "box": []},
+            {"caption": "b", "mermaid": 'flowchart TD\nA["Pi"] --> B["Servo"]', "box": []}]})
+        self.assertEqual(got["lines"], ["Plan [?] in", "[?] [?]"])
+        self.assertEqual([d["readable"] for d in got["diagrams"]], [False, True])
+
+    def test_mostly_unreadable(self):
+        t1 = {"lines": ["Architecture [?] an", "[-] [?] [?] [?]", "[?] [?] [?]", "[?] [?] [?]",
+                        "[?] [?] [?]"],
+              "diagrams": [{"readable": False}],
+              "unreadable": ["top line: 'Architecture [?] an'", "diagram area"]}
+        self.assertTrue(read.mostly_unreadable(t1, board_width=1600))
+        good = {"lines": ["Fifi plan", "- order PLA", "TODO: fix [?] jitter", "deadline 18 Dec"],
+                "diagrams": [{"readable": True}], "unreadable": ["one word in the TODO"]}
+        self.assertFalse(read.mostly_unreadable(good, board_width=500))
+        self.assertFalse(read.mostly_unreadable(good, board_width=1600))
+        nothing = {"lines": [], "diagrams": [], "unreadable": []}
+        self.assertFalse(read.mostly_unreadable(nothing, board_width=500))  # a blank board
+        only_unreadable = {"lines": [], "diagrams": [], "unreadable": ["everything"]}
+        self.assertTrue(read.mostly_unreadable(only_unreadable, board_width=1600))
+
+    def test_a_small_board_has_a_lower_bar(self):
+        """T1, one live run: a readable title, labels it made up ("router core", "switch
+        fabric") and the text listed as unreadable: half of it. On a board this small in the
+        picture that's the model guessing."""
+        run = {"lines": ["Router Architecture for [?]"], "diagrams": [{"readable": True}],
+               "unreadable": ["one word in the title", "text inside boxes and labels"]}
+        self.assertTrue(read.mostly_unreadable(run, board_width=503))
+        self.assertFalse(read.mostly_unreadable(run, board_width=read.SMALL_BOARD_PX))
+
+    def test_the_thresholds_are_named(self):
+        self.assertEqual(read.MOSTLY_UNREADABLE, 0.6)
+        self.assertLess(read.SMALL_BOARD_UNREADABLE, read.MOSTLY_UNREADABLE)
+        self.assertGreater(read.SMALL_BOARD_PX, 503)
 
 
 class TodoTests(unittest.TestCase):

@@ -105,14 +105,81 @@ def labels(mermaid: str) -> set[str]:
     return {next(g for g in m.groups() if g).strip().lower() for m in _LABEL.finditer(mermaid)}
 
 
+# -- unreadable boards (T1: the real board, too far away to read) ---------------------------------
+# Where a word couldn't be read the model wrote "[?]" as asked, but also "???", "[-]",
+# "[unreadable]", "[box]" (live, T1). A line is unreadable when at least half its words are such
+# placeholders; a diagram when at least half its labels are (or are empty).
+LINE_UNREADABLE = 0.5
+DIAGRAM_UNREADABLE = 0.5
+# The board is "mostly unreadable" (no note on the desk, no tasks: see job.deliver) when this
+# share of its parts is: lines, diagrams, and each part the model lists as unreadable
+MOSTLY_UNREADABLE = 0.6
+# ...or this share, on a board narrower than SMALL_BOARD_PX in the camera's frame: its writing is
+# then ~10-20 px high, and on T1 (503 px) the model made up labels ("router core", "switch
+# fabric") while listing that text as unreadable
+SMALL_BOARD_PX = 1000
+SMALL_BOARD_UNREADABLE = 0.4
+
+_PLACEHOLDER = re.compile(
+    r"^(?:\?+|\[[^\w\]]*\]|\[\s*(?:unreadable|illegible|unclear|unknown|box|text|words?)\s*\]"
+    r"|unreadable|illegible)[.,;:]?$", re.IGNORECASE)
+_PLACEHOLDER_WORD = re.compile(r"\[\s*(?:unreadable|illegible|unclear)\s*\]", re.IGNORECASE)
+_CHECKBOX = re.compile(r"^\[[ xX✓✔]?\]$")
+
+
+def _placeholder_share(text: str) -> float | None:
+    """The share of `text`'s words that are placeholders; None when it has no words."""
+    words = placeholders = 0
+    for token in text.split():
+        if _CHECKBOX.match(token):
+            continue
+        if _PLACEHOLDER.match(token):
+            words += 1
+            placeholders += 1
+        elif re.search(r"\w", token):
+            words += 1
+    return placeholders / words if words else None
+
+
+def line_unreadable(line: str) -> bool:
+    share = _placeholder_share(line)
+    return share is None or share >= LINE_UNREADABLE
+
+
+_NODE_LABEL = re.compile(r'[\[\(\{>]+\s*"([^"]*)"\s*[\]\)\}]+|[\[\(\{>]+([^"\[\]\(\)\{\}]*)[\]\)\}]+')
+
+
+def diagram_unreadable(mermaid: str) -> bool:
+    """At least half its node labels are placeholders or empty (bare ids count as readable)."""
+    found = [m.group(1) if m.group(1) is not None else m.group(2)
+             for m in _NODE_LABEL.finditer(mermaid)]
+    if not found:
+        return False
+    bad = sum(1 for label in found if (s := _placeholder_share(label)) is None or s >= 0.5)
+    return bad / len(found) >= DIAGRAM_UNREADABLE
+
+
+def mostly_unreadable(reading: dict, board_width: int) -> bool:
+    lines, diagrams, listed = (reading.get(k) or [] for k in ("lines", "diagrams", "unreadable"))
+    parts = len(lines) + len(diagrams) + len(listed)
+    if not parts:
+        return False  # a blank board
+    bad = (sum(map(line_unreadable, lines)) + sum(not d.get("readable", True) for d in diagrams)
+           + len(listed))
+    bar = SMALL_BOARD_UNREADABLE if board_width < SMALL_BOARD_PX else MOSTLY_UNREADABLE
+    return bad / parts >= bar
+
+
 def normalise(data: dict) -> dict:
     diagrams = []
     for d in data.get("diagrams") or ():
         if not isinstance(d, dict) or not unfence(str(d.get("mermaid") or "")):
             continue
+        src = unfence(str(d["mermaid"]))
         diagrams.append({"caption": str(d.get("caption") or "").strip() or "diagram",
-                         "mermaid": unfence(str(d["mermaid"])), "box": _box(d.get("box"))})
-    lines = _strings(data.get("lines"))
+                         "mermaid": src, "box": _box(d.get("box")),
+                         "readable": not diagram_unreadable(src)})
+    lines = [_PLACEHOLDER_WORD.sub("[?]", line) for line in _strings(data.get("lines"))]
     # a diagram's box labels copied into the lines too (live, 12 Dec: one run in two)
     in_diagrams = set().union(*(labels(d["mermaid"]) for d in diagrams)) if diagrams else set()
     lines = [line for line in lines if line.lower() not in in_diagrams]

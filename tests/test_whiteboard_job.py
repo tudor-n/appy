@@ -27,6 +27,16 @@ READING = {"is_whiteboard": True, "title": "Fifi plan",
                         {"caption": "sketch", "mermaid": "flowchart ??", "box": [50, 50, 90, 90]}]}
 
 
+# T1's read of the real board (12 Dec): a board too far away to read
+T1_READING = {"is_whiteboard": True, "title": "Architecture diagram",
+              "lines": ["Architecture [?] an", "[-] [?] [?] [?]", "[?] [?] [?]", "[?] [?] [?]",
+                        "[?] [?] [?]"],
+              "todos": ["[?] [?]"],
+              "diagrams": [{"caption": "Architecture diagram", "box": [230, 240, 550, 870],
+                            "mermaid": 'flowchart TD\nA["???"] --> B["???"]\nB --> C["???"]'}],
+              "unreadable": ["top line: 'Architecture [?] an'", "diagram area: several words"]}
+
+
 def png() -> bytes:
     import cv2
     return cv2.imencode(".png", np.full((80, 120, 3), 255, np.uint8))[1].tobytes()
@@ -320,6 +330,45 @@ class JobTests(unittest.TestCase):
         self.assertIn("not on the tablet (couldn't show it)", turn)
         self.assertNotIn("it's off", turn)
         self.assertIn("filed under Fifi", turn)
+
+    # -- a board it can't read (T1) -----------------------------------------------------------
+    def test_a_mostly_unreadable_board_isnt_filed_but_is_shown(self):
+        wb = self.make(llm=FakeLLM(T1_READING))
+        cap = wb.process([scene()])
+        self.assertTrue(cap.unreadable_board)
+        width = cap.found.size[0]
+        self.assertLess(width, job_mod.SMALL_BOARD_PX)
+        self.queued.clear()
+        wb.start("fifi")
+        self.assertEqual(self.desk.notes, [])
+        self.assertEqual(self.desk.tasks, [])
+        self.assertIsNone(self.copyable.recent())
+        shown = self.store.shown()
+        self.assertEqual([i["type"] for i in shown], ["image"])  # the photo, so he can see it
+        self.assertIn("couldn't read most of it", shown[0]["caption"])
+        self.assertEqual(len(list((self.root / "wb").glob("*.jpg"))), 1)
+        (source, turn), = self.queued
+        for words in ("could see the board but couldn't read most of it", f"{width} px wide",
+                      "too far", "closer", "not filed", "on the tablet"):
+            self.assertIn(words, turn)
+        self.assertNotIn("[?]", turn)
+        self.assertEqual(len(self.timers.pending), 1)  # still reminds him about the camera
+
+    def test_a_large_unreadable_board_gives_another_reason(self):
+        import cv2
+        big = cv2.resize(scene(), (1920, 1080))
+        wb = self.make(camera=FakeCamera(frames=[big]), llm=FakeLLM(T1_READING), tablet=False)
+        wb.start()
+        turn = self.queued[0][1]
+        self.assertIn("couldn't read most of it", turn)
+        self.assertNotIn("closer", turn)
+        self.assertIn("glare", turn)
+        self.assertIn("not on the tablet (it's off)", turn)
+        self.assertEqual(self.desk.notes, [])
+
+    def test_a_readable_board_is_filed_as_before(self):
+        cap = self.make().process([scene()])
+        self.assertFalse(cap.unreadable_board)
 
     # -- what the line says about the tasks ---------------------------------------------------
     def test_every_task_failing_says_the_to_dos_are_in_the_note_only(self):
