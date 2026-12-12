@@ -648,6 +648,20 @@ class OpenersInRemarksTests(RemarksBase):
         self.stay("desk", 50)
         self.assertEqual(len(self.kinds("event")), 3)
 
+    def test_a_day_in_focus_still_resets_the_night(self):
+        self.no_openers()
+        self.hour = 21
+        self.stay("desk", 30)
+        self.assertEqual(len(self.kinds("event")), 1)
+        self.mode = "focus"                             # the whole next day in focus
+        self.hour = 12
+        self.stay("desk", 30)
+        self.hour = 21
+        self.mode = "banter"
+        self.r.his_turn()
+        self.stay("desk", 30)
+        self.assertEqual(len(self.kinds("event")), 2)
+
     def test_after_midnight_the_evening_one_isnt_said_late(self):
         self.no_openers()
         self.mode = "focus"

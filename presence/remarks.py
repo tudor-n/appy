@@ -213,6 +213,8 @@ class Remarks:
                 self._place, self._since = place, now
             if place == "workbench":
                 self._bench_at = now
+            if 5 <= self._hour() < 21:  # daytime: the next night's "late" lines count again,
+                self._late_done.clear()  # even after a day in focus
             if place not in ROOM:  # out of the room (a break) or not seen yet
                 self._room_since, self._on_break = None, False
                 # back by voice, Places goes out -> corner with no on_arrive (final review)
@@ -308,8 +310,7 @@ class Remarks:
     def _late_slot(self) -> str | None:
         """"21" (after 21:00) or "00" (after midnight) while that one isn't said yet tonight."""
         hour = self._hour()
-        if 5 <= hour < 21:  # daytime: the next night counts again
-            self._late_done.clear()
+        if 5 <= hour < 21:  # daytime (tick clears the night's marks)
             return None
         slot = "00" if hour < 5 else "21"
         return None if slot in self._late_done else slot
