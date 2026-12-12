@@ -2292,18 +2292,28 @@ _SCREEN_LEAD = (r"^\W*(?:(?:ok(?:ay)?|so|hey|yo|oh|well|alright|appy|bro|dude|bu
                 r"|come\s+(?:and\s+|n\s+)?)*")
 _SCREEN_END = r"[\s,.!?]*(?:(?:appy|bud|buddy|man|dude|bro|please|pls|for\s+me|real\s+quick)[\s,.!?]*)*$"
 _THIS_ONE = r"(?:this|that|it|here|these)"
+_THIS_THING = (r"(?:\s+(?:one|page|code|design|layout|ui|error|bug|diagram|output|thing|graph|chart|picture"
+               r"|photo|image|message|email|video|website|site))?")
 _A_SCREEN = (r"(?:(?:my|the|this|your|both|all(?:\s+my)?)\s+)?(?:screens?|monitors?|displays?|desktop"
              r"|laptop(?:\s+screen)?|window)")
+# The ask is the whole sentence, or a clause of its own followed by more after a comma ("look at
+# this, the build failed again"); "look at it later", "take a look at it tomorrow" and "look at
+# that, it's snowing" aren't now, or aren't the screen
 _LOOK_ASK = re.compile(
     _SCREEN_LEAD + r"(?:(?:take|have|get|grab)\s+a\s+(?:quick\s+|little\s+)?(?:look|peek|glance|gander)"
     r"(?:\s+at\s+(?:" + _THIS_ONE + "|" + _A_SCREEN + r"))?"
-    r"|(?:look|peek|glance)\s+(?:at\s+)?(?:" + _THIS_ONE + "|" + _A_SCREEN + r")"
-    r"|check\s+" + _THIS_ONE + r"\s+out|check\s+out\s+(?:" + _THIS_ONE + "|" + _A_SCREEN + r"))\b",
-    re.IGNORECASE)
+    r"|(?:look|peek|glance)\s+(?:at\s+)?(?:" + _THIS_ONE + _THIS_THING + "|" + _A_SCREEN + r")"
+    r"|check\s+" + _THIS_ONE + r"\s+out|check\s+out\s+(?:" + _THIS_ONE + _THIS_THING + "|" + _A_SCREEN + r"))"
+    r"(?:" + _SCREEN_END + r"|\s*[,;:!?.]+\s*\S.*$)", re.IGNORECASE)
+_LOOK_LATER = re.compile(
+    r"\b(?:later|tomorrow|tonight|sometime|someday|eventually|in\s+a\s+(?:bit|sec|second|minute|min|while)"
+    r"|next\s+(?:week|time)|(?:this|in\s+the)\s+(?:morning|afternoon|evening)|after\s+(?:work|lunch|dinner)"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend)\b"
+    r"|\b(?:snow\w*|rain\w*|outside|the\s+sky|sunset|sunrise)\b", re.IGNORECASE)
 _LOOK_SCREEN_QUESTION = re.compile(
     _SCREEN_LEAD + r"(?:what(?:'s|\s+is)\s+on\s+(?:my|the)\s+(?:screens?|monitors?)"
-    r"|(?:can|do)\s+you\s+see\s+(?:my|the)\s+(?:screens?|monitors?)|what\s+am\s+i\s+looking\s+at)"
-    + _SCREEN_END, re.IGNORECASE)
+    r"|(?:can|do)\s+you\s+see\s+(?:(?:my|the)\s+(?:screens?|monitors?)|this|that)"
+    r"|what\s+am\s+i\s+looking\s+at)" + _SCREEN_END, re.IGNORECASE)
 # The same words can be about the song playing: only forced while no music plays
 _LOOK_THIS_QUESTION = re.compile(
     _SCREEN_LEAD + r"(?:what\s+(?:do|d)\s+(?:you|ya|u)\s+think\s+(?:of|about)\s+" + _THIS_ONE
@@ -2332,7 +2342,7 @@ def look_call(text: str, recent_tools: frozenset[str]) -> ForcedCall | None:
             asked = riff is None or riff() != "playing"
         except Exception:
             asked = True
-    if not asked or _LOOK_NOT.search(text):
+    if not asked or _LOOK_NOT.search(text) or _LOOK_LATER.search(text):
         return None
     at = "screens" if _BOTH_SCREENS.search(text) else "window" if _A_WINDOW.search(text) else "screen"
     return ForcedCall("look", {"at": at})

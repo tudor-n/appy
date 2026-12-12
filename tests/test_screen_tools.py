@@ -80,14 +80,22 @@ class ScreenToolTests(unittest.TestCase):
                          ("look at this, the build failed again", "screen"),
                          ("could you look at my screen please", "screen"),
                          ("look at this window", "window"), ("take a look at this window", "window"),
-                         ("look at both screens", "screens"), ("look at my screens", "screens")):
+                         ("look at both screens", "screens"), ("look at my screens", "screens"),
+                         ("can you see this?", "screen"), ("look at this, what's wrong?", "screen"),
+                         ("take a look at my screen please", "screen"), ("look at this error", "screen"),
+                         ("check out this design!", "screen")):
             self.assertEqual(self.forced(said), ("look", {"at": at}), said)
 
     def test_not_a_look(self):
         for said in ("I'm looking at this bug", "don't look", "no need to look at it",
                      "check this song out", "what do you think of this song",
                      "look at this song", "I'll look at it later", "what's the weather looking like",
-                     "what do you think of this idea for the arm"):
+                     "what do you think of this idea for the arm",
+                     # review finding 3: later, or not the screen
+                     "look at it later", "okay look at it tomorrow", "take a look at it tomorrow",
+                     "check this out later", "look at that, it's snowing", "look at this tonight",
+                     "have a look at it in a bit", "check it out, maybe tomorrow",
+                     "look at that, it's raining outside", "look at this error later"):
             call = self.forced(said)
             self.assertNotEqual(call and call[0], "look", said)
 
