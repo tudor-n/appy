@@ -226,3 +226,9 @@ class ScreenPromptTests(unittest.TestCase):
         printing = printer_now({"state": "printing", "file": "bracket", "percent": 40,
                                 "minutes_left": 30})
         self.assertIn("printing bracket: 40%", printing)
+        # review (4.5 PR 5): told already, or cancelled, a print may still be on the bed: not
+        # "idle", only that it isn't printing; a state it doesn't know says nothing
+        for state in ("finished", "failed", "cancelled"):
+            self.assertEqual(printer_now({"state": state, "file": "bracket", "news": False}),
+                             "the 3D printer isn't printing", state)
+        self.assertIsNone(printer_now({"state": "warming"}))

@@ -475,12 +475,16 @@ def screen_turn(kind: str, fact: str, place: str, hour: int, also: str = "") -> 
 
 
 def printer_now(p: dict | None) -> str | None:
-    """The printer's state in words, for a line about the slicer (None: no printer known)."""
+    """The printer's state in words, for a line about the slicer (None: no printer known, or a
+    state it has no words for)."""
     if not p:
         return None
     if fact := _printer_fact({"file": "", "error": None, "percent": 0, "minutes_left": 0, **p}):
         return fact
-    return "the 3D printer is off" if p.get("state") == "off" else "the 3D printer is idle"
+    # told already, or cancelled: a print may still sit on the bed, so not "idle" (review)
+    return {"off": "the 3D printer is off", "idle": "the 3D printer is idle",
+            "finished": "the 3D printer isn't printing", "failed": "the 3D printer isn't printing",
+            "cancelled": "the 3D printer isn't printing"}.get(p.get("state"))
 
 
 def backoff_turn() -> str:
