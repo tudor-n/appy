@@ -477,6 +477,23 @@ class ScreenWiringTests(unittest.TestCase):
         self.queued.clear()
         self.assertIsNone(self.due(r, "opener", "desk", 0))  # nothing else: skipped
 
+    def test_a_screen_opener_isnt_wanted_away_from_the_desk(self):
+        # review (4.5 PR 5): only a screen event was held to the desk; a queued screen opener
+        # was still said after he walked to the workbench
+        r = self.remarks(state=lambda place: {})
+        self.watch(r)
+        self.activity.show("the terminal", "appy")
+        self.t += 40 * 60
+        r._place = "desk"                                # where the remark rules have him
+        self.assertIn("Claude Code on appy", self.due(r, "opener", "desk", 0)[1])
+        self.assertTrue(r.still_wanted())
+        with redirect_stdout(io.StringIO()):
+            r.tick("workbench")
+        self.assertFalse(r.still_wanted())
+        r.result(False)
+        r._pending = ("opener", "desk", r._clock())      # the next, another kind: anywhere
+        self.assertTrue(r.still_wanted())
+
     def test_no_screen_opener_away_from_the_desk(self):
         r = self.remarks(state=lambda place: {})
         self.watch(r)

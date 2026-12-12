@@ -127,6 +127,7 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
         kind = kinds.pick((["room"] if room else []) + (topics.kinds() if topics else [])
                           + (["screen"] if screen else []))
         if kind == "screen":  # what he's on, on the laptop (4.5 PR 5)
+            remarks.opener_is("screen")  # held to the desk until it's said
             remarks.screen.used(screen)
             return opener_turn("screen", screen.text, place, hour)
         topic = topics.pick(kind) if kind not in (None, "room") else None

@@ -214,6 +214,7 @@ class Remarks:
         self._offering: list[str] | None = None  # what the pending line offers (offering())
         # the event lines (4.4 PR 3)
         self._event: str | None = None          # which event the pending line is about
+        self._opener_kind: str | None = None    # which kind the pending opener is (opener_is)
         self._music_on = False
         self._music_stopped_at: float | None = None
         self._late_done: set[str] = set()       # this night's "late" lines: "21", "00"
@@ -411,7 +412,7 @@ class Remarks:
                 else:  # a yes now isn't to an older offer (review)
                     self.offers.superseded()
             self._pending, self._offering, self._event = None, None, None
-            self._screen_ev = None
+            self._screen_ev, self._opener_kind = None, None
         if self._on_result is not None:
             self._on_result(said)
 
@@ -421,6 +422,13 @@ class Remarks:
         if self.openers is not None:
             self.openers.skip_opener()
         self.result(False)
+
+    def opener_is(self, kind: str) -> None:
+        """presence/__init__.py: the kind of opener the pending line is ("screen" is held to the
+        desk, as a screen event is)."""
+        with self._lock:
+            if self._pending is not None and self._pending[0] == "opener":
+                self._opener_kind = kind
 
     def screen_event(self):
         """The screen event (presence.screen.ScreenEvent) the pending line is about, or None."""
@@ -523,8 +531,9 @@ class Remarks:
             return (p is not None and self._mode() == "banter" and not self._on_break
                     and not self._busy(self._clock()) and self._quiet_from < p[2]
                     and (p[0] in ("break",) + PROACTIVE or self._place == p[1])
-                    # a screen line needs him at the desk still (4.5 PR 5)
-                    and not (p[0] == "event" and self._event == "screen"
+                    # a screen line, event or opener, needs him at the desk still (4.5 PR 5)
+                    and not (((p[0] == "event" and self._event == "screen")
+                              or (p[0] == "opener" and self._opener_kind == "screen"))
                              and self._place != "desk"))
 
     def take_break(self, on: bool) -> None:
