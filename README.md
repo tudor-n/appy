@@ -35,6 +35,8 @@ $EDITOR prompt.txt              # system prompt (gitignored)
 # kokoro-onnx pulls in the CPU-only onnxruntime, which overwrites onnxruntime-gpu
 # (same package folder). Put the GPU build back after every install:
 .venv/bin/pip install --force-reinstall --no-deps onnxruntime-gpu
+# The tablet's diagram renderer (Mermaid, drawn with the system Chrome; README "Tablet")
+(cd tablet/mermaid && PUPPETEER_SKIP_DOWNLOAD=1 npm ci)
 .venv/bin/python main.py
 
 # Overlay
@@ -390,6 +392,109 @@ kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
 - **Checks:** `dev/watch_presence.py` prints live what Appy sees (walk around and watch it).
   `APPY_PRESENCE_DEBUG=1 appy` prints it every second while Appy runs.
   `dev/check_presence.py` checks what the model says.
+
+## Tablet
+
+The workbench tablet (a Galaxy Tab 3 on Android 4.2) is Appy's screen (`tablet/`, design in
+`docs/superpowers/specs/2026-12-12-vision-design.md`, piece 1). `main.py` serves it at
+`http://<laptop>:8003/tablet`; it took over from ATLAS's tablet page and keeps its look and
+keyboard.
+
+- **HOME:** the DUMMY tile opens the arm UI (port 8080) with `‹ HOME` pointing back here, and
+  says whether the arm's server is up. The APPY tile shows his state and "N new" when something
+  arrived while the tablet was in the arm UI. The page is cached by the tablet's browser: with
+  Appy off it says "can't reach Appy" and the DUMMY tile still works.
+- **SHOWN:** what Appy put on the tablet, newest first (the last 20): pinch or double-tap to
+  zoom, swipe or ◂ OLDER / NEWER ▸. Something new jumps there by itself, unless the tablet is in
+  the arm UI. Ask "put that on the tablet" / "draw that on the tablet": the `show_on_tablet` tool
+  sends the last screenshot Appy looked at, the last whiteboard capture, or text he writes
+  (Markdown; a ```` ```mermaid ```` block is drawn as a diagram, with one fix by the model if it
+  doesn't parse, else shown as text with "couldn't draw this diagram"). A screenshot is never
+  sent unless asked. Files: `~/.local/share/appy/shown/` (images at most 2048 px wide).
+- **NOTES:** type a note on the tablet, SEND. It shows in the overlay as a "from the tablet"
+  bubble; click it to copy it. "Copy that" (within 2 minutes: it's also a plain "understood"),
+  "copy it to the clipboard" (within 15 minutes) or "copy my last note" puts it on the clipboard
+  by voice (through Klipper). Appy sees the note on your next turn, so "what did I
+  just write?" works; he doesn't answer every note out loud. Notes:
+  `~/.local/share/appy/tablet-notes.jsonl`.
+- **Pairing:** on the laptop the page needs no pairing. For the tablet, say "pair the tablet":
+  Appy says a 6-digit code (also in the chat and the terminal), good for 5 minutes; type it on
+  the tablet. It stays paired (a long-lived cookie). Over Wi-Fi only the page and
+  `/api/tablet/*` answer (the API only to a paired tablet); the rest of port 8003 is for the
+  laptop.
+- **Measurement requests:** a Claude Code session runs
+  `bin/appy-request "<title>" "<item>" ["<item>" ...]` (e.g. `"Arm geometry" "ArUco ID 3 to arm
+  base"`). The checklist shows at the top of NOTES; fill in what you have and SEND, or SKIP.
+  Appy says one line about it if you're in the room and not in focus mode. The answers become a
+  tablet note (a copyable bubble). With `--wait` the command waits up to 9 minutes and prints
+  the answers, so the session gets them directly; Claude Code must run it with a 600000 ms Bash
+  timeout (its default 2 minutes cuts the wait short). `--wait-for <id>` waits again on a
+  request already sent, without sending it twice (the id is printed when it's sent). It exits
+  non-zero when Appy isn't running.
+- **Switches:** `APPY_TABLET=0` turns it all off (no server, no tool). `APPY_TABLET_HOST`
+  (default `0.0.0.0`) is the address it listens on; `127.0.0.1` keeps it to the laptop.
+  `APPY_DUMMY_URL` (default `http://127.0.0.1:8080`) is where Dummy's server is checked.
+  `APPY_MMDC` points at another `mmdc`.
+- **Diagrams** need the renderer installed once:
+  `cd tablet/mermaid && PUPPETEER_SKIP_DOWNLOAD=1 npm ci` (it uses `/usr/bin/google-chrome`,
+  no second Chrome). Without it a diagram is shown as text.
+- **Checks:** `dev/check_tablet.py` serves the page with sample items on
+  `http://127.0.0.1:8013/tablet` (`--lan` for the real tablet, `--shot DIR` for screenshots).
+  `dev/check_mermaid.py` draws sample diagrams (`--fix` asks the model to fix a broken one).
+
+**Moving over from ATLAS (once, by hand).** So two servers never claim the tablet:
+
+1. In ATLAS, Settings → Tablet: turn off "tablet on the LAN" (`tablet_lan`).
+2. On the tablet, set the browser's start page (and home-screen shortcut) to
+   `http://192.168.0.200:8003/tablet`, then say "pair the tablet" to Appy and type the code.
+3. Make the old command name call Appy's, so instructions that say `atlas-request` keep
+   working. Replace `~/.local/bin/atlas-request` with:
+
+   ```sh
+   #!/bin/sh
+   # atlas-request: now Appy's measurement requests (bin/appy-request in the appy checkout)
+   exec /home/tudor/dev/appy/bin/appy-request "$@"
+   ```
+
+   and `ln -s "$PWD/bin/appy-request" ~/.local/bin/appy-request` for the new name.
+
+## Screen sight
+
+Appy can look at the laptop screen when asked, knows which app Tudor is in, and opens and closes
+apps.
+
+- **"Look at this"** (`look.py`, the `look` tool): "look at this", "check this out", "what's on my
+  screen?", "look at this window", "look at both screens". Spectacle takes the screenshot in the
+  background (no prompt, no notification); "the screen" is the monitor the active window is on.
+  The Mac's Gemma describes it in a side call (reasoning off, 250 tokens, 20 s), and only the
+  description (≤ 120 words) goes into the chat; the image never does. The last 20 screenshots are
+  kept in `~/.local/share/appy/looks/`, and "put it on the tablet" sends the last one there.
+  Appy never takes a screenshot nobody asked for. `APPY_LOOK=0` turns it off.
+- **What he's in** (`activity.py`, `kwin.py`, `kwin_scripts/activity.js`): at startup Appy loads a
+  KWin script (`appy-activity`, through `org.kde.kwin.Scripting`; unloaded when he quits) that tells
+  his D-Bus service `org.appy.Activity` which window is active, which are open, and where the
+  screens are. Window information only, never pixels. He keeps the app in front (Claude Code and
+  its project come from the process tree: a `claude` process under the window, its working
+  folder), today's time per app and project in `~/.local/share/appy/activity/<date>.json` (time
+  counts only while presence has Tudor in the room), and each of Tudor's turns gets a one-line
+  hint such as `On his screen now: Claude Code on appy, 40 min`. It's a hint, not part of the
+  system prompt. `APPY_ACTIVITY=0` turns the watcher off (then `apps` can only open).
+- **Privacy:** browsers, messengers and mail are known by app name only (their window titles are
+  dropped as they arrive); password managers and private/incognito windows are dropped entirely,
+  as is anything in `APPY_ACTIVITY_PRIVATE` (comma-separated window classes or app names, e.g.
+  `APPY_ACTIVITY_PRIVATE=discord,signal`). Window titles never reach the disk or the hint.
+- **Apps** (`apps.py`, the `apps` tool): "open the slicer", "close Bambu Studio", "what's open?".
+  Names are matched against the installed `.desktop` entries (plus a few aliases: "the slicer" is
+  Bambu Studio, "the arm" is Dummy's app); the app starts with `kstart --application` in its own
+  scope (so stopping Appy doesn't stop it), or comes to the front if it's already open. Closing is
+  KWin's `closeWindow()`, the same as clicking the X, so "save changes?" still shows; nothing is
+  ever killed. The app is found by its name, never by a window title ("close dummy" isn't the
+  terminal titled "dummy : claude"). With several windows of an app he closes the active one or
+  asks which. A word that's only part of a name ("open the spec", "kill the system") isn't acted
+  on: he asks "did you mean Spectacle?". He won't close the terminal he runs in or his overlay.
+- **Checks:** `dev/check_look.py [--at screen|screens|window]` takes a real screenshot and asks
+  the Mac (timings and the description). `dev/check_activity.py [seconds]` loads the watcher for
+  a while and prints what Appy would know. Both unload the KWin script when done.
 
 ## Long-term memory
 

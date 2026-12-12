@@ -140,6 +140,48 @@ impl ChatLog {
         self.push(&bubble);
     }
 
+    /// A note typed on the workbench tablet: a bubble on Appy's side headed "from the tablet",
+    /// whose text goes to the clipboard when it's clicked (the header says "copied" for 2 s).
+    pub fn push_tablet_note(&self, text: &str, at: &str) {
+        let bubble = GtkBox::new(Orientation::Vertical, 2);
+        bubble.add_css_class("bubble");
+        bubble.add_css_class("bubble-tablet");
+        bubble.set_halign(Align::Start);
+        bubble.set_tooltip_text(Some("Click to copy"));
+
+        let head_text = tablet_note_head(at, false);
+        let head = Label::builder().label(&head_text).xalign(0.0).build();
+        head.add_css_class("bubble-head");
+        let msg_label = Label::builder()
+            .label(text)
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk4::pango::WrapMode::WordChar)
+            .max_width_chars(30)
+            .build();
+        msg_label.add_css_class("bubble-text");
+        bubble.append(&head);
+        bubble.append(&msg_label);
+
+        let click = gtk4::GestureClick::new();
+        click.set_button(1);
+        let text = text.to_string();
+        let at = at.to_string();
+        let widget = bubble.clone();
+        click.connect_released(move |_, _, _, _| {
+            widget.clipboard().set_text(&text);
+            head.set_label(&tablet_note_head(&at, true));
+            widget.add_css_class("copied");
+            let (head, at, widget) = (head.clone(), at.clone(), widget.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                head.set_label(&tablet_note_head(&at, false));
+                widget.remove_css_class("copied");
+            });
+        });
+        bubble.add_controller(click);
+        self.push(&bubble);
+    }
+
     /// Appends a live status pill and returns its label so the caller can animate it.
     pub fn push_status(&self, markup: &str) -> Label {
         let pill = GtkBox::new(Orientation::Horizontal, 0);
@@ -497,6 +539,12 @@ pub fn format_live_dots(word: &str, step: u128) -> String {
     }
 }
 
+/// The header of a tablet note's bubble.
+pub fn tablet_note_head(at: &str, copied: bool) -> String {
+    let when = if at.is_empty() { String::new() } else { format!(" \u{b7} {at}") };
+    if copied { format!("copied{when}") } else { format!("from the tablet{when}") }
+}
+
 fn current_timestamp() -> String {
     glib::DateTime::now_local()
         .ok()
@@ -508,6 +556,13 @@ fn current_timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tablet_note_head_says_where_and_when() {
+        assert_eq!(tablet_note_head("14:02", false), "from the tablet \u{b7} 14:02");
+        assert_eq!(tablet_note_head("14:02", true), "copied \u{b7} 14:02");
+        assert_eq!(tablet_note_head("", false), "from the tablet");
+    }
 
     #[test]
     fn easing_converges() {

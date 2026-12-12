@@ -10,3 +10,4 @@ __pycache__/
 .venv
 appy-ui/target/
 prompt1.txt
+tablet/mermaid/node_modules/

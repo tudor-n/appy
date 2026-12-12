@@ -106,6 +106,9 @@ if [[ -n "$updated_from" ]]; then
     if grep -qx 'requirements.txt' <<<"$changed"; then
         note "requirements.txt changed; to install: .venv/bin/pip install -r requirements.txt && .venv/bin/pip install --force-reinstall --no-deps onnxruntime-gpu"
     fi
+    if grep -qx 'tablet/mermaid/package-lock.json' <<<"$changed"; then
+        note "the diagram renderer changed; to install: (cd tablet/mermaid && PUPPETEER_SKIP_DOWNLOAD=1 npm ci)"
+    fi
 fi
 
 if (( needs_rebuild )) || { (( build )) && (( start )); }; then

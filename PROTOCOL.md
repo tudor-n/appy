@@ -32,6 +32,7 @@ Python and Rust lists of expressions, efforts or states drift apart.
 | `desk_committed` | `kind` (`add`, `done`, `undone`, `change`, `delete`, `undo`), `summary`, `commit`, `what`, `detail`, `new_project` (all three optional) | A desk change, as a chat pill. `commit` lets its Undo name exactly that change. `what` (`task`, `reminder`, `note`, `journal`, `spec`, `project`) lets the pill count changes ("Filed 2 tasks", "Marked a task done · created a project"); `detail` is the change's line when the pill unfolds (else `summary`); `new_project` is the title of a project the change made. |
 | `desk_card_close` | — | The desk card was asked to close. Also sent on connect while no card is open, so a card left by an earlier brain run closes. |
 | `desk_error` | `text` | A desk action failed (a click, an undo): shown in the chat. |
+| `note`       | `id`, `text`, `at` (`"14:02"`)            | A note typed on the workbench tablet. Shown on Appy's side as a "from the tablet · 14:02" bubble; clicking it copies `text` to the clipboard (the header says "copied" for 2 s). Not replayed to UIs that connect later. |
 | `memory_settings` | `auto_approve` (bool) | The memory service's settings. Sent on connect (replayed) and after every change; the overlay passes it to the panel pill. |
 
 **States:** `idle`, `listening`, `booting`, `thinking`, `compacting`, `speaking`.
@@ -65,6 +66,30 @@ that connects mid-boot still shows "loading…" and the mascot's loading bar.
 | `desk_open` | `slug`, `part` (optional: `overview` (the default), `spec`, `tasks`, `journal`, `notes`) | A click on a project row or tab: the backend answers with a new desk card. |
 | `desk_projects` | — | The project view's back button: the backend answers with the projects card. |
 | `desk_undo` | `commits` (optional: the changes to undo, newest first) | A desk pill's Undo: revert the newest desk change, or exactly `commits` (each as `expect`), stopping with a `desk_error` at the first that can't be undone. |
+
+## Tablet server (HTTP, port 8003)
+
+`tablet/server.py`, the workbench tablet's page and API (README, "Tablet"). It listens on
+`APPY_TABLET_HOST` (default `0.0.0.0`). From another machine only `/tablet`, `/tablet/*` and
+`/api/tablet/*` answer, and the `/api/tablet/*` calls other than `pair` need the pairing cookie
+(`appy_tablet`; 401 without it). Everything else is loopback-only (403). The `Host` must be an IP
+address (`localhost` on loopback), a POST's `Origin` (when sent) must match it, and a POST body
+must be `application/json` (415). Errors are `{"error": "..."}` with 400 (bad input), 404, 409
+(already answered) or 500.
+
+| Request | Response |
+|---------|----------|
+| `GET /tablet` | The page (HTML5 AppCache manifest `/tablet/appy.appcache`, so it opens with Appy off). |
+| `GET /api/tablet/state` | Everything the page shows: `version`, `clock`, `device`, `appy` (`state`, `label`), `badges` (`{key, text, attention}`), `shown` (newest first: `id`, `kind`, `type` `image` with `url`, `w`, `h` / `text` with `blocks`; `caption`, `label`, `when`), `notes`, `requests`, `dummy` (`url`, `ok`, `label`), `units`. |
+| `GET /api/tablet/wait?since=<version>` | The state once `version` passes `since`, or after 25 s. |
+| `GET /api/tablet/shown/<file>` | An item's image. |
+| `POST /api/tablet/pair` `{code, name?}` | Sets the cookie; `{"device": …}`. |
+| `POST /api/tablet/notes` `{text, client_id?}` | 201 `{"note", "duplicate": false}`; a resend with the same `client_id` is 200 with the first note. |
+| `POST /api/tablet/notes/<id>/delete` | `{"ok": true}`. |
+| `POST /api/tablet/requests/<id>/answer` `{answers: {"<item number>": "value"}, client_id?}` | 201: the answers become a note (`Measurements: <title> (<project>)`, `- item: value` lines, `(not answered: …)`). |
+| `POST /api/tablet/requests/<id>/dismiss` | SKIP. `{"ok": true}`. |
+| `POST /api/requests` `{title, items, cwd?}` (loopback) | 201 `{"request": {id, title, items, project, status: "open", …}}`. `bin/appy-request` sends it. |
+| `GET /api/requests/<id>?wait=<s>` (loopback) | The request, once it's `answered` (with `answer`, the note's text) or `dismissed`, or after `wait` seconds (at most 60). |
 
 ## Panel pill bridge (HTTP, 127.0.0.1:8002)
 

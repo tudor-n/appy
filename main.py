@@ -12,9 +12,13 @@ from dotenv import load_dotenv
 
 load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
+import activity as activity_pkg
 import address
 import greeting_seeds
 import startup
+import look as look_pkg
+from apps import AppIndex, Apps
+from kwin import KWinScripts
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 from presence.byes import Byes
@@ -22,6 +26,10 @@ from presence.state import led_on, outlet_on, project_names, today_tasks
 from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, memory_topics,
                              moment_topics)
 from presence.turns import READS, printer_busy, set_usb_things, usb_things
+import tablet as tablet_pkg
+from tablet.clipboard import Copyable, Klipper
+from tablet.mermaid import Diagrams, llm_fixer
+from tablet.voice import note_line, request_turn, route as tablet_route
 import tools
 from agent import Agent, model_client
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
@@ -67,12 +75,12 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
-SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup")
+SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup", "tablet")
 # The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
 # An alarm too (4.4 PR 2 review): its prompt can't say "no tools" (that stays in the history and
 # stopped his "push it to 4"), so the code holds it
-TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm", "proactive")
+TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm", "proactive", "tablet")
 # Reported back to presence's remark rules, said or dropped: remarks, and the openers, event
 # lines and back-off of 4.4 PR 3 ("proactive")
 REMARK_LIKE = ("remark", "proactive")
@@ -120,8 +128,16 @@ def main():
         turn_queue.put(("text", text))
         status.queue_turn()
 
+    # The workbench tablet (tablet/), once it's made below: its APPY tile shows his state too
+    tablet_box: dict = {"tablet": None}
+
+    def emit_status(state: str):
+        ui.status(state)
+        if tablet_box["tablet"]:
+            tablet_box["tablet"].set_appy_state(state)
+
     # Created before the bridge so a message arriving right away finds it
-    status = StatusTracker(lambda state: ui.status(state))
+    status = StatusTracker(emit_status)
     # The memory review coordinator, once memory is set up (the bridge's callbacks need it)
     review_box: dict = {"review": None}
 
@@ -517,6 +533,36 @@ def main():
         threading.Thread(target=memory.upload_leftovers, args=(log.path.parent, log.path),
                          daemon=True).start()
 
+    # The workbench tablet is Appy's screen (APPY_TABLET=0 turns it off): notes typed there
+    # come to the overlay and to his next turn; a measurement request is said once
+    copyable, clipboard = Copyable(), Klipper()
+
+    def on_tablet_note(note: dict):
+        print(f"[tablet] note: {note['text'][:60]!r}")
+        ui.note(note["id"], note["text"], (note.get("at") or "")[11:16])
+        agent.note_for_next_turn(note_line(note))
+        copyable.offer(note["text"], "note")
+
+    def on_tablet_request(req: dict):
+        print(f"[tablet] measurement request: {len(req['items'])} item(s)")
+        if presence.is_present() and tools.current_mode() != "focus":
+            queue_self_started("tablet", request_turn(req))
+
+    tablet = tablet_box["tablet"] = tablet_pkg.build(
+        on_note=on_tablet_note, on_request=on_tablet_request,
+        diagrams=Diagrams(fix=llm_fixer(JsonLLM(client, os.getenv("MODEL", "google/gemma-4-26b-a4b"),
+                                                max_tokens=1200))))
+    tools.set_tablet(tablet)
+
+    # Screen sight (4.5 piece 2): the KWin window watcher (APPY_ACTIVITY=0 turns it off), "look at
+    # this" (APPY_LOOK=0), and opening and closing apps
+    app_index = AppIndex()
+    activity = activity_pkg.build(entries=app_index.name_for, counting=presence.is_present)
+    # started in the main loop's try, so its finally always unloads the KWin script
+    looker = look_pkg.build(client, model, activity=activity, store=tablet.store if tablet else None)
+    tools.set_look(looker)
+    tools.set_apps(Apps(app_index, activity=activity, kwin=KWinScripts()))
+
     agent = Agent(
         client,
         model=model,
@@ -527,7 +573,9 @@ def main():
                + (tools.PRESENCE_TOOL_SCHEMAS if presence.remarks is not None else [])
                + (power_strip.schemas() if power_strip else [])
                + (led_strip.schemas() if led_strip else [])
-               + (printer.schemas() if printer else [])),
+               + (printer.schemas() if printer else [])
+               + (tools.TABLET_TOOL_SCHEMAS if tablet else [])
+               + (tools.LOOK_TOOL_SCHEMAS if looker else []) + tools.APPS_TOOL_SCHEMAS),
         speaker=speaker,
         ui=ui,
         status=status,
@@ -542,9 +590,13 @@ def main():
         compaction_dump=log.path.with_suffix("") if os.getenv("APPY_DUMP_COMPACTION") else None,
         note_attacher=combine(attacher, spec_attacher),
         pinned_expression=tools.pinned_expression,
+        keep_latest_tools=frozenset({"look"}),  # "what was the error again?" a few turns on
     )
     if printer:
         printer.start()  # its events can queue printer news from now on
+    if tablet:  # after the agent: a note typed on the tablet goes to it
+        tablet.set_appy_state(status.state)
+        tablet.start(os.getenv("APPY_TABLET_HOST", "0.0.0.0").strip() or "0.0.0.0", tablet_pkg.PORT)
 
     # Presence's bye: ready-made lines, their audio made now, so it plays the moment Tudor
     # steps through the door (the model was 1-11 s late, he was out of earshot)
@@ -573,6 +625,31 @@ def main():
             if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
                 turn_queue.put(("voice", spoken, getattr(spoken, "began", None),
                                 getattr(spoken, "utterance", None)))
+
+    def say_ready(user_text: str, line: str, expression: str, source: str):
+        """Say a line made in code (no model round), and keep it in the history."""
+        turn_started()
+        presence.heard()
+        tools.new_turn(user_text)
+        log.user(text=user_text, source=source)
+        ear.pause()
+        # a status turn like any other: takes back a typed message's queue_turn, and a spoken
+        # one's "listening"; "idle" at the end, as run_turn's finally does
+        status.begin_turn(queued=source == "text")
+        try:
+            print(f"Appy [{expression}]: {line}\n", flush=True)
+            speaker.speak(line)
+            now = datetime.now()
+            agent.record_said(user_text, line, expression,
+                              stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
+                                                     now.strftime("%a %-d %b %Y"),
+                                                     presence.place_words()))
+            speaker.wait()
+        finally:
+            status.set_phase("idle")
+            ear.resume(grace=ECHO_GRACE_S)
+            ducker.release("user")
+            turn_done()
 
     threading.Thread(target=_voice_forwarder, daemon=True).start()
     # Pre-heat the LLM server's KV cache in the background; the first turn waits for it
@@ -622,6 +699,8 @@ def main():
     # that counted on its own ("ok"), on time.monotonic
     replied_at: float | None = None
     try:
+        if activity is not None and activity.start():  # the KWin script; stopped in finally
+            print("[activity] watching the active window")
         while True:
             source, user_input, *heard_meta = turn_queue.get()
             if source == "compact":  # the UI's compact button; runs between turns
@@ -680,7 +759,7 @@ def main():
                 # prompt, not something Tudor said)
                 log.user(text=user_input,
                          source="presence" if source in ("remark", "printer", "startup",
-                                                         "proactive") else source)
+                                                         "proactive", "tablet") else source)
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
@@ -741,6 +820,12 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
+            # "pair the tablet", "copy that": done in code, said as a ready-made line
+            if tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard)):
+                turn_times["user"] = time.monotonic()
+                say_ready(user_input, *ready, source=source)
+                continue
+
             turn_times["user"] = time.monotonic()
             turn_started()
             # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
@@ -761,7 +846,8 @@ def main():
                     hint=address.join(seeds.first_turn(user_input),  # a seed for his greeting
                                       titles.pick(tools.current_mode(),  # sometimes a "sir"
                                                   greeting_seeds.is_greeting(user_input)),
-                                      yes_to_remark),
+                                      yes_to_remark,
+                                      activity.hint() if activity else ""),  # what's in front
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(
@@ -786,6 +872,11 @@ def main():
         raise
     finally:
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
+        if activity is not None:  # second, quick: a KWin script left loaded would outlive Appy
+            try:
+                activity.stop()
+            except Exception as exc:
+                print(f"[activity] couldn't stop: {type(exc).__name__}: {exc}")
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
         if alarms:
             alarms.stop()
@@ -802,6 +893,8 @@ def main():
             review_box["review"].stop()
         if desk_view:
             desk_view.stop()
+        if tablet:
+            tablet.stop()
         if memory:
             uploaded = memory.upload_log(log.path)
             print(f"[memory] log {'uploaded' if uploaded else 'kept locally'}")

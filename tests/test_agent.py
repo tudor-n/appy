@@ -835,6 +835,28 @@ class MemoryNoteTests(unittest.TestCase):
         self.assertEqual(self.user_contents(client)[1],
                          "[Memory changed since your last reply: a | b]\n\nagain")
 
+    def test_a_tablet_note_rides_on_the_next_turn_and_stays(self):
+        line = '[Tudor typed on the tablet at 14:02: "M3 x 12, four of them"]'
+        agent, client, _, _ = make_agent([[text_chunk("Got it.")], [text_chunk("M3.")]])
+        agent.note_memory_change("a")
+        agent.note_for_next_turn(line)
+        run_quietly(agent, "hi", hint="[a seed]")
+        self.assertEqual(self.user_contents(client)[0],
+                         f"[Memory changed since your last reply: a]\n\n{line}\n\nhi\n\n[a seed]")
+        run_quietly(agent, "what did I just write?")
+        self.assertEqual(self.user_contents(client)[1], "what did I just write?")
+        history = [m["content"] for m in agent.messages if m["role"] == "user"]
+        self.assertIn(line, history[0])  # the hint went, the note stayed
+        self.assertNotIn("[a seed]", history[0])
+
+    def test_a_tablet_note_survives_a_failed_turn(self):
+        agent, client, _, _ = make_agent([ConnectionError("down"), [text_chunk("ok")]])
+        agent.note_for_next_turn("[n]")
+        run_quietly(agent, "hi")
+        run_quietly(agent, "again")
+        self.assertEqual(self.user_contents(client)[1], "[n]\n\nagain")
+
+
 class ContextSizeTests(unittest.TestCase):
     def test_usage_chunk_sets_context_tokens(self):
         agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(9000, 50)]])
@@ -1310,6 +1332,19 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(msgs[0]["content"], "[pruned]")
         self.assertEqual(msgs[-1]["content"], "new")
 
+    def test_the_newest_look_is_kept(self):
+        def call(cid, name):
+            return [{"role": "assistant", "content": None,
+                     "tool_calls": [{"id": cid, "type": "function",
+                                     "function": {"name": name, "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": cid, "content": f"{name} {cid}"}]
+        msgs = call("a", "look") + call("b", "look") + call("c", "get_weather")
+        msgs += [{"role": "user", "content": "x"}] * 6
+        prune_old_tool_outputs(msgs, keep_recent=6, keep_latest=frozenset({"look"}))
+        self.assertEqual(msgs[1]["content"], "[pruned]")  # an older look
+        self.assertEqual(msgs[3]["content"], "look b")  # the newest look
+        self.assertEqual(msgs[5]["content"], "[pruned]")
+
 
 def model_timeout():
     return openai.APITimeoutError(request=httpx.Request("POST", "http://model/v1/chat/completions"))
@@ -1596,13 +1631,13 @@ class CacheFriendlyRequestTests(unittest.TestCase):
         run_quietly(agent, "weather?")
         self.assertEqual(ran, [("get_weather", {})])
 
-    def test_main_runs_presence_remark_and_printer_turns_talk_only(self):
+    def test_main_runs_presence_remark_printer_and_tablet_turns_talk_only(self):
         import main
 
         # 4.4 PR 2 review (and PR 3's openers, "proactive"): an alarm is talk-only too; "don't call tools" in its prompt stayed in
         # the history and could stop his "push it to 4" on the next turn
         self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "startup", "alarm",
-                                                "proactive"})
+                                                "proactive", "tablet"})
         self.assertTrue(set(main.TALK_ONLY) <= set(main.SELF_STARTED))
         # main() is one long loop with no seam to drive a turn through, so its wiring is
         # checked in the source
