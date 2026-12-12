@@ -18,6 +18,7 @@ class AlarmsTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.store = Path(self._tmp.name) / "alarms.json"
+        self.store.write_text("{}", encoding="utf-8")  # a running Appy; first run: its own test
         self.now = datetime(2026, 12, 12, 15, 0)
         self.items = []
         self.agenda = lambda: {"items": self.items, "total": len(self.items)}
@@ -33,11 +34,42 @@ class AlarmsTests(unittest.TestCase):
         self.items = [item("r-1", "call the dentist", "2026-12-12 15:00")]
         a = self.alarms()
         a.check()
-        a.check()
+        a.check()  # queued, not said yet: not queued again
         self.assertEqual(len(self.queued), 1)
         self.assertIn("call the dentist", self.queued[0])
+        a.result(True)
+        a.check()
         self.alarms().check()  # a restart doesn't repeat it either
         self.assertEqual(len(self.queued), 1)
+
+    def test_a_failed_turn_says_it_again(self):
+        # review: run_turn never raises; an LLM error left it marked fired and never said
+        self.items = [item("r-1", "call the dentist", "2026-12-12 15:00")]
+        a = self.alarms()
+        a.check()
+        a.result(False)
+        a.check()
+        self.assertEqual(len(self.queued), 2)
+
+    def test_quitting_before_it_was_said_says_it_next_start(self):
+        self.items = [item("r-1", "call the dentist", "2026-12-12 15:00")]
+        self.alarms().check()  # queued, then Appy quit
+        self.alarms().check()
+        self.assertEqual(len(self.queued), 2)
+
+    def test_first_run_doesnt_flood_old_reminders(self):
+        # review: with no store yet, weeks of past reminders came due at once
+        self.store.unlink()
+        self.items = [item("r-old", "renew the domain", "2026-11-20 10:00"),
+                      item("r-new", "call the dentist", "2026-12-12 14:30")]
+        self.alarms().check()
+        self.assertEqual(len(self.queued), 1)
+        self.assertNotIn("renew the domain", self.queued[0])
+        self.assertIn("call the dentist", self.queued[0])
+
+    def test_hours_not_hundreds_of_minutes(self):
+        text = alarms.alarm_turn([("call the dentist", None, "2026-12-12 11:00")], self.now, "banter")
+        self.assertIn("11:00, about 4 h ago", text)
 
     def test_not_yet_due_is_not(self):
         self.items = [item("r-1", "call the dentist", "2026-12-12 15:30")]
@@ -75,6 +107,7 @@ class AlarmsTests(unittest.TestCase):
         self.items = [item("r-1", "call the dentist", "2026-12-12 14:00")]
         a = self.alarms()
         a.check()
+        a.result(True)
         self.items = [item("r-1", "call the dentist", "2026-12-12 14:30")]
         a.check()
         self.assertEqual(len(self.queued), 2)
@@ -106,7 +139,9 @@ class AlarmsTests(unittest.TestCase):
     def test_broken_store_is_empty(self):
         self.store.write_text("{", encoding="utf-8")
         self.items = [item("r-1", "call the dentist", "2026-12-12 15:00")]
-        self.alarms().check()
+        a = self.alarms()
+        a.check()
+        a.result(True)
         self.assertEqual(len(self.queued), 1)
         self.assertEqual(json.loads(self.store.read_text(encoding="utf-8")),
                          {"r-1": "2026-12-12 15:00"})
@@ -115,16 +150,21 @@ class AlarmsTests(unittest.TestCase):
         self.items = [item("r-1", "call the dentist", "2026-12-12 14:00")]
         a = self.alarms()
         a.check()
+        a.result(True)
         self.items = [item("r-2", "feed the cat", "2026-12-12 14:30")]
         a.check()
+        a.result(True)
         self.assertNotIn("r-1", json.loads(self.store.read_text(encoding="utf-8")))
 
-    def test_turn_says_not_by_name_and_no_tools(self):
+    def test_turn_says_not_by_name_and_nothing_about_tools(self):
+        # review: "don't call tools" stays in the history and stops his "push it to 4" next
+        # turn; main.py runs the alarm talk-only instead
         text = alarms.alarm_turn([("call the dentist", None, "2026-12-12 15:00")],
                                  self.now, "banter")
         self.assertTrue(text.startswith("[alarm] "))
         self.assertIn("Don't call him by name.", text)
-        self.assertIn("don't call tools", text)
+        self.assertNotIn("tool", text.lower())
+        self.assertNotIn("tick", text.lower())
         self.assertIn("15:00, now", text)
 
     def test_yesterday_says_so(self):

@@ -1595,9 +1595,10 @@ class CacheFriendlyRequestTests(unittest.TestCase):
     def test_main_runs_presence_remark_and_printer_turns_talk_only(self):
         import main
 
-        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "startup"})
+        # 4.4 PR 2 review: an alarm is talk-only too; "don't call tools" in its prompt stayed in
+        # the history and could stop his "push it to 4" on the next turn
+        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "startup", "alarm"})
         self.assertTrue(set(main.TALK_ONLY) <= set(main.SELF_STARTED))
-        self.assertNotIn("alarm", main.TALK_ONLY)  # an alarm turn may act, as before
         # main() is one long loop with no seam to drive a turn through, so its wiring is
         # checked in the source
         self.assertIn("act=source not in TALK_ONLY", inspect.getsource(main.main))

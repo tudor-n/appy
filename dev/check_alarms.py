@@ -1,7 +1,7 @@
 """Live check: what Appy says when a reminder comes due (alarms.py, Appy 4.4 PR 2).
 
 Sends each alarm prompt with the real system prompt (as dev/check_startup.py builds it) and the
-full tool set to the LLM in .env, like main.py does (alarms may act, so tool_choice is auto),
+full tool set to the LLM in .env, like main.py does (talk-only: tool_choice none), then his follow-up "push it to 4pm" (which must call the desk),
 and checks the reply: no tool call, names every reminder, no "Tudor", short (focus: 15 words),
 and "missed"/"late" only for one from an earlier day. Nothing is run or written.
 
@@ -61,7 +61,8 @@ def main():
             r = client.chat.completions.create(
                 model=model, messages=[{"role": "system", "content": prompt},
                                        {"role": "user", "content": f"{stamp} {text}"}],
-                tools=schemas, temperature=0.4, reasoning_effort="none", max_tokens=200)
+                tools=schemas, tool_choice="none",  # talk-only, as main.py runs alarms
+                temperature=0.4, reasoning_effort="none", max_tokens=200)
             msg = r.choices[0].message
             reply = (msg.content or "").strip()
             words = len(re.sub(r"^\[\w+\]", "", reply).split())
@@ -79,6 +80,28 @@ def main():
             passed += not problems
             print(f"{'PASS' if not problems else 'FAIL'} {name}: {reply!r}"
                   + (f"  <- {', '.join(problems)}" if problems else ""))
+        # the follow-up (review): after the alarm, "push it to 4pm" must still call the desk
+        stamp = "[03:00 PM · Sat 12 Dec 2026 · BANTER · at the coding desk]"
+        alarm = alarm_turn([("call the dentist", None, "2026-12-12 15:00")], NOW, "banter")
+        first = client.chat.completions.create(
+            model=model, messages=[{"role": "system", "content": prompt},
+                                   {"role": "user", "content": f"{stamp} {alarm}"}],
+            tools=schemas, tool_choice="none", temperature=0.4, reasoning_effort="none",
+            max_tokens=200)
+        said = (first.choices[0].message.content or "").strip()
+        r = client.chat.completions.create(
+            model=model, messages=[{"role": "system", "content": prompt},
+                                   {"role": "user", "content": f"{stamp} {alarm}"},
+                                   {"role": "assistant", "content": said},
+                                   {"role": "user", "content": "[03:01 PM · Sat 12 Dec 2026 · "
+                                    "BANTER · at the coding desk] push it to 4pm"}],
+            tools=schemas, temperature=0.4, reasoning_effort="none", max_tokens=200)
+        calls = [c.function.name for c in (r.choices[0].message.tool_calls or [])]
+        ok = any(c.startswith("desk") for c in calls)
+        total += 1
+        passed += ok
+        print(f"{'PASS' if ok else 'FAIL'} follow-up 'push it to 4pm': calls {calls}"
+              + ("" if ok else f"  <- no desk call; said {r.choices[0].message.content!r}"))
     print(f"\n{passed}/{total}")
 
 

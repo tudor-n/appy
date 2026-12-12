@@ -231,6 +231,13 @@ class ShouldMarkTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_main_reports_an_alarm_said_only_with_a_reply(self):
+        import inspect
+
+        import main
+        self.assertIn("alarms.result(said and bool(agent.last_reply()))",
+                      inspect.getsource(main.main))
+
     def test_an_alarm_is_never_stale(self):
         import main
         self.assertFalse(main.self_started_is_stale("alarm", 0, 10, 100))  # spoke, and waited

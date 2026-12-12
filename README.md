@@ -95,8 +95,11 @@ against the real model.
 come (a reminder, or a task with a remind time; a date-only one is due from 09:00), while Tudor
 is in the room, in banter and in focus mode (one short line there). While he's out they wait,
 and are said together when he's back. An alarm turn is never dropped as stale: it waits behind
-his turn. Each fires once per remind time (kept in `~/.local/share/appy/alarms.json`); pushing a
-reminder makes it fire again at its new time. `APPY_ALARMS=0` turns them off.
+his turn, and runs talk-only (no tool calls in that turn; his "push it to 4" after it works as
+usual). Each fires once per remind time (kept in `~/.local/share/appy/alarms.json`), counted only
+once it was actually said: an LLM error, or quitting first, brings it back. Pushing a reminder
+makes it fire again at its new time. The first run ever takes reminders more than an hour old as
+already told. `APPY_ALARMS=0` turns them off.
 `dev/check_alarms.py` checks what the model says.
 
 ## Session logs and compaction

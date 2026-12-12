@@ -68,7 +68,9 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup")
 # The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
-TALK_ONLY = ("presence", "remark", "printer", "startup")
+# An alarm too (4.4 PR 2 review): its prompt can't say "no tools" (that stays in the history and
+# stopped his "push it to 4"), so the code holds it
+TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 
@@ -616,6 +618,10 @@ def main():
                     elif source == "presence" and news:
                         news.hello_result(False)  # the printer news it took is kept again
                     continue
+                if source == "alarm" and alarms and not presence.is_present():
+                    print("[alarm] held: he left the room; it comes again when he's back")
+                    alarms.result(False)
+                    continue
                 if source == "remark" and not presence.remark_wanted():
                     # he moved on, spoke, went into focus or on a break since it was queued
                     print("[remark] dropped: no longer fits")
@@ -656,6 +662,8 @@ def main():
                         news.result(said)
                     elif source == "presence" and news:
                         news.hello_result(said)
+                    elif source == "alarm" and alarms:  # not said: due again (review)
+                        alarms.result(said and bool(agent.last_reply()))
                     elif source == "startup" and starts \
                             and startup.should_mark(said, agent.last_reply(), start_news):
                         starts.mark_announced(version)  # told: old news from now on
