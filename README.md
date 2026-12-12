@@ -89,6 +89,16 @@ running a dev copy doesn't use up the news. `APPY_OWN_STARTS=1` / `0` overrides 
 `APPY_STARTS_FILE` moves the state file (test runs). `dev/check_startup.py` checks the greeting
 against the real model.
 
+## Spoken reminders
+
+`alarms.py`: every 30 s Appy reads the desk's agenda and says the items whose `remind` time has
+come (a reminder, or a task with a remind time; a date-only one is due from 09:00), while Tudor
+is in the room, in banter and in focus mode (one short line there). While he's out they wait,
+and are said together when he's back. An alarm turn is never dropped as stale: it waits behind
+his turn. Each fires once per remind time (kept in `~/.local/share/appy/alarms.json`); pushing a
+reminder makes it fire again at its new time. `APPY_ALARMS=0` turns them off.
+`dev/check_alarms.py` checks what the model says.
+
 ## Session logs and compaction
 
 Each run writes a JSONL log of the conversation to `~/.local/share/appy/logs/<session>.jsonl`

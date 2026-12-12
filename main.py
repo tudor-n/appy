@@ -31,6 +31,7 @@ from memory_review import MemoryReview
 from desk_attach import SpecAttacher
 from desk_client import DeskClient, projects_block
 from desk_view import DeskView
+from alarms import Alarms
 from note_attach import NoteAttacher, combine
 from led_strip import LedStrip
 from power_strip import PowerStrip
@@ -72,9 +73,13 @@ TALK_ONLY = ("presence", "remark", "printer", "startup")
 SELF_STARTED_FRESH_S = 30.0
 
 
-def self_started_is_stale(queued_at: float, last_user_turn: float, now: float) -> bool:
+def self_started_is_stale(source: str, queued_at: float, last_user_turn: float,
+                          now: float) -> bool:
     """Drop a self-started turn if Tudor spoke after it was queued (his turn answered for
-    it: a greeting after he's already talking is odd) or it waited too long."""
+    it: a greeting after he's already talking is odd) or it waited too long. An alarm is never
+    dropped: it waits behind his turn (it's marked fired already)."""
+    if source == "alarm":
+        return False
     return last_user_turn >= queued_at or now - queued_at > SELF_STARTED_FRESH_S
 
 
@@ -554,6 +559,14 @@ def main():
     queue_self_started("startup", startup.startup_turn(
         datetime.now().hour, start_count, startup.mention_count(start_count, random.Random()),
         start_news, version))
+    # Timed reminders said when due (4.4 PR 2), in focus mode too; APPY_ALARMS=0 turns them off.
+    # Started after the greeting is queued, so a reminder due at boot comes after the hello
+    alarms = None
+    if desk_client and os.getenv("APPY_ALARMS", "1").strip() != "0":
+        alarms = Alarms(agenda=desk_client.agenda, is_present=presence.is_present,
+                        mode=tools.current_mode,
+                        queue=lambda text: queue_self_started("alarm", text))
+        alarms.start()
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 
     reason = "quit"
@@ -569,7 +582,7 @@ def main():
                 continue
             if source == "bye":  # presence: he just walked out; said at once, no model
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
-                if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
+                if self_started_is_stale(source, queued_at, turn_times["user"], time.monotonic()):
                     continue
                 turn_started()
                 line, expression = byes.next()
@@ -594,7 +607,7 @@ def main():
                 continue
             if source in SELF_STARTED:
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
-                if self_started_is_stale(queued_at, turn_times["user"], time.monotonic()):
+                if self_started_is_stale(source, queued_at, turn_times["user"], time.monotonic()):
                     print(f"[{source}] dropped: Tudor spoke meanwhile, or it waited too long")
                     if source == "remark":
                         presence.remark_result(False)  # still due: it comes in the next quiet minute
@@ -716,6 +729,8 @@ def main():
     finally:
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
+        if alarms:
+            alarms.stop()
         log.end(reason=reason)
         presence.stop()  # after the log: stopping waits on the camera threads
         if news:

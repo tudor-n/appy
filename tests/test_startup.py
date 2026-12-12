@@ -231,6 +231,12 @@ class ShouldMarkTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_an_alarm_is_never_stale(self):
+        import main
+        self.assertFalse(main.self_started_is_stale("alarm", 0, 10, 100))  # spoke, and waited
+        self.assertTrue(main.self_started_is_stale("remark", 0, 10, 100))
+        self.assertTrue(main.self_started_is_stale("startup", 0, 0, 100))  # waited too long
+
     def test_version_line(self):
         self.assertEqual(startup.version_line("jv4.4.0"), "You are Appy, version jv4.4.0.")
         self.assertEqual(startup.version_line(None), "")
