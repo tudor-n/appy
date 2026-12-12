@@ -12,6 +12,26 @@
   you when one comes in, and with `--wait` your answers go straight back to the session.
 - If I'm off, the tablet still opens and the Dummy tile still works.
 
+## PR 2: screen sight (jv4.5.1)
+
+- Say "look at this" and I'll look at your screen and tell you what I see. "Look at this window"
+  or "look at both screens" work too. I only look when you ask.
+- I know which app you're in, like Claude Code on appy, and for how long. Browser and chat
+  titles stay private.
+- I can open and close apps: "open the slicer", "close Bambu Studio", "what's open?". Closing is
+  like clicking the X, so you still get asked to save. I won't close the terminal I'm running in.
+- Ask me to put the last screenshot on the tablet and it goes there.
+
+## PR 3: Claude Code sessions and usage (jv4.5.2)
+
+- I hear your Claude Code sessions now. When one needs your permission or asks you something, I
+  say so, in focus mode too, and once more if it's still waiting ten minutes later.
+- When a long turn finishes in a session you're not looking at, I tell you. Several at once come
+  as one line, and if you were out of the room you get them when you're back.
+- The tablet's Appy tile shows how many Claudes are waiting on you.
+- Ask "how's my Claude usage?" and I'll put the 5-hour and weekly numbers on a card; "put it
+  away" closes it. If either goes past 80% I'll warn you, and once more at 95%.
+
 ## PR 4: whiteboard capture (jv4.5.3)
 
 - Turn Dummy's camera to the whiteboard and say "grab the whiteboard" (or "for Fifi"). I read it

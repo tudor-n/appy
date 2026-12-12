@@ -16,21 +16,26 @@ pub enum CardKind {
     Weather,
     Music,
     Desk,
+    /// Claude's plan usage (usage.rs): sticky when asked for, flies back when announced.
+    Usage,
 }
 
 impl CardKind {
-    pub const ALL: [CardKind; 3] = [CardKind::Weather, CardKind::Music, CardKind::Desk];
+    pub const ALL: [CardKind; 4] =
+        [CardKind::Weather, CardKind::Music, CardKind::Desk, CardKind::Usage];
 
     pub fn index(self) -> usize {
         match self {
             CardKind::Weather => 0,
             CardKind::Music => 1,
             CardKind::Desk => 2,
+            CardKind::Usage => 3,
         }
     }
 
     /// Flies back on its own after a while (and on a click). The desk card only goes
-    /// when the backend closes it.
+    /// when the backend closes it; a usage card asked for (`Card::sticky`) only on a click
+    /// or when the backend closes it.
     pub fn times_out(self) -> bool {
         self != CardKind::Desk
     }

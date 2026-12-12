@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+import time
 from typing import Callable, Optional
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -9,6 +10,7 @@ import uvicorn
 
 VALID_EFFORTS = ("none", "low", "medium", "high")
 MEMORY_DECISIONS = ("accept", "deny", "edit")
+USAGE_CARD_S = 14.0  # an announced usage card flies back after this (the overlay's CARD_LIFETIME)
 MEMORY_KINDS = ("remember", "forget", "approved", "edited", "undo", "auto")
 
 
@@ -28,6 +30,8 @@ class UiBridge:
         on_desk_open: Optional[Callable[[str, str], None]] = None,
         on_desk_projects: Optional[Callable[[], None]] = None,
         on_desk_undo: Optional[Callable[[Optional[list]], None]] = None,
+        on_usage_card_closed: Optional[Callable[[], None]] = None,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.app = FastAPI()
         self.clients: set[WebSocket] = set()
@@ -45,6 +49,12 @@ class UiBridge:
         self.on_desk_open = on_desk_open
         self.on_desk_projects = on_desk_projects
         self.on_desk_undo = on_desk_undo
+        self.on_usage_card_closed = on_usage_card_closed
+        self._clock = clock
+        # The Claude usage card: replayed while a sticky one is up (like the desk card); an
+        # announced one isn't, it fades. `_usage_until`: when it's gone (inf: until closed)
+        self.last_usage: Optional[dict] = None
+        self._usage_until = 0.0
         # The auto-approve setting, replayed too (the panel pill's menu shows it)
         self.last_settings: Optional[dict] = None
         # The review card's list, replayed (like the status) to clients that connect later
@@ -78,6 +88,7 @@ class UiBridge:
                 # The desk card, or that it's closed: the overlay outlives the brain, so a
                 # card left up by an earlier run would otherwise linger
                 await ws.send_json(self.last_desk or {"type": "desk_card_close"})
+                await ws.send_json(self.last_usage or {"type": "usage_card_close"})
                 if self.last_context:
                     await ws.send_json(self.last_context)
                 while True:
@@ -138,6 +149,10 @@ class UiBridge:
                         elif (isinstance(commits, list) and commits
                               and all(isinstance(c, str) and c for c in commits)):
                             self.on_desk_undo(commits)
+                    elif kind == "usage_card_closed":
+                        self.last_usage, self._usage_until = None, 0.0
+                        if self.on_usage_card_closed:
+                            self.on_usage_card_closed()
                     elif kind == "set_effort" and self.on_set_effort:
                         value = data.get("effort")
                         if value in VALID_EFFORTS:
@@ -228,6 +243,25 @@ class UiBridge:
     def desk_card_close(self):
         self.last_desk = None
         self.emit({"type": "desk_card_close"})
+
+    def usage_card(self, card: dict):
+        """Show the Claude usage card (claude_usage.card). Sticky: it stays (and is replayed
+        to clients that connect later) until usage_card_close or a click; not sticky: it
+        flies back by itself after ~14 s, like the weather card."""
+        payload = {"type": "widget", **card}
+        if card.get("sticky"):
+            self.last_usage, self._usage_until = payload, float("inf")
+        elif not self.usage_card_open() or self.last_usage is None:
+            self.last_usage, self._usage_until = None, self._clock() + USAGE_CARD_S
+        self.emit(payload)
+
+    def usage_card_close(self):
+        self.last_usage, self._usage_until = None, 0.0
+        self.emit({"type": "usage_card_close"})
+
+    def usage_card_open(self) -> bool:
+        """Whether the usage card is up as far as the brain knows (for "put it away")."""
+        return self._clock() < self._usage_until
 
     def desk_committed(self, kind: str, summary: str, commit: str = "", what: str = "",
                        detail: str = "", new_project: str = ""):

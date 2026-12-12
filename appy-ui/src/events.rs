@@ -106,6 +106,23 @@ impl App {
                 self.ui.desk.set(&card);
                 self.show_card(&mut s, CardKind::Desk, now);
             }
+            // Asked for, it stays (sticky); announced, it flies back like the weather card
+            BackendEvent::Widget(Widget::Usage(card)) => {
+                // a card he asked for stays put when a warning refreshes it
+                let kept_up = s.cards[CardKind::Usage.index()]
+                    .as_ref()
+                    .is_some_and(|c| c.sticky && c.leaving_since.is_none());
+                self.ui.usage.set(&card);
+                self.show_card(&mut s, CardKind::Usage, now);
+                if let Some(shown) = s.cards[CardKind::Usage.index()].as_mut() {
+                    shown.sticky = card.sticky || kept_up;
+                }
+            }
+            BackendEvent::UsageCardClose => {
+                if let Some(card) = s.cards[CardKind::Usage.index()].as_mut() {
+                    card.dismiss(now);
+                }
+            }
             BackendEvent::DeskCardClose => {
                 if let Some(card) = s.cards[CardKind::Desk.index()].as_mut() {
                     card.dismiss(now);

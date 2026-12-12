@@ -17,7 +17,7 @@ class SourceTests(unittest.TestCase):
         for source in main.SELF_STARTED:
             if source != "whiteboard":
                 self.assertNotIn(source, main.NEVER_STALE)
-        self.assertTrue(main.self_started_is_stale(10.0, 11.0, 12.0))  # unchanged
+        self.assertTrue(main.self_started_is_stale("remark", 10.0, 11.0, 12.0))  # unchanged
 
     def test_it_waits_behind_his_turn(self):
         now = 100.0
@@ -44,7 +44,8 @@ class SourceTests(unittest.TestCase):
         self.assertIn("board_job.stop()", src)
         self.assertIn("bench=presence.bench_camera", src)
         # its prompt is Appy's own, not Tudor's words: logged as presence, like the remark
-        self.assertIn('("remark", "printer", "tablet", "whiteboard")', src)
+        self.assertIn("whiteboard", main.LOGGED_AS_PRESENCE)
+        self.assertIn("source in LOGGED_AS_PRESENCE", src)
 
 
 if __name__ == "__main__":

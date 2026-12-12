@@ -94,9 +94,43 @@ class Hub:
         keys, line = got
         return yes_note(offered_in(line, keys))
 
+    def place(self) -> str | None:
+        """Where he is ("desk", "workbench", "corner", "doorway", "out"), or None while the
+        camera can't see (or there are no cameras)."""
+        p = self._live()
+        return None if p is None else p.place()
+
     def heard(self) -> None:
         if p := self._live():
             p.heard()
+
+    # openers (4.4 PR 3): what the opener clock and the event lines hear about
+
+    def heard_speech(self, music: bool) -> None:
+        """The ear heard speech; `music`: music was playing (then it's most likely lyrics)."""
+        if self.remarks is not None:
+            self.remarks.heard_speech(music)
+
+    def music(self, playing: bool, by_him: bool = False) -> None:
+        if self.remarks is not None:
+            self.remarks.music(playing, by_him)
+
+    def appy_spoke(self, source: str) -> None:
+        """A self-started line was said (main.py; Remarks.appy_spoke)."""
+        if self.remarks is not None:
+            self.remarks.appy_spoke(source)
+
+    def devices(self, on: list[str] | None) -> None:
+        """Which of Dummy and the USB ports are on (None: the strip couldn't be read)."""
+        if self.remarks is not None:
+            self.remarks.devices(on)
+
+    def set_topics(self, topics, loose=None) -> None:
+        """What openers talk about (presence.topics.OpenerTopics), and who hears that a
+        loose-end question was said (loose_ends.LooseEnds, 4.4 PR 4)."""
+        if self.remarks is not None:
+            self.remarks.topics = topics
+            self.remarks.loose = loose
 
     def place_line(self) -> str | None:
         p = self._live()

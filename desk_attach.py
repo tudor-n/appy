@@ -7,8 +7,8 @@ once per conversation (again after `changed`).
 Appy's own spec is the desk project SELF. His name alone never attaches it: he is called by
 name in nearly every greeting and command ("hi there appy", "appy stop the music"), and a
 spec attaches once per conversation, so a greeting would use it up. It attaches for a
-question about him ("what version are you on?") or an explicit mention of the project
-("appy's spec", "a task for appy").
+question about him ("what model are you?"; not his version, which the system prompt has) or
+an explicit mention of the project ("appy's spec", "a task for appy").
 """
 import json
 import re
@@ -20,25 +20,20 @@ SPEC_CAP = 1920  # chars, ~600 tokens
 MORE = "(more: desk read)"
 
 SELF = "appy"  # the desk project that is Appy himself
-# A question about Appy himself: his version, model, context window, specs, updates
+# A question about Appy himself: his model, context window, specs. Not his version or updates
+# (4.4): the system prompt has his version (VERSION), and the desk's "Version" line went stale
+# and sat next to the question (11-12 Dec), as it did next to the startup's "updated to jv4.4.0"
 _ABOUT_SELF = re.compile(
-    # "your version / context window / latest updates", not "your favorite model of car",
-    # "your update on the print", "your build plan"
+    # "your context window / model / specs", not "your favorite model of car", "your build plan"
     r"\byour\s+(?:(?:current|latest|new|newest|next|future|old|previous|own|actual|real|exact)\s+)?"
-    r"(?:version|context(?:\s+window)?|model|specs?|brain|build|release|updates?|upgrades?|project)\b"
+    r"(?:context(?:\s+window)?|model|specs?|brain|project)\b"
     r"(?!\s+(?:of|on|for|about|answer|plan|to)\b)"
-    # "what version are you on?", "what model are you?", not "which model of printer are you using"
-    r"|\b(?:version|model|build|llm)\s+(?:are\s+you|you're|you\s+are)\b"
+    # "what model are you?", not "which model of printer are you using"
+    r"|\b(?:model|llm)\s+(?:are\s+you|you're|you\s+are)\b"
     r"(?:\s+(?:on|running|using|based)\b|\s*(?:[?.!]|$))"
-    r"|\b(?:are you|you're|you are)\s+(?:on|running|using)\b[^.?!]{0,25}?\b(?:version|model|build|latest|jv)"
-    r"|\b(?:are you|you're|you are)\s+up\s+to\s+date\b"
+    r"|\b(?:are you|you're|you are)\s+(?:on|running|using)\b[^.?!]{0,25}?\bmodel"
     r"|\bcontext\s+window\b"
-    r"|\bcontext\b[^.?!]*\b(?:do|can) you\b"
-    # "did you get updated?", "when were you last updated?", not "you updated the list?"
-    r"|\byou\s+(?:last\s+|get\s+|got\s+|been\s+)?(?:updated|upgraded)\b"
-    r"(?!\s+(?:the|my|a|an|it|that|this|about|on|with)\b)"
-    r"|\byou\s+(?:get|got|had|have)\s+an?\s+(?:update|upgrade)\b(?!\s+(?:on|about|from|for)\b)"
-    r"|\bjv\s*(?:\d|version)", re.I)
+    r"|\bcontext\b[^.?!]*\b(?:do|can) you\b", re.I)
 # An explicit mention of his project: "appy's spec", "the appy project", "a task for appy"
 _NAMES_SELF = re.compile(
     rf"\b{SELF}'?s\s+(?:spec|specs|notes?|tasks?|to-?dos?|journal|project|desk)\b"

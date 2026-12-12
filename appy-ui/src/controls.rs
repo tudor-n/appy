@@ -22,6 +22,7 @@ use crate::input::set_class;
 use crate::layout;
 use crate::mascot;
 use crate::card::CardKind;
+use crate::protocol::ClientEvent;
 use crate::state::Card;
 
 const WHEEL_STEP: f64 = 64.0;
@@ -267,8 +268,8 @@ fn connect_input(app: &'static App) {
     }
 }
 
-/// Weather and music: a click sends them back, hovering keeps them up. (The desk card
-/// takes its own clicks, and only the backend closes it.)
+/// Weather, music and usage: a click sends them back, hovering keeps them up. (The desk
+/// card takes its own clicks, and only the backend closes it.)
 fn connect_card(app: &'static App) {
     for kind in CardKind::ALL.into_iter().filter(|k| k.times_out()) {
         let update_card = move |f: fn(&mut Card)| {
@@ -281,7 +282,13 @@ fn connect_card(app: &'static App) {
         let root = &app.ui.card_shell(kind).root;
 
         let click = GestureClick::new();
-        click.connect_released(move |_, _, _, _| update_card(|card| card.dismiss(Instant::now())));
+        click.connect_released(move |_, _, _, _| {
+            update_card(|card| card.dismiss(Instant::now()));
+            if kind == CardKind::Usage {
+                // so "put it away" isn't taken for a card that's already gone
+                let _ = app.sender().send(ClientEvent::UsageCardClosed);
+            }
+        });
         root.add_controller(click);
 
         let motion = EventControllerMotion::new();
