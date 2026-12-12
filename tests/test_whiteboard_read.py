@@ -223,6 +223,15 @@ class MarkdownTests(unittest.TestCase):
         self.assertIn("## Unreadable\n\n- two words under the box", md)
         self.assertIn("Photo: ~/.local/share/appy/whiteboard/2026-12-12-ab12cd.jpg", md)
 
+    def test_an_unreadable_diagram_has_no_mermaid(self):
+        diagrams = [{"caption": "architecture", "mermaid": 'flowchart TD\nA["???"] --> B["???"]',
+                     "drawn": False, "unreadable": True}]
+        md = markdown({"title": "t", "lines": ["Plan"], "unreadable": []}, [], diagrams,
+                      date(2026, 12, 12), None)
+        self.assertIn("### architecture\n\n(couldn't read this diagram; it's in the photo)", md)
+        self.assertNotIn("???", md)
+        self.assertNotIn("```", md)
+
     def test_an_empty_board(self):
         md = markdown({"title": "", "lines": [], "unreadable": []}, [], [], date(2026, 1, 3), None)
         self.assertEqual(md.splitlines()[0], "# Whiteboard, 3 Jan: untitled")

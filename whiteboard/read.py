@@ -315,6 +315,7 @@ def sort_todos(lines: list[str], model_todos: list[str]) -> list[str]:
 _LISTISH = re.compile(r"^\s*(?:[-*•·]|\d+[.)]|\[[ xX✓✔]?\]|☐|□|☑|☒)\s")
 TITLE_MAX = 120
 COULDNT = "couldn't turn this into a diagram"
+COULDNT_READ = "couldn't read this diagram"
 
 
 def note_title(title: str, day: date) -> str:
@@ -338,8 +339,8 @@ def _lines_block(lines: list[str]) -> str:
 
 def markdown(reading: dict, todos: list[str], diagrams: list[dict], day: date,
              photo: str | None) -> str:
-    """`diagrams`: [{caption, mermaid, drawn}] (the source that drew, or the model's when it
-    didn't)."""
+    """`diagrams`: [{caption, mermaid, drawn, unreadable}] (the source that drew, or the
+    model's when it didn't; an unreadable one gets no Mermaid at all)."""
     parts = ["# " + note_title(reading.get("title", ""), day)]
     if reading.get("lines"):
         parts.append(_lines_block(reading["lines"]))
@@ -348,7 +349,9 @@ def markdown(reading: dict, todos: list[str], diagrams: list[dict], day: date,
     if diagrams:
         chunks = ["## Diagrams"]
         for d in diagrams:
-            if d.get("drawn"):
+            if d.get("unreadable"):  # a Mermaid of question marks helps nobody (T1)
+                chunks.append(f"### {d['caption']}\n\n({COULDNT_READ}; it's in the photo)")
+            elif d.get("drawn"):
                 chunks.append(f"### {d['caption']}\n\n```mermaid\n{d['mermaid']}\n```")
             else:
                 chunks.append(f"### {d['caption']}\n\n({COULDNT}; it's in the photo)\n\n"

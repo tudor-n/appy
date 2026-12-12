@@ -68,7 +68,8 @@ def _content(o: dict) -> str:
 
 
 def result_turn(o: dict) -> str:
-    """`o`: title, lines, todos (count), drawn, undrawn, unreadable (count), filed (bool),
+    """`o`: title, lines, todos (count), drawn, undrawn, unread (diagrams it couldn't read),
+    unreadable (count), filed (bool),
     where (project title), why (why not filed), body_kept, tasks (how many to-dos the desk
     took as tasks), shown (on the tablet), unshown (why not: "it's off", "couldn't show it"),
     saved (the .md on the laptop)."""
@@ -79,6 +80,9 @@ def result_turn(o: dict) -> str:
     if o.get("undrawn"):
         facts.append(_n(o["undrawn"], "diagram") + " it couldn't turn into a diagram (the photo of "
                      "it is shown instead)")
+    if o.get("unread"):
+        facts.append(_n(o["unread"], "diagram") + " it couldn't read (the photo of it is shown "
+                     "instead)")
     if o.get("unreadable"):
         facts.append(_n(o["unreadable"], "part") + " unreadable: say so")
     if o.get("filed"):

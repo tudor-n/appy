@@ -331,6 +331,25 @@ class JobTests(unittest.TestCase):
         self.assertNotIn("it's off", turn)
         self.assertIn("filed under Fifi", turn)
 
+    # -- a diagram it can't read (T1: "???" labels) -------------------------------------------
+    def test_a_diagram_of_question_marks_shows_its_photo_instead(self):
+        diagrams = FakeDiagrams()
+        unread = {"caption": "architecture", "box": [500, 500, 900, 900],
+                  "mermaid": 'flowchart TD\nA["???"] --> B["[?]"]\nB --> C[""]'}
+        reading = dict(READING, diagrams=[READING["diagrams"][0], unread])
+        self.make(llm=FakeLLM(reading), diagrams=diagrams).start("fifi")
+        self.assertEqual(len(diagrams.deadlines), 1)  # not drawn, no fix asked for
+        body = self.desk.notes[0][1]
+        self.assertIn("### architecture\n\n(couldn't read this diagram; it's in the photo)", body)
+        self.assertNotIn("???", body)
+        self.assertNotIn("???", self.copyable.recent()[0])
+        captions = [i["caption"] for i in self.store.shown()]
+        self.assertIn("architecture: couldn't read this diagram", captions)
+        turn = self.queued[0][1]
+        self.assertIn("one diagram drawn", turn)
+        self.assertIn("one diagram it couldn't read (the photo of it is shown instead)", turn)
+        self.assertNotIn("couldn't turn into a diagram", turn)
+
     # -- a board it can't read (T1) -----------------------------------------------------------
     def test_a_mostly_unreadable_board_isnt_filed_but_is_shown(self):
         wb = self.make(llm=FakeLLM(T1_READING))

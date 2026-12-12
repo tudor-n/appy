@@ -180,8 +180,9 @@ def main() -> int:
     print(json.dumps(cap.reading, indent=2, ensure_ascii=False))
     print(f"\nTo-dos (code rules + the model): {cap.todos}")
     for d in cap.diagrams:
-        state = "drawn" if d["drawn"] else ("couldn't draw: crop" if d["crop"] is not None
-                                           else "couldn't draw: whole photo")
+        state = "drawn" if d["drawn"] else ("couldn't read" if d.get("unreadable") else
+                                           "couldn't draw") + (
+            ": crop" if d["crop"] is not None else ": whole photo")
         print(f"Diagram {d['caption']!r}: {state}")
     if cap.unreadable_board:
         print(f"\nMostly unreadable (the board is {f.size[0]} px wide): Appy would show the photo, "

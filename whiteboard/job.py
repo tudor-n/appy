@@ -34,7 +34,7 @@ from whiteboard import board
 from whiteboard.frames import CaptureError
 from whiteboard.lines import (NOT_A_BOARD, REMINDER_TURN, problem_turn, result_turn,
                               unreadable_turn)
-from whiteboard.read import (COULDNT, SMALL_BOARD_PX, locate_board, markdown, mostly_unreadable,
+from whiteboard.read import (COULDNT, COULDNT_READ, SMALL_BOARD_PX, locate_board, markdown, mostly_unreadable,
                              note_title, read_board, sort_todos)
 
 SOURCE = "whiteboard"
@@ -196,6 +196,11 @@ class Whiteboard:
         # draw at all) draw_src gives None without asking for a fix, and the crop is shown
         deadline = self.diagrams.clock() + SHOW_BUDGET_S
         for d in reading["diagrams"]:
+            if not d.get("readable", True):  # its labels are "???": the photo of it instead
+                diagrams.append({"caption": d["caption"], "mermaid": d["mermaid"], "drawn": False,
+                                 "unreadable": True, "png": None,
+                                 "crop": board.crop(clean, d["box"])})
+                continue
             png, src = self.diagrams.draw_src(d["mermaid"], deadline)
             diagrams.append({"caption": d["caption"], "mermaid": src, "drawn": png is not None,
                              "png": png, "crop": None if png else board.crop(clean, d["box"])})
@@ -262,7 +267,8 @@ class Whiteboard:
         return result_turn({
             "title": r["title"], "lines": r["lines"], "todos": len(cap.todos),
             "drawn": sum(d["drawn"] for d in cap.diagrams),
-            "undrawn": sum(not d["drawn"] for d in cap.diagrams),
+            "undrawn": sum(not d["drawn"] and not d.get("unreadable") for d in cap.diagrams),
+            "unread": sum(bool(d.get("unreadable")) for d in cap.diagrams),
             "unreadable": len(r["unreadable"]), "saved": _home(saved), **shown, **filed})
 
     def _deliver_unreadable(self, cap: Capture) -> str:
@@ -332,7 +338,8 @@ class Whiteboard:
                     store.add_image(SOURCE, d["png"], caption=d["caption"], show=False, group=group)
                 else:
                     img = d["crop"] if d["crop"] is not None else cap.clean
-                    store.add_image(SOURCE, board.to_jpeg(img), caption=f"{d['caption']}: {COULDNT}",
+                    why = COULDNT_READ if d.get("unreadable") else COULDNT
+                    store.add_image(SOURCE, board.to_jpeg(img), caption=f"{d['caption']}: {why}",
                                     show=False, group=group)
             text = markdown(cap.reading, cap.todos, [], day, None)
             if cap.diagrams:
