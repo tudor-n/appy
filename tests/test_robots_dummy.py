@@ -67,6 +67,7 @@ def make(states, present=True, strip_error=None):
     d = Dummy(link, FakeStrip(log, strip_error), launch=lambda: log.append("launch"),
               close=lambda: log.append("close"), arm_present=lambda: present,
               clock=clock, sleep=clock.sleep)
+    d.background = lambda f: f()
     return d, link, log, clock
 
 
@@ -141,6 +142,20 @@ class IdleTests(unittest.TestCase):
         self.assertGreaterEqual(clock.t, 5)
 
 
+class CancelTests(unittest.TestCase):
+    def test_a_stop_while_booting_keeps_live_off(self):
+        d, link, log, _ = make([DOWN, DOWN, UP_NO_PAGE])
+        d.launch = lambda: d.cancelled.set()  # "Dummy, stop" while the app comes up
+        r = d.wake_up()
+        self.assertIn("stopped before Live", r["error"])
+        self.assertNotIn("wake", link.calls)
+
+    def test_a_new_wake_up_clears_an_old_stop(self):
+        d, link, _, _ = make([UP])
+        d.cancelled.set()
+        self.assertTrue(d.wake_up()["ok"])
+
+
 class SleepTests(unittest.TestCase):
     def test_sleep_parks_then_cuts_power(self):
         d, link, log, _ = make([AWAKE, {**AWAKE, "live": True, "limp": True, "awake": False}, DOWN])
@@ -176,12 +191,29 @@ class SleepTests(unittest.TestCase):
         self.assertEqual(r, {"ok": True, "done": "parked, limp, and his power is off"})
         self.assertEqual(log, ["close", "dummy off"])
 
-    def test_no_server_cuts_power_only_if_last_seen_limp(self):
-        d, link, log, _ = make([DOWN])
+    def test_no_server_cuts_power_only_if_just_seen_limp(self):
+        d, link, log, clock = make([DOWN])
         self.assertIn("can't park him", d.put_to_bed()["error"])
-        d.last_state = {"limp": True}
+        d.last_state, d.last_state_at = {"limp": True}, clock.t - 3600  # limp an hour ago: unknown now
+        self.assertIn("can't park him", d.put_to_bed()["error"])
+        self.assertEqual(log, [])
+        d.last_state_at = clock.t - 5
         self.assertTrue(d.put_to_bed()["ok"])
         self.assertEqual(log, ["dummy off"])
+
+    def test_a_done_that_beats_the_sleep_reply_still_finishes_bedtime(self):
+        d, link, log, _ = make([AWAKE, {**AWAKE, "limp": True, "awake": False}, DOWN])
+        told = []
+        d.on_bedtime = lambda ok, what: told.append((ok, what))
+        sleep = link.sleep
+
+        def fast_sleep():
+            d.on_event({"kind": "done", "id": 9, "ok": True})  # the pump got it first
+            return sleep()
+        link.sleep = fast_sleep
+        d.put_to_bed()
+        self.assertEqual(log, ["close", "dummy off"])
+        self.assertTrue(told[0][0])
 
     def test_other_events_are_ignored(self):
         d, _, log, _ = make([AWAKE])

@@ -1,3 +1,4 @@
+import threading
 import json
 import unittest
 
@@ -18,6 +19,7 @@ class FakeDummy:
         self.events: list[dict] = []
         self.on_bedtime = None
         self.link = type("L", (), {"url": "http://x"})()
+        self.cancelled = threading.Event()
 
     def state(self):
         return self.st
@@ -128,6 +130,60 @@ class ToolTests(unittest.TestCase):
         self.assertTrue(st["takes_orders"])
         self.assertEqual(json.loads(r.tool_robot_status("fifi")), {"fifi": OFFLINE})
         self.assertEqual(json.loads(r.tool_fifi("come here")), {"error": OFFLINE})
+
+
+class ReviewFixTests(unittest.TestCase):
+    def test_a_stop_in_the_dummy_tool_goes_out_without_waiting(self):
+        r, dummy, _, _, _ = make()
+        dummy.wait_idle = lambda seconds=0: self.fail("a stop waited for him")
+        self.assertEqual(json.loads(r.tool_dummy("no, stop")), {"ok": True, "done": "stopped"})
+        self.assertEqual(dummy.stopped, 1)
+        self.assertTrue(dummy.cancelled.is_set())
+        self.assertEqual(dummy.said, [])
+
+    def test_still_busy_after_the_wait_is_refused_not_cut_off(self):
+        r, dummy, _, _, _ = make()
+        dummy.st = {**dummy.st, "busy": True}
+        self.assertIn("still busy", json.loads(r.tool_dummy("wave"))["error"])
+        self.assertEqual(dummy.said, [])
+
+    def test_outlet_guard_reads_string_false_and_refuses_when_unsure(self):
+        r, dummy, _, _, _ = make()
+        self.assertIn("drop the arm", r.outlet_guard("dummy", "false"))
+        self.assertIsNone(r.outlet_guard("dummy", "true"))
+        dummy.st = {"error": "Dummy isn't answering"}
+        self.assertIn("can't tell whether he's limp", r.outlet_guard("dummy", False))
+        dummy.st = {"limp": True}
+        self.assertIsNone(r.outlet_guard("all", False))
+
+
+class HeardNowTests(unittest.TestCase):
+    def test_a_stop_goes_out_the_moment_it_is_heard(self):
+        r, dummy, _, _, _ = make()
+        self.assertTrue(r.heard_now("Dummy, no, stop!", "voice"))
+        self.assertEqual(dummy.stopped, 1)
+        self.assertFalse(r.heard_now("Dummy, pick up the pliers", "voice"))
+        self.assertEqual(dummy.stopped, 1)
+
+    def test_dummys_mic_hearing_appy_say_stop_is_not_a_stop(self):
+        r, dummy, _, _, _ = make()
+        r.router.turn_started()
+        self.assertFalse(r.heard_now("stop", "dummy_ear"))
+        self.assertEqual(dummy.stopped, 0)
+        self.assertTrue(r.heard_now("stop", "voice"))
+
+
+class MainWiringSourceTests(unittest.TestCase):
+    """main() is one long loop: its robot wiring is checked in the source."""
+
+    def test_stops_are_sent_from_the_ears_and_dummys_mic_cannot_quit(self):
+        import inspect
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn('robots.heard_now(spoken, "voice")', src)
+        self.assertIn('robots.heard_now(text, "dummy_ear")', src)
+        self.assertIn('source != "dummy_ear"', src)
+        self.assertLess(src.index('robots.heard_now(spoken, "voice")'), src.index('turn_queue.put(("voice"'))
 
 
 class EventTests(unittest.TestCase):

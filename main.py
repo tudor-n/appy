@@ -23,7 +23,7 @@ from agent import Agent, model_client
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
 from player import BackgroundPlayer
-from hearing import Ear
+from hearing import Ear, Heard
 from memory_client import MemoryClient, system_prompt
 from memory_review import MemoryReview
 from desk_attach import SpecAttacher
@@ -355,7 +355,8 @@ def main():
     robots = Robots.build(
         power_strip, tools.current_mode,
         queue_turn=lambda text: queue_self_started("robot", text),
-        put_heard=lambda text: turn_queue.put(("dummy_ear", text, time.monotonic())))
+        put_heard=lambda text: (robots.heard_now(text, "dummy_ear"),
+                                turn_queue.put(("dummy_ear", text, time.monotonic()))))
     tools.set_robots(robots)
     robots.start()
     if printer:
@@ -538,6 +539,10 @@ def main():
                 turn_queue.put(("quit", ""))
                 break
             if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
+                # a stop for the robots goes out now, not behind a turn or the music filter
+                robots.heard_now(spoken, "voice")
+                if isinstance(spoken, Heard):  # when it was heard, for the two-ear dedupe
+                    spoken.queued = time.monotonic()
                 turn_queue.put(("voice", spoken, getattr(spoken, "began", None),
                                 getattr(spoken, "utterance", None)))
 
@@ -643,7 +648,7 @@ def main():
                 continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
             # Before the quit words, so a lyric can't quit Appy either.
-            heard_at = None
+            heard_at = getattr(user_input, "queued", None)  # Appy's mic: when it was heard
             if source == "dummy_ear":  # Dummy's mic: queued as (text, when it came in)
                 heard_at, heard_meta = (heard_meta[0] if heard_meta else None), []
             began, count = heard_meta if heard_meta else (None, None)
@@ -655,7 +660,8 @@ def main():
                 if count is not None and count == ear.utterance:  # nobody has started talking since
                     on_speech_discarded()
                 continue
-            if source == "quit" or user_input.lower().strip(".!?") in QUIT_WORDS:
+            if source == "quit" or (source != "dummy_ear"  # Dummy's mic may be hearing Appy say it
+                                    and user_input.lower().strip(".!?") in QUIT_WORDS):
                 print("\nExiting...")
                 break
             if not user_input:

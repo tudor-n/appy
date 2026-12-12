@@ -18,12 +18,19 @@ class StopWordTests(unittest.TestCase):
                           ("stop dummy", "dummy"), ("Dummy stop stop", "dummy"),
                           ("everyone stop", "all"), ("freeze", "all"), ("hey Dummy, freeze.", "dummy"),
                           ("fifi stop", "fifi"), ("ok stop it now", "all"), ("Dumby, halt", "dummy"),
-                          ("stop moving", "all"), ("Appy, stop", "all")]:
+                          ("stop moving", "all"), ("Appy, stop", "all"),
+                          # the review's misses: a "no", a name between stops, a stop told
+                          ("Dummy, no, stop!", "dummy"), ("Stop, Dummy, stop!", "dummy"),
+                          ("stop please dummy", "dummy"), ("no no stop", "all"), ("whoa stop", "all"),
+                          ("wait stop", "all"), ("tell Dummy to stop", "dummy"),
+                          ("make dummy stop", "dummy"), ("hold it", "all"), ("stop all of you", "all")]:
             self.assertEqual(stop_target(text), who, text)
 
     def test_not_stops(self):
         for text in ["stop the music", "don't stop", "Dummy, pick up the pliers", "bus stop",
-                     "can you stop playing this song", "stop reminding me", "unstoppable"]:
+                     "can you stop playing this song", "stop reminding me", "unstoppable",
+                     "no no no", "wait", "hold on", "I'll stay here", "that's all, stop the timer",
+                     "Dummy, stop the music for me", "stop stop stop stop stop stop stop stop stop stop stop"]:
             self.assertIsNone(stop_target(text), text)
 
     def test_named(self):
@@ -120,6 +127,15 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(self.r.route("Dummy, pick up the pliers", "voice").action, "drop")
         self.clock.t += 10
         self.assertEqual(self.r.route("Dummy, pick up the pliers", "voice").action, "turn")
+
+    def test_dedupe_by_when_heard_not_when_routed(self):
+        # Dummy's ear first; Appy's transcript of the same words waited behind a 12 s turn
+        heard = self.clock.t
+        self.assertEqual(self.r.route("go up 3 cm", "dummy_ear", heard).action, "turn")
+        self.clock.t += 12
+        self.assertEqual(self.r.route("go up three cm", "voice", heard + 0.8).action, "drop")
+        # a new saying of it, after that turn, is new
+        self.assertEqual(self.r.route("go up 3 cm", "voice", self.clock.t).action, "turn")
 
     def test_same_ear_twice_is_said_twice(self):
         self.assertEqual(self.r.route("up", "voice").action, "turn")

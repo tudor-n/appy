@@ -38,7 +38,7 @@ class RobotLink:
             except ValueError:
                 answer = {}
             return {"error": answer.get("result") or f"{self.name} answered {e.code}"}
-        except (OSError, ValueError):  # refused, timed out, not JSON
+        except Exception:  # refused, timed out, cut short (IncompleteRead), not JSON
             return {"error": f"{self.name} isn't answering"}
 
     def state(self) -> dict:
@@ -102,5 +102,10 @@ class EventPump:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            if not self.poll_once():
+            try:
+                ok = self.poll_once()
+            except Exception as e:  # the pump never dies: reports and bedtimes depend on it
+                print(f"[{self.link.name}] event poll failed: {type(e).__name__}: {e}")
+                ok = False
+            if not ok:
                 self._stop.wait(self.retry)

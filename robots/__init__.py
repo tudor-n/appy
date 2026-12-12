@@ -21,10 +21,11 @@ from robots.dummy import Dummy
 from robots.fifi import Fifi
 from robots.intents import robot_request
 from robots.link import EventPump
-from robots.router import Route, Router
+from robots.router import Route, Router, stop_target
 
 QUICK_ANSWER_S = 2.5  # a wake-up or bedtime that fails at once is answered in the tool result
 UNCLAIMED_S = 30.0  # a "done" that beat its job's registration waits this long to be claimed
+JOB_KEEP_S = 600.0  # a job not reported in this long is forgotten (a pick takes ~1 min)
 REPORT_GAP_S = 60.0  # Dummy's own remarks ("report" events) get at most one line a minute
 FOCUS_ERROR = "Focus mode: Tudor talks to Dummy himself (\"Dummy, ...\"); don't drive him now."
 
@@ -78,7 +79,7 @@ class Robots:
         self.clock = clock
         self.run = run or (lambda fn: threading.Thread(target=fn, daemon=True).start())
         self.router = Router(mode, clock)
-        self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked)
+        self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked, when)
         self.unclaimed: dict = {}  # job id -> (its "done" event, when it came)
         self.last_report = -REPORT_GAP_S
         self.lock = threading.Lock()
@@ -110,12 +111,25 @@ class Robots:
             self.stop(r.stop)
         return r
 
+    def heard_now(self, text: str, source: str) -> bool:
+        """The moment a line is heard (the ear's thread, before the turn queue, the music filter and
+        any turn that's running): a stop goes out now. True if it was one. Dummy's mic hearing
+        Appy say "stop" is Appy's voice, not a stop. A stop sent twice (here, then routed) is fine."""
+        if not (who := stop_target(text)):
+            return False
+        if source == "dummy_ear" and self.router.echo(self.router.clock()):
+            return False
+        self.stop([who])
+        return True
+
     def stop(self, targets: list[str]) -> None:
         robots = []
         if self.dummy and ("all" in targets or "dummy" in targets):
             robots.append(self.dummy)
         if self.fifi.online and ("all" in targets or "fifi" in targets):
             robots.append(self.fifi)
+        if self.dummy in robots:
+            self.dummy.cancelled.set()  # a wake-up still booting won't turn Live on
         for robot in robots:
             print(f"[robots] STOP -> {robot.name}")
             self.run(robot.stop)
@@ -140,6 +154,7 @@ class Robots:
         elif kind == "done":
             with self.lock:
                 job = self.jobs.pop(ev.get("id"), None)
+                job = job and job[:2]
                 if job is None:
                     self.unclaimed[ev.get("id")] = (ev, self.clock())
             if job is not None:
@@ -157,8 +172,11 @@ class Robots:
             now = self.clock()
             self.unclaimed = {k: v for k, v in self.unclaimed.items() if now - v[1] <= UNCLAIMED_S}
             early = self.unclaimed.pop(job_id, None)
+            # a job never reported (his app closed mid-job) mustn't wait forever: his ids start
+            # over at 1 when the app restarts, and an old entry would claim a new job's "done"
+            self.jobs = {k: v for k, v in self.jobs.items() if now - v[2] <= JOB_KEEP_S}
             if early is None:
-                self.jobs[job_id] = (kind, what)
+                self.jobs[job_id] = (kind, what, now)
         if early is not None:
             self._job_done((kind, what), early[0])
 
@@ -258,8 +276,15 @@ class Robots:
         say = str(say or "").strip()
         if not say:
             return _json({"error": "Say what Dummy should do, like 'pick up the pliers' or 'up 3 cm'."})
-        if why := self.dummy.can_drive(self.dummy.wait_idle()):
+        if stop_target(say):  # never behind the wait below: straight out
+            self.stop(["dummy"])
+            return _json({"ok": True, "done": "stopped"})
+        st = self.dummy.wait_idle()
+        if why := self.dummy.can_drive(st):
             return _json({"error": why})
+        if st.get("busy"):  # still on the last job: a new command would cut it off (mid-carry)
+            return _json({"error": "Dummy is still busy with the last thing. Say \"Dummy, stop\" "
+                                   "first if he should drop it."})
         r = self.dummy.say(say)
         if "error" in r:
             return _json({"error": r["error"]})
@@ -301,11 +326,17 @@ class Robots:
     def outlet_guard(self, outlet: str, on) -> str | None:
         """Why the power strip mustn't cut this outlet now, or None: Dummy's outlet (or all of them)
         off while he holds himself up would drop the arm."""
+        if isinstance(on, str):  # "false" is a non-empty string: read it as power_strip does
+            from power_strip import _TRUE
+            on = on.strip().lower() in _TRUE
         if self.dummy is None or on or str(outlet).strip().lower() not in ("dummy", "all"):
             return None
         st = self.dummy.state()
-        if "error" in st or st.get("limp"):
+        if st.get("limp"):
             return None
+        if "error" in st:  # his app closed: he may still hold himself up, and nobody can tell
+            return ("Dummy's app isn't running, so I can't tell whether he's limp: cutting his power "
+                    "could drop the arm. Use dummy_power with on=false, or Tudor switches it himself.")
         return ("Dummy is awake and holding himself up: cutting his power would drop the arm. "
                 "Use dummy_power with on=false: he parks and goes limp first.")
 

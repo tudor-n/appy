@@ -24,6 +24,7 @@ from robots.link import RobotLink
 ARM_WAIT_S = 20.0  # the ESP32 boots and shows up on USB or Wi-Fi
 APP_WAIT_S = 90.0  # the app may update and rebuild itself first (~10 s), then start the server
 GONE_WAIT_S = 10.0  # the app closing its server
+LIMP_FRESH_S = 30.0  # with his server gone, a limp reading this recent still counts
 IDLE_WAIT_S = 20.0  # a request waits this long for the one before it to finish
 DEFAULT_APP_CMD = "/usr/bin/python3 -I -S ~/.local/share/dummy/app/desktop/launcher.py"
 DEFAULT_CLOSE_CMD = "pkill -TERM -x dummy-desktop"  # the window quits like a close: it stops its server
@@ -35,14 +36,20 @@ def arm_present() -> bool:
     """The ESP32 is on USB, or answers to dummy.local on Wi-Fi."""
     if glob.glob("/dev/ttyUSB*") or glob.glob("/dev/ttyACM*"):
         return True
-    try:
-        socket.setdefaulttimeout(1.0)
-        socket.getaddrinfo("dummy.local", 3333)
-        return True
-    except OSError:
-        return False
-    finally:
-        socket.setdefaulttimeout(None)
+    # getaddrinfo has no timeout of its own (and setdefaulttimeout is process-wide): ask in a
+    # thread and give it 1 s
+    box: list[bool] = []
+
+    def look():
+        try:
+            socket.getaddrinfo("dummy.local", 3333)
+            box.append(True)
+        except OSError:
+            pass
+    t = threading.Thread(target=look, daemon=True)
+    t.start()
+    t.join(1.0)
+    return bool(box)
 
 
 def run_detached(command: str) -> Callable[[], None]:
@@ -75,7 +82,14 @@ class Dummy:
         self.arm_present, self.clock, self.sleep = arm_present, clock, sleep
         self.on_bedtime = on_bedtime  # (ok, what happened) once a bedtime has finished
         self.bed_job: int | None = None
+        self.early_done: dict[int, dict] = {}  # "done" events that beat sleep()'s reply
         self.last_state: dict = {}
+        self.last_state_at = float("-inf")
+        self.cancelled = threading.Event()  # a stop during a wake-up: don't turn Live on
+        # closing the app and cutting power takes ~10 s: off the event pump's thread, so Dummy
+        # keeps hearing from Appy meanwhile (tests run it in place)
+        self.background: Callable[[Callable[[], None]], None] = (
+            lambda f: threading.Thread(target=f, daemon=True, name="dummy-bedtime").start())
         self.lock = threading.Lock()  # one wake-up or bedtime at a time
 
     @classmethod
@@ -93,7 +107,7 @@ class Dummy:
     def state(self) -> dict:
         st = self.link.state()
         if "error" not in st:
-            self.last_state = st
+            self.last_state, self.last_state_at = st, self.clock()
         return st
 
     def can_drive(self, st: dict | None = None) -> str | None:
@@ -140,6 +154,7 @@ class Dummy:
         {"error": what stalled, "steps": [...]}."""
         if not self.lock.acquire(blocking=False):
             return {"error": "I'm already waking him up or putting him to bed"}
+        self.cancelled.clear()
         try:
             return self._wake_up()
         finally:
@@ -160,7 +175,7 @@ class Dummy:
                     if err := _strip_error(self.strip.switch(outlet, True)):
                         return fail(f"I couldn't switch the {outlet} outlet on: {err}")
                 steps.append("power on")
-            if not self._wait(self.arm_present, ARM_WAIT_S):
+            if not self._wait(lambda: self.arm_present() or self.cancelled.is_set(), ARM_WAIT_S):
                 return fail(f"the arm didn't show up within {ARM_WAIT_S:.0f} s, on USB or Wi-Fi "
                             "(is it plugged in?)")
             steps.append("arm found")
@@ -173,8 +188,10 @@ class Dummy:
             def ready() -> bool:
                 s = self.state()
                 return "error" not in s and bool(s.get("page_open"))
-            if not self._wait(ready, APP_WAIT_S, step=1.0):
+            if not self._wait(lambda: ready() or self.cancelled.is_set(), APP_WAIT_S, step=1.0):
                 return fail(f"Dummy's app didn't come up within {APP_WAIT_S:.0f} s")
+        if self.cancelled.is_set():  # "Dummy, stop" while he was booting: Live stays off
+            return fail("stopped before Live went on")
         r = self.link.wake()
         if "error" in r or not r.get("ok"):
             return fail(r.get("error") or r.get("result") or "he didn't take the wake-up")
@@ -190,8 +207,8 @@ class Dummy:
             return {"error": "I'm already waking him up or putting him to bed"}
         try:
             st = self.state()
-            if "error" in st:  # no server: power off only if we know he was left limp
-                if self.last_state.get("limp"):
+            if "error" in st:  # no server: power off only if we just saw him limp
+                if self.last_state.get("limp") and self.clock() - self.last_state_at <= LIMP_FRESH_S:
                     return {"ok": True, "done": self._power_off()}
                 return {"error": "Dummy's app isn't running, so I can't park him. I left his power on."}
             if st.get("limp"):
@@ -203,15 +220,24 @@ class Dummy:
             if "error" in r or not r.get("ok"):
                 return {"error": r.get("error") or r.get("result") or "he didn't take the bedtime"}
             self.bed_job = r.get("id")
+            if (early := self.early_done.pop(self.bed_job, None)) is not None:
+                self.on_event(early)
             return {"ok": True, "job": self.bed_job}
         finally:
             self.lock.release()
 
     def on_event(self, ev: dict) -> None:
         """The robot's events: a bedtime's park finishing closes the app and cuts the power."""
-        if ev.get("kind") != "done" or self.bed_job is None or ev.get("id") != self.bed_job:
+        if ev.get("kind") != "done":
+            return
+        if self.bed_job is None or ev.get("id") != self.bed_job:
+            if self.lock.locked():  # a bedtime may be waiting for sleep()'s reply
+                self.early_done = {**dict(list(self.early_done.items())[-4:]), ev.get("id"): ev}
             return
         self.bed_job = None
+        self.background(lambda: self._bed_done(ev))
+
+    def _bed_done(self, ev: dict) -> None:
         if not ev.get("ok"):
             self._bedtime(False, f"he didn't get parked ({ev.get('result')}), so his power stays on")
             return

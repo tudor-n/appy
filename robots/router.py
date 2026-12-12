@@ -24,6 +24,7 @@ from hearing_workaround import _NAMED as _APPY_NAMED  # "Appy" and how Whisper s
 FOLLOW_UP_S = 8.0  # focus: an answer to Appy's reply needs no name
 DEDUPE_S = 4.0
 SAME_TEXT = 0.6  # how alike two transcripts of one thing said are, at least
+KEEP_S = 120.0  # how long a heard line is kept for the other ear (it may wait behind a turn)
 ECHO_S = 3.0  # after Appy stops talking, Dummy's ear may still be transcribing his voice
 
 _ROBOT_NAMES = {
@@ -32,32 +33,50 @@ _ROBOT_NAMES = {
 }
 _ROBOT = {name: re.compile(rf"\b(?:{words})\b", re.IGNORECASE) for name, words in _ROBOT_NAMES.items()}
 _ANY_ROBOT = "|".join(_ROBOT_NAMES.values())
-_STOP_WORD = r"(?:stop(?:\s+(?:it|that|now|moving))?|freeze|halt|hold\s+it|stay)"
-_EVERYONE = r"(?:everyone|everybody|all\s+of\s+you|guys|robots|you\s+two)"
-_WHO = rf"(?:{_ANY_ROBOT}|{_EVERYONE})"
-_FILL = r"(?:hey|ok(?:ay)?|please|now|right\s+now|appy|and)"
-_STOP = re.compile(
-    rf"^\W*(?:{_FILL}\W+)*(?:(?P<who1>{_WHO})\W+(?:{_FILL}\W+)*)?{_STOP_WORD}"
-    rf"(?:\W+{_STOP_WORD})*(?:\W+(?P<who2>{_WHO}))?(?:\W+{_FILL})*\W*$",
-    re.IGNORECASE,
-)
+# A stop is a short line made only of stop words, names and filler ("Dummy, no, stop!", "stop
+# please dummy", "whoa whoa stop", "tell Dummy to stop"), with at least one stop word. Anything
+# else in it ("stop the music", "don't stop", "bus stop") and it isn't one.
+_STOP_WORDS = {"stop", "freeze", "halt", "stay", "holdit"}
+_FILLER = {"hey", "ok", "okay", "please", "now", "rightnow", "appy", "and", "no", "nope", "wait",
+           "whoa", "woah", "hold", "on", "it", "that", "moving", "tell", "make", "to", "you", "just",
+           "oh", "hang", "the", "robot", "arm", "both", "of"}
+_EVERYONE_WORDS = {"everyone", "everybody", "allofyou", "guys", "robots", "youtwo", "all"}
+_JOIN = [(re.compile(r"\bhold\s+it\b"), "holdit"), (re.compile(r"\bright\s+now\b"), "rightnow"),
+         (re.compile(r"\ball\s+of\s+you\b"), "allofyou"), (re.compile(r"\byou\s+two\b"), "youtwo")]
+_STOP_MAX_WORDS = 10
+
+
+def _stop_words(text: str) -> list[str] | None:
+    said = text.replace("\u2019", "'").lower()
+    for rx, word in _JOIN:
+        said = rx.sub(word, said)
+    words = re.findall(r"[a-z']+", said)
+    if not words or len(words) > _STOP_MAX_WORDS or not any(w in _STOP_WORDS for w in words):
+        return None
+    for w in words:
+        if not (w in _STOP_WORDS or w in _FILLER or w in _EVERYONE_WORDS
+                or any(rx.fullmatch(w) for rx in _ROBOT.values())):
+            return None
+    return words
 
 
 def stop_target(text: str) -> str | None:
     """Who a stop is for: "dummy", "fifi", "all" (everyone, or no name), or None: not a stop."""
-    m = _STOP.match(text.replace("’", "'"))
-    if not m:
+    if (words := _stop_words(text)) is None:
         return None
-    who = (m.group("who1") or m.group("who2") or "").lower()
-    for name, rx in _ROBOT.items():
-        if who and rx.fullmatch(who):
-            return name
+    for w in words:
+        for name, rx in _ROBOT.items():
+            if rx.fullmatch(w):
+                return name
+        if w in _EVERYONE_WORDS:
+            return "all"
     return "all"
 
 
 def stop_named(text: str) -> bool:
-    m = _STOP.match(text.replace("’", "'"))
-    return bool(m and (m.group("who1") or m.group("who2")))
+    words = _stop_words(text)
+    return bool(words and any(w in _EVERYONE_WORDS or any(rx.fullmatch(w) for rx in _ROBOT.values())
+                              for w in words))
 
 
 def names_appy(text: str) -> bool:
@@ -104,15 +123,22 @@ class Router:
         if replied:
             self.replied_at = now
 
+    def echo(self, at: float) -> bool:
+        """Appy was talking (or had just stopped) at `at`: Dummy's mic was hearing him."""
+        return self.talk_from <= at < self.quiet_from
+
     # ---------- the decision ----------
-    def _duplicate(self, text: str, source: str, now: float) -> bool:
-        self.recent = [r for r in self.recent if now - r[2] <= DEDUPE_S]
+    def _duplicate(self, text: str, source: str, at: float, now: float) -> bool:
+        """The other ear brought the same line within DEDUPE_S of this one, by when each was
+        heard (one may have waited in the queue behind a long turn)."""
+        self.recent = [r for r in self.recent if now - r[2] <= KEEP_S]
         norm = _norm(text)
-        for i, (other, src, _) in enumerate(self.recent):
-            if src != source and difflib.SequenceMatcher(None, norm, other).ratio() >= SAME_TEXT:
+        for i, (other, src, when) in enumerate(self.recent):
+            if (src != source and abs(at - when) <= DEDUPE_S
+                    and difflib.SequenceMatcher(None, norm, other).ratio() >= SAME_TEXT):
                 del self.recent[i]  # matched once: a third saying of it is new
                 return True
-        self.recent.append((norm, source, now))
+        self.recent.append((norm, source, at))
         return False
 
     def route(self, text: str, source: str, at: float | None = None) -> Route:
@@ -120,9 +146,9 @@ class Router:
         `at`: when the line came in (on the router's clock), if it waited in a queue."""
         now = self.clock()
         at = now if at is None else at
-        if source == "dummy_ear" and self.talk_from <= at < self.quiet_from:
+        if source == "dummy_ear" and self.echo(at):
             return Route("drop", note="Dummy's mic heard Appy talking")
-        if source in ("voice", "dummy_ear") and self._duplicate(text, source, now):
+        if source in ("voice", "dummy_ear") and self._duplicate(text, source, at, now):
             return Route("drop", note="the other mic already brought this")
         stop = stop_target(text) if source != "text" else None
         if stop and stop_named(text):

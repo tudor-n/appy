@@ -26,17 +26,23 @@ class RobotRequestTests(unittest.TestCase):
             "have dummy wave": "wave",
             "Dummy, up a bit": "up a bit",
             "dummy left 3 cm": "left 3 cm",
-            "Dummy, you're a good boy": "you're a good boy",
+            "Dummy, please wave": "wave",
+            "get dummy to put it down": "put it down",
+            "tell dummy he can relax": None,
             "dummy put it down": "put it down",
             "Dummy, relax": "relax",
         }
         for text, what in cases.items():
-            self.assertEqual(robot_request(text), ("dummy", {"say": what}), text)
+            self.assertEqual(robot_request(text), what and ("dummy", {"say": what}), text)
 
     def test_not_forced_talk_about_dummy(self):
         for text in ["dummy is cool", "how's dummy doing", "I fixed dummy's gripper today", "what's the weather",
                      "the dummy variable is wrong", "turn on the lamp", "is dummy awake?",
-                     "what can dummy do", "dummy needs a new servo"]:
+                     "what can dummy do", "dummy needs a new servo",
+                     # the review: none of these wakes him, or takes over the turn
+                     "fire dummy", "get dummy", "turn dummy", "so get dummy", "turn dummy around",
+                     "have Dummy and fifi met?", "Dummy, I am going to lunch",
+                     "Dummy, you're a good boy"]:
             self.assertIsNone(robot_request(text), text)
 
 
