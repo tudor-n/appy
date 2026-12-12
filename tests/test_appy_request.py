@@ -128,6 +128,43 @@ class AppyRequestTests(unittest.TestCase):
         self.assertEqual(code, 4)
         self.assertIn("skipped", err)
 
+    def test_usage_names_the_bash_timeout(self):
+        self.assertIn("600000", self.mod.USAGE)
+        self.assertIn("--wait-for", self.mod.USAGE)
+
+    def test_the_id_is_printed_with_how_to_resume(self):
+        with mock.patch.object(self.mod, "POLL_S", 0.2), mock.patch.object(self.mod, "WAIT_S", 0.5):
+            code, out, err = self.run_main("--port", str(self.port), "--wait", "t", "i")
+        self.assertEqual(code, 3)
+        (req,) = self.tablet.requests.open()
+        self.assertIn(req["id"], out)
+        self.assertIn(f"--wait-for {req['id']}", err)
+
+    def test_wait_for_resumes_without_posting_again(self):
+        req = self.tablet.post_request("Arm geometry", ["ArUco ID 3 to arm base"], None)
+        threading.Timer(0.2, lambda: self.tablet.answer(req["id"], {"0": "212 mm"},
+                                                        "client-0002")).start()
+        with mock.patch.object(self.mod, "POLL_S", 1), mock.patch.object(self.mod, "WAIT_S", 10):
+            code, out, _ = self.run_main("--port", str(self.port), "--wait-for", req["id"])
+        self.assertEqual(code, 0)
+        self.assertIn("- ArUco ID 3 to arm base: 212 mm", out)
+        self.assertEqual(len(self.posted), 1)  # only the post_request above
+        # already answered: printed at once
+        code, out, _ = self.run_main("--port", str(self.port), "--wait-for", req["id"])
+        self.assertEqual(code, 0)
+        self.assertIn("212 mm", out)
+
+    def test_wait_for_bad_or_unknown_id(self):
+        for argv in (["--wait-for"], ["--wait-for", "../x"], ["--wait-for", "r-1", "extra"]):
+            code, _, err = self.run_main("--port", str(self.port), *argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("usage: appy-request", err)
+        code, _, err = self.run_main("--port", str(self.port), "--wait-for", "r-nope")
+        self.assertEqual(code, 1)
+        self.assertIn("r-nope", err)
+        code, _, err = self.run_main("--port", str(free_port()), "--wait-for", "r-nope")
+        self.assertEqual(code, 1)
+        self.assertIn("Appy isn't running", err)
 
 if __name__ == "__main__":
     unittest.main()

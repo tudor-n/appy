@@ -6,7 +6,7 @@ from unittest import mock
 
 from taste.llm import LLMError
 from tablet import mermaid
-from tablet.mermaid import Diagrams, MermaidError, llm_fixer, render_mermaid
+from tablet.mermaid import Diagrams, MermaidError, MermaidUnavailable, llm_fixer, render_mermaid
 
 STDERR = """
 Error: Parse error on line 2:
@@ -137,6 +137,169 @@ class DiagramsTests(unittest.TestCase):
         def fix(src, err):
             raise RuntimeError("model down")
         self.assertIsNone(Diagrams(fix=fix, render=render).draw("bad"))
+
+
+class UnavailableTests(unittest.TestCase):
+    """Not installed, can't start, or too slow: nothing the model could fix in the source."""
+
+    def test_render_says_unavailable(self):
+        with mock.patch.object(mermaid, "mmdc_path", return_value=Path("/nope/mmdc")):
+            with self.assertRaises(MermaidUnavailable):
+                render_mermaid("graph TD")
+        with mock.patch.object(mermaid, "mmdc_path", return_value=Path("/bin/true")):
+            for exc in (subprocess.TimeoutExpired("mmdc", 30), PermissionError("denied")):
+                with mock.patch.object(mermaid, "_run", side_effect=exc):
+                    with self.assertRaises(MermaidUnavailable):
+                        render_mermaid("graph TD")
+        self.assertTrue(issubclass(MermaidUnavailable, MermaidError))
+
+    def test_no_fix_is_asked_for(self):
+        fixes = []
+
+        def render(src):
+            raise MermaidUnavailable("drawing took longer than 30 s")
+        d = Diagrams(fix=lambda s, e: fixes.append(s) or "x", render=render)
+        self.assertIsNone(d.draw("graph TD"))
+        self.assertEqual(fixes, [])
+
+
+class BudgetTests(unittest.TestCase):
+    """One show() call has SHOW_BUDGET_S for all its diagrams; the ones left when it runs out
+    show as text ("couldn't draw this diagram")."""
+
+    def setUp(self):
+        self.now = 0.0
+
+    def clock(self):
+        return self.now
+
+    def test_diagrams_past_the_budget_are_not_drawn(self):
+        seen = []
+
+        def render(src):
+            seen.append(src)
+            self.now += 30
+            return b"PNG"
+        draw = Diagrams(render=render, clock=self.clock).drawer(45)
+        self.assertEqual([draw("a"), draw("b"), draw("c")], [b"PNG", b"PNG", None])
+        self.assertEqual(seen, ["a", "b"])
+        # a new show() gets a new budget
+        self.assertEqual(Diagrams(render=render, clock=self.clock).drawer(45)("d"), b"PNG")
+
+    def test_the_render_timeout_is_what_is_left(self):
+        timeouts = []
+
+        def fake(src, timeout):
+            timeouts.append(timeout)
+            self.now += 40
+            return b"PNG"
+        with mock.patch.object(mermaid, "render_mermaid", side_effect=fake):
+            draw = Diagrams(clock=self.clock).drawer(45)
+            draw("a")
+            draw("b")
+        self.assertEqual(timeouts, [mermaid.RENDER_TIMEOUT_S, 5])
+
+    def test_no_fix_without_time_for_it(self):
+        fixes = []
+
+        def render(src):
+            self.now += 40
+            raise MermaidError("Parse error")
+        draw = Diagrams(fix=lambda s, e: fixes.append(s) or "x", render=render,
+                        clock=self.clock).drawer(45)
+        self.assertIsNone(draw("bad"))
+        self.assertEqual(fixes, [])
+
+    def test_show_uses_one_budget(self):
+        import tempfile
+
+        from tablet.hub import Tablet
+        seen = []
+
+        def render(src):
+            seen.append(src)
+            self.now += 30
+            return mermaid_png()
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Tablet(Path(tmp), diagrams=Diagrams(render=render, clock=self.clock),
+                       probe=lambda url: False)
+            md = "\n\n".join(f"```mermaid\ngraph TD; {x}-->B\n```" for x in "ABC")
+            import json
+            result = json.loads(t.show("text", md))
+        self.assertEqual((result["diagrams"], result["undrawn"]), (2, 1))
+        self.assertEqual(len(seen), 2)
+
+
+def mermaid_png() -> bytes:
+    import cv2
+    import numpy as np
+    return cv2.imencode(".png", np.full((20, 40, 3), 128, np.uint8))[1].tobytes()
+
+
+class RunTests(unittest.TestCase):
+    """mmdc past its time: SIGTERM first (puppeteer then closes the Chrome it started, which
+    runs detached), SIGKILL only if it hangs on."""
+
+    def fake_popen(self, exits_on_term: bool):
+        calls = []
+
+        class Proc:
+            returncode = None
+
+            def __init__(self, cmd, **kw):
+                calls.append(("start", kw.get("env", {}).get("PUPPETEER_SKIP_DOWNLOAD")))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def communicate(self, timeout=None):
+                calls.append(("communicate", timeout))
+                if self.returncode is None:
+                    raise subprocess.TimeoutExpired("mmdc", timeout)
+                return "", ""
+
+            def wait(self, timeout=None):
+                calls.append(("wait", timeout))
+                if self.returncode is None:
+                    raise subprocess.TimeoutExpired("mmdc", timeout)
+                return self.returncode
+
+            def terminate(self):
+                calls.append(("terminate",))
+                if exits_on_term:
+                    self.returncode = -15
+
+            def kill(self):
+                calls.append(("kill",))
+                self.returncode = -9
+        return Proc, calls
+
+    def test_terminate_then_wait(self):
+        Proc, calls = self.fake_popen(exits_on_term=True)
+        with mock.patch.object(mermaid.subprocess, "Popen", Proc):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                mermaid._run(["mmdc"], 1.0)
+        names = [c[0] for c in calls]
+        self.assertIn("terminate", names)
+        self.assertNotIn("kill", names)
+        self.assertEqual(calls[0], ("start", "1"))
+
+    def test_kill_when_it_hangs_on(self):
+        Proc, calls = self.fake_popen(exits_on_term=False)
+        with mock.patch.object(mermaid.subprocess, "Popen", Proc):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                mermaid._run(["mmdc"], 1.0)
+        names = [c[0] for c in calls]
+        self.assertLess(names.index("terminate"), names.index("kill"))
+        self.assertIn(("wait", mermaid.KILL_GRACE_S), calls)
+
+    def test_a_real_quick_process(self):
+        import sys
+        done = mermaid._run([sys.executable, "-c", "import sys; print('hi'); sys.exit(3)"], 10)
+        self.assertEqual((done.returncode, done.stdout.strip()), (3, "hi"))
 
 
 class FixerTests(unittest.TestCase):

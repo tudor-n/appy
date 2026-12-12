@@ -340,7 +340,7 @@
     cls(A.older, 'off', S.idx >= shown.length - 1); cls(A.newer, 'off', S.idx === 0);
     txt(A.cap, item ? (item.caption ? item.caption + ' · ' : '') + item.label + ' · ' + item.when +
         ' \u00b7 ' + (S.idx + 1) + ' / ' + shown.length : '');
-    var key = item ? item.id + '@' + item.when : 'empty';
+    var key = item ? L.shownKey(item) : 'empty';
     if (SH.key === key) return;
     SH.key = key; SH.img = null; clear(SH.view); clear(SH.scroll.inner);
     var isImage = item && item.type === 'image';
@@ -629,7 +629,7 @@
     api('GET', '/api/tablet/state', null, function (st, data) {
       if (id !== S.loop) return;
       if (st === 200 && data) {
-        var newest = data.shown.length ? data.shown[0].id + '@' + data.shown[0].when : null;
+        var newest = L.shownKey(data.shown[0]);
         var jump = L.shouldJump(S.newest, newest, S.screen);
         S.newest = newest; S.state = data; S.version = data.version;
         // something new while typing: not pulled from under the keyboard (it waits on SHOWN)

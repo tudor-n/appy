@@ -4,7 +4,7 @@ self-started turn (source "whiteboard") whatever happened.
 
 The steps: frames (whiteboard/frames.py) -> the sharpest -> is it a board? -> straighten and
 clean (board.py) -> Gemma reads it (read.py) -> to-dos -> diagrams drawn (tablet.mermaid,
-one fix each; a failure shows the cropped photo) -> the photo and Markdown kept on the laptop ->
+one fix each, one time budget for all; a failure shows the cropped photo) -> the photo and Markdown kept on the laptop ->
 a desk note and tasks (by code) -> the tablet -> "copy that". Then, 15 minutes on, if the camera
 still shows the board, one reminder.
 """
@@ -22,6 +22,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
+from tablet.mermaid import SHOW_BUDGET_S
 from taste.llm import LLMError
 from whiteboard import board
 from whiteboard.frames import CaptureError
@@ -181,8 +182,11 @@ class Whiteboard:
         todos = sort_todos(reading["lines"], reading["todos"])
         t = time.monotonic()
         diagrams = []
+        # one time budget for all of them, like a tablet show(); past it (or when mmdc can't
+        # draw at all) draw_src gives None without asking for a fix, and the crop is shown
+        deadline = self.diagrams.clock() + SHOW_BUDGET_S
         for d in reading["diagrams"]:
-            png, src = self.diagrams.draw_src(d["mermaid"])
+            png, src = self.diagrams.draw_src(d["mermaid"], deadline)
             diagrams.append({"caption": d["caption"], "mermaid": src, "drawn": png is not None,
                              "png": png, "crop": None if png else board.crop(clean, d["box"])})
         timings["diagrams"] = time.monotonic() - t

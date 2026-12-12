@@ -222,11 +222,29 @@ class PresenceLeftOutTests(unittest.TestCase):
         ])
 
     def test_presence_prompt_with_memory_notes_in_front(self):
-        # run_turn puts memory notes and attached notes before the prompt, after the stamp
+        # run_turn puts memory notes and attached notes before the prompt, after the stamp:
+        # only the prompt (the last paragraph) is replaced, the notes stay
         stamp = tools.turn_stamp("03:20 PM")
         content = (f"{stamp} [Memory changed since your last reply: a]\n\n"
                    "[presence] Tudor just came back into the room. Greet him in one short line.")
-        self.assertEqual(render([{"role": "user", "content": content}]), PRESENCE_LINE)
+        self.assertEqual(render([{"role": "user", "content": content}]).splitlines(),
+                         ["User: [Memory changed since your last reply: a]", PRESENCE_LINE])
+
+    def test_a_tablet_note_riding_on_a_self_started_turn_is_kept(self):
+        from tablet.voice import note_line, request_turn
+        stamp = tools.turn_stamp("03:20 PM")
+        note = note_line({"text": "the bracket is 42 mm", "at": "2026-12-12T15:19:00"})
+        for prompt in (request_turn({"items": ["a", "b"], "project": "arm"}),
+                       "[presence] Tudor just came back into the room. Greet him in one short line."):
+            text = render([{"role": "user", "content": f"{stamp} {note}\n\n{prompt}"}])
+            self.assertEqual(text.splitlines(), [f"User: {note}", PRESENCE_LINE], prompt)
+
+    def test_the_tablet_request_prompt_is_recognised(self):
+        from tablet.voice import request_turn
+        stamp = tools.turn_stamp("03:20 PM")
+        for req in ({"items": ["a"]}, {"items": ["a", "b", "c"], "project": "arm"}):
+            text = render([{"role": "user", "content": f"{stamp} {request_turn(req)}"}])
+            self.assertEqual(text, PRESENCE_LINE)
 
     def test_tudor_saying_presence_is_kept(self):
         text = render([{"role": "user", "content": "what does the presence thing do?"}])

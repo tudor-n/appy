@@ -10,6 +10,7 @@ import numpy as np
 import whiteboard
 from taste.llm import LLMError
 from tablet.clipboard import Copyable
+from tablet.mermaid import SHOW_BUDGET_S, Diagrams, MermaidUnavailable
 from tablet.store import ShownStore
 from tests.fakes import capture_stdout
 from tests.test_whiteboard_board import clutter, scene
@@ -55,7 +56,14 @@ class FakeLLM:
 
 
 class FakeDiagrams:
-    def draw_src(self, src):
+    def __init__(self):
+        self.deadlines = []
+
+    def clock(self):
+        return 100.0
+
+    def draw_src(self, src, deadline=None):
+        self.deadlines.append(deadline)
         return (png(), src + "\n%% fixed") if "??" not in src else (None, src)
 
 
@@ -107,8 +115,8 @@ class JobTests(unittest.TestCase):
         self.present, self.mode = True, "banter"
         self.runs = []
 
-    def make(self, camera=None, llm=None, desk="default", tablet=True, run=None):
-        return Whiteboard(camera or FakeCamera(), llm or FakeLLM(), FakeDiagrams(),
+    def make(self, camera=None, llm=None, desk="default", tablet=True, run=None, diagrams=None):
+        return Whiteboard(camera or FakeCamera(), llm or FakeLLM(), diagrams or FakeDiagrams(),
                           store_dir=self.root / "wb",
                           tablet=SimpleNamespace(store=self.store) if tablet else None,
                           desk=self.desk if desk == "default" else desk, copyable=self.copyable,
@@ -217,6 +225,42 @@ class JobTests(unittest.TestCase):
         self.make(desk=None, tablet=False).start()
         self.assertIn("not filed on the desk (the desk is off)", self.queued[0][1])
         self.assertIn("not on the tablet", self.queued[0][1])
+
+    # -- diagrams: one time budget per capture, mmdc missing --------------------------------
+    def test_the_diagrams_share_one_time_budget(self):
+        diagrams = FakeDiagrams()
+        self.make(diagrams=diagrams).start()
+        self.assertEqual(diagrams.deadlines, [100.0 + SHOW_BUDGET_S] * 2)
+
+    def test_out_of_time_the_rest_show_as_photos_without_a_fix(self):
+        now, fixes = [0.0], []
+
+        def render(src):
+            now[0] += SHOW_BUDGET_S + 1  # the first diagram eats the whole budget
+            return png()
+        reading = dict(READING, diagrams=[dict(READING["diagrams"][0]),
+                                          dict(READING["diagrams"][0], caption="second")])
+        self.make(llm=FakeLLM(reading), diagrams=Diagrams(
+            fix=lambda src, err: fixes.append(src) or src, render=render,
+            clock=lambda: now[0])).start()
+        self.assertEqual(fixes, [])
+        captions = [i["caption"] for i in self.store.shown()]
+        self.assertIn("second: couldn't turn this into a diagram", captions)
+        self.assertIn("one diagram drawn", self.queued[0][1])
+        self.assertIn("one diagram it couldn't turn into a diagram", self.queued[0][1])
+
+    def test_mmdc_unavailable_asks_no_fix_and_shows_the_crop(self):
+        fixes = []
+
+        def render(src):
+            raise MermaidUnavailable("the Mermaid renderer isn't installed")
+        self.make(diagrams=Diagrams(fix=lambda src, err: fixes.append(src) or src,
+                                    render=render)).start("fifi")
+        self.assertEqual(fixes, [])
+        shown = self.store.shown()
+        self.assertEqual(sum("couldn't turn this into a diagram" in i["caption"] for i in shown), 2)
+        self.assertIn("two diagrams it couldn't turn into a diagram", self.queued[0][1])
+        self.assertEqual(self.desk.notes[0][1].count("couldn't turn this into a diagram"), 2)
 
     # -- the reminder ------------------------------------------------------------------------
     def test_still_on_the_board_after_15_minutes(self):

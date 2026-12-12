@@ -612,6 +612,9 @@ def main():
         tools.new_turn(user_text)
         log.user(text=user_text, source=source)
         ear.pause()
+        # a status turn like any other: takes back a typed message's queue_turn, and a spoken
+        # one's "listening"; "idle" at the end, as run_turn's finally does
+        status.begin_turn(queued=source == "text")
         try:
             print(f"Appy [{expression}]: {line}\n", flush=True)
             speaker.speak(line)
@@ -622,6 +625,7 @@ def main():
                                                      presence.place_words()))
             speaker.wait()
         finally:
+            status.set_phase("idle")
             ear.resume(grace=ECHO_GRACE_S)
             ducker.release("user")
             turn_done()

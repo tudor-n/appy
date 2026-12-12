@@ -80,6 +80,17 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(when("2026-12-10T09:05:00", now), "12-10 09:05")
         self.assertEqual(when(None, now), "")
 
+    def test_an_item_carries_a_stable_shown_key(self):
+        # "when" changes format at midnight; the page keys "something new" on shown_seq
+        from tablet.view import item_view
+        item = {"id": "s-1", "kind": "text", "type": "text", "blocks": [], "shown_seq": 7,
+                "shown_at": "2026-12-12T23:59:00", "created": "2026-12-12T23:59:00"}
+        before = item_view(item, datetime(2026, 12, 12, 23, 59, 30))
+        after = item_view(item, datetime(2026, 12, 13, 0, 0, 30))
+        self.assertNotEqual(before["when"], after["when"])
+        self.assertEqual(before["shown_seq"], 7)
+        self.assertEqual(before["shown_seq"], after["shown_seq"])
+
 
 class HubTests(unittest.TestCase):
     def setUp(self):
@@ -308,6 +319,37 @@ class ServerTests(unittest.TestCase):
                      headers={"Content-Type": "application/json"})
         self.assertEqual(conn.getresponse().status, 400)
         conn.close()
+
+    def test_a_bad_content_length_is_refused(self):
+        import socket
+        for length in ("-1", "-5", "x", "1e3", "\xb2"):
+            s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+            s.sendall((f"POST /api/tablet/pair HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                       f"Content-Type: application/json\r\nContent-Length: {length}\r\n\r\n")
+                      .encode())
+            try:
+                head = s.recv(200)
+            finally:
+                s.close()
+            self.assertTrue(head.startswith(b"HTTP/1.0 400"), (length, head))
+
+    def test_a_stalled_peer_times_out(self):
+        import socket
+        self.assertGreater(server_mod._Handler.timeout, server_mod.WAIT_S)
+        with mock.patch.object(server_mod._Handler, "timeout", 0.5):
+            s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+            s.sendall((f"POST /api/tablet/pair HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                       "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{").encode())
+            t0 = time.monotonic()
+            try:
+                s.recv(200)  # the server gives up and closes (or answers), well before 5 s
+            finally:
+                s.close()
+            self.assertLess(time.monotonic() - t0, 4)
+            # the long-poll waits on a Condition, not the socket: the timeout doesn't cut it short
+            v = self.call("GET", "/api/tablet/state")[1]["version"]
+            threading.Timer(1.0, self.t.changed).start()
+            self.assertEqual(self.call("GET", f"/api/tablet/wait?since={v}")[1], {"version": v + 1})
 
     def test_unknown(self):
         self.assertEqual(self.call("GET", "/nope")[0], 404)
