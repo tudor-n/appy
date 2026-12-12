@@ -163,3 +163,29 @@ class Activity:
 - A window event arriving before `hello` (or `hello` lost): `event()` must work with an unknown window (Task 2: activation first).
 - Spectacle missing or failing (Wayland session gone): `look` returns an error JSON (Task 3).
 - "Close the terminal" with Appy running in one of five konsoles, the active one his own: asks which among the other four, never his (Task 4).
+
+## As built (notes for review)
+
+- `activity.build()` returns the `Activity` (not a tuple); `Activity.start(scripts=None,
+  service=None) -> bool` owns the D-Bus name, loads and runs the KWin script and starts the 30 s
+  ticker; `stop()` unloads it. A taken name (a second Appy) or KWin failing leaves
+  `watching == False` and Appy runs on: no hint, `apps` can only open, `look("screen")` uses the
+  mouse's monitor.
+- Extra reading API on `Activity` beyond the interface block: `place()`, `recent_switches()`,
+  `today()` (today's totals dict), `wait_done(action, timeout)` / `forget_done()` (the one-shot
+  scripts' `done` event), `is_private(window)`, `watching`.
+- Messengers and mail (Discord, ZapZap/WhatsApp, Telegram, Signal, Slack, Thunderbird, KMail…)
+  have their titles dropped like browsers: chat titles name people.
+- The watcher sends caption changes for the active window only (enough for the hint and the
+  current app; the open-window list refreshes a caption when that window is activated).
+- `look` asks for at most 80 words (≤ 120 enforced in code): live on 12 Dec the Mac generated
+  ~16 tokens/s (first token 3.4 s), so a ~90-word description took 9–12 s in all; shorter is
+  faster. The screenshot is sent as JPEG q92.
+- `Apps.watching` (property) and `AppIndex.confident(name)` feed the forced route; the route
+  calls `_apps.index.confident`, `_apps.is_open`.
+- `tests/test_screen_wiring.py` checks `main()`'s wiring in its source, like the tablet's.
+- Verified live, read-only: the watcher's hello (screens, 11 windows, the active one), the hint
+  (`Claude Code on fifi`), `apps list`, the close and raise scripts against a window id that
+  doesn't exist (`found: 0`, nothing closed), every script unloaded afterwards; a real
+  screenshot → Gemma round trip (`dev/check_look.py`). Not verified live: opening or closing a
+  real app (not allowed while Tudor's away), `kstart --application` launching.
