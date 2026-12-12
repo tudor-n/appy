@@ -3,8 +3,7 @@
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
 ## jv4.5.3
-- "Grab the whiteboard" (or "for Fifi"): with Dummy's camera turned to the board, you read it in the background, file the text word for word as a desk note, turn the to-dos into tasks and draw the diagrams on the tablet. What you can't read, you say so; you never guess.
-- If the camera isn't turned back afterwards, you remind him once after a quarter of an hour.
+- "Grab the whiteboard": you read it through Dummy's camera and file it as a desk note, with its diagrams on the tablet.
 
 ## jv4.5.2
 - You hear his Claude Code sessions: you tell him when one needs him, and "how's my Claude usage?" shows the numbers.
