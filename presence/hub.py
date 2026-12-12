@@ -119,6 +119,11 @@ class Hub:
         if self.remarks is not None:
             self.remarks.topics = topics
 
+    def set_screen(self, screen) -> None:
+        """What screen remarks read (presence.screen.ScreenWatch; 4.5 PR 5). None: none."""
+        if self.remarks is not None:
+            self.remarks.screen = screen
+
     def place_line(self) -> str | None:
         p = self._live()
         return None if p is None else p.place_line()

@@ -387,6 +387,9 @@ _OPENER_ANGLES = {
     "follow_up": "ask how it's holding up or how it turned out",
     "idea": "share an idea or opinion of your own about it, then ask what he thinks",
     "memory": "bring it up casually, to get a chat going",
+    # 4.5 PR 5: what he's on, on the laptop (presence/screen.py), never more than that
+    "screen": "make one light remark about it, from only this fact; don't guess what he's "
+              "doing in it",
 }
 
 
@@ -446,6 +449,35 @@ def event_turn(event: str, place: str, hour: int, offer_music: bool, clock_text:
                 f"what's on; you may ask whether to switch it off, as one yes/no question. No "
                 f"other offer. {NO_NAME}")
     raise ValueError(f"unknown event: {event}")
+
+
+# Screen events (Appy 4.5 PR 5, presence/screen.py): what each one asks for
+_SCREEN_ANGLES = {
+    "stretch": "react to how long he's been on it, in your own words",
+    "opened": "react to him opening it, in your own words",
+    "back": "welcome him back to it, in your own words",
+}
+
+
+def screen_turn(kind: str, fact: str, place: str, hour: int, also: str = "") -> str:
+    """A line about what he's doing on the laptop: a long stretch, a notable app just opened, or
+    back on a project after days away (`fact`, one real thing from presence/screen.py). `also`:
+    one more thing that's true and may tie in (the printer, for the slicer)."""
+    angle = _SCREEN_ANGLES.get(kind, _SCREEN_ANGLES["opened"])
+    extra = f" Also true right now: {also.strip().rstrip('.')}." if also else ""
+    return (f"[presence] On the laptop: {fact.strip().rstrip('.')}. He's {_where(place)}, and "
+            f"it's {_part_of_day(hour)}.{extra} Say one short, spoken line: {angle}. Only what's "
+            f"given: don't guess what he's working on or what's in it. At most one question; "
+            f"no offer, no list. {NO_NAME}")
+
+
+def printer_now(p: dict | None) -> str | None:
+    """The printer's state in words, for a line about the slicer (None: no printer known)."""
+    if not p:
+        return None
+    if fact := _printer_fact({"file": "", "error": None, "percent": 0, "minutes_left": 0, **p}):
+        return fact
+    return "the 3D printer is off" if p.get("state") == "off" else "the 3D printer is idle"
 
 
 def backoff_turn() -> str:

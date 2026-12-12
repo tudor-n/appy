@@ -412,3 +412,74 @@ class OpenersWiringTests(unittest.TestCase):
         source, backoff = self.due(r, "backoff", "desk", 0)
         self.assertEqual(source, "proactive")
         self.assertIn("in no mood for conversation", backoff)
+
+
+class ScreenWiringTests(unittest.TestCase):
+    """Appy 4.5 PR 5: a due screen event or screen opener becomes a "proactive" turn."""
+
+    setUp, remarks, due = (OpenersWiringTests.setUp, OpenersWiringTests.remarks,
+                           OpenersWiringTests.due)
+
+    def watch(self, r):
+        from datetime import date
+
+        from presence.screen import ScreenWatch
+        from tests.fakes import FakeActivity
+        self.t = 1000.0
+        self.activity = FakeActivity(lambda: self.t)
+        r.screen = ScreenWatch(self.activity, today=lambda: date(2026, 12, 12))
+        return r.screen
+
+    def screen_due(self, r):
+        ev = r.screen.event()
+        self.assertIsNotNone(ev)
+        r._screen_ev, r._event = ev, "screen"
+        return self.due(r, "event", "desk", 0, "screen")
+
+    def test_a_due_screen_event_is_queued_as_proactive(self):
+        r = self.remarks()
+        self.watch(r)
+        self.activity.days = {"fifi": 5}
+        self.activity.show("the terminal", "fifi")
+        self.t += 600
+        source, text = self.screen_due(r)
+        self.assertEqual(source, "proactive")
+        self.assertIn("he's back on fifi in Claude Code, after 5 days away from it", text)
+        self.assertIn("don't guess", text)
+        r.result(True, "Fifi again, after five days?")
+        self.assertIsNone(r.screen.event())             # told
+
+    def test_bambu_line_gets_the_printer(self):
+        r = self.remarks(state=lambda place: {"printer": lambda: {"state": "idle"},
+                                              "led": lambda: False})
+        self.watch(r)
+        self.activity.show("Bambu Studio", opened=True)
+        _, text = self.screen_due(r)
+        self.assertIn("he just opened Bambu Studio", text)
+        self.assertIn("the 3D printer is idle", text)
+        r.result(False)
+        self.queued.clear()
+        self.activity.show("KiCad", opened=True)
+        _, kicad = self.screen_due(r)
+        self.assertNotIn("printer", kicad)
+
+    def test_screen_opener_kind_in_rotation(self):
+        r = self.remarks(state=lambda place: {})
+        self.watch(r)
+        self.activity.show("the terminal", "appy")
+        self.t += 40 * 60
+        source, text = self.due(r, "opener", "desk", 0)  # the only kind with material
+        self.assertEqual(source, "proactive")
+        self.assertIn("The thing: Claude Code on appy, for the last 40 min.", text)
+        r.result(True, "Still on appy?")
+        self.assertIsNone(r.screen.topic())              # used up for today
+        self.queued.clear()
+        self.assertIsNone(self.due(r, "opener", "desk", 0))  # nothing else: skipped
+
+    def test_no_screen_opener_away_from_the_desk(self):
+        r = self.remarks(state=lambda place: {})
+        self.watch(r)
+        self.activity.show("the terminal", "appy")
+        self.t += 40 * 60
+        self.assertIsNone(self.due(r, "opener", "workbench", 0))
+        self.assertIsNotNone(r.screen.topic())           # not used up

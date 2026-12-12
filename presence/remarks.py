@@ -22,6 +22,10 @@ docs/superpowers/specs/2026-12-04-remarks-design.md.
   bench), "backoff" (two of those lines went unanswered) and "opener" (a random quiet stretch,
   at a spot he has settled at). In focus they aren't due at all: nothing is used up. The
   back-off silences only them; remarks, "back" lines and breaks go on as before.
+- Screen events (4.5 PR 5, presence/screen.py): with a ScreenWatch in `screen`, one more event,
+  "screen" (a long stretch in one app, a notable app opened, back on a project after days away),
+  only while he's settled at the desk, so the cameras and the window agree. The ScreenEvent is
+  kept beside the pending line (screen_event()) and told to the watch once said.
 """
 from __future__ import annotations
 
@@ -186,6 +190,9 @@ class Remarks:
         self.openers, self._hour = openers, hour
         self._rng = rng or random.Random()
         self.topics = None  # presence.topics.OpenerTopics, once main.py has made them
+        self.screen = None  # presence.screen.ScreenWatch (4.5 PR 5), once main.py has made it
+        self._screen_ev = None                  # the screen event the pending line is about
+        self._screen_err: str | None = None     # the last failure reading it (logged once)
         self._on_result = on_result  # told what became of each due line (the printer's marks)
         self._lock = threading.Lock()
         self._place: str | None = None
@@ -302,14 +309,14 @@ class Remarks:
             return None
         if self.openers.backoff_due():
             return ("backoff", place, 0)
-        event = self._event_due(now, place)
+        event = self._event_due(now, place, settled)
         if event is not None and self.openers.event_ok():
             return ("event", place, 0, event)
         if settled and self.openers.opener_due():
             return ("opener", place, 0)
         return None
 
-    def _event_due(self, now: float, place: str) -> str | None:
+    def _event_due(self, now: float, place: str, settled: bool = True) -> str | None:
         if self._music_stopped_at is not None \
                 and now - self._music_stopped_at >= self._t.music_off_s:
             return "music_stopped"
@@ -323,7 +330,23 @@ class Remarks:
             idle_from = max(self._devices_since, self._bench_at or self._devices_since)
             if now - idle_from >= self._t.idle_s:
                 return "devices_idle"
+        if self.screen is not None and place == "desk" and settled:
+            if self._screen_due() is not None:
+                return "screen"
         return None
+
+    def _screen_due(self):
+        """The screen event due now (kept for the line), or None; a failure is logged once."""
+        try:
+            ev = self.screen.event()
+            self._screen_err = None
+        except Exception as exc:
+            ev, err = None, f"{type(exc).__name__}: {exc}"
+            if err != self._screen_err:
+                self._screen_err = err
+                self._log(f"[presence] screen: {err}")
+        self._screen_ev = ev
+        return ev
 
     def _late_slot(self) -> str | None:
         """"21" (after 21:00) or "00" (after midnight) while that one isn't said yet tonight."""
@@ -343,6 +366,11 @@ class Remarks:
                 self._late_done.update(("21", "00") if slot == "00" else ("21",))
         elif event == "devices_idle":
             self._devices_told = True
+        elif event == "screen" and self.screen is not None:
+            try:
+                self.screen.told(self._screen_ev)
+            except Exception as exc:
+                self._log(f"[presence] screen: {type(exc).__name__}: {exc}")
 
     def _busy(self, now: float) -> bool:
         # a voice start whose turn was thrown away never ends: it stops blocking after a while
@@ -378,6 +406,7 @@ class Remarks:
                 else:  # a yes now isn't to an older offer (review)
                     self.offers.superseded()
             self._pending, self._offering, self._event = None, None, None
+            self._screen_ev = None
         if self._on_result is not None:
             self._on_result(said)
 
@@ -387,6 +416,12 @@ class Remarks:
         if self.openers is not None:
             self.openers.skip_opener()
         self.result(False)
+
+    def screen_event(self):
+        """The screen event (presence.screen.ScreenEvent) the pending line is about, or None."""
+        with self._lock:
+            return self._screen_ev if self._pending is not None and self._event == "screen" \
+                else None
 
     def offering(self, keys) -> None:
         """What the queued line offers (OFFERS keys), counted once it's said."""
@@ -482,7 +517,10 @@ class Remarks:
             p = self._pending
             return (p is not None and self._mode() == "banter" and not self._on_break
                     and not self._busy(self._clock()) and self._quiet_from < p[2]
-                    and (p[0] in ("break",) + PROACTIVE or self._place == p[1]))
+                    and (p[0] in ("break",) + PROACTIVE or self._place == p[1])
+                    # a screen line needs him at the desk still (4.5 PR 5)
+                    and not (p[0] == "event" and self._event == "screen"
+                             and self._place != "desk"))
 
     def take_break(self, on: bool) -> None:
         """He said he's taking a break, or that he's back. Back: a fresh hour, and where he is
