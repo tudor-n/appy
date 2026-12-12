@@ -71,6 +71,7 @@ class DeskAddBody(BaseModel):
     section: Optional[str] = None
     said: str = ""
     session: str = ""
+    body: Optional[str] = None  # a note's extra lines (a whiteboard's Markdown)
 
 
 class DeskItemBody(BaseModel):
@@ -293,7 +294,8 @@ def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = Non
     @app.post("/desk/add", dependencies=guarded)
     def desk_add(body: DeskAddBody):
         result = on_desk(desk.add if desk else None, body.kind, body.text, body.project,
-                         body.due, body.remind, body.prio, body.section, body.said, body.session)
+                         body.due, body.remind, body.prio, body.section, body.said, body.session,
+                         body=body.body)
         _say(f'desk add {result["project"] or "general"} {result["kind"]} '
              f'"{_short(body.text)}" -> {result["commit"]}')
         return result
