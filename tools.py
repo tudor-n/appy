@@ -549,9 +549,10 @@ WHITEBOARD_TOOL_SCHEMAS = [
         "function": {
             "name": "whiteboard",
             "description": (
-                "Read the whiteboard through Dummy's camera (grab / read the whiteboard): it "
-                "runs in the background, files it on the desk and puts it on the tablet; you "
-                "get the result later. project: a slug from [Projects] if he names one."
+                "Capture the whiteboard, only when he asks for the whiteboard (grab / read "
+                "it), never for what Dummy or a camera sees: it runs in the background, files it "
+                "on the desk and puts it on the tablet; you get the result later. project: a "
+                "slug from [Projects] if he names one."
             ),
             "parameters": {
                 "type": "object",
@@ -929,9 +930,19 @@ def project_slug(name: str | None) -> str | None:
     return known_project(str(name))
 
 
+# QA 12 Dec (real Gemma): "what can Dummy see right now?" and "what does Dummy's camera show?"
+# started a capture (6 of 9), which files a desk note. A turn that doesn't name the board gets none
+_WB_NAMED = re.compile(r"\b(?:white\s?-?)?board\b", re.IGNORECASE)
+
+
 def whiteboard(project: str | None = None) -> str:
     if _whiteboard is None:
         return json.dumps({"error": "Whiteboard capture is off."})
+    said = _turn["text"]
+    if said and not _WB_NAMED.search(said):
+        return json.dumps({"error": "He didn't ask for the whiteboard, and a capture files it on "
+                                    "the desk: answer without it. You can't see through Dummy's "
+                                    "camera otherwise."})
     return _whiteboard.start(project_slug(project))
 
 

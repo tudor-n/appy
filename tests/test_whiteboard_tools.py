@@ -21,6 +21,7 @@ class WhiteboardToolTests(unittest.TestCase):
         self.job = FakeJob()
         tools.set_whiteboard(self.job)
         tools.set_desk_projects(PROJECTS)
+        tools.new_turn("")
 
     def tearDown(self):
         tools.set_whiteboard(None)
@@ -42,6 +43,20 @@ class WhiteboardToolTests(unittest.TestCase):
         tools.whiteboard("appy")
         tools.whiteboard("Dummy arm")
         self.assertEqual(self.job.started, ["fifi", None, None, "appy", "dummy"])
+
+    def test_no_capture_when_he_didnt_ask_for_the_board(self):
+        # QA 12 Dec (real Gemma): questions about what Dummy sees started a capture, 6 of 9
+        for said in ("what can Dummy see right now?", "what does Dummy's camera show?",
+                     "can you see Dummy from there?"):
+            tools.new_turn(said)
+            self.assertIn("error", json.loads(tools.whiteboard()), said)
+        self.assertEqual(self.job.started, [])
+        for said in ("grab the whiteboard for fifi", "read the board", "snap the white board"):
+            tools.new_turn(said)
+            self.assertTrue(json.loads(tools.whiteboard())["started"], said)
+        self.assertEqual(len(self.job.started), 3)
+        description = tools.WHITEBOARD_TOOL_SCHEMAS[0]["function"]["description"]
+        self.assertIn("never for what Dummy or a camera sees", description)
 
     def test_off(self):
         tools.set_whiteboard(None)
