@@ -12,9 +12,25 @@ REMINDER_TURN = (
     "way.\" No greeting.")
 
 
+def _num(count: int) -> str:
+    return str({1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}.get(count, count))
+
+
 def _n(count: int, one: str, many: str | None = None) -> str:
-    words = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}
-    return f"{words.get(count, count)} {one if count == 1 else (many or one + 's')}"
+    return f"{_num(count)} {one if count == 1 else (many or one + 's')}"
+
+
+def _tasks(todos: int, tasks: int) -> str:
+    """What filing did with the to-dos, by the count the desk took (some can fail, and past
+    job.MAX_TASKS they aren't tried)."""
+    if not todos:
+        return ""
+    if tasks >= todos:
+        return " with the to-dos as tasks"
+    if tasks <= 0:
+        return " (the to-dos are in the note only: the task list didn't take them)"
+    return (f" with {_num(tasks)} of {_num(todos)} to-dos as tasks (the rest didn't file; "
+            "they're in the note)")
 
 
 def problem_turn(line: str) -> str:
@@ -31,8 +47,8 @@ def _content(o: dict) -> str:
 
 def result_turn(o: dict) -> str:
     """`o`: title, lines, todos (count), drawn, undrawn, unreadable (count), filed (bool),
-    where (project title), why (why not filed), body_kept, shown (on the tablet), saved (the
-    .md on the laptop)."""
+    where (project title), why (why not filed), body_kept, tasks (how many to-dos the desk
+    took as tasks), shown (on the tablet), saved (the .md on the laptop)."""
     facts = [f"title \"{o.get('title') or 'untitled'}\""]
     facts.append(_n(o.get("todos", 0), "to-do") if o.get("todos") else "no to-dos")
     if o.get("drawn"):
@@ -43,7 +59,7 @@ def result_turn(o: dict) -> str:
     if o.get("unreadable"):
         facts.append(_n(o["unreadable"], "part") + " unreadable: say so")
     if o.get("filed"):
-        tasks = " with the to-dos as tasks" if o.get("todos") else ""
+        tasks = _tasks(o.get("todos", 0), o.get("tasks", 0))
         facts.append(f"filed under {o.get('where') or 'General'} as a note{tasks}")
         if not o.get("body_kept"):
             facts.append("but the desk only took its title line (the Mac's desk needs updating); "

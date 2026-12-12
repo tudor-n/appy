@@ -80,7 +80,8 @@ class FakeDesk:
 
     def add(self, **fields):
         self.tasks.append(fields)
-        return json.dumps({"error": "nope"} if self.task_error else {"kind": "task", "commit": "c"})
+        fail = self.task_error(fields["text"]) if callable(self.task_error) else self.task_error
+        return json.dumps({"error": "nope"} if fail else {"kind": "task", "commit": "c"})
 
 
 class Timers:
@@ -225,6 +226,34 @@ class JobTests(unittest.TestCase):
         self.make(desk=None, tablet=False).start()
         self.assertIn("not filed on the desk (the desk is off)", self.queued[0][1])
         self.assertIn("not on the tablet", self.queued[0][1])
+
+    # -- what the line says about the tasks ---------------------------------------------------
+    def test_every_task_failing_says_the_to_dos_are_in_the_note_only(self):
+        self.desk.task_error = True
+        self.make().start("fifi")
+        turn = self.queued[0][1]
+        self.assertEqual(len(self.desk.tasks), 2)
+        self.assertIn("filed under Fifi as a note", turn)
+        self.assertNotIn("as tasks", turn)
+        self.assertIn("the to-dos are in the note only", turn)
+
+    def test_some_tasks_failing_says_how_many_filed(self):
+        self.desk.task_error = lambda text: text == "fix wrist"
+        self.make().start("fifi")
+        turn = self.queued[0][1]
+        self.assertIn("with one of two to-dos as tasks (the rest didn't file", turn)
+        self.assertNotIn("with the to-dos as tasks", turn)
+
+    def test_more_to_dos_than_tasks_says_how_many_filed(self):
+        lines = ["Big list"] + [f"- [ ] item {i}" for i in range(job_mod.MAX_TASKS + 5)]
+        self.make(llm=FakeLLM(dict(READING, lines=lines, diagrams=[]))).start("fifi")
+        turn = self.queued[0][1]
+        self.assertEqual(len(self.desk.tasks), job_mod.MAX_TASKS)
+        self.assertIn(f"with {job_mod.MAX_TASKS} of {job_mod.MAX_TASKS + 5} to-dos as tasks", turn)
+
+    def test_all_tasks_filed_says_so(self):
+        self.make().start("fifi")
+        self.assertIn("filed under Fifi as a note with the to-dos as tasks", self.queued[0][1])
 
     # -- diagrams: one time budget per capture, mmdc missing --------------------------------
     def test_the_diagrams_share_one_time_budget(self):
