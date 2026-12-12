@@ -327,7 +327,8 @@ kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
 - **The hallway** (seen through the doorway) doesn't count: in the doorway box but shorter than
   80% of it is someone further off.
 - **Furniture** is learned on top of setup while he's at the workbench or out: whatever stays in
-  the same spot for 10 s with no face in it.
+  the same spot for 10 s with no face in it. The workbench camera learns its own (its chair)
+  the same way while he's at the desk or out, kept as `bench_furniture` in `presence.json`.
 
 - **The laptop camera's light** is on while Appy runs.
 - **Without a camera that can see** (not set up, dark, another app using it), Tudor counts as in
