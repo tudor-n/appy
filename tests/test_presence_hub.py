@@ -46,32 +46,34 @@ class Clock:
 
 class TurnTests(unittest.TestCase):
     def test_hello_rules(self):
-        first = hello_turn(None, True, "desk", "banter", 9)
-        self.assertIn("[presence]", first)
-        self.assertIn("coding desk", first)
-        self.assertIn("morning", first)
-        self.assertIn("first", first.lower())
-        back = hello_turn(600, False, "workbench", "banter", 15)
+        back = hello_turn(600, "workbench", "banter", 15)
+        self.assertIn("[presence]", back)
+        self.assertIn("Don't call him by name.", back)  # Tudor: "less name calling"
         self.assertIn("10 min", back)
         self.assertIn("workbench", back)
         # every return, however short (Tudor, 2026-12-04: "we can tune it later")
-        quick = hello_turn(40, False, "desk", "banter", 15)
+        quick = hello_turn(40, "desk", "banter", 15)
         self.assertIn("quick trip", quick)
         self.assertNotIn("0 min", quick)
-        self.assertIn("3 min", hello_turn(170, False, "desk", "banter", 15))
-        self.assertIsNone(hello_turn(None, False, "desk", "banter", 9))  # a restart, same day
-        for args in ((None, True, "desk"), (600, False, "desk"), (3600, True, "corner")):
+        self.assertIn("3 min", hello_turn(170, "desk", "banter", 15))
+        for args in ((600, "desk"), (3600, "corner")):
             self.assertIsNone(hello_turn(*args, "focus", 9))
 
+    def test_the_first_sighting_after_a_start_gets_no_hello(self):
+        # 4.4: the start greets him (startup.py), on every start; the camera only on a return
+        for place in ("desk", "doorway", "workbench"):
+            self.assertIsNone(hello_turn(None, place, "banter", 9))
+        self.assertIsNone(hello_with_news(None, "desk", "banter", 9, lambda: "news"))
+
     def test_a_long_trip_on_a_new_day_is_still_one_hello(self):
-        text = hello_turn(9 * 3600, True, "doorway", "banter", 8)
+        text = hello_turn(9 * 3600, "doorway", "banter", 8)
         self.assertIn("9 h", text)
         self.assertIn("door", text)
 
     def test_no_turn_tells_the_model_about_tools(self):
         # live test 2026-12-04: it carried "No tool calls." over to Tudor's "sure"; main.py
         # turns tools off for these turns instead
-        for text in (hello_turn(None, True, "desk", "banter", 9), bye_turn("banter"),
+        for text in (hello_turn(600, "desk", "banter", 9), bye_turn("banter"),
                      remark_turn("desk", 10, {"led": False}), break_turn("desk", 61, 16)):
             self.assertNotIn("tool", text.lower())
 
@@ -278,16 +280,16 @@ class TurnTests(unittest.TestCase):
 
     def test_hello_carries_printer_news(self):
         news = "the 3D printer finished gripper while he was out"
-        self.assertIn(f"Also tell him: {news}.", hello_turn(600, False, "desk", "banter", 15, printer=news))
+        self.assertIn(f"Also tell him: {news}.", hello_turn(600, "desk", "banter", 15, printer=news))
         took = []
-        text = hello_with_news(600, False, "desk", "banter", 15, lambda: took.append(1) or news)
+        text = hello_with_news(600, "desk", "banter", 15, lambda: took.append(1) or news)
         self.assertIn(news, text)
         self.assertEqual(took, [1])
         took.clear()
-        self.assertIsNone(hello_with_news(600, False, "desk", "focus", 15, lambda: took.append(1) or news))
+        self.assertIsNone(hello_with_news(600, "desk", "focus", 15, lambda: took.append(1) or news))
         self.assertEqual(took, [])                               # no hello: the news stays kept
-        self.assertNotIn("Also", hello_with_news(600, False, "desk", "banter", 15, lambda: None))
-        self.assertIn("Greet", hello_with_news(600, False, "desk", "banter", 15, None))
+        self.assertNotIn("Also", hello_with_news(600, "desk", "banter", 15, lambda: None))
+        self.assertIn("Greet", hello_with_news(600, "desk", "banter", 15, None))
 
     def test_kept_lines(self):
         e = lambda kind, reason=None: Event(kind, "J1", "gripper", 0, reason)
@@ -506,3 +508,30 @@ class BlindWithRealPlacesTests(unittest.TestCase):
         self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
         self.assertEqual(len(self.events), 1)  # only the first hello: no second arrival
         self.assertEqual(self.places.place(), "desk")
+
+
+class HubOpenerForwardTests(unittest.TestCase):
+    def test_forwards_to_the_remarks_and_is_a_no_op_without(self):
+        from presence.hub import Hub
+        calls = []
+
+        class R:
+            def heard_speech(self, music):
+                calls.append(("heard", music))
+
+            def music(self, playing, by_him=False):
+                calls.append(("music", playing))
+
+            def devices(self, on):
+                calls.append(("devices", on))
+        hub = Hub(None)
+        for call in (lambda: hub.heard_speech(True), lambda: hub.music(False),
+                     lambda: hub.set_topics("topics"), lambda: hub.devices(["usb"])):
+            call()                                        # no cameras: nothing happens
+        hub.remarks = R()
+        hub.heard_speech(True)
+        hub.music(False)
+        hub.devices(["usb"])
+        hub.set_topics("topics")
+        self.assertEqual(calls, [("heard", True), ("music", False), ("devices", ["usb"])])
+        self.assertEqual(hub.remarks.topics, "topics")

@@ -167,3 +167,42 @@ class DeskClientTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThreadsClientTests(unittest.TestCase):
+    """GET /desk/threads and POST /desk/threads/{id} (4.4 PR 4), through the client."""
+
+    def setUp(self):
+        capture_stdout(self)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp = Path(self._tmp.name)
+        from appy_memory.threads import Threads
+        desk = Desk(tmp / "desk").open()
+        desk.add("task", "Look into Dummy's glare", project="dummy")
+        self.threads = Threads(desk, None, tmp / "threads.json", idle_seconds=0,
+                               last_activity=lambda: 0.0)
+        self.threads.run_once()
+        app = create_app(Vault(tmp / "vault").open(), "t", desk=desk, threads=self.threads)
+        self.desk = DeskClient(TestClient(app, headers={"Authorization": "Bearer t"}), SID)
+
+    def test_list_and_mark(self):
+        listed = self.desk.threads()
+        self.assertEqual([t["line"] for t in listed], ["Look into Dummy's glare"])
+        tid = listed[0]["id"]
+        self.assertIsNotNone(self.desk.thread(tid, "asked")["asked_at"])
+        self.desk.thread(tid, "dismiss")
+        self.assertEqual(self.desk.threads(), [])
+
+    def test_unknown_id_is_an_error_not_a_crash(self):
+        self.assertIn("error", self.desk.thread("nope", "asked"))
+
+    def test_no_pass_is_an_empty_list(self):
+        tmp = Path(self._tmp.name)
+        app = create_app(Vault(tmp / "vault2").open(), "t", desk=Desk(tmp / "desk2").open())
+        c = DeskClient(TestClient(app, headers={"Authorization": "Bearer t"}), SID)
+        self.assertEqual(c.threads(), [])
+
+    def test_mac_down_is_none(self):
+        down = DeskClient(httpx.Client(base_url="http://127.0.0.1:9", timeout=0.5), SID)
+        self.assertIsNone(down.threads())
