@@ -152,9 +152,9 @@ class ScreenWatch:
             else:
                 total = (today.get("apps") or {}).get(cur.get("app"), 0)
             if total >= TOTAL_MIN_S and total >= 2 * seconds:
-                text = f"{span(total)} in {place} today"
+                text = f"on the laptop, he's spent {span(total)} in {place} today"
             else:
-                text = f"{place}, for the last {span(seconds)}"
+                text = f"on the laptop, he's been in {place} for the last {span(seconds)}"
             return Topic(key, "screen", text)
 
     def used(self, topic: Topic) -> None:

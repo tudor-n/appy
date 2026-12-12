@@ -122,7 +122,7 @@ class TopicTests(ScreenBase):
         self.wait(35 * 60)
         topic = self.w.topic()
         self.assertEqual(topic.kind, "screen")
-        self.assertEqual(topic.text, "Claude Code on appy, for the last 40 min")
+        self.assertEqual(topic.text, "on the laptop, he's been in Claude Code on appy for the last 40 min")
         self.w.used(topic)
         self.assertIsNone(self.w.topic())               # once a day per place
 
@@ -130,11 +130,12 @@ class TopicTests(ScreenBase):
         self.a.totals["projects"]["appy"] = 130 * 60
         self.a.show("the terminal", "appy")
         self.wait(40 * 60)
-        self.assertEqual(self.w.topic().text, "2 h 10 min in Claude Code on appy today")
+        self.assertEqual(self.w.topic().text,
+                         "on the laptop, he's spent 2 h 10 min in Claude Code on appy today")
         self.a.totals["apps"]["KiCad"] = 50 * 60       # under an hour: the stretch
         self.a.show("KiCad")
         self.wait(20 * 60)
-        self.assertEqual(self.w.topic().text, "KiCad, for the last 20 min")
+        self.assertEqual(self.w.topic().text, "on the laptop, he's been in KiCad for the last 20 min")
 
     def test_an_event_told_makes_the_places_topic_stale(self):
         self.a.show("Bambu Studio", opened=True)

@@ -34,6 +34,16 @@ class MainWiringTests(unittest.TestCase):
         cleanup = src[src.index("    finally:\n        ducker.close()"):]
         self.assertLess(cleanup.index("activity.stop()"), cleanup.index("background.stop()"))
 
+    # 4.5 PR 5: screen remarks read the watcher, with the greeting seeds' cooldown
+    def test_screen_remarks_are_wired_after_the_watcher(self):
+        import main
+        src = inspect.getsource(main.main)
+        built = src.index("activity_pkg.build(")
+        wired = src.index("presence.set_screen(screen_pkg.build(activity, fresh=seeds.is_fresh, "
+                          "use=seeds.use))")
+        self.assertLess(built, wired)
+        self.assertIn("if presence.remarks is not None:", src[wired - 200:wired])
+
 
 if __name__ == "__main__":
     unittest.main()

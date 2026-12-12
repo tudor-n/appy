@@ -145,3 +145,17 @@
   - Checks: no tool call, an `[expression]` tag, no "Tudor", ≤ 35 words, ≤ 1 "?", no list, on topic (a keyword), no number that isn't in the fact, no app or project named that wasn't given.
   - Run 3×.
 - [ ] Step 5: Both full suites. Commit `feat(screen): screen remarks wired in; docs and live check (4.5 PR 5)`.
+
+## As built (notes for review)
+
+- Built as planned. `Remarks._event_due` returns `"screen"` last, after music stopped, late and devices idle. `Remarks.screen_event()` gives the pending `ScreenEvent`. A failure reading the activity is logged once and changes nothing else.
+- **The simulated afternoon caught a bug:** a detour after the stretch line cleared its "told" mark, so the line came again after every Firefox detour. A stretch now counts as over only when he's back at that place with a fresh one (`test_a_detour_after_the_stretch_line_doesnt_say_it_again`).
+- **Simulated afternoon, 20 seeds, 4 h, 48 window switches:**
+  - Answering everything: 5 screen lines in all (each event once, one screen opener); 5.5–6.6 proactive lines an hour on average (max 9). That's 4.4's rule: each answer starts the gap over.
+  - Answering nothing: the back-off after the 2nd line, 2–3 back-offs in 4 h, ≤ 4 lines an hour, and none in the hour after a back-off, screen lines included.
+- **Live wording** (`dev/check_screen_remarks.py`, Gemma on the Mac): the first run was 10/18. "Opening the slicer already? Is something finally ready to print?" asked two questions; "Welcome back to the terminal" didn't name the project; the screen opener talked about the quiet instead (4 of 6). Fixes in the prompts code builds:
+  - the screen opener's fact reads "on the laptop, he's been in X for the last 40 min";
+  - each angle says to name the thing;
+  - "at most one question, only at the end".
+
+  After the fixes: 18/18, then 18/18 again.

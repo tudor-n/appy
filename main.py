@@ -21,6 +21,7 @@ from apps import AppIndex, Apps
 from kwin import KWinScripts
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
+import presence.screen as screen_pkg
 from presence.byes import Byes
 from presence.state import led_on, outlet_on, project_names, today_tasks
 from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, memory_topics,
@@ -559,6 +560,12 @@ def main():
     app_index = AppIndex()
     activity = activity_pkg.build(entries=app_index.name_for, counting=presence.is_present)
     # started in the main loop's try, so its finally always unloads the KWin script
+    # Screen remarks (4.5 PR 5): a long stretch, a notable app opened, back on a project after
+    # days away, and the `screen` opener kind, through 4.4's openers (only with the cameras;
+    # APPY_SCREEN_REMARKS=0, APPY_ACTIVITY=0 or APPY_OPENERS=0 turn them off). What was said is
+    # kept with the greeting seeds' cooldown, so a restart doesn't say it again
+    if presence.remarks is not None:
+        presence.set_screen(screen_pkg.build(activity, fresh=seeds.is_fresh, use=seeds.use))
     looker = look_pkg.build(client, model, activity=activity, store=tablet.store if tablet else None)
     tools.set_look(looker)
     tools.set_apps(Apps(app_index, activity=activity, kwin=KWinScripts()))

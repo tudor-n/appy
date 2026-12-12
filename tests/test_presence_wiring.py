@@ -470,7 +470,8 @@ class ScreenWiringTests(unittest.TestCase):
         self.t += 40 * 60
         source, text = self.due(r, "opener", "desk", 0)  # the only kind with material
         self.assertEqual(source, "proactive")
-        self.assertIn("The thing: Claude Code on appy, for the last 40 min.", text)
+        self.assertIn("The thing: on the laptop, he's been in Claude Code on appy for the last 40 min.",
+                      text)
         r.result(True, "Still on appy?")
         self.assertIsNone(r.screen.topic())              # used up for today
         self.queued.clear()

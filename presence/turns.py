@@ -388,8 +388,10 @@ _OPENER_ANGLES = {
     "idea": "share an idea or opinion of your own about it, then ask what he thinks",
     "memory": "bring it up casually, to get a chat going",
     # 4.5 PR 5: what he's on, on the laptop (presence/screen.py), never more than that
-    "screen": "make one light remark about it, from only this fact; don't guess what he's "
-              "doing in it",
+    # live check 12 Dec: told only "Claude Code on appy, for the last 40 min", 4 of 6 talked
+    # about the quiet instead
+    "screen": "make one light remark about what he's on, naming it (not about the quiet), "
+              "from only this fact; don't guess what he's doing in it",
 }
 
 
@@ -453,9 +455,10 @@ def event_turn(event: str, place: str, hour: int, offer_music: bool, clock_text:
 
 # Screen events (Appy 4.5 PR 5, presence/screen.py): what each one asks for
 _SCREEN_ANGLES = {
-    "stretch": "react to how long he's been on it, in your own words",
-    "opened": "react to him opening it, in your own words",
-    "back": "welcome him back to it, in your own words",
+    # live check 12 Dec: "Welcome back to the terminal" (3 of 3) never said which project
+    "stretch": "react to how long he's been on it, naming it, in your own words",
+    "opened": "react to him opening it, naming it, in your own words",
+    "back": "welcome him back to it, naming the project, in your own words",
 }
 
 
@@ -467,8 +470,8 @@ def screen_turn(kind: str, fact: str, place: str, hour: int, also: str = "") -> 
     extra = f" Also true right now: {also.strip().rstrip('.')}." if also else ""
     return (f"[presence] On the laptop: {fact.strip().rstrip('.')}. He's {_where(place)}, and "
             f"it's {_part_of_day(hour)}.{extra} Say one short, spoken line: {angle}. Only what's "
-            f"given: don't guess what he's working on or what's in it. At most one question; "
-            f"no offer, no list. {NO_NAME}")
+            f"given: don't guess what he's working on or what's in it. At most one question, "
+            f"only at the end; no offer, no list. {NO_NAME}")
 
 
 def printer_now(p: dict | None) -> str | None:

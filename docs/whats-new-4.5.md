@@ -21,3 +21,10 @@
 - I can open and close apps: "open the slicer", "close Bambu Studio", "what's open?". Closing is
   like clicking the X, so you still get asked to save. I won't close the terminal I'm running in.
 - Ask me to put the last screenshot on the tablet and it goes there.
+
+## PR 5: screen remarks (jv4.5.4)
+
+- Now and then I'll bring up what you're doing on the laptop myself: a long stretch on one
+  project, opening the slicer or KiCad, or coming back to a project after a few days away.
+- Only when you're at the desk, never on every window switch, and never anything from a browser
+  or chat title. Ignore me twice and I'll leave you alone, like my other openers.
