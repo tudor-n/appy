@@ -485,7 +485,7 @@ class Activity:
     def on_screen(self) -> dict | None:
         """What's in front, read at once (4.5 PR 5 review: the place, the stretch and the totals
         read apart could be two different windows): {"place", "seconds" (its stretch),
-        "current" (as current()), "total" (today's time for that place: the project's for
+        "since" (when the stretch started: the same stretch, the same number), "current" (as current()), "total" (today's time for that place: the project's for
         Claude Code on one, the app's otherwise, None for Claude Code on no one project)}."""
         with self._lock:
             got = self.stretch()
@@ -493,12 +493,15 @@ class Activity:
             if got is None or cur is None:
                 return None
             place = self.place()
-            seconds = got[1] if got[0] == place else 0.0
+            same = got[0] == place
+            seconds = got[1] if same else 0.0
+            since = self._stretch[1] if same else self._clock()
             if cur["claude"]:
                 total = self._day["projects"].get(cur["project"], 0) if cur["project"] else None
             else:
                 total = self._day["apps"].get(cur["app"], 0)
-            return {"place": place, "seconds": seconds, "current": cur, "total": total}
+            return {"place": place, "seconds": seconds, "since": since, "current": cur,
+                    "total": total}
 
     def hint(self) -> str:
         """The line on Tudor's turns, or "" when nothing's known."""

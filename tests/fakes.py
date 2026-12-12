@@ -287,7 +287,7 @@ class FakeActivity:
         else:
             total = self.totals["apps"].get(self.app, 0)
         return {"place": self.place(), "seconds": self.clock() - self.since,
-                "current": self.current(), "total": total}
+                "since": self.since, "current": self.current(), "total": total}
 
     def recent_opened(self, within_s=600):
         self._check()

@@ -46,6 +46,9 @@ class ScreenEvent:
     place: str               # "Claude Code on appy", "Bambu Studio"
     fact: str                # what the model is told
     keys: tuple[str, ...]    # the cooldown keys used up once it's said
+    # what it was about, kept in memory once said: ("stretch", place, its start) or ("open",
+    # when, app). The keys' day turns at 05:00; the same stretch or open isn't told again then
+    marks: tuple = ()
 
 
 def notable_apps(text: str) -> tuple[str, ...]:
@@ -67,7 +70,8 @@ class ScreenWatch:
         self._use = use or (lambda key: own.__setitem__(key, True))
         self._today = today or (lambda: effective_day(time.time()))
         self._lock = threading.Lock()
-        self._stretch_told: str | None = None    # the place whose stretch was said
+        self._said: set[tuple] = set()           # the marks of what was said (ScreenEvent)
+        self._topic_marks: dict[str, tuple] = {}  # a topic's key: its stretch's mark
         self._away: dict[tuple[str, str], int | None] = {}  # (day, project): days away
         # where presence has him (where(), the remark rules' clock): a stretch only counts the
         # time he's been at the desk (review: the workbench counted while the laptop showed fifi)
@@ -85,17 +89,16 @@ class ScreenWatch:
                 return None
             cur, place, seconds = now["current"], now["place"], self._held(now["seconds"])
             day = self._today().isoformat()
-            if self._stretch_told == place and seconds < STRETCH_S:
-                # that stretch ended: back at it with a fresh one (a detour elsewhere doesn't
-                # end it, the simulated afternoon caught that)
-                self._stretch_told = None
-            return (self._back(cur, place, seconds, day) or self._opened(place, day)
-                    or self._stretch(place, seconds, day))
+            # this stretch, as long as a detour under 2 min doesn't end it: said once
+            mark = ("stretch", place, now["since"])
+            return (self._back(cur, place, seconds, day, mark) or self._opened(place, day, mark)
+                    or self._stretch(place, seconds, day, mark))
 
-    def _back(self, cur: dict, place: str, seconds: float, day: str) -> ScreenEvent | None:
+    def _back(self, cur: dict, place: str, seconds: float, day: str,
+              mark: tuple) -> ScreenEvent | None:
         project = cur.get("project")
         if not cur.get("claude") or not project or seconds < BACK_SETTLE_S \
-                or place != f"Claude Code on {project}":
+                or place != f"Claude Code on {project}" or mark in self._said:
             return None
         key = f"screen-back:{day}:{project}"
         if not self._fresh(key):
@@ -107,27 +110,30 @@ class ScreenWatch:
             return None
         return ScreenEvent("back", place,
                            f"he's back on {project} in Claude Code, after {days} days away "
-                           f"from it", (key, f"screen:{day}:{place}"))
+                           f"from it", (key, f"screen:{day}:{place}"), (mark,))
 
-    def _opened(self, place: str, day: str) -> ScreenEvent | None:
+    def _opened(self, place: str, day: str, mark: tuple) -> ScreenEvent | None:
         if place.lower() not in self._notable:
             return None
-        if not any(app == place for _, app in self.activity.recent_opened(OPENED_WITHIN_S)):
+        opens = [t for t, app in self.activity.recent_opened(OPENED_WITHIN_S) if app == place]
+        if not opens:
             return None
         key = f"screen-opened:{day}:{place}"
-        if not self._fresh(key):
+        opened = ("open", max(opens), place)
+        if not self._fresh(key) or opened in self._said:
             return None
         return ScreenEvent("opened", place, f"he just opened {place} on the laptop",
-                           (key, f"screen:{day}:{place}"))
+                           (key, f"screen:{day}:{place}"), (opened, mark))
 
-    def _stretch(self, place: str, seconds: float, day: str) -> ScreenEvent | None:
+    def _stretch(self, place: str, seconds: float, day: str,
+                 mark: tuple) -> ScreenEvent | None:
         key = f"screen:{day}:{place}"
         # the place's key, as the opener's: one line a day about a place (review: the opener's
         # "for the last 50 min", then the 90-min line about the same place minutes later)
-        if seconds < STRETCH_S or self._stretch_told == place or not self._fresh(key):
+        if seconds < STRETCH_S or mark in self._said or not self._fresh(key):
             return None
         return ScreenEvent("stretch", place, f"he's been in {place} for {span(seconds)} straight",
-                           (key,))
+                           (key,), (mark,))
 
     def told(self, ev: ScreenEvent | None) -> None:
         """A screen event line was said."""
@@ -136,8 +142,7 @@ class ScreenWatch:
         with self._lock:
             for key in ev.keys:
                 self._use(key)
-            if ev.kind == "stretch":
-                self._stretch_told = ev.place
+            self._said.update(ev.marks)
 
     # -- where he is ---------------------------------------------------------------------------
 
@@ -173,8 +178,10 @@ class ScreenWatch:
             if seconds < OPENER_MIN_S:
                 return None
             key = f"screen:{self._today().isoformat()}:{place}"
-            if not self._fresh(key):
+            mark = ("stretch", place, now["since"])
+            if not self._fresh(key) or mark in self._said:
                 return None
+            self._topic_marks = {key: mark}
             total = now["total"] or 0
             if total >= TOTAL_MIN_S and total >= 2 * seconds:
                 text = f"on the laptop, he's spent {span(total)} in {place} today"
@@ -185,6 +192,8 @@ class ScreenWatch:
     def used(self, topic: Topic) -> None:
         with self._lock:
             self._use(topic.key)
+            if topic.key in self._topic_marks:
+                self._said.add(self._topic_marks[topic.key])
 
     @staticmethod
     def _quiet(cur: dict) -> bool:

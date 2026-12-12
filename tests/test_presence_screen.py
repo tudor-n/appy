@@ -150,6 +150,44 @@ class EventTests(ScreenBase):
         self.assertIsNone(w.event())
 
 
+class DayBoundaryTests(ScreenBase):
+    """Review (4.5 PR 5): the keys carry the day, which turns at 05:00; what was said at 04:57
+    isn't said again at 05:01 about the same open or the same stretch."""
+
+    def test_the_same_open_isnt_told_again_after_five(self):
+        self.a.show("Bambu Studio", opened=True)
+        self.w.told(self.w.event())
+        self.wait(240)
+        self.day = date(2026, 12, 13)
+        self.assertIsNone(self.w.event())
+        self.a.show("the terminal")
+        self.wait(60)
+        self.a.show("Bambu Studio", opened=True)         # opened again: a new open
+        self.assertEqual(self.w.event().kind, "opened")
+
+    def test_the_same_stretch_isnt_told_again_after_five(self):
+        self.a.show("the terminal", "appy")
+        self.wait(91 * 60)
+        self.w.told(self.w.event())
+        self.wait(240)
+        self.day = date(2026, 12, 13)
+        self.assertIsNone(self.w.event())
+        self.assertIsNone(self.w.topic())
+        self.a.show("Firefox")
+        self.wait(300)                                  # that stretch is over
+        self.a.show("the terminal", "appy")
+        self.wait(20 * 60)
+        self.assertIn("for the last 20 min", self.w.topic().text)
+
+    def test_an_opener_about_a_stretch_isnt_followed_by_another_after_five(self):
+        self.a.show("KiCad")
+        self.wait(30 * 60)
+        self.w.used(self.w.topic())
+        self.day = date(2026, 12, 13)
+        self.wait(60)
+        self.assertIsNone(self.w.topic())
+
+
 class TopicTests(ScreenBase):
     def test_screen_topic(self):
         self.a.show("the terminal", "appy")
