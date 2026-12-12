@@ -35,6 +35,8 @@ $EDITOR prompt.txt              # system prompt (gitignored)
 # kokoro-onnx pulls in the CPU-only onnxruntime, which overwrites onnxruntime-gpu
 # (same package folder). Put the GPU build back after every install:
 .venv/bin/pip install --force-reinstall --no-deps onnxruntime-gpu
+# The tablet's diagram renderer (Mermaid, drawn with the system Chrome; README "Tablet")
+(cd tablet/mermaid && PUPPETEER_SKIP_DOWNLOAD=1 npm ci)
 .venv/bin/python main.py
 
 # Overlay
@@ -338,6 +340,67 @@ kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
 - **Checks:** `dev/watch_presence.py` prints live what Appy sees (walk around and watch it).
   `APPY_PRESENCE_DEBUG=1 appy` prints it every second while Appy runs.
   `dev/check_presence.py` checks what the model says.
+
+## Tablet
+
+The workbench tablet (a Galaxy Tab 3 on Android 4.2) is Appy's screen (`tablet/`, design in
+`docs/superpowers/specs/2026-12-12-vision-design.md`, piece 1). `main.py` serves it at
+`http://<laptop>:8003/tablet`; it took over from ATLAS's tablet page and keeps its look and
+keyboard.
+
+- **HOME:** the DUMMY tile opens the arm UI (port 8080) with `‹ HOME` pointing back here, and
+  says whether the arm's server is up. The APPY tile shows his state and "N new" when something
+  arrived while the tablet was in the arm UI. The page is cached by the tablet's browser: with
+  Appy off it says "can't reach Appy" and the DUMMY tile still works.
+- **SHOWN:** what Appy put on the tablet, newest first (the last 20): pinch or double-tap to
+  zoom, swipe or ◂ OLDER / NEWER ▸. Something new jumps there by itself, unless the tablet is in
+  the arm UI. Ask "put that on the tablet" / "draw that on the tablet": the `show_on_tablet` tool
+  sends the last screenshot Appy looked at, the last whiteboard capture, or text he writes
+  (Markdown; a ```` ```mermaid ```` block is drawn as a diagram, with one fix by the model if it
+  doesn't parse, else shown as text with "couldn't draw this diagram"). A screenshot is never
+  sent unless asked. Files: `~/.local/share/appy/shown/` (images at most 2048 px wide).
+- **NOTES:** type a note on the tablet, SEND. It shows in the overlay as a "from the tablet"
+  bubble; click it to copy it. "Copy that" (within 15 minutes) or "copy my last note" puts it on
+  the clipboard by voice (through Klipper). Appy sees the note on your next turn, so "what did I
+  just write?" works; he doesn't answer every note out loud. Notes:
+  `~/.local/share/appy/tablet-notes.jsonl`.
+- **Pairing:** on the laptop the page needs no pairing. For the tablet, say "pair the tablet":
+  Appy says a 6-digit code (also in the chat and the terminal), good for 5 minutes; type it on
+  the tablet. It stays paired (a long-lived cookie). Over Wi-Fi only the page and
+  `/api/tablet/*` answer (the API only to a paired tablet); the rest of port 8003 is for the
+  laptop.
+- **Measurement requests:** a Claude Code session runs
+  `bin/appy-request "<title>" "<item>" ["<item>" ...]` (e.g. `"Arm geometry" "ArUco ID 3 to arm
+  base"`). The checklist shows at the top of NOTES; fill in what you have and SEND, or SKIP.
+  Appy says one line about it if you're in the room and not in focus mode. The answers become a
+  tablet note (a copyable bubble). With `--wait` the command waits up to 9 minutes and prints
+  the answers, so the session gets them directly. It exits non-zero when Appy isn't running.
+- **Switches:** `APPY_TABLET=0` turns it all off (no server, no tool). `APPY_TABLET_HOST`
+  (default `0.0.0.0`) is the address it listens on; `127.0.0.1` keeps it to the laptop.
+  `APPY_DUMMY_URL` (default `http://127.0.0.1:8080`) is where Dummy's server is checked.
+  `APPY_MMDC` points at another `mmdc`.
+- **Diagrams** need the renderer installed once:
+  `cd tablet/mermaid && PUPPETEER_SKIP_DOWNLOAD=1 npm ci` (it uses `/usr/bin/google-chrome`,
+  no second Chrome). Without it a diagram is shown as text.
+- **Checks:** `dev/check_tablet.py` serves the page with sample items on
+  `http://127.0.0.1:8013/tablet` (`--lan` for the real tablet, `--shot DIR` for screenshots).
+  `dev/check_mermaid.py` draws sample diagrams (`--fix` asks the model to fix a broken one).
+
+**Moving over from ATLAS (once, by hand).** So two servers never claim the tablet:
+
+1. In ATLAS, Settings → Tablet: turn off "tablet on the LAN" (`tablet_lan`).
+2. On the tablet, set the browser's start page (and home-screen shortcut) to
+   `http://192.168.0.200:8003/tablet`, then say "pair the tablet" to Appy and type the code.
+3. Make the old command name call Appy's, so instructions that say `atlas-request` keep
+   working. Replace `~/.local/bin/atlas-request` with:
+
+   ```sh
+   #!/bin/sh
+   # atlas-request: now Appy's measurement requests (bin/appy-request in the appy checkout)
+   exec /home/tudor/dev/appy/bin/appy-request "$@"
+   ```
+
+   and `ln -s "$PWD/bin/appy-request" ~/.local/bin/appy-request` for the new name.
 
 ## Long-term memory
 
