@@ -192,7 +192,7 @@ class AppsTests(unittest.TestCase):
 
     def test_close_nothing_open(self):
         result = self.run_(self.make([win("{f}", "firefox", 60, "", app="Firefox")]), "close", "bambu studio")
-        self.assertIn("error", result)
+        self.assertIn("Nothing called", result["error"])
         self.assertEqual(self.kwin.ran, [])
 
     def test_close_gone_meanwhile(self):
@@ -216,6 +216,61 @@ class AppsTests(unittest.TestCase):
     def test_bad_action(self):
         self.assertIn("error", self.run_(self.make(), "explode", "x"))
         self.assertIn("error", self.run_(self.make(), "open", ""))
+
+    # Review finding 1: the app's identity first, captions only among the app's windows or for a
+    # title picked from a "which" answer
+    def test_close_dummy_isnt_the_terminal_on_dummy(self):
+        a = self.make([win("{k1}", "org.kde.konsole", 100, "appy : python — Konsole", app="the terminal"),
+                       win("{k2}", "org.kde.konsole", 101, "dummy : claude — Konsole", app="the terminal",
+                           active=True),
+                       win("{d}", "dev.dummy.desktop", 300, "DUMMY", app="Dummy's app")], own=[100])
+        self.assertEqual(self.run_(a, "close", "dummy")["closing"], "Dummy's app")
+        self.assertIn('["{d}"]', self.kwin.ran[0][1])
+
+    def test_close_code_isnt_the_file_manager_in_code(self):
+        a = self.make([win("{f}", "org.kde.dolphin", 200, "code — Dolphin", app="the file manager", active=True),
+                       win("{v}", "code", 400, "apps.py - appy - Visual Studio Code", app="VS Code")])
+        self.assertEqual(self.run_(a, "close", "code")["closing"], "VS Code")
+        self.assertIn('["{v}"]', self.kwin.ran[0][1])
+
+    def test_close_slicer_isnt_kate_on_slicer_notes(self):
+        kate = win("{k}", "org.kde.kate", 100, "slicer notes.md — Kate", app="Kate", active=True)
+        bambu = win("{b}", "bambu-studio", 300, "Bambu Studio", app="Bambu Studio", df="com.bambulab.BambuStudio")
+        for said in ("slicer", "the slicer"):
+            self.kwin.ran.clear()
+            self.assertEqual(self.run_(self.make([kate, bambu]), "close", said)["closing"], "Bambu Studio", said)
+            self.assertIn('["{b}"]', self.kwin.ran[0][1])
+            self.kwin.ran.clear()
+            self.assertIn("Nothing called", self.run_(self.make([kate]), "close", said)["error"], said)
+            self.assertEqual(self.kwin.ran, [], said)
+
+    def test_a_window_known_by_its_wm_class_only(self):
+        a = self.make([win("{b}", "bambu-studio", 300, "Bambu Studio", app="Bambu Studio")])
+        self.assertTrue(a.is_open("the slicer"))
+        self.assertEqual(self.run_(a, "close", "the slicer")["closing"], "Bambu Studio")
+
+    def test_own_window_named_like_the_app_doesnt_stop_the_app_closing(self):
+        a = self.make([win("{k2}", "org.kde.konsole", 101, "dummy : claude — Konsole", app="the terminal",
+                           active=True),
+                       win("{d}", "dev.dummy.desktop", 300, "Arm control", app="Dummy's app")], own=[101])
+        self.assertEqual(self.run_(a, "close", "dummy")["closing"], "Dummy's app")
+
+    def test_a_title_closes_only_after_asking_which(self):
+        konsoles = [win("{k1}", "org.kde.konsole", 10, "appy : claude", app="the terminal"),
+                    win("{k2}", "org.kde.konsole", 20, "fifi : bash", app="the terminal"),
+                    win("{f}", "firefox", 60, "", app="Firefox", active=True)]
+        self.assertIn("error", self.run_(self.make(konsoles), "close", "fifi"))
+        self.assertEqual(self.kwin.ran, [])
+        a = self.make(konsoles)
+        self.assertIn("which", self.run_(a, "close", "the terminal"))
+        self.assertEqual(self.run_(a, "close", "fifi")["closing"], "the terminal")
+        self.assertIn('["{k2}"]', self.kwin.ran[0][1])
+
+    def test_a_whole_title_closes_that_window(self):
+        a = self.make([win("{k1}", "org.kde.konsole", 10, "appy : claude", app="the terminal"),
+                       win("{k2}", "org.kde.konsole", 20, "fifi : bash", app="the terminal")])
+        self.run_(a, "close", "fifi : bash")
+        self.assertIn('["{k2}"]', self.kwin.ran[0][1])
 
     def test_is_open(self):
         a = self.make([win("{b}", "bambu-studio", 50, "", app="Bambu Studio", df="com.bambulab.BambuStudio")])

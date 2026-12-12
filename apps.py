@@ -6,9 +6,11 @@ and a small alias map: "the slicer" is Bambu Studio), then started with `kstart 
 doesn't take it down. Already open: its window is brought to the front instead.
 
 Close: the matching window gets a one-shot KWin script calling `closeWindow()`, which is the same
-as clicking its X, so an app with unsaved work still asks first. Never a kill. With several
-windows of that app, the active one if it's among them, otherwise Tudor is asked which. Appy's own
-terminal (his process's ancestry) and his overlay are never closed.
+as clicking its X, so an app with unsaved work still asks first. Never a kill. The app is matched
+by its identity (name, alias, id, WM class), never by a window title: "close dummy" isn't the
+terminal titled "dummy : claude". With several windows of that app, the active one if it's among
+them, otherwise Tudor is asked which, and the title he picks from that answer closes that one.
+Appy's own terminal (his process's ancestry) and his overlay are never closed.
 
 List: from the activity watcher.
 """
@@ -209,6 +211,7 @@ class Apps:
                  own_pids: Callable[[], set[int]] = own_pids):
         self.index, self.activity, self.kwin = index, activity, kwin
         self._launch, self._own_pids = launch, own_pids
+        self._which: set[str] = set()  # the windows of the last "which one?" answer
 
     def run(self, action: str = "", name: str = "") -> str:
         action = (action or "").strip().lower()
@@ -257,15 +260,23 @@ class Apps:
         return w.get("df", "").lower() in ids or w.get("cls", "").lower() in ids
 
     # -- close --------------------------------------------------------------------------------
+    def _entry_of(self, w: dict) -> dict | None:
+        """The .desktop entry of a window: by its desktop file, else by its WM class."""
+        entry = self.index.by_id(w.get("df", "")) or self.index.by_id(w.get("cls", ""))
+        cls = w.get("cls", "").lower()
+        return entry or next((e for e in self.index.entries.values()
+                              if cls and e.get("wmclass", "").lower() == cls), None)
+
     def _window_score(self, q: str, w: dict) -> float:
         if q and q == _norm(w.get("app", "")):
             return 1.0
+        entry = self._entry_of(w)
         alias = ALIASES.get(q)
-        if alias and alias.lower() in (w.get("df", "").lower(), w.get("cls", "").lower()):
+        if alias and alias.lower() in (w.get("df", "").lower(), w.get("cls", "").lower(),
+                                       entry["id"].lower() if entry else ""):
             return 1.0
         if q and q in (w.get("cls", "").lower(), _compact(w.get("cls", "").lower().rsplit(".", 1)[-1])):
             return 0.95
-        entry = self.index.by_id(w.get("df", "")) or self.index.by_id(w.get("cls", ""))
         return self.index.score(q, entry) if entry else 0.0
 
     def is_open(self, name: str) -> bool:
@@ -278,13 +289,20 @@ class Apps:
         if not self._watching() or self.kwin is None:
             return {"error": "I can't see the windows: the activity watcher is off."}
         windows = self.activity.windows()
+        which, self._which = self._which, set()
         q = _norm(name)
         said = name.lower().strip()
-        matched = [w for w in windows if len(said) >= 4 and said in w.get("caption", "").lower()]
-        if not matched:
-            scored = [(self._window_score(q, w), w) for w in windows]
-            top = max((s for s, _ in scored), default=0.0)
-            matched = [w for s, w in scored if s >= MATCH and s == top]
+        # The app first, by its identity (name, alias, id, WM class): a caption isn't the app,
+        # "close dummy" mustn't close the terminal titled "dummy : claude"
+        scored = [(self._window_score(q, w), w) for w in windows]
+        top = max((s for s, _ in scored), default=0.0)
+        matched = [w for s, w in scored if s >= MATCH and s == top]
+        if len(matched) > 1 and len(said) >= 4:  # the title narrows among that app's windows
+            titled = [w for w in matched if said in w.get("caption", "").lower()]
+            matched = titled or matched
+        if not matched:  # a title: the whole of one, or one picked from the "which" answer
+            matched = [w for w in windows if said and (said == w.get("caption", "").lower().strip() or (
+                w["id"] in which and len(said) >= 3 and said in w.get("caption", "").lower()))]
         if not matched:
             open_now = sorted({w["app"] for w in windows})
             return {"error": f"Nothing called {name!r} is open.", "open": open_now}
@@ -299,6 +317,7 @@ class Apps:
         if len(matched) > 1:
             active = [w for w in matched if w.get("active")]
             if not active:
+                self._which = {w["id"] for w in matched}
                 return {"which": [w.get("caption") or w["app"] for w in matched],
                         "note": f"{len(matched)} of those are open. Ask Tudor which one (by its title)."}
             matched = active
