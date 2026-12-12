@@ -7,10 +7,18 @@ on a newer version.
 """
 from __future__ import annotations
 
+import json
+import os
 import re
+from datetime import date
 from pathlib import Path
+from typing import Callable, Mapping
 
 ROOT = Path(__file__).resolve().parent
+# Today's start count and the last version told ({date, count, announced_version}).
+# APPY_STARTS_FILE moves it (test runs)
+STATE_FILE = Path.home() / ".local/share/appy/starts.json"
+LAUNCHER_LINK = Path.home() / ".local/bin/appy"
 
 _VERSION = re.compile(r"^jv(\d+(?:\.\d+)*)$")
 _HEADING = re.compile(r"^##\s+(\S+)\s*$")
@@ -70,3 +78,70 @@ def news_since(announced: str | None, current: str | None,
                           key=parse_version)
     parts = [f"{v}:\n{sections[v]}" for v in versions if sections.get(v)]
     return "\n\n".join(parts) or None
+
+
+class Starts:
+    """Today's start count and the version last announced, kept in `path` across runs. A
+    missing or broken file is a fresh one: a start never fails over it."""
+
+    def __init__(self, path: Path | None = None, today: Callable[[], date] = date.today):
+        if path is None:
+            override = os.environ.get("APPY_STARTS_FILE", "").strip()
+            path = Path(override).expanduser() if override else STATE_FILE
+        self._path, self._today = path, today
+
+    def record(self) -> int:
+        """Count this start; today's count so far (1 on a new day)."""
+        state = self._load()
+        today = self._today().isoformat()
+        count = state["count"] + 1 if state["date"] == today else 1
+        self._save({**state, "date": today, "count": count})
+        return count
+
+    def announced(self) -> str | None:
+        return self._load()["announced_version"]
+
+    def mark_announced(self, version: str) -> None:
+        """Told: `version` is old news from now on. Never goes back to an older one."""
+        state = self._load()
+        if not is_newer(state["announced_version"], version):
+            self._save({**state, "announced_version": version})
+
+    def _load(self) -> dict:
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        raw = raw if isinstance(raw, dict) else {}
+        day, count, version = raw.get("date"), raw.get("count"), raw.get("announced_version")
+        ok = isinstance(day, str) and isinstance(count, int) and not isinstance(count, bool)
+        return {"date": day if ok else None, "count": count if ok else 0,
+                "announced_version": version if parse_version(version) else None}
+
+    def _save(self, state: dict) -> None:
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(state), encoding="utf-8")
+            os.replace(tmp, self._path)
+        except OSError as exc:
+            print(f"[startup] couldn't save {self._path}: {exc}")
+
+
+def own_starts(root: Path, env: Mapping[str, str], link: Path = LAUNCHER_LINK) -> bool:
+    """Whether this run counts as a start: the checkout the launcher (~/.local/bin/appy) runs,
+    not a dev copy, so testing a branch doesn't use up the news. APPY_OWN_STARTS=1/0 decides."""
+    forced = env.get("APPY_OWN_STARTS", "").strip()
+    if forced in ("0", "1"):
+        return forced == "1"
+    if not link.exists():
+        return False
+    return os.path.realpath(link) == os.path.realpath(root / "bin" / "appy")
+
+
+def mention_count(count: int | None, rng) -> bool:
+    """Whether the greeting brings up today's start count: never for the first two, then
+    about one in three, a bit likelier as it climbs (Tudor: "quite rare")."""
+    if count is None or count < 3:
+        return False
+    return rng.random() < min(1 / 3 + 0.1 * (count - 3), 0.75)
