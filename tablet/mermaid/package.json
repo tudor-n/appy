@@ -1,0 +1,9 @@
+{
+  "name": "appy-mermaid",
+  "private": true,
+  "description": "Appy draws Mermaid diagrams for the tablet with mmdc and the system Google Chrome (see tablet/mermaid.py).",
+  "dependencies": {
+    "@mermaid-js/mermaid-cli": "12.2.0",
+    "puppeteer": "25.19.0"
+  }
+}
