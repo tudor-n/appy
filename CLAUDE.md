@@ -41,3 +41,7 @@ The workbench tablet as Appy's screen (`tablet/`): `hub.py` (the `Tablet`: what'
 ## Presence
 
 Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and workbench cameras, sharing the workbench one with Dummy), `models.py` (YOLO person detector, YuNet/SFace faces), `tracker.py` (who is who across frames), `places.py` (desk, workbench, corner, out), `hub.py` (what Appy asks; a blind camera means "in the room"), `watcher.py` (the camera loop), `turns.py` (hello, bye, remark and break turns), `byes.py` (the ready-made bye lines), `remarks.py` (when a place remark or break nudge is due), `state.py` (what's on, for a remark's offer), `scene.py` (the hallway and furniture the detector takes for people), `setup.py` (`appy --setup-presence`). Tests never open a real camera.
+
+## Screen sight
+
+`look.py` (the `look` tool: Spectacle screenshot, cropped to the active window's monitor, described by Gemma in a side call), `activity.py` (what Tudor is in, from a KWin script's window events: current app, Claude Code project, today's time, the `now` hint, `is_looking_at` for Claude sessions), `kwin.py` (KWin scripting and the `org.appy.Activity` D-Bus service), `kwin_scripts/` (the watcher, close and raise scripts), `apps.py` (the `apps` tool: open via .desktop matching, close via `closeWindow()`, list). Tests never touch the real bus, KWin, Spectacle or the Mac.

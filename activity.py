@@ -550,6 +550,8 @@ class Activity:
     def stop(self) -> None:
         import kwin
         self._stop.set()
+        if self._service is None and not self._dirty:
+            return  # never watched: nothing to unload or save
         if self._scripts is not None:
             try:
                 self._scripts.unload(kwin.ACTIVITY_SCRIPT)
