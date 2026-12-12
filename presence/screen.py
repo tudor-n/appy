@@ -1,0 +1,181 @@
+"""What Appy brings up on his own about the laptop (Appy 4.5 PR 5, spec
+docs/superpowers/specs/2026-12-12-vision-design.md §2c): three event lines and the `screen`
+opener kind, read from activity.Activity (PR 2) and said through 4.4's opener machinery
+(presence/remarks.py asks event(), presence/__init__.py asks topic()). Pure rules; the spacing,
+the kinds' rotation, banter only and backing off are the scheduler's, as for every 4.4 line.
+
+Events, each one real fact:
+- a long stretch in one app or project (STRETCH_S, 90 min; a detour under 2 min doesn't end
+  it), once per stretch;
+- a notable app just opened (NOTABLE, or APPY_SCREEN_APPS) and in front now;
+- back on a Claude Code project after AWAY_DAYS (3) days away, once settled on it (5 min).
+The `screen` opener: what he's on now, for how long (or today's total, when that's the bigger
+fact), after at least 10 min in it.
+
+Never on a window switch (only polled state past a threshold), never a window title (only the
+place activity names: an app, "Claude Code on <repo>"), nothing about messengers (my call: his
+chats are his, even by app name). What was said is remembered through the greeting seeds' used
+map (`fresh`/`use`, saved across restarts) with keys that carry the day, so each thing is said
+at most once a day.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+from dataclasses import dataclass
+from datetime import date
+from typing import Callable
+
+from activity import MESSENGERS, effective_day, span
+from presence.topics import Topic
+
+STRETCH_S = 90 * 60       # a long stretch in one place
+AWAY_DAYS = 3             # back on a project after this many days away
+OPENED_WITHIN_S = 600     # an app opened this recently counts as "just opened"
+BACK_SETTLE_S = 300       # on the project this long first: a glance isn't coming back
+OPENER_MIN_S = 600        # in the place this long before it's "what he's on"
+TOTAL_MIN_S = 3600        # today's total is the fact when it's at least this
+NOTABLE = ("Bambu Studio", "KiCad", "Dummy's app")
+
+
+@dataclass(frozen=True)
+class ScreenEvent:
+    kind: str                # "stretch" | "opened" | "back"
+    place: str               # "Claude Code on appy", "Bambu Studio"
+    fact: str                # what the model is told
+    keys: tuple[str, ...]    # the cooldown keys used up once it's said
+
+
+def notable_apps(text: str) -> tuple[str, ...]:
+    """APPY_SCREEN_APPS ("KiCad, FreeCAD"), or NOTABLE when it's empty."""
+    names = tuple(n.strip() for n in (text or "").split(",") if n.strip())
+    return names or NOTABLE
+
+
+class ScreenWatch:
+    def __init__(self, activity, notable=NOTABLE,
+                 fresh: Callable[[str], bool] | None = None,
+                 use: Callable[[str], None] | None = None,
+                 today: Callable[[], date] | None = None):
+        self.activity = activity
+        self.notable = tuple(notable)
+        self._notable = {n.lower() for n in self.notable}
+        own: dict[str, bool] = {}  # without the seeds: this run's memory
+        self._fresh = fresh or (lambda key: key not in own)
+        self._use = use or (lambda key: own.__setitem__(key, True))
+        self._today = today or (lambda: effective_day(time.time()))
+        self._lock = threading.Lock()
+        self._stretch_told: str | None = None    # the place whose stretch was said
+        self._away: dict[tuple[str, str], int | None] = {}  # (day, project): days away
+
+    # -- events ----------------------------------------------------------------------------
+
+    def event(self) -> ScreenEvent | None:
+        """The screen event due now, if any: back, then opened, then stretch."""
+        with self._lock:
+            got = self.activity.stretch()
+            cur = self.activity.current()
+            if got is None or cur is None or self._quiet(cur):
+                return None
+            place, seconds = got
+            day = self._today().isoformat()
+            if self._stretch_told is not None and (self._stretch_told != place
+                                                   or seconds < STRETCH_S):
+                self._stretch_told = None  # that stretch ended
+            return (self._back(cur, place, seconds, day) or self._opened(place, day)
+                    or self._stretch(place, seconds, day))
+
+    def _back(self, cur: dict, place: str, seconds: float, day: str) -> ScreenEvent | None:
+        project = cur.get("project")
+        if not cur.get("claude") or not project or seconds < BACK_SETTLE_S \
+                or place != f"Claude Code on {project}":
+            return None
+        key = f"screen-back:{day}:{project}"
+        if not self._fresh(key):
+            return None
+        if (day, project) not in self._away:  # it reads files: once per project a day
+            self._away[(day, project)] = self.activity.days_away(project)
+        days = self._away[(day, project)]
+        if days is None or days < AWAY_DAYS:
+            return None
+        return ScreenEvent("back", place,
+                           f"he's back on {project} in Claude Code, after {days} days away "
+                           f"from it", (key, f"screen:{day}:{place}"))
+
+    def _opened(self, place: str, day: str) -> ScreenEvent | None:
+        if place.lower() not in self._notable:
+            return None
+        if not any(app == place for _, app in self.activity.recent_opened(OPENED_WITHIN_S)):
+            return None
+        key = f"screen-opened:{day}:{place}"
+        if not self._fresh(key):
+            return None
+        return ScreenEvent("opened", place, f"he just opened {place} on the laptop",
+                           (key, f"screen:{day}:{place}"))
+
+    def _stretch(self, place: str, seconds: float, day: str) -> ScreenEvent | None:
+        if seconds < STRETCH_S or self._stretch_told == place:
+            return None
+        return ScreenEvent("stretch", place, f"he's been in {place} for {span(seconds)} straight",
+                           (f"screen:{day}:{place}",))
+
+    def told(self, ev: ScreenEvent | None) -> None:
+        """A screen event line was said."""
+        if ev is None:
+            return
+        with self._lock:
+            for key in ev.keys:
+                self._use(key)
+            if ev.kind == "stretch":
+                self._stretch_told = ev.place
+
+    # -- the `screen` opener -----------------------------------------------------------------
+
+    def topic(self) -> Topic | None:
+        """One fact about what he's on now, for a `screen` opener; None if nothing (yet)."""
+        with self._lock:
+            got = self.activity.stretch()
+            cur = self.activity.current()
+            if got is None or cur is None or self._quiet(cur):
+                return None
+            place, seconds = got
+            if seconds < OPENER_MIN_S:
+                return None
+            key = f"screen:{self._today().isoformat()}:{place}"
+            if not self._fresh(key):
+                return None
+            today = self.activity.today()
+            if cur.get("claude") and cur.get("project"):
+                total = (today.get("projects") or {}).get(cur["project"], 0)
+            else:
+                total = (today.get("apps") or {}).get(cur.get("app"), 0)
+            if total >= TOTAL_MIN_S and total >= 2 * seconds:
+                text = f"{span(total)} in {place} today"
+            else:
+                text = f"{place}, for the last {span(seconds)}"
+            return Topic(key, "screen", text)
+
+    def used(self, topic: Topic) -> None:
+        with self._lock:
+            self._use(topic.key)
+
+    @staticmethod
+    def _quiet(cur: dict) -> bool:
+        """Places screen lines never talk about: messengers and mail."""
+        w = cur.get("window") or {}
+        return str(w.get("cls", "")).lower() in MESSENGERS \
+            or str(w.get("df", "")).lower() in MESSENGERS
+
+
+def build(activity, env=os.environ, fresh=None, use=None) -> ScreenWatch | None:
+    """main.py: the screen remarks, or None (no activity watcher, APPY_SCREEN_REMARKS=0, or
+    APPY_OPENERS=0: they're openers and event lines)."""
+    if activity is None:
+        return None
+    if env.get("APPY_SCREEN_REMARKS", "1").strip() == "0":
+        print("[screen] remarks off (APPY_SCREEN_REMARKS=0)")
+        return None
+    if env.get("APPY_OPENERS", "1").strip() == "0":
+        return None
+    return ScreenWatch(activity, notable_apps(env.get("APPY_SCREEN_APPS", "")), fresh, use)

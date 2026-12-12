@@ -226,3 +226,69 @@ class FakeStaleLibrary:
         if self._library is None:
             raise AttributeError(name)
         return getattr(self._library, name)
+
+
+class FakeActivity:
+    """activity.Activity's reading side, as screen remarks use it (presence/screen.py), on a
+    clock the test moves. show() brings an app (or Claude Code on a project) to the front; back
+    at the same place within 120 s the stretch goes on, as the real one."""
+
+    def __init__(self, clock, day="2026-12-12"):
+        self.clock, self.day = clock, day
+        self.app = self.project = None
+        self.cls = ""
+        self.since = 0.0
+        self.opened: list = []          # (t, app)
+        self.days: dict = {}            # project -> days away
+        self.totals = {"apps": {}, "projects": {}}
+        self.days_calls: list = []
+        self.broken = False
+        self.switches = 0
+        self._left: dict = {}           # place -> (its stretch's start, left at)
+
+    def place(self):
+        if self.app is None:
+            return None
+        return f"Claude Code on {self.project}" if self.project else self.app
+
+    def show(self, app, project=None, cls="", opened=False):
+        now, before = self.clock(), self.place()
+        if before is not None:
+            self._left[before] = (self.since, now)
+        self.app, self.project, self.cls = app, project, cls or app.lower()
+        back = self._left.get(self.place())
+        self.since = back[0] if back and now - back[1] <= 120 else now
+        if before is not None and before != self.place():
+            self.switches += 1
+        if opened:
+            self.opened.append((now, app))
+
+    def _check(self):
+        if self.broken:
+            raise OSError("broken")
+
+    def stretch(self):
+        self._check()
+        return None if self.app is None else (self.place(), self.clock() - self.since)
+
+    def current(self):
+        self._check()
+        if self.app is None:
+            return None
+        return {"app": self.app, "project": self.project, "claude": self.project is not None,
+                "since": self.since, "window": {"cls": self.cls, "df": "", "caption": ""}}
+
+    def recent_opened(self, within_s=600):
+        self._check()
+        return [(t, a) for t, a in self.opened if self.clock() - t <= within_s]
+
+    def days_away(self, project, today=None):
+        self._check()
+        self.days_calls.append(project)
+        return self.days.get(project)
+
+    def today(self):
+        self._check()
+        return {"date": self.day, "apps": dict(self.totals["apps"]),
+                "projects": dict(self.totals["projects"]), "switches": self.switches,
+                "opened": {}}

@@ -1,0 +1,184 @@
+import io
+import unittest
+from contextlib import redirect_stdout
+from datetime import date
+
+from presence import screen
+from presence.screen import ScreenWatch, build, notable_apps
+from tests.fakes import FakeActivity
+
+DAY = date(2026, 12, 12)
+
+
+class ScreenBase(unittest.TestCase):
+    def setUp(self):
+        self.t = 1000.0
+        self.a = FakeActivity(lambda: self.t)
+        self.used: dict = {}
+        self.w = ScreenWatch(self.a, fresh=lambda key: key not in self.used,
+                             use=lambda key: self.used.setdefault(key, self.t),
+                             today=lambda: DAY)
+
+    def wait(self, seconds):
+        self.t += seconds
+
+
+class EventTests(ScreenBase):
+    def test_stretch_after_90_min_once_per_stretch(self):
+        self.a.show("the terminal", "appy", cls="org.kde.konsole")
+        self.wait(89 * 60)
+        self.assertIsNone(self.w.event())
+        self.wait(60)
+        ev = self.w.event()
+        self.assertEqual(ev.kind, "stretch")
+        self.assertIn("Claude Code on appy", ev.fact)
+        self.assertIn("1 h 30 min", ev.fact)
+        self.w.told(ev)
+        self.wait(90 * 60)
+        self.assertIsNone(self.w.event())               # once per stretch
+        self.a.show("Firefox")
+        self.wait(300)                                  # away long enough: that stretch is over
+        self.assertIsNone(self.w.event())
+        self.a.show("the terminal", "appy", cls="org.kde.konsole")
+        self.wait(89 * 60)
+        self.assertIsNone(self.w.event())
+        self.wait(60)
+        self.assertEqual(self.w.event().kind, "stretch")  # a new stretch
+
+    def test_a_detour_keeps_the_stretch_and_no_line_per_switch(self):
+        self.a.show("the terminal", "appy")
+        for _ in range(12):                             # 12 x (7 min + a 1-min detour)
+            self.wait(7 * 60)
+            self.a.show("Firefox")
+            self.assertIsNone(self.w.event())
+            self.wait(60)
+            self.a.show("the terminal", "appy")
+        self.assertEqual(self.w.event().kind, "stretch")  # 96 min, one stretch
+
+    def test_opened_notable_app_in_front(self):
+        self.a.show("Bambu Studio", cls="bambu-studio", opened=True)
+        self.wait(120)
+        ev = self.w.event()
+        self.assertEqual((ev.kind, ev.place), ("opened", "Bambu Studio"))
+        self.assertIn("just opened Bambu Studio", ev.fact)
+        self.w.told(ev)
+        self.assertIsNone(self.w.event())
+        self.a.show("the terminal")
+        self.a.show("Bambu Studio", cls="bambu-studio", opened=True)  # again the same day
+        self.assertIsNone(self.w.event())
+
+    def test_opened_needs_it_in_front_and_notable_and_recent(self):
+        self.a.show("KiCad", opened=True)
+        self.a.show("the terminal")                     # KiCad behind
+        self.assertIsNone(self.w.event())
+        self.a.show("Firefox", opened=True)             # not notable
+        self.assertIsNone(self.w.event())
+        self.a.show("KiCad")
+        self.wait(601)                                  # opened too long ago
+        self.assertIsNone(self.w.event())
+
+    def test_back_after_three_days_settled(self):
+        self.a.days = {"fifi": 5, "appy": 2}
+        self.a.show("the terminal", "fifi")
+        self.wait(240)
+        self.assertIsNone(self.w.event())               # a glance isn't coming back
+        self.wait(60)
+        ev = self.w.event()
+        self.assertEqual(ev.kind, "back")
+        self.assertIn("fifi", ev.fact)
+        self.assertIn("5 days", ev.fact)
+        self.w.told(ev)
+        self.a.show("the terminal", "appy")
+        self.wait(600)
+        self.assertIsNone(self.w.event())               # 2 days: not "back"
+        for _ in range(5):
+            self.w.event()
+        self.assertEqual(self.a.days_calls, ["fifi", "appy"])  # once per project per day
+
+    def test_never_seen_isnt_back(self):
+        self.a.show("the terminal", "newthing")
+        self.wait(600)
+        self.assertIsNone(self.w.event())
+
+    def test_messengers_say_nothing(self):
+        self.a.show("Discord", cls="discord")
+        self.wait(3 * 3600)
+        self.assertIsNone(self.w.event())
+        self.assertIsNone(self.w.topic())
+
+    def test_notable_list_is_configurable(self):
+        w = ScreenWatch(self.a, notable=("FreeCAD",), today=lambda: DAY)
+        self.a.show("FreeCAD", opened=True)
+        self.assertEqual(w.event().kind, "opened")
+        self.a.show("Bambu Studio", opened=True)
+        self.assertIsNone(w.event())
+
+
+class TopicTests(ScreenBase):
+    def test_screen_topic(self):
+        self.a.show("the terminal", "appy")
+        self.wait(300)
+        self.assertIsNone(self.w.topic())               # not long enough to be "what he's on"
+        self.wait(35 * 60)
+        topic = self.w.topic()
+        self.assertEqual(topic.kind, "screen")
+        self.assertEqual(topic.text, "Claude Code on appy, for the last 40 min")
+        self.w.used(topic)
+        self.assertIsNone(self.w.topic())               # once a day per place
+
+    def test_today_total_when_its_the_bigger_fact(self):
+        self.a.totals["projects"]["appy"] = 130 * 60
+        self.a.show("the terminal", "appy")
+        self.wait(40 * 60)
+        self.assertEqual(self.w.topic().text, "2 h 10 min in Claude Code on appy today")
+        self.a.totals["apps"]["KiCad"] = 50 * 60       # under an hour: the stretch
+        self.a.show("KiCad")
+        self.wait(20 * 60)
+        self.assertEqual(self.w.topic().text, "KiCad, for the last 20 min")
+
+    def test_an_event_told_makes_the_places_topic_stale(self):
+        self.a.show("Bambu Studio", opened=True)
+        self.w.told(self.w.event())
+        self.wait(20 * 60)
+        self.assertIsNone(self.w.topic())
+
+    def test_cooldown_keys_are_dated_and_shared(self):
+        self.a.days = {"fifi": 4}
+        self.used["screen-back:2026-12-12:fifi"] = 0.0  # said before a restart today
+        self.a.show("the terminal", "fifi")
+        self.wait(600)
+        self.assertIsNone(self.w.event())
+        self.used.clear()
+        ev = self.w.event()
+        self.assertEqual(ev.keys, ("screen-back:2026-12-12:fifi",
+                                   "screen:2026-12-12:Claude Code on fifi"))
+        self.w.told(ev)
+        self.assertEqual(set(self.used), set(ev.keys))
+
+    def test_without_shared_cooldown_it_keeps_its_own(self):
+        w = ScreenWatch(self.a, today=lambda: DAY)
+        self.a.show("the terminal", "appy")
+        self.wait(20 * 60)
+        w.used(w.topic())
+        self.assertIsNone(w.topic())
+
+
+class BuildTests(unittest.TestCase):
+    def test_build_switches(self):
+        a = FakeActivity(lambda: 0.0)
+        with redirect_stdout(io.StringIO()):
+            self.assertIsNone(build(None, env={}))
+            self.assertIsNone(build(a, env={"APPY_SCREEN_REMARKS": "0"}))
+            self.assertIsNone(build(a, env={"APPY_OPENERS": "0"}))
+            w = build(a, env={"APPY_SCREEN_APPS": "KiCad, FreeCAD"})
+        self.assertIsInstance(w, ScreenWatch)
+        self.assertEqual(w.notable, ("KiCad", "FreeCAD"))
+
+    def test_notable_apps(self):
+        self.assertEqual(notable_apps(""), screen.NOTABLE)
+        self.assertEqual(notable_apps(" KiCad ,, FreeCAD"), ("KiCad", "FreeCAD"))
+        self.assertEqual(screen.NOTABLE, ("Bambu Studio", "KiCad", "Dummy's app"))
+
+
+if __name__ == "__main__":
+    unittest.main()
