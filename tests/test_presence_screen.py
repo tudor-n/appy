@@ -15,9 +15,10 @@ class ScreenBase(unittest.TestCase):
         self.t = 1000.0
         self.a = FakeActivity(lambda: self.t)
         self.used: dict = {}
+        self.day = DAY
         self.w = ScreenWatch(self.a, fresh=lambda key: key not in self.used,
                              use=lambda key: self.used.setdefault(key, self.t),
-                             today=lambda: DAY)
+                             today=lambda: self.day)
 
     def wait(self, seconds):
         self.t += seconds
@@ -43,7 +44,21 @@ class EventTests(ScreenBase):
         self.wait(89 * 60)
         self.assertIsNone(self.w.event())
         self.wait(60)
-        self.assertEqual(self.w.event().kind, "stretch")  # a new stretch
+        self.assertIsNone(self.w.event())               # a new stretch: once a day per place
+        self.day = date(2026, 12, 13)
+        self.assertEqual(self.w.event().kind, "stretch")  # the next day's
+
+    def test_no_stretch_line_about_a_place_the_opener_had(self):
+        # review (4.5 PR 5): "Claude Code on appy, for the last 50 min", then minutes later
+        # "1 h 30 min straight" about the same place
+        self.a.show("the terminal", "appy")
+        self.wait(50 * 60)
+        self.w.used(self.w.topic())
+        self.wait(40 * 60)
+        self.assertIsNone(self.w.event())
+        self.a.show("KiCad")                            # no opener had KiCad: its line comes
+        self.wait(90 * 60)
+        self.assertEqual(self.w.event().place, "KiCad")
 
     def test_a_detour_keeps_the_stretch_and_no_line_per_switch(self):
         self.a.show("the terminal", "appy")

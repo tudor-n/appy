@@ -235,7 +235,9 @@ class ScreenAfternoonTests(unittest.TestCase):
                 what = f"screen:{ev.kind}:{ev.place}" if ev else r._event
             elif kind == "opener":
                 what = next((k for k in ("moment", "idea") if f"the {k} thing" in text),
-                            "screen" if "The thing: " in text else "opener?")
+                            "opener?")
+                if what == "opener?" and "The thing: " in text and told:
+                    what = f"screen:opener:{told[-1].key.split(':', 2)[2]}"
             else:
                 what = kind
             lines.append((t[0], what, where[0]))
@@ -252,6 +254,9 @@ class ScreenAfternoonTests(unittest.TestCase):
         r._log = lambda line: None
         r.topics = Topics()
         r.screen = ScreenWatch(a, today=lambda: date(2026, 12, 12))
+        told = []  # the screen openers' topics, to name the place they were about
+        used = r.screen.used
+        r.screen.used = lambda topic: (told.append(topic), used(topic))
         a.show("the terminal", "appy")
         while t[0] < 4 * 3600:
             t[0] += 1
@@ -285,10 +290,13 @@ class ScreenAfternoonTests(unittest.TestCase):
             lines, switches = self.run_afternoon(seed, lambda what: True)
             got = self.proactive(lines)
             screen = [what for _, what, _ in got if what.startswith("screen")]
-            for what in ("screen:stretch:Claude Code on appy", "screen:opened:Bambu Studio",
-                         "screen:back:Claude Code on fifi"):
+            for what in ("screen:opened:Bambu Studio", "screen:back:Claude Code on fifi"):
                 self.assertEqual(screen.count(what), 1, (seed, got))
-            self.assertEqual(len(screen), len(set(screen)), (seed, got))  # nothing twice
+            # one screen line per place a day, opener or event (review: the opener said "for
+            # the last 40 min", then the 90-min stretch line came about the same place)
+            places = [what.rsplit(":", 1)[1] for what in screen]
+            self.assertEqual(len(places), len(set(places)), (seed, got))
+            self.assertIn("Claude Code on appy", places, (seed, got))  # its opener or stretch
             # fifi: 30 min at the desk, 30 at the workbench, 60 at the desk: no 90-min stretch
             # (review: it was said at ~210 min, counting the workbench)
             self.assertNotIn("screen:stretch:Claude Code on fifi", screen, (seed, got))
@@ -302,7 +310,9 @@ class ScreenAfternoonTests(unittest.TestCase):
                 self.assertLessEqual(len(in_hour), 10, (seed, hour, got))
                 self.assertLessEqual(len([g for g in in_hour if g[1].startswith("screen")]), 3,
                                      (seed, hour, got))
-            kinds = [what for _, what, _ in got if what in ("moment", "idea", "screen")]
+            kinds = ["screen" if what.startswith("screen:opener") else what
+                     for _, what, _ in got if what in ("moment", "idea")
+                     or what.startswith("screen:opener")]
             for k1, k2 in zip(kinds, kinds[1:]):
                 self.assertNotEqual(k1, k2, (seed, got))
             for (a, _, _), (b, _, _) in zip(got, got[1:]):

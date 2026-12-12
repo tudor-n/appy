@@ -6,7 +6,8 @@ the kinds' rotation, banter only and backing off are the scheduler's, as for eve
 
 Events, each one real fact:
 - a long stretch in one app or project (STRETCH_S, 90 min; a detour under 2 min doesn't end
-  it), once per stretch;
+  it; only time at the desk counts), once per stretch, and not about a place already talked
+  about today (the opener's or an event's key);
 - a notable app just opened (NOTABLE, or APPY_SCREEN_APPS) and in front now;
 - back on a Claude Code project after AWAY_DAYS (3) days away, once settled on it (5 min).
 The `screen` opener: what he's on now, for how long (or today's total, when that's the bigger
@@ -120,10 +121,13 @@ class ScreenWatch:
                            (key, f"screen:{day}:{place}"))
 
     def _stretch(self, place: str, seconds: float, day: str) -> ScreenEvent | None:
-        if seconds < STRETCH_S or self._stretch_told == place:
+        key = f"screen:{day}:{place}"
+        # the place's key, as the opener's: one line a day about a place (review: the opener's
+        # "for the last 50 min", then the 90-min line about the same place minutes later)
+        if seconds < STRETCH_S or self._stretch_told == place or not self._fresh(key):
             return None
         return ScreenEvent("stretch", place, f"he's been in {place} for {span(seconds)} straight",
-                           (f"screen:{day}:{place}",))
+                           (key,))
 
     def told(self, ev: ScreenEvent | None) -> None:
         """A screen event line was said."""
