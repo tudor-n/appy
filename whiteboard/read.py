@@ -137,33 +137,69 @@ _TODO_LEAD = re.compile(r"^\s*" + _BULLET + r"to-?\s?do\s*[:\-–—]\s*(?P<t>.+
 _TODO_HEADING = re.compile(r"^\s*#*\s*(?:to-?\s?dos?|to-?\s?do\s+list)\s*:?\s*$", re.IGNORECASE)
 _TODO_WORD = re.compile(r"\s*[(\[]?\bTODO\b[)\]]?\s*[:\-–—]?\s*")
 _LIST_ITEM = re.compile(r"^\s*(?:[-*•·]|\d+[.)])\s+(?P<t>.+)$")
+_TODO_MARK = re.compile(r"\s*[(\[]\s*to-?\s?do\s*[)\]]\s*", re.IGNORECASE)  # "order PCBs (todo)"
 
 
 def _key(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
+def _heading_like(line: str) -> bool:
+    """Ends a plain to-do section: "## Ideas", "Notes:", "IDEAS", "Notes"."""
+    text = line.strip()
+    letters = re.sub(r"[^A-Za-z]", "", text)
+    return (text.startswith("#") or text.endswith(":") or (len(letters) > 1 and letters.isupper())
+            or (len(text.split()) == 1 and text[:1].isupper()))
+
+
 def sort_todos(lines: list[str], model_todos: list[str]) -> list[str]:
+    """The to-dos, by code rules, plus the model's own picks. Under a TODO / "To do:" heading
+    every line counts: a bulleted section ends at the first plain line, a plain one at a blank
+    or heading-like line. The model's pick is dropped when it's a line the board doesn't mark
+    as a to-do (live, 12 Dec: it listed a plain bullet); kept when it isn't on a line, or its
+    line is in a TODO section or marked "(todo)"."""
     found: list[str] = []
-    in_section = False
-    for line in lines:
+    todoish: set[int] = set()  # the lines that are to-dos, by index
+    section = None             # None, "new" (just after the heading), "list" or "plain"
+    for i, line in enumerate(lines):
         if _TODO_HEADING.match(line):
-            in_section = True
+            section = "new"
+            continue
+        if not line.strip():
+            section = None
             continue
         if _TICKED.match(line):
             continue
         if m := _OPEN_BOX.match(line) or _TODO_LEAD.match(line):
             found.append(m["t"])
+            todoish.add(i)
             continue
-        if in_section:
+        if section:
             if m := _LIST_ITEM.match(line):
+                section = "list" if section == "new" else section
                 found.append(m["t"])
+                todoish.add(i)
                 continue
-            in_section = False
-        if _TODO_WORD.search(line) and "TODO" in line:
+            if section != "list" and not _heading_like(line):
+                section = "plain"
+                text = _TODO_MARK.sub(" ", line)
+                found.append(_TODO_WORD.sub(" ", text) if "TODO" in text else text)
+                todoish.add(i)
+                continue
+            section = None
+        if _TODO_MARK.search(line):
+            m = _LIST_ITEM.match(line)
+            found.append(_TODO_MARK.sub(" ", m["t"] if m else line))
+            todoish.add(i)
+        elif _TODO_WORD.search(line) and "TODO" in line:
             found.append(_TODO_WORD.sub(" ", line))
+            todoish.add(i)
     on_lines = [_key(line) for line in lines]
-    extra = [t for t in model_todos if not any(_key(t) and _key(t) in k for k in on_lines)]
+
+    def keep(todo: str) -> bool:
+        hits = [i for i, k in enumerate(on_lines) if _key(todo) in k]
+        return not hits or any(i in todoish for i in hits)
+    extra = [t for t in model_todos if _key(t) and keep(t)]
     out, seen = [], set()
     for text in found + extra:
         text = text.strip(" \t-:–—.").strip()

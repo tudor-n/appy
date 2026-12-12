@@ -92,6 +92,31 @@ class TodoTests(unittest.TestCase):
         got = sort_todos(["TODOs", "1. one", "2) two", "Ideas", "- not a todo"], [])
         self.assertEqual(got, ["one", "two"])
 
+    def test_plain_lines_under_a_todo_heading_are_todos(self):
+        for heading in ("TODO", "To do:"):
+            self.assertEqual(sort_todos([heading, "order PCBs", "ask Mia about the case"],
+                                        ["order PCBs", "ask Mia about the case"]),
+                             ["order PCBs", "ask Mia about the case"], heading)
+            self.assertEqual(sort_todos([heading, "order PCBs", "ask Mia about the case"], []),
+                             ["order PCBs", "ask Mia about the case"], heading)
+
+    def test_a_plain_todo_section_ends_at_a_blank_or_a_heading(self):
+        got = sort_todos(["TODO", "order PCBs", "", "the case is blue"], [])
+        self.assertEqual(got, ["order PCBs"])
+        for heading in ("Notes", "Notes:", "## Ideas", "IDEAS"):
+            got = sort_todos(["To do:", "order PCBs", heading, "the case is blue"], [])
+            self.assertEqual(got, ["order PCBs"], heading)
+
+    def test_a_line_marked_todo_keeps_the_models_pick(self):
+        self.assertEqual(sort_todos(["Plan", "- order PCBs (todo)"], ["order PCBs"]), ["order PCBs"])
+        self.assertEqual(sort_todos(["Plan", "- order PCBs (todo)"], []), ["order PCBs"])
+
+    def test_a_plain_list_without_a_todo_heading_has_no_todos(self):
+        self.assertEqual(sort_todos(["Plan", "order PCBs", "ask Mia about the case"],
+                                    ["order PCBs", "ask Mia about the case"]), [])
+        self.assertEqual(sort_todos(["Plan", "- order PCBs", "- ask Mia about the case"],
+                                    ["order PCBs", "ask Mia about the case"]), [])
+
 
 class MarkdownTests(unittest.TestCase):
     def test_the_whole_note(self):
