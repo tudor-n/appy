@@ -158,9 +158,6 @@ class OpenerTopicsTests(unittest.TestCase):
         self.assertIsNone(topics.pick("idea"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class LooseEndTopicsTests(unittest.TestCase):
     """Appy 4.4 PR 4: the Mac's loose ends (GET /desk/threads) as opener topics."""
@@ -212,6 +209,35 @@ class LooseEndTopicsTests(unittest.TestCase):
         topics.refresh()
         self.assertEqual(topics.kinds(), ["loose_end"])
 
+    def test_a_loose_end_said_lately_under_another_key_waits(self):
+        # review: the greeting brought up task t-9c5e, then an opener asked about it again
+        topics = tp.OpenerTopics(None, {"loose_end": lambda: tp.loose_end_topics(
+            self.Client(self.THREADS), TODAY)}, today=lambda: TODAY)
+        topics.refresh()
+        topics._own_used["task:t-9c5e"] = topics._clock()
+        topics._own_used["journal:fifi:tends to drive a bit to the side; need to look into a "
+                         "software fix."] = topics._clock()
+        self.assertEqual(topics.kinds(), [])
+
+    def test_picking_a_loose_end_uses_its_aliases(self):
+        topics = tp.OpenerTopics(None, {"loose_end": lambda: tp.loose_end_topics(
+            self.Client(self.THREADS[1:]), TODAY)}, today=lambda: TODAY)
+        topics.refresh()
+        topics.pick("loose_end")
+        self.assertIn("task:t-9c5e", topics._own_used)
+
+    def test_too_new_loose_ends_wait(self):
+        import time
+        new = [dict(self.THREADS[1], first_seen=time.time() - 3600)]
+        self.assertEqual(tp.loose_end_topics(self.Client(new), TODAY), [])
+        old = [dict(self.THREADS[1], first_seen=time.time() - 3 * 86400)]
+        self.assertEqual(len(tp.loose_end_topics(self.Client(old), TODAY)), 1)
+
+    def test_maybe_done_names_where_the_evidence_is(self):
+        note = [dict(self.THREADS[1], evidence_source="note")]
+        topic = tp.loose_end_topics(self.Client(note), TODAY)[0]
+        self.assertIn("his Dummy notes say", topic.text)
+
     def test_pick_prefers_when_asked(self):
         topics = tp.OpenerTopics(None, {"loose_end": lambda: tp.loose_end_topics(
             self.Client(self.THREADS), TODAY)}, today=lambda: TODAY, rng=random.Random(1))
@@ -221,3 +247,7 @@ class LooseEndTopicsTests(unittest.TestCase):
         # nothing preferred left: any fresh one
         picked = topics.pick("loose_end", prefer=lambda t: t.data["project"] == "dummy")
         self.assertEqual(picked.key, "thread:aaa")
+
+
+if __name__ == "__main__":
+    unittest.main()

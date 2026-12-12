@@ -30,6 +30,7 @@ import greeting_seeds as gs
 
 JOURNAL_DAYS = 30   # journal lines this recent can come up
 REFRESH_S = 20 * 60
+NEW_THREAD_S = 2 * 86400  # a loose end first seen on the Mac this recently isn't asked about yet
 
 # a journal line about something that happened, beside the seeds' win words
 _EVENT = re.compile(r"\b(fell|broke|crash\w*|first|record|finally)\b", re.I)
@@ -50,6 +51,9 @@ class Topic:
     day: date | None = None
     # what else the code needs once it's said (a loose end's thread, for loose_ends.LooseEnds)
     data: dict | None = field(default=None, compare=False, hash=False)
+    # the same thing under other keys (a loose end is also a greeting seed's task:<id>, or a
+    # journal moment): fresh only if all are, and picking uses them all (4.4 PR 4 review)
+    aliases: tuple = ()
 
     def render(self, today: date) -> str:
         return self.text.replace("{ago}", gs._ago(self.day, today)) if self.day else self.text
@@ -151,14 +155,20 @@ def loose_end_topics(client, today: date) -> list[Topic]:
         asked = t.get("asked_at")
         if asked and time.time() - float(asked) < gs.COOLDOWN_S:
             continue
+        # 4.4 PR 4 review: a task he filed this morning isn't a loose end yet
+        if time.time() - float(t.get("first_seen") or 0) < NEW_THREAD_S:
+            continue
         project = str(t.get("project") or "").title()
         line = str(t.get("line") or "").strip()
         if not line:
             continue
-        if str(t.get("source") or "").startswith("task:"):
+        source = str(t.get("source") or "")
+        slug = str(t.get("project") or "")
+        if source.startswith("task:"):
             text = f"an open task in his {project} project: '{line}'"
-            day = None
+            day, aliases = None, (source,)  # greeting_seeds.task_seeds' key
         else:
+            aliases = (f"{source}:{slug}:{line.lower()}",)  # a journal moment / note follow-up
             text = f"from his {project} {t.get('source')}, {{ago}}: '{line}'"
             try:
                 day = date.fromisoformat(str(t.get("date")))
@@ -167,9 +177,11 @@ def loose_end_topics(client, today: date) -> list[Topic]:
         if t.get("status") == "maybe_done" and t.get("evidence"):
             # live check 12 Dec: put after the task as "but a later line says", 0 of 4 replies
             # mentioned it; said as the point, with what to ask
-            text += (f". Since then his {project} journal says: '{t['evidence']}'. So it may be "
+            where = "notes say" if t.get("evidence_source") == "note" else "journal says"
+            text += (f". Since then his {project} {where}: '{t['evidence']}'. So it may be "
                      "done, or partly: say what you read and ask whether it's done")
-        topics.append(Topic(f"thread:{t['id']}", "loose_end", text, day, data=dict(t)))
+        topics.append(Topic(f"thread:{t['id']}", "loose_end", text, day, data=dict(t),
+                            aliases=aliases))
     return topics
 
 
@@ -229,10 +241,11 @@ class OpenerTopics:
         if prefer is not None:
             fresh = [t for t in fresh if prefer(t)] or fresh
         topic = self._rng.choice(fresh)
-        if self._seeds is not None:
-            self._seeds.use(topic.key)
-        else:
-            self._own_used[topic.key] = self._clock()
+        for key in (topic.key, *topic.aliases):
+            if self._seeds is not None:
+                self._seeds.use(key)
+            else:
+                self._own_used[key] = self._clock()
         return topic
 
     def render(self, topic: Topic) -> str:
@@ -242,7 +255,7 @@ class OpenerTopics:
         with self._lock:
             topics = list(self._topics)
         today = self._today()
-        return [t for t in topics if self._is_fresh(t.key)
+        return [t for t in topics if all(self._is_fresh(k) for k in (t.key, *t.aliases))
                 and (t.day is None or t.kind == "loose_end"  # an old bug is still open
                      or (today - t.day).days <= JOURNAL_DAYS)]
 

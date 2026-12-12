@@ -127,7 +127,7 @@ class ThreadsTests(unittest.TestCase):
         self.assertEqual(task["status"], "maybe_done")
         self.assertEqual(task["evidence"], GLARE_FIX)
         llm = FakeLLM({"dummy": f"DONE? | {self.task} | it got fixed somehow\n"})
-        self.now += 4 * 3600
+        self.path.unlink()  # a fresh start: an unchanged project isn't asked again otherwise
         t = self.threads(llm)
         t.run_once()
         self.assertEqual(self.by_line(t)[GLARE_TASK]["status"], "open")
@@ -191,6 +191,98 @@ class ThreadsTests(unittest.TestCase):
         self.assertNotIn(DRIFT, self.by_line(t))
         saved = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertTrue(any(x["id"] == drift["id"] and x["dismissed"] for x in saved["threads"]))
+
+    # -- 4.4 PR 4 review --------------------------------------------------------------------
+
+    def test_dismissed_stays_dismissed_when_a_pass_leaves_it_out(self):
+        t = self.threads()
+        t.run_once()
+        fell = self.by_line(t)[FELL]
+        t.mark(fell["id"], "dismiss")
+        self.llm.answers["fifi"] = f"OPEN | {DRIFT}\n"        # one pass leaves it out
+        self.now += 4 * 3600
+        t.run_once()
+        self.llm.answers["fifi"] = f"OPEN | {DRIFT}\nOPEN | {FELL}\n"  # and the next has it
+        self.now += 4 * 3600
+        t.run_once()
+        self.assertNotIn(FELL, self.by_line(t))
+        again = self.threads()                                 # and after a restart
+        self.assertNotIn(FELL, self.by_line(again))
+
+    def test_the_pass_stops_when_he_starts_talking(self):
+        t = self.threads()
+        calls = []
+
+        class Talky:
+            def chat(inner, messages, **kw):
+                calls.append(1)
+                self.idle_since = self.now                     # he spoke meanwhile
+                return "", 10
+        t.llm = Talky()
+        t.run_once()
+        self.assertEqual(len(calls), 1)                        # no more calls queued behind him
+        self.idle_since = self.now - 300
+        self.now += 1
+        self.assertTrue(t.run_once())                          # it runs again once he's quiet
+
+    def test_unchanged_projects_arent_asked_again(self):
+        t = self.threads()
+        t.run_once()
+        calls = len(self.llm.calls)
+        self.desk.add("journal", "A new Fifi entry.", project="fifi")
+        self.now += 10
+        t.run_once()
+        asked = [m[-1]["content"] for m in self.llm.calls[calls:]]
+        self.assertTrue(asked and all("Project: fifi\n" in u for u in asked))
+
+    def test_input_is_capped_newest_kept(self):
+        journal = "".join(f"## 2026-{m:02d}-01\n- entry {m} " + "x" * 3000 + "\n"
+                          for m in range(1, 13))
+        text = th.project_input("fifi", "", "", journal)
+        self.assertLessEqual(len(text), th.INPUT_CAP + 200)
+        self.assertIn("entry 12", text)
+        self.assertNotIn("entry 1 ", text)
+
+    def test_a_failing_project_still_lists_its_tasks(self):
+        self.llm.answers["dummy"] = th.LLMError("too long")
+        t = self.threads()
+        t.run_once()
+        self.assertIn(GLARE_TASK, self.by_line(t))
+
+    def test_only_tasks_due_now_not_reminders_or_future_ones(self):
+        self.desk.add("reminder", "call the supplier", project="dummy", remind="2026-12-20 10:00")
+        self.desk.add("task", "Order new servos", project="dummy", due="2099-01-01")
+        t = self.threads(FakeLLM({}))
+        t.run_once()
+        lines = self.by_line(t)
+        self.assertNotIn("call the supplier", lines)
+        self.assertNotIn("Order new servos", lines)
+        self.assertIn(GLARE_TASK, lines)
+
+    def test_first_seen_new_now_old_on_the_first_pass(self):
+        t = self.threads()
+        t.run_once()
+        self.assertEqual(self.by_line(t)[GLARE_TASK]["first_seen"], 0)  # was there before
+        self.desk.add("task", "Fresh task", project="dummy")
+        self.now += 10
+        t.run_once()
+        self.assertEqual(self.by_line(t)["Fresh task"]["first_seen"], self.now)
+
+    def test_closed_task_disappears_at_once(self):
+        t = self.threads()
+        t.run_once()
+        self.desk.item(self.task, "done")
+        self.assertNotIn(GLARE_TASK, self.by_line(t))          # before the next pass
+
+    def test_done_claims_only_from_the_done_answer(self):
+        lines = {th._norm(GLARE_FIX): (GLARE_FIX, "journal", "2026-12-12")}
+        found = th.parse_answer("dummy", f"{self.task} | {GLARE_FIX}", lines,
+                                {self.task: GLARE_TASK}, done="")
+        self.assertEqual(found[0]["status"], "open")
+        found = th.parse_answer("dummy", "", lines, {self.task: GLARE_TASK},
+                                done=f"{self.task} | {GLARE_FIX}")
+        self.assertEqual((found[0]["status"], found[0]["evidence_source"]),
+                         ("maybe_done", "journal"))
 
     def test_mark_unknown_404(self):
         t = self.threads()

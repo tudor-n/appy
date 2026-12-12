@@ -17,13 +17,33 @@ from typing import Callable, Optional
 
 REPLY_S = 180.0  # his answer comes within this of the question, or it wasn't an answer
 
-_DROP = re.compile(r"\b(drop it|forget (about )?it|doesn'?t matter|not worth it|scrap it|"
-                   r"remove it|never mind (it|that))\b", re.I)
-_NOT_YET = re.compile(r"\b(not (yet|really|done|fixed|sorted)|still|haven'?t|hasn'?t|"
-                      r"working on it|nope|on the list)\b", re.I)
+# 4.4 PR 4 review: "don't forget it" deleted the task, "it's done for today" got a "close it"
+# hint. So "not now" is read first, a drop has to be (nearly) the whole reply, and the hints
+# only point: the model acts only if his words say so.
+_NOT_YET = re.compile(r"\b(not (yet|really|done|fixed|sorted|now)|still|haven'?t|hasn'?t|"
+                      r"working on it|nope|on the list|keep it|leave it|later|right now|"
+                      r"don'?t (forget|drop|remove|delete|scrap)|do not|for (today|now|the day|"
+                      r"tonight)|with (this|it|that) for|no way|yeah,? no)\b", re.I)
+_DROP = re.compile(r"\b(drop it|scrap it|remove it|delete it|get rid of it|forget (about )?it|"
+                   r"(it )?doesn'?t matter( anymore)?|not worth it)\b", re.I)
+# what may stand around a drop phrase; any other word is another request ("forget it, play
+# music"): not a drop
+_DROP_FILLER = {"eh", "nah", "yeah", "just", "please", "sir", "boss", "appy", "honestly",
+                "anymore", "for", "good", "that", "one", "the", "thing", "oh", "ok", "okay",
+                "so", "well", "really", "man", "already", "it's", "its", "and", "you", "can",
+                "go", "ahead", "whole", "idea"}
 _DONE = re.compile(r"\b(done|fixed|sorted|solved|works( now)?|finished|handled|took care|"
                    r"resolved|reprinted|built)\b", re.I)
-_YES = re.compile(r"^\W*(yes|yeah|yep|yup|it did|mostly)\b", re.I)
+_YES = re.compile(r"^\W*(yes|yeah|yep|yup|it did)\b", re.I)
+_OTHER_ASK = re.compile(r"\b(what|when|where|how|play|turn|set|put|open|show)\b", re.I)
+
+
+def _is_drop(text: str) -> bool:
+    found = _DROP.search(text)
+    if not found:
+        return False
+    rest = re.sub(r"[^\w' ]", " ", _DROP.sub(" ", text)).lower().split()
+    return all(word in _DROP_FILLER for word in rest)
 
 
 class LooseEnds:
@@ -48,20 +68,30 @@ class LooseEnds:
         task = _task_id(thread)
         where = f"task {task} '{thread['line']}' in {thread['project']}" if task else \
             f"'{thread['line']}' from his {thread['project']} {thread['source']}"
-        if _DROP.search(text):
-            self._mark(thread, "dismiss")
-            if task:
-                return (f"[He wants that loose end dropped: {where}. Remove it with the desk "
-                        "tool, and don't bring it up again.]")
-            return "[He dropped it: don't bring it up again.]"
         if _NOT_YET.search(text):
             return ""
-        if _DONE.search(text) or (thread.get("status") == "maybe_done" and _YES.search(text)):
+        if _is_drop(text):
+            self._mark(thread, "dismiss")
             if task:
-                return (f"[His answer is about the loose end you just asked: {where}. If he "
-                        "says it's done, tick it off with the desk tool.]")
-            return (f"[His answer is about the loose end you just asked: {where}. If he says "
-                    "it's sorted, add a short journal line saying so with desk_add.]")
+                return (f"[He wants the loose end you just asked about dropped: {where}. If he "
+                        f"clearly wants the task gone, call desk now (action delete, id {task}) "
+                        "and say you removed it; if not, leave the desk alone. Don't bring it "
+                        "up again.]")
+            return "[He dropped it: don't bring it up again.]"
+        short = len(text.split()) <= 4
+        said_done = _DONE.search(text) and not _OTHER_ASK.search(text)
+        said_yes = thread.get("status") == "maybe_done" and short and _YES.search(text)
+        if said_done or said_yes:
+            if task:
+                # live 12 Dec: "Only if...; otherwise just reply" got "I'll mark it done" with
+                # no call, 3 of 3: the call comes first, the condition stays
+                return (f"[His reply may answer the loose end you just asked about: {where}. If "
+                        f"it says the task is finished, call desk now (action done, id {task}) "
+                        "before you reply. If it doesn't, leave the desk alone.]")
+            return (f"[His reply may answer the loose end you just asked about: {where}. If it "
+                    f"says it's sorted, call desk_add now (kind journal, project "
+                    f"{thread['project']}, a short line saying so) before you reply. If it "
+                    "doesn't, leave the desk alone.]")
         return ""
 
     def _mark(self, thread: dict, action: str) -> None:

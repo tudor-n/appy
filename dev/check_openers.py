@@ -156,8 +156,13 @@ def main():
             passed += not problems
             print(f"{'PASS' if not problems else 'FAIL'} {name}: {reply!r}"
                   + (f"  <- {', '.join(problems)}" if problems else ""), flush=True)
-            if name == "loose_end, maybe done":  # his answer must close it (4.4 PR 4)
-                answer = "yeah, fixed it last week"
+            if name != "loose_end, maybe done":
+                continue
+            # his answer must close it, and a half answer must not (4.4 PR 4 review: the hint
+            # is conditional now)
+            for answer, closes in (("yeah, fixed it last week", True),
+                                   ("I fixed the glare part, the hearing is a whole other story",
+                                    False)):
                 ends = LooseEnds(_Threads())
                 ends.said(THREADS[1])
                 hint = ends.replied(answer)
@@ -171,10 +176,12 @@ def main():
                     tools=schemas, temperature=0.6, reasoning_effort="none", max_tokens=300)
                 calls = [(c.function.name, c.function.arguments)
                          for c in (follow.choices[0].message.tool_calls or [])]
-                ok = any(n == "desk" and "t-9c5e" in a for n, a in calls)
+                done = any(n == "desk" and "t-9c5e" in a and '"done"' in a for n, a in calls)
+                ok = done == closes
                 total += 1
                 passed += ok
-                print(f"{'PASS' if ok else 'FAIL'} loose end closed by '{answer}': {calls}"
+                state = "closes" if closes else "stays open"
+                print(f"{'PASS' if ok else 'FAIL'} after '{answer}' ({state}): {calls}"
                       + ("" if ok else f"  <- said {follow.choices[0].message.content!r}"),
                       flush=True)
     print(f"\n{passed}/{total}")

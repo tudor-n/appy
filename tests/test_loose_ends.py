@@ -35,7 +35,7 @@ class LooseEndsTests(unittest.TestCase):
         hint = self.loose.replied("yeah, fixed it last week")
         self.assertIn("t-9c5e", hint)
         self.assertIn("Look into Dummy's hearing and glare issues", hint)
-        self.assertIn("tick it off", hint)
+        self.assertIn("action done", hint)
         self.assertEqual(self.loose.replied("and another thing"), "")  # only his first answer
 
     def test_done_on_a_journal_line_asks_for_a_journal_line(self):
@@ -62,11 +62,11 @@ class LooseEndsTests(unittest.TestCase):
         hint = self.loose.replied("drop it, doesn't matter anymore")
         self.assertIn((TASK["id"], "dismiss"), self.client.marks)
         self.assertIn("t-9c5e", hint)
-        self.assertIn("Remove it", hint)
+        self.assertIn("action delete", hint)
 
     def test_yes_closes_only_a_maybe_done(self):
         self.loose.said(TASK)
-        self.assertIn("tick it off", self.loose.replied("yep"))
+        self.assertIn("action done", self.loose.replied("yep"))
         self.loose.said(NOTE)
         self.assertEqual(self.loose.replied("yep"), "")
 
@@ -87,6 +87,35 @@ class LooseEndsTests(unittest.TestCase):
         loose = LooseEnds(FakeClient(down=True), clock=lambda: self.now)
         loose.said(NOTE)
         self.assertEqual(loose.replied("forget it"), "[He dropped it: don't bring it up again.]")
+
+    # -- 4.4 PR 4 review --------------------------------------------------------------------
+
+    def test_keeping_it_is_never_a_drop(self):
+        for text in ("don't forget it, I'll get to it", "don't drop it", "keep it on the list",
+                     "never mind that, what's the weather", "it doesn't matter right now",
+                     "forget it, play music", "remove it from my head, what's for lunch"):
+            self.loose.said(TASK)
+            hint = self.loose.replied(text)
+            self.assertNotIn("delete", hint, text)
+            self.assertNotIn((TASK["id"], "dismiss"), self.client.marks, text)
+
+    def test_unrelated_done_words_get_no_hint(self):
+        for text in ("it's done for today", "I'm done with this for today", "Fixed? no way",
+                     "yeah what time is it", "yeah, no", "mostly",
+                     "yes please play some jazz"):
+            self.loose.said(TASK)
+            self.assertEqual(self.loose.replied(text), "", text)
+
+    def test_hints_are_conditional_and_name_the_action(self):
+        self.loose.said(TASK)
+        hint = self.loose.replied("yeah, fixed it last week")
+        self.assertIn("If it says the task is finished", hint)
+        self.assertIn("action done, id t-9c5e", hint)
+        self.assertIn("leave the desk alone", hint)
+        self.loose.said(TASK)
+        hint = self.loose.replied("drop it")
+        self.assertIn("action delete, id t-9c5e", hint)
+        self.assertIn("If he clearly wants", hint)
 
     def test_no_name_in_hints(self):
         for thread, text in ((TASK, "done"), (NOTE, "fixed"), (TASK, "drop it"), (NOTE, "drop it")):
