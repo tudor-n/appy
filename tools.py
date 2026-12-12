@@ -724,7 +724,47 @@ def power_strip_status() -> str:
 
 
 def power_strip_switch(outlet: str = "", on: bool = True) -> str:
+    if _power_strip and _robots is not None and (why := _robots.outlet_guard(outlet, on)):
+        return json.dumps({"error": why})
     return _power_strip.switch(outlet, on) if _power_strip else _NO_POWER_STRIP
+
+
+_robots = None  # robots.Robots (Dummy, fifi), set by main()
+_NO_ROBOTS = json.dumps({"error": "The robots aren't set up."})
+
+
+def set_robots(robots) -> None:
+    global _robots
+    _robots = robots
+
+
+def dummy(say: str = "") -> str:
+    return _robots.tool_dummy(say) if _robots else _NO_ROBOTS
+
+
+def dummy_power(on=True) -> str:
+    return _robots.tool_dummy_power(on) if _robots else _NO_ROBOTS
+
+
+def robot_status(robot: str = "dummy") -> str:
+    return _robots.tool_robot_status(robot) if _robots else _NO_ROBOTS
+
+
+def fifi(say: str = "") -> str:
+    return _robots.tool_fifi(say) if _robots else _NO_ROBOTS
+
+
+def robot_call(text: str) -> "ForcedCall | None":
+    """The forced call for a clear request about Dummy (robots/intents.py): only in banter, and
+    only while Dummy is set up. In focus Tudor talks to Dummy himself. The command is pinned:
+    Dummy's own matcher reads it, so the model's rewording ("retrieve the pliers") can't lose it."""
+    if _robots is None or _robots.dummy is None or _mode["value"] != "banter":
+        return None
+    from robots.intents import robot_request
+    if not (req := robot_request(text)):
+        return None
+    name, args = req
+    return ForcedCall(name, args, pinned=tuple(args))
 
 
 _led_strip = None  # a led_strip.LedStrip, set by main() when the strip CLI has a [light]
@@ -852,6 +892,10 @@ TOOL_MAP = {
     "led_strip_set": led_strip_set,
     "printer_status": printer_status,
     "printer_light": printer_light,
+    "dummy": dummy,
+    "dummy_power": dummy_power,
+    "robot_status": robot_status,
+    "fifi": fifi,
 }
 
 # Words that make a message about the weather. "cold"/"hot"/"warm" only about outside ("is it
@@ -2113,6 +2157,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
             return other
         if target != _mode["value"]:
             return ForcedCall("set_mode", {"mode": target})
+    if robot := robot_call(text):
+        return robot
     if _dj is not None and (music := music_call(user_text, strict=strict_music,
                                                 riff_state=_dj.riff_state,
                                                 names_artist=getattr(_dj, "names_artist",
@@ -2200,7 +2246,7 @@ def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime
 # so asking again calls the tool again (and shows its card) instead of reusing old data.
 # "what's playing" answers go stale as fast as the weather
 STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "led_strip_status",
-                         "printer_status"})
+                         "printer_status", "robot_status"})
 
 
 # Tudor's words for the current turn, when it began, his message before ("remind me in a

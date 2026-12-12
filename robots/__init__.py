@@ -33,6 +33,12 @@ def _json(d: dict) -> str:
     return json.dumps(d, separators=(",", ":"))
 
 
+def _schema(name: str, description: str, properties: dict, required: list[str]) -> dict:
+    return {"type": "function", "function": {
+        "name": name, "description": description,
+        "parameters": {"type": "object", "properties": properties, "required": required}}}
+
+
 def report_text(kind: str, what: str, ev: dict) -> str:
     """The self-started turn's text for a finished robot job (main queues it as "robot")."""
     result = ev.get("result") or ""
@@ -217,6 +223,33 @@ class Robots:
             self._register(r.get("job"), "bed", "bedtime")
 
     # ---------- the tools ----------
+    def schemas(self) -> list[dict]:
+        """The robot tools for the model: Dummy's when he's set up, fifi's once she's online."""
+        out = []
+        if self.dummy is not None:
+            out += [
+                _schema("dummy", (
+                    "Pass on to Dummy (the robot arm on the workbench) what Tudor wants him to do, as a "
+                    "short command in Tudor's words: 'pick up the pliers', 'bring it to me', 'put it "
+                    "down', 'up 3 cm', 'turn left', 'open', 'wave', 'start pose'. Only when Tudor asks "
+                    "for it. A pick or a gesture takes a while: you'll be told when he's done."),
+                    {"say": {"type": "string", "description": "The command for Dummy."}}, ["say"]),
+                _schema("dummy_power", (
+                    "Wake Dummy up (on=true: power, his app, Live on, start pose) or put him to bed "
+                    "(on=false: park, go limp, power off). Only when Tudor asks."),
+                    {"on": {"type": "boolean"}}, ["on"]),
+                _schema("robot_status", (
+                    "Is Dummy (or fifi) on, awake, busy, holding something? Call it every time you're "
+                    "asked: earlier answers are out of date."),
+                    {"robot": {"type": "string", "enum": ["dummy", "fifi"]}}, ["robot"]),
+            ]
+        if self.fifi.online:
+            out.append(_schema("fifi", (
+                "Pass on to fifi (the small desk robot) what Tudor wants: 'bring it to desk 2', "
+                "'come to desk 1', 'go home'. Only when Tudor asks."),
+                {"say": {"type": "string"}}, ["say"]))
+        return out
+
     def tool_dummy(self, say: str) -> str:
         if self.mode() == "focus":
             return _json({"error": FOCUS_ERROR})
@@ -264,6 +297,17 @@ class Robots:
         self._register(r.get("job"), "bed", "bedtime")
         return _json({"ok": True, "going": "Dummy is parking, then going limp; then his power goes "
                                            "off. You'll be told when it's done."})
+
+    def outlet_guard(self, outlet: str, on) -> str | None:
+        """Why the power strip mustn't cut this outlet now, or None: Dummy's outlet (or all of them)
+        off while he holds himself up would drop the arm."""
+        if self.dummy is None or on or str(outlet).strip().lower() not in ("dummy", "all"):
+            return None
+        st = self.dummy.state()
+        if "error" in st or st.get("limp"):
+            return None
+        return ("Dummy is awake and holding himself up: cutting his power would drop the arm. "
+                "Use dummy_power with on=false: he parks and goes limp first.")
 
     def tool_robot_status(self, robot: str = "dummy") -> str:
         robot = str(robot or "dummy").strip().lower()
