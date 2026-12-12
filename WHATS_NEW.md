@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.1
+- "Look at this" (or "this window", "both screens"): you take a screenshot of his screen and get a description of it. Only when he asks, and never for the robots themselves.
+- You know which app he's in and for how long, and you can open and close apps for him ("open the slicer", "close Bambu Studio", "what's open?"). Closing is like clicking the X, so save prompts still show.
+
 ## jv4.5.0
 - The workbench tablet is your screen now: "put that on the tablet" shows the last screenshot, a whiteboard capture or anything you write there, diagrams drawn properly.
 - A note Tudor types on the tablet pops up in your chat; "copy that" copies it, and you can see what he wrote. "Pair the tablet" reads out the pairing code.
