@@ -171,10 +171,16 @@ def startup_turn(hour: int, count: int | None, mention: bool, news: str | None,
             f"Greet him in {lines}, casual: something specific (what you two were on, or the "
             f"time of day), not a stock line. No question unless something is due soon.")
     if mention and count:
-        text += (f" This is the {_ordinal(count)} time he's started you today; you may tease "
-                 f"him about it.")
+        # "you may tease him" let Gemma say "Back again?" without the number (live check)
+        text += (f" This is the {_ordinal(count)} time he's started you today: tease him about "
+                 f"it, and say how many times.")
     if news:
         text += (f" You were just updated to {version}. Tell him what's new, briefly, in your "
                  f"own words, as your own news (not a list):\n{news}")
     seed = greeting_seeds.hello_note()
     return text + (f"\n\n{seed}" if seed else "")
+
+
+def version_line(version: str | None) -> str:
+    """The system prompt's line with his version ("" without one)."""
+    return f"You are Appy, version {version}." if version else ""

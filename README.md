@@ -71,6 +71,24 @@ of `main.py`.
 cd appy-ui && cargo test
 ```
 
+## Version and startup
+
+`VERSION` holds Appy's version (`jv4.4.0`; "jv" is Jarvis version, on purpose) and
+`WHATS_NEW.md` a few lines per version for him to retell. Every release PR bumps both (a test
+checks `WHATS_NEW.md` has the current version). The version goes into the system prompt, so he
+always knows it.
+
+Every start greets Tudor (`startup.py`), in focus mode too: one real thing from memory or the
+desk, like the hellos. From the 3rd start of a day he sometimes teases him about the count; the
+first start on a newer version he tells what's new, once. Both are kept in
+`~/.local/share/appy/starts.json` (`{date, count, announced_version}`); the version counts as
+told only once the greeting was actually said.
+
+Only the checkout `~/.local/bin/appy` points into counts starts and announces versions, so
+running a dev copy doesn't use up the news. `APPY_OWN_STARTS=1` / `0` overrides that, and
+`APPY_STARTS_FILE` moves the state file (test runs). `dev/check_startup.py` checks the greeting
+against the real model.
+
 ## Session logs and compaction
 
 Each run writes a JSONL log of the conversation to `~/.local/share/appy/logs/<session>.jsonl`
@@ -292,8 +310,8 @@ A person detector (YOLO11n) finds bodies, even from behind. A face check (YuNet 
 whether one is Tudor, and a tracker keeps that name while his back is turned. Strangers are
 ignored.
 
-**Hello and bye:** in banter mode Appy says hello the first time it sees him each day, and
-every time he comes back into the room. It says a short bye every time he
+**Hello and bye:** in banter mode Appy says hello every time he comes back into the room (the
+first sighting after a start says nothing: the start greets him, see "Version and startup"). It says a short bye every time he
 walks out: a ready-made line (`presence/byes.py`) whose audio is made at startup, so it plays the
 moment he steps through the door. Focus mode tracks but says nothing. Every turn's stamp
 says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).

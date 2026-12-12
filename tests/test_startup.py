@@ -206,5 +206,16 @@ class StartupTurnTests(unittest.TestCase):
         self.assertIn("Fifi passed", note)
 
 
+class WiringTests(unittest.TestCase):
+    def test_version_line(self):
+        self.assertEqual(startup.version_line("jv4.4.0"), "You are Appy, version jv4.4.0.")
+        self.assertEqual(startup.version_line(None), "")
+
+    def test_startup_is_a_talk_only_self_started_source(self):
+        import main
+        self.assertIn("startup", main.SELF_STARTED)
+        self.assertIn("startup", main.TALK_ONLY)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@ import json
 import math
 import os
 import queue
+import random
 import signal
 import threading
 import time  # HEARING-WORKAROUND(respeaker): only for replied_at
@@ -13,6 +14,7 @@ load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
 import address
 import greeting_seeds
+import startup
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 from presence.byes import Byes
@@ -62,10 +64,10 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
-SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive")
+SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup")
 # The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
-TALK_ONLY = ("presence", "remark", "printer")
+TALK_ONLY = ("presence", "remark", "printer", "startup")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 
@@ -434,6 +436,10 @@ def main():
     elif not os.getenv("MEMORY_URL", "").strip():
         print("[memory] off (MEMORY_URL not set)")
     prompt = system_prompt(load_system_prompt(), context)
+    # His version, always (4.4): asked, he knows it without the desk
+    version = startup.read_version()
+    if startup.version_line(version):
+        prompt += "\n\n" + startup.version_line(version)
     # The desk (tasks, reminders, project notes) lives on the Mac beside memory
     desk_client = DeskClient.from_memory(memory)
     desk_box["client"] = desk_client
@@ -536,6 +542,18 @@ def main():
 
     agent.report_context()  # the compact ring starts empty: no conversation yet
     status.publish(force=True)  # clears "booting"
+    # Every start greets him (4.4): today's start count now and then, and what's new once
+    # after an update. Only the launcher's checkout counts (a dev run would use up the news)
+    starts = startup.Starts() if startup.own_starts(startup.ROOT, os.environ) else None
+    start_count = starts.record() if starts else None
+    start_news = (startup.news_since(starts.announced(), version, startup.whats_new())
+                  if starts else None)
+    print(f"[startup] start {start_count} today" if starts else "[startup] dev run: not counted")
+    if start_news:
+        print(f"[startup] announcing {version}")
+    queue_self_started("startup", startup.startup_turn(
+        datetime.now().hour, start_count, startup.mention_count(start_count, random.Random()),
+        start_news, version))
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 
     reason = "quit"
@@ -596,7 +614,8 @@ def main():
                 # logged as "presence": the memory side leaves those prompts out (it's Appy's own
                 # prompt, not something Tudor said)
                 log.user(text=user_input,
-                         source="presence" if source in ("remark", "printer") else source)
+                         source="presence" if source in ("remark", "printer", "startup")
+                         else source)
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
@@ -622,6 +641,8 @@ def main():
                         news.result(said)
                     elif source == "presence" and news:
                         news.hello_result(said)
+                    elif source == "startup" and said and start_news and starts:
+                        starts.mark_announced(version)  # told: old news from now on
                 agent.maybe_compact()
                 continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
