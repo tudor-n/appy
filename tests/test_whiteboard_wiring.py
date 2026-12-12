@@ -28,6 +28,13 @@ class SourceTests(unittest.TestCase):
         self.assertFalse(main.self_started_waits([], None, now))
         self.assertFalse(main.self_started_waits(["remark"], None, now))  # only his turns
 
+    def test_talking_holds_it_a_minute_at_most(self):
+        """Song lyrics start the ear too: the line mustn't wait for ever."""
+        now = 1000.0
+        self.assertTrue(main.self_started_waits([], now - 5, now, queued_at=now - 30))
+        self.assertFalse(main.self_started_waits([], now - 5, now, queued_at=now - 61))
+        self.assertTrue(main.self_started_waits(["voice"], None, now, queued_at=now - 300))
+
     def test_wiring(self):
         src = inspect.getsource(main.main)
         self.assertIn("source not in NEVER_STALE and self_started_is_stale(", src)

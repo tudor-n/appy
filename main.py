@@ -79,6 +79,9 @@ SELF_STARTED_FRESH_S = 30.0
 # stale; they wait behind his turn instead (self_started_waits), and are said in focus mode too
 NEVER_STALE = ("whiteboard",)
 TALKING_S = 20.0  # speech started this recently and no turn yet: he's still talking
+# ...but not for ever: song lyrics start the ear too, so after this long it's said anyway
+# (still behind any turn of his that's queued)
+TALKING_WAIT_MAX_S = 60.0
 
 
 def self_started_is_stale(queued_at: float, last_user_turn: float, now: float) -> bool:
@@ -87,11 +90,15 @@ def self_started_is_stale(queued_at: float, last_user_turn: float, now: float) -
     return last_user_turn >= queued_at or now - queued_at > SELF_STARTED_FRESH_S
 
 
-def self_started_waits(pending: list[str], talking_since: float | None, now: float) -> bool:
+def self_started_waits(pending: list[str], talking_since: float | None, now: float,
+                       queued_at: float | None = None) -> bool:
     """Whether a never-stale turn should wait (it's put back on the queue): a turn of his is
-    queued behind it, or he started talking and his turn isn't in yet."""
+    queued behind it, or he started talking and his turn isn't in yet (for at most
+    TALKING_WAIT_MAX_S after it was queued)."""
     if any(source in ("voice", "text") for source in pending):
         return True
+    if queued_at is not None and now - queued_at > TALKING_WAIT_MAX_S:
+        return False
     return talking_since is not None and now - talking_since < TALKING_S
 
 
@@ -669,7 +676,7 @@ def main():
                 if source in NEVER_STALE:
                     with turn_queue.mutex:
                         pending = [item[0] for item in turn_queue.queue]
-                    if self_started_waits(pending, talking["since"], time.monotonic()):
+                    if self_started_waits(pending, talking["since"], time.monotonic(), queued_at):
                         # behind his turn: back on the queue in a second, its time kept
                         later = threading.Timer(1.0, turn_queue.put,
                                                 args=((source, user_input, queued_at),))
@@ -734,6 +741,7 @@ def main():
                 None if replied_at is None or began is None else began - replied_at)
             if user_input and verdict == "drop":
                 print(f"[hearing] not for me (music playing, no \"Appy\"): {user_input!r}", flush=True)
+                talking["since"] = None
                 if count is not None and count == ear.utterance:  # nobody has started talking since
                     on_speech_discarded()
                 continue
