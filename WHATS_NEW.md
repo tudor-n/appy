@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.3
+- "Grab the whiteboard" (or "for Fifi"): with Dummy's camera turned to the board, you read it in the background, file the text word for word as a desk note, turn the to-dos into tasks and draw the diagrams on the tablet. What you can't read, you say so; you never guess.
+- If the camera isn't turned back afterwards, you remind him once after a quarter of an hour.
+
 ## jv4.5.2
 - You hear his Claude Code sessions: when one needs his permission or asks him something, you tell him, in focus mode too, and once more if it's still waiting ten minutes later. A long turn that finishes in a session he isn't looking at gets a line too.
 - "How's my Claude usage?" puts the 5-hour and weekly numbers on a card ("put it away" closes it), and you warn him once past 80% and again at 95%.
