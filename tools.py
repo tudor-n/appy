@@ -2321,19 +2321,27 @@ _LOOK_THIS_QUESTION = re.compile(
     r"|thoughts\s+on\s+(?:this|that)|how\s+does\s+(?:this|that|it)\s+look)" + _SCREEN_END,
     re.IGNORECASE)
 _LOOK_NOT = re.compile(r"\b(?:songs?|tracks?|tunes?|music|album|playlist|weather|forecast)\b", re.IGNORECASE)
+# A follow-up to a look, only on the turn right after it (the last tool called was the look);
+# the bare ones ("try again", "now") only when the look was all that turn did
 _LOOK_AGAIN = re.compile(
     _SCREEN_LEAD + r"(?:look\s+again|another\s+look|try\s+again|again|(?:and\s+|what\s+about\s+|how\s+about\s+)?now"
     r"|(?:what|how)\s+about\s+(?:this|now)(?:\s+one)?)" + _SCREEN_END, re.IGNORECASE)
+_LOOK_AGAIN_BARE = re.compile(
+    _SCREEN_LEAD + r"(?:try\s+again|again|(?:and\s+|what\s+about\s+|how\s+about\s+)?now)" + _SCREEN_END,
+    re.IGNORECASE)
 _BOTH_SCREENS = re.compile(r"\b(?:both|all)\b.*\b(?:screens|monitors|displays)\b|\b(?:screens|monitors|displays)\b",
                            re.IGNORECASE)
 _A_WINDOW = re.compile(r"\bwindow\b", re.IGNORECASE)
 
 
 def look_call(text: str, recent_tools: frozenset[str]) -> ForcedCall | None:
-    """look for a clear ask to look at the screen (only while looking is on)."""
+    """look for a clear ask to look at the screen (only while looking is on). A follow-up
+    ("look again", "and now?") goes by the turn before's tools (_turn), not `recent_tools`."""
     if _look is None:
         return None
-    if "look" in recent_tools and _LOOK_AGAIN.match(text):
+    before = _turn["tools_before"]
+    if before and before[-1] == "look" and _LOOK_AGAIN.match(text) and (
+            set(before) == {"look"} or not _LOOK_AGAIN_BARE.match(text)):
         return ForcedCall("look", {"at": getattr(_look, "last_at", "screen")})
     asked = bool(_LOOK_ASK.match(text) or _LOOK_SCREEN_QUESTION.match(text))
     if not asked and _LOOK_THIS_QUESTION.match(text):
@@ -2400,8 +2408,10 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 
 
 # Tudor's words for the current turn, when it began, his message before ("remind me in a
-# minute" ... "yes please"), and what desk_add filed this turn with its remind time dropped
-_turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {}}
+# minute" ... "yes please"), what desk_add filed this turn with its remind time dropped, and
+# the tools called this turn and the turn before, in order (a look follow-up: look_call)
+_turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
+         "tools": [], "tools_before": ()}
 
 
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
@@ -2411,6 +2421,7 @@ def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
         _turn["before"], _turn["before_at"] = _turn["text"], _turn["at"]
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
     _turn["no_time"] = {}
+    _turn["tools_before"], _turn["tools"] = tuple(_turn["tools"]), []
     if new := getattr(_dj, "new_turn", None):
         new()
 
@@ -2427,6 +2438,7 @@ def turn_time() -> datetime.datetime | None:
 
 def run_tool(name: str, arguments: str) -> str:
     """Run a tool by name. Errors come back as JSON for the model, never as exceptions."""
+    _turn["tools"].append(name)
     fn = TOOL_MAP.get(name)
     if not fn:
         return json.dumps({"error": f"Unknown tool: {name}"})

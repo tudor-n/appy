@@ -1,6 +1,7 @@
 """The look and apps tools in tools.py: schemas, setters, and the forced routes."""
 import json
 import unittest
+from unittest import mock
 
 import tools
 
@@ -49,6 +50,8 @@ class ScreenToolTests(unittest.TestCase):
         tools.set_apps(self.apps)
 
     def tearDown(self):
+        tools.new_turn("")
+        tools.new_turn("")
         tools.set_look(None)
         tools.set_apps(None)
         tools.set_dj(None)
@@ -104,12 +107,52 @@ class ScreenToolTests(unittest.TestCase):
         self.assertIsNone(self.forced("what do you think of this?"))
         self.assertEqual(self.forced("look at this"), ("look", {"at": "screen"}))
 
+    def turn(self, said, *called):
+        """A turn: Tudor says `said`, then the tools `called` run."""
+        tools.new_turn(said)
+        fakes = {name: (lambda **args: "{}") for name in called if name != "look"}
+        with mock.patch.dict(tools.TOOL_MAP, fakes):
+            for name in called:
+                tools.run_tool(name, "{}")
+
+    def again(self, said):
+        tools.new_turn(said)
+        return self.forced(said, frozenset({"look"}))
+
     def test_look_again(self):
         self.look.last_at = "window"
-        self.assertEqual(self.forced("look again", frozenset({"look"})), ("look", {"at": "window"}))
-        self.assertEqual(self.forced("and now?", frozenset({"look"})), ("look", {"at": "window"}))
+        self.turn("look at this window", "look")
+        self.assertEqual(self.again("look again"), ("look", {"at": "window"}))
+        self.turn("look at this window", "look")
+        self.assertEqual(self.again("and now?"), ("look", {"at": "window"}))
+        self.turn("look at this window", "look")
+        self.assertIsNone(self.again("what was the error again?"))
+        self.turn("hi")
         self.assertIsNone(self.forced("and now?"))
-        self.assertIsNone(self.forced("what was the error again?", frozenset({"look"})))
+
+    # Review finding 4: "look" anywhere in the last 3 turns made any "again"/"now" a look
+    def test_again_only_right_after_a_look(self):
+        self.turn("look at this", "look")
+        self.turn("and the weather?", "get_weather")
+        for said in ("try again", "again", "now", "and now?", "look again", "what about this one"):
+            self.turn("look at this", "look")
+            self.turn("and the weather?", "get_weather")
+            self.assertIsNone(self.again(said), said)
+        self.turn("look at this", "look")
+        self.turn("thanks")  # a turn without the look in between
+        self.assertIsNone(self.again("now"))
+
+    def test_bare_again_only_after_just_a_look(self):
+        for said in ("try again", "again", "now", "and now?"):
+            self.turn("weather and then look at this", "get_weather", "look")
+            self.assertIsNone(self.again(said), said)
+        # the look last, after something else: "look again" and "what about this one" still count
+        for said in ("look again", "what about this one"):
+            self.turn("weather and then look at this", "get_weather", "look")
+            self.assertEqual(self.again(said), ("look", {"at": "screen"}), said)
+        for said in ("try again", "again", "now", "and now?", "what about now"):
+            self.turn("look at this", "look")
+            self.assertEqual(self.again(said), ("look", {"at": "screen"}), said)
 
     def test_off_means_no_route(self):
         tools.set_look(None)
