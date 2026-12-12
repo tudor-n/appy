@@ -197,6 +197,16 @@ pub enum BackendEvent {
     DeskError {
         text: String,
     },
+    /// A note typed on the workbench tablet: a "from the tablet" bubble that copies its text
+    /// to the clipboard when clicked. `at` is its time ("14:02").
+    Note {
+        /// The note's id on the tablet (not used by the overlay yet)
+        #[allow(dead_code)]
+        id: String,
+        text: String,
+        #[serde(default)]
+        at: String,
+    },
 }
 
 /// What a desk pill reports (`DESK_KINDS` in desk_view.py).
@@ -798,6 +808,19 @@ mod tests {
         let ev: BackendEvent =
             serde_json::from_str(r#"{"type":"memory_error","text":"Couldn't undo: x"}"#).unwrap();
         assert!(matches!(ev, BackendEvent::MemoryError { ref text } if text == "Couldn't undo: x"));
+    }
+
+    #[test]
+    fn parses_a_tablet_note() {
+        let ev: BackendEvent = serde_json::from_str(
+            r#"{"type":"note","id":"n-1","text":"M3 x 12\nfour","at":"14:02"}"#,
+        )
+        .unwrap();
+        assert!(matches!(ev, BackendEvent::Note { ref id, ref text, ref at }
+            if id == "n-1" && text == "M3 x 12\nfour" && at == "14:02"));
+        let ev: BackendEvent =
+            serde_json::from_str(r#"{"type":"note","id":"n-2","text":"x"}"#).unwrap();
+        assert!(matches!(ev, BackendEvent::Note { ref at, .. } if at.is_empty()));
     }
 
     #[test]

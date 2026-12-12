@@ -126,6 +126,7 @@ impl App {
                 let change = DeskChange { kind, what, detail, new_project, summary, commit };
                 self.ui.chat.push_desk(&change, undo);
             }
+            BackendEvent::Note { text, at, .. } => self.ui.chat.push_tablet_note(&text, &at),
             BackendEvent::DeskError { text } => {
                 // A failed tick comes back un-struck when the backend re-sends the card
                 self.ui.desk.forget_ticks();
