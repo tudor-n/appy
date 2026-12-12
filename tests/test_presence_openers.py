@@ -1,3 +1,5 @@
+import contextlib
+import io
 import random
 import unittest
 
@@ -190,6 +192,133 @@ class KindsTests(unittest.TestCase):
         self.assertIsNone(kinds.pick([]))
         self.assertEqual(kinds.pick(["memory"]), "memory")  # one kind left: it comes again
         self.assertEqual(kinds.pick(["memory"]), "memory")
+
+
+class ScreenAfternoonTests(unittest.TestCase):
+    """Appy 4.5 PR 5: the simulated afternoon with screen events, through the real say() and
+    kind rotation (remarks_for(sync=True)) on a fake clock. 4 h:
+    - 0-100 min: Claude Code on appy, with a 1-min Firefox detour every 7 min;
+    - 100-120 min: Bambu Studio, just opened;
+    - 120-240 min: Claude Code on fifi (5 days away), with the same detours;
+    - 150-180 min of those: at the workbench (the laptop still shows fifi).
+    Lines per hour, screen lines per window switch, repeated kinds, the back-off (spec 2c; the
+    4.4 design's "Checking it")."""
+
+    def run_afternoon(self, seed, answer):
+        from datetime import date
+
+        import presence
+        from presence.screen import ScreenWatch
+        from presence.topics import Topic
+        from tests.fakes import FakeActivity
+        t = [0.0]
+        where = ["desk"]
+        lines: list[tuple[float, str, str]] = []  # (t, what, where he was)
+        answers: list[float] = []
+        a = FakeActivity(lambda: t[0])
+        a.days = {"fifi": 5, "appy": 0}
+
+        class Topics:  # 4.4's journal and note material: always something
+            def kinds(self):
+                return ["moment", "idea"]
+
+            def pick(self, kind):
+                return Topic(f"{kind}:{t[0]}", kind, f"the {kind} thing")
+
+            def render(self, topic):
+                return topic.text
+
+        def queue(source, text):
+            kind = r._pending[0]
+            if kind == "event":
+                ev = r.screen_event()
+                what = f"screen:{ev.kind}:{ev.place}" if ev else r._event
+            elif kind == "opener":
+                what = next((k for k in ("moment", "idea") if f"the {k} thing" in text),
+                            "screen" if "The thing: " in text else "opener?")
+            else:
+                what = kind
+            lines.append((t[0], what, where[0]))
+            r.turn_started()
+            r.result(True, "Line?")
+            r.turn_done()
+            if answer(what):
+                answers.append(t[0] + 40)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = presence.remarks_for(queue, lambda: "banter", lambda place: {}, {},
+                                     clock=lambda: t[0], hour=lambda: 15,
+                                     rng=random.Random(seed), sync=True)
+        r._log = lambda line: None
+        r.topics = Topics()
+        r.screen = ScreenWatch(a, today=lambda: date(2026, 12, 12))
+        a.show("the terminal", "appy")
+        while t[0] < 4 * 3600:
+            t[0] += 1
+            minute, second = divmod(int(t[0]), 60)
+            if second == 0:
+                if minute == 100:
+                    a.show("Bambu Studio", opened=True)
+                elif minute == 120:
+                    a.show("the terminal", "fifi")
+                elif not 100 <= minute < 120 and not 150 <= minute < 180 and minute % 8 == 7:
+                    a.show("Firefox")
+                elif not 100 <= minute < 120 and not 150 <= minute < 180 and minute % 8 == 0 \
+                        and a.app == "Firefox":
+                    a.show("the terminal", "fifi" if minute > 120 else "appy")
+                where[0] = "workbench" if 150 <= minute < 180 else "desk"
+            if answers and t[0] >= answers[0]:
+                answers.pop(0)
+                r.turn_started()
+                r.replied("yeah")
+                r.turn_done()
+            r.tick(where[0])
+        return lines, a.switches
+
+    @staticmethod
+    def proactive(lines):
+        return [(at, what, place) for at, what, place in lines
+                if what not in ("remark", "break", "back")]
+
+    def test_answered_afternoon(self):
+        for seed in range(20):
+            lines, switches = self.run_afternoon(seed, lambda what: True)
+            got = self.proactive(lines)
+            screen = [what for _, what, _ in got if what.startswith("screen")]
+            for what in ("screen:stretch:Claude Code on appy", "screen:opened:Bambu Studio",
+                         "screen:back:Claude Code on fifi"):
+                self.assertEqual(screen.count(what), 1, (seed, got))
+            self.assertEqual(len(screen), len(set(screen)), (seed, got))  # nothing twice
+            self.assertLessEqual(len(screen), 6, (seed, got))
+            self.assertGreaterEqual(switches, 25)               # many switches, few lines
+            self.assertEqual([g for g in got if g[1].startswith("screen")
+                              and g[2] != "desk"], [], seed)    # never away from the desk
+            for hour in range(4):
+                in_hour = [g for g in got if hour * 3600 <= g[0] < (hour + 1) * 3600]
+                # he answers everything, so 4.4 starts the gap over each time: ~6 an hour
+                self.assertLessEqual(len(in_hour), 10, (seed, hour, got))
+                self.assertLessEqual(len([g for g in in_hour if g[1].startswith("screen")]), 3,
+                                     (seed, hour, got))
+            kinds = [what for _, what, _ in got if what in ("moment", "idea", "screen")]
+            for k1, k2 in zip(kinds, kinds[1:]):
+                self.assertNotEqual(k1, k2, (seed, got))
+            for (a, _, _), (b, _, _) in zip(got, got[1:]):
+                self.assertGreaterEqual(b - a, 30, (seed, got))  # the quiet pause
+
+    def test_ignored_afternoon_backs_off(self):
+        for seed in range(20):
+            lines, _ = self.run_afternoon(seed, lambda what: False)
+            got = self.proactive(lines)
+            kinds = [what for _, what, _ in got]
+            self.assertIn("backoff", kinds, (seed, got))
+            first = kinds.index("backoff")
+            self.assertEqual(first, 2, (seed, got))             # after two ignored lines
+            at = got[first][0]
+            after = [g for g in got[first + 1:] if g[0] < at + 3600]
+            self.assertEqual(after, [], (seed, got))            # an hour of quiet, screen too
+            for hour in range(4):
+                self.assertLessEqual(len([g for g in got if hour * 3600 <= g[0]
+                                          < (hour + 1) * 3600]), 4, (seed, hour, got))
 
 
 if __name__ == "__main__":

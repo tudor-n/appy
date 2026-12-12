@@ -80,9 +80,10 @@ class ScreenWatch:
                 return None
             place, seconds = got
             day = self._today().isoformat()
-            if self._stretch_told is not None and (self._stretch_told != place
-                                                   or seconds < STRETCH_S):
-                self._stretch_told = None  # that stretch ended
+            if self._stretch_told == place and seconds < STRETCH_S:
+                # that stretch ended: back at it with a fresh one (a detour elsewhere doesn't
+                # end it, the simulated afternoon caught that)
+                self._stretch_told = None
             return (self._back(cur, place, seconds, day) or self._opened(place, day)
                     or self._stretch(place, seconds, day))
 

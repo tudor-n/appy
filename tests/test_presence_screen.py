@@ -182,3 +182,18 @@ class BuildTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DetourAfterToldTests(ScreenBase):
+    def test_a_detour_after_the_stretch_line_doesnt_say_it_again(self):
+        # the simulated afternoon: each Firefox detour made the stretch line come again
+        self.a.show("the terminal", "appy")
+        self.wait(91 * 60)
+        self.w.told(self.w.event())
+        for _ in range(5):
+            self.a.show("Firefox")
+            self.assertIsNone(self.w.event())
+            self.wait(60)
+            self.a.show("the terminal", "appy")
+            self.assertIsNone(self.w.event())
+            self.wait(7 * 60)
