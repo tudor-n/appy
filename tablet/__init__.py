@@ -17,5 +17,5 @@ def build(env=os.environ, root: Path = DATA, **kwargs):
         print("[tablet] off (APPY_TABLET=0)")
         return None
     from tablet.hub import Tablet
-    return Tablet(root, dummy_url=env.get("APPY_DUMMY_URL", "").strip() or "http://127.0.0.1:8080",
+    return Tablet(root, dummy_url=env.get("DUMMY_URL", "").strip() or "http://127.0.0.1:8080",
                   **kwargs)

@@ -456,7 +456,7 @@ keyboard.
   non-zero when Appy isn't running.
 - **Switches:** `APPY_TABLET=0` turns it all off (no server, no tool). `APPY_TABLET_HOST`
   (default `0.0.0.0`) is the address it listens on; `127.0.0.1` keeps it to the laptop.
-  `APPY_DUMMY_URL` (default `http://127.0.0.1:8080`) is where Dummy's server is checked.
+  `DUMMY_URL` (default `http://127.0.0.1:8080`) is where Dummy's server is checked (one setting for everything that talks to Dummy).
   `APPY_MMDC` points at another `mmdc`.
 - **Diagrams** need the renderer installed once:
   `cd tablet/mermaid && PUPPETEER_SKIP_DOWNLOAD=1 npm ci` (it uses `/usr/bin/google-chrome`,
