@@ -41,6 +41,10 @@ FRIENDLY = {
     "org.kde.dolphin": "the file manager", "dolphin": "the file manager",
     "dev.dummy.desktop": "Dummy's app", "dev.atlas.desktop": "ATLAS",
     "kicad": "KiCad", "org.kicad.kicad": "KiCad",
+    # its editors and tools, opened from the project window or on their own: still KiCad
+    **{name: "KiCad" for tool in ("pcbnew", "eeschema", "gerbview", "pcb_calculator",
+                                  "pcbcalculator", "pl_editor", "pleditor", "bitmap2component")
+       for name in (tool, f"org.kicad.{tool}")},
     "systemsettings": "System Settings", "org.kde.kate": "Kate",
     "discord": "Discord", "com.discordapp.discord": "Discord",
     "com.rtosta.zapzap": "WhatsApp", "zapzap": "WhatsApp",

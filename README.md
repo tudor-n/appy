@@ -494,9 +494,12 @@ apps.
   on: he asks "did you mean Spectacle?". He won't close the terminal he runs in or his overlay.
 - **Screen remarks** (`presence/screen.py`, 4.5 PR 5): now and then Appy brings up what Tudor is
   doing, through the same openers, spacing and backing off as 4.4's (see "Openers" under
-  Presence). Three event lines: a long stretch in one app or project (90 min; a detour under
-  2 min doesn't end it), a notable app just opened and in front (Bambu Studio, with how the
-  printer is, KiCad, Dummy's app; `APPY_SCREEN_APPS=KiCad,FreeCAD` sets the list), and coming
+  Presence). Three event lines: a long stretch in one app or project (90 min at the desk; a
+  detour under 2 min doesn't end it, time at the workbench or out of the room doesn't count), a
+  notable app just opened and in front (Bambu Studio, with how the printer is, KiCad and its
+  editors, Dummy's app; `APPY_SCREEN_APPS=KiCad,FreeCAD` sets the list, with the names Appy gives
+  the apps: its own friendly names in `activity.py`, else the app's menu name;
+  `APPY_SCREEN_APPS=none` turns these lines off), and coming
   back to a Claude Code project after 3+ days away (once he's been on it 5 min). And a `screen`
   opener that takes its turn with the other kinds: what he's on and for how long, or today's
   total for it. Only while the cameras have him settled at the desk, banter only, each thing at

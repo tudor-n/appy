@@ -71,6 +71,14 @@ class FriendlyTests(Base):
         b = self.make(entries=lambda df: "Kalk" if df == "org.kde.kalk" else None)
         self.assertEqual(b.friendly("org.kde.kalk", "org.kde.kalk"), "Kalk")
 
+    def test_kicads_editors_are_kicad(self):
+        # review (4.5 PR 5): opening the PCB editor on its own should count as KiCad
+        a = self.make()
+        for cls, df in (("pcbnew", ""), ("org.kicad.pcbnew", "org.kicad.pcbnew"),
+                        ("eeschema", ""), ("", "org.kicad.eeschema"), ("gerbview", ""),
+                        ("pcb_calculator", ""), ("pl_editor", ""), ("org.kicad.kicad", "")):
+            self.assertEqual(a.friendly(cls, df), "KiCad", (cls, df))
+
 
 class CurrentTests(Base):
     def test_claude_code_in_the_terminal(self):

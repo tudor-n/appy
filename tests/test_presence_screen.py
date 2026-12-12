@@ -287,6 +287,18 @@ class BuildTests(unittest.TestCase):
     def test_notable_apps(self):
         self.assertEqual(notable_apps(""), screen.NOTABLE)
         self.assertEqual(notable_apps(" KiCad ,, FreeCAD"), ("KiCad", "FreeCAD"))
+        for off in ("none", "None", "-", " - ", "0", "off"):  # review: a way to have none
+            self.assertEqual(notable_apps(off), (), off)
+
+    def test_no_notable_apps_no_opened_lines(self):
+        t = [0.0]
+        a = FakeActivity(lambda: t[0])
+        with redirect_stdout(io.StringIO()):
+            w = build(a, env={"APPY_SCREEN_APPS": "none"})
+        a.show("Bambu Studio", opened=True)
+        self.assertIsNone(w.event())
+        t[0] += 91 * 60
+        self.assertEqual(w.event().kind, "stretch")     # the rest still on
         self.assertEqual(screen.NOTABLE, ("Bambu Studio", "KiCad", "Dummy's app"))
 
 

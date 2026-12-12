@@ -52,7 +52,11 @@ class ScreenEvent:
 
 
 def notable_apps(text: str) -> tuple[str, ...]:
-    """APPY_SCREEN_APPS ("KiCad, FreeCAD"), or NOTABLE when it's empty."""
+    """APPY_SCREEN_APPS ("KiCad, FreeCAD"): the names activity gives the apps (its FRIENDLY
+    names, else the .desktop entry's Name). NOTABLE when it's empty; none at all (no "opened"
+    lines) for "none", "-", "0" or "off"."""
+    if (text or "").strip().lower() in ("none", "-", "0", "off"):
+        return ()
     names = tuple(n.strip() for n in (text or "").split(",") if n.strip())
     return names or NOTABLE
 
