@@ -167,6 +167,15 @@ class JsonLLMTests(unittest.TestCase):
         self.assertEqual(kw["response_format"]["json_schema"]["strict"], True)
         self.assertEqual(kw["messages"], [{"role": "user", "content": "hi"}])
 
+    def test_an_image_goes_with_the_prompt(self):
+        c, calls = self.client('{"a": 1}')
+        JsonLLM(c, "m").complete_json("read it", {"type": "object"}, timeout=60, images=[b"x"])
+        content = calls[0]["messages"][0]["content"]
+        self.assertEqual(content[0], {"type": "text", "text": "read it"})
+        self.assertEqual(content[1], {"type": "image_url",
+                                      "image_url": {"url": "data:image/jpeg;base64,eA=="}})
+        self.assertEqual(calls[0]["timeout"], 60)
+
     def test_truncated_reply_is_an_error(self):
         c, _ = self.client('{"artists": [')
         c.chat.completions.create = lambda **kw: SimpleNamespace(choices=[SimpleNamespace(

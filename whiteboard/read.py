@@ -1,0 +1,193 @@
+"""Reading the board: one side call to Gemma with the cleaned photo (reasoning off, JSON only,
+never in the chat), to-dos sorted by code rules, and the Markdown that goes to the desk, the
+tablet and the clipboard.
+
+To-dos: with reasoning off the model left `todos` empty on the synthetic board (spec,
+Feasibility), so the lines are sorted by code too: an open checkbox, a "TODO"/"to do:" lead,
+an upper-case TODO anywhere, or a list item under a "TODO"/"To do"/"To-dos" heading. A ticked
+box is done, not a to-do. The model's own picks are added after.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date
+
+READ_TIMEOUT_S = 60.0
+MAX_TOKENS = 1500
+
+READ_PROMPT = """This is a photo of a whiteboard, straightened and cleaned up. Transcribe it.
+
+Rules:
+- Copy the text exactly as written: the same words, spelling, numbers and capitals. Don't \
+correct, complete, reword or summarise anything.
+- "lines": one entry per written line, top to bottom, left to right. Keep list markers as \
+written at the start of a line (-, *, 1., a box like [ ] or [x]).
+- Never guess. Text you can't read with confidence goes in "unreadable" (say where it is, \
+e.g. "two words under the diagram"); in "lines" put [?] where the unreadable word was.
+- "todos": only lines the board marks as to-dos (a checkbox, "TODO", "- [ ]"), without the \
+marker. None marked: [].
+- "diagrams": each drawn diagram (boxes and arrows, a flow, a tree) as Mermaid: flowchart LR \
+or TD unless it is clearly another kind; node ids without spaces, the written words as \
+labels in quotes, e.g. A["Edge IR"] --> B["Pi 5"]. "caption": a few words naming it. "box": \
+where the diagram is in the photo, [left, top, right, bottom] in percent of the width and \
+height. Text inside a diagram goes in the diagram, not in "lines".
+- "title": the board's heading if it has one, else 2-5 words saying what it's about.
+- "is_whiteboard": false if this isn't a whiteboard with writing on it (a wall, a desk, a \
+blank board); then leave everything else empty.
+
+Answer with JSON only."""
+
+_STRINGS = {"type": "array", "items": {"type": "string"}}
+READ_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "is_whiteboard": {"type": "boolean"},
+        "title": {"type": "string"},
+        "lines": _STRINGS,
+        "todos": _STRINGS,
+        "diagrams": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"caption": {"type": "string"}, "mermaid": {"type": "string"},
+                           "box": {"type": "array", "items": {"type": "number"}}},
+            "required": ["caption", "mermaid", "box"],
+            "additionalProperties": False}},
+        "unreadable": _STRINGS,
+    },
+    "required": ["is_whiteboard", "title", "lines", "todos", "diagrams", "unreadable"],
+    "additionalProperties": False,
+}
+
+
+def _strings(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [v.strip() for v in value if isinstance(v, str) and v.strip()]
+
+
+def _box(value) -> list[float] | None:
+    if not isinstance(value, list) or len(value) != 4:
+        return None
+    try:
+        box = [float(v) for v in value]
+    except (TypeError, ValueError):
+        return None
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return None
+    return box
+
+
+def unfence(src: str) -> str:
+    return re.sub(r"^\s*```\s*(?:mermaid)?\s*\n?|\n?\s*```\s*$", "", src or "").strip()
+
+
+def normalise(data: dict) -> dict:
+    diagrams = []
+    for d in data.get("diagrams") or ():
+        if not isinstance(d, dict) or not unfence(str(d.get("mermaid") or "")):
+            continue
+        diagrams.append({"caption": str(d.get("caption") or "").strip() or "diagram",
+                         "mermaid": unfence(str(d["mermaid"])), "box": _box(d.get("box"))})
+    lines = _strings(data.get("lines"))
+    seen = bool(lines or diagrams)
+    return {"is_whiteboard": bool(data.get("is_whiteboard", seen)),
+            "title": str(data.get("title") or "").strip(),
+            "lines": lines, "todos": _strings(data.get("todos")), "diagrams": diagrams,
+            "unreadable": _strings(data.get("unreadable"))}
+
+
+def read_board(llm, jpeg: bytes, timeout: float = READ_TIMEOUT_S) -> dict:
+    """The board as {is_whiteboard, title, lines, todos, diagrams [{caption, mermaid, box}],
+    unreadable}. Raises taste.llm.LLMError when the model fails."""
+    return normalise(llm.complete_json(READ_PROMPT, READ_SCHEMA, timeout=timeout, images=[jpeg]))
+
+
+# -- to-dos ------------------------------------------------------------------------------------
+_BULLET = r"(?:[-*•·]\s*|\d+[.)]\s*)?"
+_OPEN_BOX = re.compile(r"^\s*" + _BULLET + r"(?:\[\s?\]|☐|□|◻|❏)\s*(?P<t>.+)$")
+_TICKED = re.compile(r"^\s*" + _BULLET + r"(?:\[[xX✓✔]\]|☑|☒|✓|✔|✅)")
+_TODO_LEAD = re.compile(r"^\s*" + _BULLET + r"to-?\s?do\s*[:\-–—]\s*(?P<t>.+)$", re.IGNORECASE)
+_TODO_HEADING = re.compile(r"^\s*#*\s*(?:to-?\s?dos?|to-?\s?do\s+list)\s*:?\s*$", re.IGNORECASE)
+_TODO_WORD = re.compile(r"\s*[(\[]?\bTODO\b[)\]]?\s*[:\-–—]?\s*")
+_LIST_ITEM = re.compile(r"^\s*(?:[-*•·]|\d+[.)])\s+(?P<t>.+)$")
+
+
+def _key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
+def sort_todos(lines: list[str], model_todos: list[str]) -> list[str]:
+    found: list[str] = []
+    in_section = False
+    for line in lines:
+        if _TODO_HEADING.match(line):
+            in_section = True
+            continue
+        if _TICKED.match(line):
+            continue
+        if m := _OPEN_BOX.match(line) or _TODO_LEAD.match(line):
+            found.append(m["t"])
+            continue
+        if in_section:
+            if m := _LIST_ITEM.match(line):
+                found.append(m["t"])
+                continue
+            in_section = False
+        if _TODO_WORD.search(line) and "TODO" in line:
+            found.append(_TODO_WORD.sub(" ", line))
+    out, seen = [], set()
+    for text in found + list(model_todos):
+        text = text.strip(" \t-:–—.").strip()
+        if text and (k := _key(text)) and k not in seen:
+            seen.add(k)
+            out.append(text)
+    return out
+
+
+# -- the Markdown ------------------------------------------------------------------------------
+_LISTISH = re.compile(r"^\s*(?:[-*•·]|\d+[.)]|\[[ xX✓✔]?\]|☐|□|☑|☒)\s")
+TITLE_MAX = 120
+COULDNT = "couldn't turn this into a diagram"
+
+
+def note_title(title: str, day: date) -> str:
+    title = " ".join((title or "untitled").split())
+    if len(title) > TITLE_MAX:
+        title = title[:TITLE_MAX - 1] + "…"
+    return f"Whiteboard, {day.day} {day:%b}: {title}"
+
+
+def _lines_block(lines: list[str]) -> str:
+    out = ""
+    prev_list = False
+    for line in lines:
+        is_list = bool(_LISTISH.match(line))
+        if out:
+            out += "\n" if (is_list and prev_list) else "\n\n"
+        out += line
+        prev_list = is_list
+    return out
+
+
+def markdown(reading: dict, todos: list[str], diagrams: list[dict], day: date,
+             photo: str | None) -> str:
+    """`diagrams`: [{caption, mermaid, drawn}] (the source that drew, or the model's when it
+    didn't)."""
+    parts = ["# " + note_title(reading.get("title", ""), day)]
+    if reading.get("lines"):
+        parts.append(_lines_block(reading["lines"]))
+    if todos:
+        parts.append("## To-dos\n\n" + "\n".join(f"- [ ] {t}" for t in todos))
+    if diagrams:
+        chunks = ["## Diagrams"]
+        for d in diagrams:
+            if d.get("drawn"):
+                chunks.append(f"### {d['caption']}\n\n```mermaid\n{d['mermaid']}\n```")
+            else:
+                chunks.append(f"### {d['caption']}\n\n({COULDNT}; it's in the photo)\n\n"
+                              f"```\n{d['mermaid']}\n```")
+        parts.append("\n\n".join(chunks))
+    if reading.get("unreadable"):
+        parts.append("## Unreadable\n\n" + "\n".join(f"- {u}" for u in reading["unreadable"]))
+    if photo:
+        parts.append(f"Photo: {photo}")
+    return "\n\n".join(parts) + "\n"

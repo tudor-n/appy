@@ -1,0 +1,104 @@
+import unittest
+from datetime import date
+
+from taste.llm import LLMError
+from whiteboard import read
+from whiteboard.read import markdown, note_title, read_board, sort_todos
+
+
+class FakeLLM:
+    def __init__(self, answer=None, error=None):
+        self.answer, self.error, self.calls = answer, error, []
+
+    def complete_json(self, prompt, schema, timeout=None, images=None):
+        self.calls.append({"prompt": prompt, "schema": schema, "timeout": timeout, "images": images})
+        if self.error:
+            raise self.error
+        return self.answer
+
+
+class ReadBoardTests(unittest.TestCase):
+    def test_the_side_call_and_a_tidy_answer(self):
+        llm = FakeLLM({"is_whiteboard": True, "title": " Fifi plan ",
+                       "lines": ["- order PLA", 3, "", "wrist servo"], "todos": ["order PLA", None],
+                       "diagrams": [{"caption": "flow", "mermaid": "```mermaid\nflowchart LR\nA-->B\n```",
+                                     "box": [10, 20, 50, 60]},
+                                    {"caption": "empty", "mermaid": "  ", "box": []}],
+                       "unreadable": ["a word under the box"]})
+        got = read_board(llm, b"jpeg")
+        call = llm.calls[0]
+        self.assertEqual(call["images"], [b"jpeg"])
+        self.assertEqual(call["timeout"], 60.0)
+        self.assertEqual(call["schema"], read.READ_SCHEMA)
+        self.assertIn("never guess", call["prompt"].lower())
+        self.assertEqual(got["title"], "Fifi plan")
+        self.assertEqual(got["lines"], ["- order PLA", "wrist servo"])
+        self.assertEqual(got["todos"], ["order PLA"])
+        self.assertEqual(got["diagrams"], [{"caption": "flow", "mermaid": "flowchart LR\nA-->B",
+                                            "box": [10.0, 20.0, 50.0, 60.0]}])
+        self.assertEqual(got["unreadable"], ["a word under the box"])
+        self.assertTrue(got["is_whiteboard"])
+
+    def test_missing_keys_and_a_bad_box(self):
+        got = read_board(FakeLLM({"diagrams": [{"mermaid": "graph TD\nA-->B", "box": [1, 2]}]}), b"j")
+        self.assertEqual(got["lines"], [])
+        self.assertEqual(got["diagrams"][0]["box"], None)
+        self.assertEqual(got["diagrams"][0]["caption"], "diagram")
+
+    def test_the_model_failing_raises(self):
+        with self.assertRaises(LLMError):
+            read_board(FakeLLM(error=LLMError("down")), b"j")
+
+    def test_the_schema_is_strict(self):
+        schema = read.READ_SCHEMA
+        self.assertEqual(set(schema["required"]), {"is_whiteboard", "title", "lines", "todos",
+                                                   "diagrams", "unreadable"})
+        self.assertFalse(schema["additionalProperties"])
+
+
+class TodoTests(unittest.TestCase):
+    def test_code_rules_and_the_model_merge(self):
+        lines = ["- [ ] order PLA", "[x] done thing", "TODO: fix wrist", "To do:", "- buy tape",
+                 "Notes", "fix servo TODO", "☐ ring Mia", "☑ ticked", "todo - wire LEDs"]
+        got = sort_todos(lines, ["Order PLA.", "check the 5V rail"])
+        self.assertEqual(got, ["order PLA", "fix wrist", "buy tape", "fix servo", "ring Mia",
+                               "wire LEDs", "check the 5V rail"])
+
+    def test_plain_lines_are_not_todos(self):
+        self.assertEqual(sort_todos(["Fifi plan", "- servo: MG996R", "to do list soon"], []), [])
+
+    def test_a_todo_section_ends_at_a_plain_line(self):
+        got = sort_todos(["TODOs", "1. one", "2) two", "Ideas", "- not a todo"], [])
+        self.assertEqual(got, ["one", "two"])
+
+
+class MarkdownTests(unittest.TestCase):
+    def test_the_whole_note(self):
+        reading = {"title": "Fifi plan", "lines": ["Fifi plan", "- order PLA", "- wrist servo",
+                                                   "ask Mia"],
+                   "unreadable": ["two words under the box"]}
+        diagrams = [{"caption": "power", "mermaid": "flowchart LR\nA-->B", "drawn": True},
+                    {"caption": "sketch", "mermaid": "flowchart ??", "drawn": False}]
+        md = markdown(reading, ["order PLA"], diagrams, date(2026, 12, 12),
+                      "~/.local/share/appy/whiteboard/2026-12-12-ab12cd.jpg")
+        self.assertTrue(md.startswith("# Whiteboard, 12 Dec: Fifi plan\n"))
+        self.assertIn("Fifi plan\n\n- order PLA\n- wrist servo\n\nask Mia", md)
+        self.assertIn("## To-dos\n\n- [ ] order PLA", md)
+        self.assertIn("### power\n\n```mermaid\nflowchart LR\nA-->B\n```", md)
+        self.assertIn("couldn't turn this into a diagram", md)
+        self.assertIn("```\nflowchart ??\n```", md)
+        self.assertIn("## Unreadable\n\n- two words under the box", md)
+        self.assertIn("Photo: ~/.local/share/appy/whiteboard/2026-12-12-ab12cd.jpg", md)
+
+    def test_an_empty_board(self):
+        md = markdown({"title": "", "lines": [], "unreadable": []}, [], [], date(2026, 1, 3), None)
+        self.assertEqual(md.splitlines()[0], "# Whiteboard, 3 Jan: untitled")
+        self.assertNotIn("## To-dos", md)
+
+    def test_note_title(self):
+        self.assertEqual(note_title("Fifi plan", date(2026, 12, 12)), "Whiteboard, 12 Dec: Fifi plan")
+        self.assertLessEqual(len(note_title("x" * 600, date(2026, 12, 12))), 140)
+
+
+if __name__ == "__main__":
+    unittest.main()
