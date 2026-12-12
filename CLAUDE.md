@@ -37,3 +37,7 @@ The Bambu A1 over local MQTT: `printer.py` (the connection, the summary, print e
 ## Presence
 
 Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and workbench cameras, sharing the workbench one with Dummy), `models.py` (YOLO person detector, YuNet/SFace faces), `tracker.py` (who is who across frames), `places.py` (desk, workbench, corner, out), `hub.py` (what Appy asks; a blind camera means "in the room"), `watcher.py` (the camera loop), `turns.py` (hello, bye, remark and break turns), `byes.py` (the ready-made bye lines), `remarks.py` (when a place remark or break nudge is due), `state.py` (what's on, for a remark's offer), `scene.py` (the hallway and furniture the detector takes for people), `setup.py` (`appy --setup-presence`). Tests never open a real camera.
+
+## Robots
+
+Dummy (the arm, RobotArmControl's `/appy` API) and fifi (`robots/`): `link.py` (HTTP + event pump), `dummy.py` (wake-up, bedtime), `fifi.py` (offline until `FIFI_URL`), `router.py` (each heard line before the model: stop, focus names, two-ear dedupe, echo), `intents.py` (forced calls), `__init__.py` (`Robots`: tools, reports). Tests never reach a real robot, strip or app.
