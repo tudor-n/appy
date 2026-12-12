@@ -160,6 +160,27 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(len(self.queued), 2)
         self.assertNotIn("still", self.queued[1][1])
 
+    def test_a_second_wait_in_the_same_turn_is_said(self):
+        # review (second.py): he answers the first prompt, Claude asks again in the same turn
+        self.prompt()
+        self.wait()
+        self.advance(8)
+        self.news.result(True)
+        self.advance(85, step=5)
+        self.wait(kind="elicitation_dialog")
+        self.advance(8)
+        self.assertEqual(len(self.queued), 2)
+        self.assertNotIn("still", self.queued[1][1])
+        self.assertIn("question", self.queued[1][1])
+        self.news.result(True)
+        self.assertEqual(self.sessions.get("s1").state, "waiting")
+        # the repeat counts from the second line
+        self.advance(claude_news.REPEAT_S - 30, step=5)
+        self.assertEqual(len(self.queued), 2)
+        self.advance(40, step=1)
+        self.assertEqual(len(self.queued), 3)
+        self.assertIn("still", self.queued[2][1])
+
     # -- finished ---------------------------------------------------------------------------------
     def test_a_long_turn_finishing_is_said(self):
         self.prompt()

@@ -159,11 +159,11 @@ class Sessions:
                 if target is not None:
                     if name == "UserPromptSubmit":
                         row.turn_started = now
-                    if target != row.state or before is None:
+                    # every waiting notification is a new wait (a second permission prompt
+                    # or a question in the same turn): its own "since" and its own line
+                    if target != row.state or before is None or target == "waiting":
                         row.state, row.since, row.kind = target, now, kind
                         change = (replace(row), before)
-                    elif target == "waiting":
-                        row.kind = kind
                 if change is None:
                     return False
         self._tell(*change)

@@ -89,6 +89,18 @@ class StateTests(unittest.TestCase):
             self.assertEqual(self.s.get("s1").state, "waiting")
             self.assertEqual(self.s.get("s1").kind, kind)
 
+    def test_a_second_wait_in_the_same_turn_is_a_new_wait(self):
+        # review: a second permission prompt (or a question) in the same turn was swallowed
+        self.s.event(ev("UserPromptSubmit", cwd="/tmp"))
+        self.s.event(ev("Notification", notification_type="permission_prompt"))
+        first = self.s.get("s1").since
+        self.clock.t += 30
+        self.assertTrue(self.s.event(ev("Notification", notification_type="elicitation_dialog")))
+        row = self.s.get("s1")
+        self.assertEqual((row.state, row.kind), ("waiting", "elicitation_dialog"))
+        self.assertGreater(row.since, first)
+        self.assertEqual(self.changes[-1], ("waiting", "waiting"))
+
     def test_idle_prompt_changes_nothing(self):
         self.s.event(ev("UserPromptSubmit", cwd="/tmp"))
         self.s.event(ev("Notification", notification_type="idle_prompt"))
