@@ -37,6 +37,41 @@ def scene(glare=True) -> np.ndarray:
     return out
 
 
+# T1, the real board (12 Dec): it hangs on a light grey wall as bright as itself, tilted ~20°,
+# a third of the frame wide, with a blown-out window, a dark chair, a white sleeve and a poster
+LIGHT_CORNERS = np.float32([[450, 80], [690, 165], [635, 318], [400, 232]])
+
+
+def light_wall() -> np.ndarray:
+    rng = np.random.default_rng(3)
+    yy, xx = np.mgrid[0:H, 0:W]
+    wall = (150 - 20 * xx / W - 10 * yy / H).astype(np.float32)  # light grey, a soft gradient
+    img = np.repeat(wall[..., None], 3, axis=2)
+    edge = (790 + 25 * np.sin(yy[:, :1] / 40.0)).astype(int)      # the curtain's folds
+    img[xx >= edge] = 255                                         # the blown-out window
+    img[(xx >= edge - 40) & (xx < edge)] = (70, 75, 80)           # the curtain
+    img[:230, :180] = 225                                         # a white sleeve
+    cv2.ellipse(img, (90, 420), (150, 190), 0, 0, 360, (30, 25, 25), -1)  # the chair
+    poster = np.float32([[270, 30], [415, 75], [370, 195], [250, 160]])
+    cv2.fillConvexPoly(img, poster.astype(np.int32), (150, 90, 30))  # blue, saturated
+    # the board: as grey as the wall, small writing, an aluminium frame with a shadow under it
+    face = np.full((400, 600, 3), 132, np.uint8)
+    for i, y in enumerate((70, 130, 190, 250, 310)):
+        cv2.putText(face, "some small words " * 2, (40, y), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+                    (60, 60, 160) if i % 2 else (70, 70, 70), 2)
+    cv2.rectangle(face, (0, 0), (599, 399), (100, 102, 104), 10)
+    m = cv2.getPerspectiveTransform(np.float32([[0, 0], [600, 0], [600, 400], [0, 400]]),
+                                    LIGHT_CORNERS)
+    shadow = cv2.warpPerspective(np.full((400, 600), 255, np.uint8), m, (W, H),
+                                 borderValue=0)
+    shadow = np.roll(np.roll(shadow, 3, axis=0), 2, axis=1) > 0
+    img[shadow] *= 0.7
+    inside = cv2.warpPerspective(np.full((400, 600), 255, np.uint8), m, (W, H)) > 0
+    img[inside] = cv2.warpPerspective(face, m, (W, H))[inside]
+    img = np.clip(img + rng.normal(0, 3, img.shape), 0, 255).astype(np.uint8)
+    return cv2.GaussianBlur(img, (3, 3), 0)
+
+
 def clutter() -> np.ndarray:
     rng = np.random.default_rng(2)
     img = rng.integers(0, 120, (H, W, 3)).astype(np.uint8)
@@ -73,6 +108,41 @@ class BoardTests(unittest.TestCase):
         bench = np.full((H, W, 3), 225, np.uint8)
         cv2.rectangle(bench, (250, 60), (760, 420), (25, 25, 25), -1)
         self.assertFalse(board.looks_like_board(bench))
+
+    def test_a_board_on_a_light_wall_is_found_by_its_frame(self):
+        """T1: the board is as grey as the wall; only its aluminium frame sets it apart."""
+        img = light_wall()
+        found = board.find_board(img)
+        self.assertIsNotNone(found)
+        self.assertEqual(found.how, "edges")
+        for want in LIGHT_CORNERS:
+            d = np.min(np.linalg.norm(found.quad - want, axis=1))
+            self.assertLess(d, 0.02 * W, f"corner {want} not found: {found.quad}")
+        width, height = found.size
+        self.assertAlmostEqual(width, np.linalg.norm(LIGHT_CORNERS[1] - LIGHT_CORNERS[0]), delta=10)
+        self.assertAlmostEqual(height, np.linalg.norm(LIGHT_CORNERS[3] - LIGHT_CORNERS[0]), delta=10)
+        np.testing.assert_allclose(found.box, (400, 80, 690, 318), atol=10)
+
+    def test_a_blown_out_window_is_not_a_board(self):
+        """T1's window: a large, bright, colourless, solid region, all at full white."""
+        img = light_wall()
+        found = board.find_board(img, ways=("bright",))
+        self.assertIsNone(found)
+        window = np.full((H, W, 3), 120, np.uint8)
+        window[:, 400:] = 255
+        self.assertIsNone(board.find_board(window))
+
+    def test_the_bright_way_names_itself(self):
+        found = board.find_board(scene())
+        self.assertEqual(found.how, "bright")
+        self.assertIsNone(board.find_board(scene(), ways=()))
+
+    def test_a_coloured_or_dark_framed_thing_is_not_a_board(self):
+        img = light_wall()
+        cv2.fillConvexPoly(img, LIGHT_CORNERS.astype(np.int32), (150, 90, 30))  # a poster
+        self.assertIsNone(board.find_board(img))
+        cv2.fillConvexPoly(img, LIGHT_CORNERS.astype(np.int32), (20, 20, 20))   # a screen
+        self.assertIsNone(board.find_board(img))
 
     def test_straighten_makes_an_upright_rectangle(self):
         img = scene()

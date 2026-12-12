@@ -1,8 +1,18 @@
-"""The whiteboard photo's own steps, pure OpenCV: which frame is sharpest, whether it shows a
-board, the board's four corners, flattening it, the standard whiteboard cleanup (divide by a
-heavily blurred copy, then stretch), crops of a diagram's area, and whether two frames show
-the same view (the "camera still on the board?" check)."""
+"""The whiteboard photo's own steps, pure OpenCV: which frame is sharpest, where the board is
+and its four corners (`find_board`), flattening it, the standard whiteboard cleanup (divide by
+a heavily blurred copy, then stretch), crops of a diagram's area, and whether two frames show
+the same view (the "camera still on the board?" check).
+
+Finding the board locally is a first try, not a gate: when neither way finds it the job asks
+the model where it is (whiteboard/job.py). Two ways, in order:
+- "bright": a large, bright, colourless, solid region (a board filling much of the frame).
+- "edges": a closed four-sided outline from the edges, plain and colourless inside. T1 (the real
+  board, 12 Dec) hung on a light grey wall as bright as itself, a third of the frame wide: no
+  brightness threshold separates it; only its aluminium frame does.
+"""
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -13,7 +23,45 @@ MIN_BRIGHT = 90        # and not dark (HSV value), whatever the threshold says
 # ...and solid: its bright pixels fill most of its convex hull. Dummy's white bench passes the
 # rest, but the black mat in its middle leaves it ~0.5 (live frame, 12 Dec); a board is ~1
 MIN_SOLID = 0.8
+# ...and not blown out: a region mostly at full white is a window or a lamp (T1's window)
+BLOWN = 250
+MAX_BLOWN = 0.5
+# the edges way
+EDGE_WIDTH = 960       # looked for at this width (the same outlines, a quarter of the work)
+CANNY = (20, 60)       # low thresholds: a silver frame on a light wall is a faint edge
+CLOSE = (5, 9)         # gaps closed in the outline (a lanyard, a magnet, a pen tray on the frame)
+MIN_FRAMED = 0.02      # a framed board covers at least this much of the frame (T1: ~9%)
+MAX_FRAMED = 0.9
+MIN_FILL = 0.85        # the outline fills its hull, and the four corners fill the outline
+MAX_ASPECT = 3.0       # its long side over its short side
+MIN_PLAIN = 0.6        # this much of its inside is within PLAIN_TONE of its usual tone
+PLAIN_TONE = 30
 CROP_PAD = 3.0         # percent of the side added around a diagram's area
+
+
+@dataclass
+class Found:
+    """Where the board is in an image: `quad` its corners (4x2 float32, clockwise from top-left;
+    None when only its box is known), `box` (left, top, right, bottom) in pixels, `how` the
+    way that found it: "bright", "edges", "model" (the model's box) or "whole frame"."""
+    quad: np.ndarray | None
+    box: tuple[int, int, int, int]
+    how: str
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """Its width and height in the camera's pixels: the longer of each pair of sides."""
+        if self.quad is None:
+            return self.box[2] - self.box[0], self.box[3] - self.box[1]
+        tl, tr, br, bl = self.quad
+        return (int(round(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl)))),
+                int(round(max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr)))))
+
+
+def _box_of(quad: np.ndarray) -> tuple[int, int, int, int]:
+    x0, y0 = np.floor(quad.min(axis=0)).astype(int)
+    x1, y1 = np.ceil(quad.max(axis=0)).astype(int)
+    return int(x0), int(y0), int(x1), int(y1)
 
 
 def _grey(img: np.ndarray) -> np.ndarray:
@@ -59,12 +107,17 @@ def _largest(img: np.ndarray):
     cv2.drawContours(hull, [cv2.convexHull(biggest)], -1, 255, -1)
     inside = hull > 0
     solid = float((mask[inside] > 0).sum()) / max(1, int(inside.sum()))
-    return biggest if solid >= MIN_SOLID else None
+    if solid < MIN_SOLID:
+        return None
+    region = np.zeros((h, w), np.uint8)
+    cv2.drawContours(region, [biggest], -1, 255, -1)
+    blown = float((_grey(img)[region > 0] >= BLOWN).mean())
+    return biggest if blown <= MAX_BLOWN else None
 
 
 def looks_like_board(img: np.ndarray) -> bool:
-    """A large bright, colourless region: the cheap check before asking the model."""
-    return _largest(img) is not None
+    """Either way finds a board (dev/check_whiteboard.py prints it)."""
+    return find_board(img) is not None
 
 
 def _order(pts: np.ndarray) -> np.ndarray:
@@ -75,8 +128,13 @@ def _order(pts: np.ndarray) -> np.ndarray:
 
 
 def board_region(img: np.ndarray) -> np.ndarray | None:
-    """The board's four corners (4x2 float32, clockwise from top-left), or None when there's
-    no clean quadrilateral (then the whole frame is used)."""
+    """The board's four corners (4x2 float32, clockwise from top-left), or None."""
+    found = find_board(img)
+    return None if found is None else found.quad
+
+
+def _bright_quad(img: np.ndarray) -> np.ndarray | None:
+    """The bright way's corners, or None when there's no clean quadrilateral."""
     contour = _largest(img)
     if contour is None:
         return None
@@ -89,6 +147,76 @@ def board_region(img: np.ndarray) -> np.ndarray | None:
     rect = cv2.minAreaRect(contour)
     if cv2.contourArea(contour) >= 0.8 * rect[1][0] * rect[1][1]:
         return _order(cv2.boxPoints(rect))
+    return None
+
+
+def _quad4(hull: np.ndarray) -> np.ndarray | None:
+    peri = cv2.arcLength(hull, True)
+    for eps in (0.02, 0.03, 0.045, 0.06):
+        approx = cv2.approxPolyDP(hull, eps * peri, True)
+        if len(approx) == 4 and cv2.isContourConvex(approx):
+            return _order(approx)
+    return None
+
+
+def _plain_inside(hsv: np.ndarray, quad: np.ndarray) -> bool:
+    """Inside the frame (its outer tenth left out): colourless, not dark, mostly one tone."""
+    centre = quad.mean(axis=0)
+    inner = (centre + 0.8 * (quad - centre)).astype(np.int32)
+    mask = np.zeros(hsv.shape[:2], np.uint8)
+    cv2.fillConvexPoly(mask, inner, 255)
+    inside = hsv[mask > 0]
+    if len(inside) == 0:
+        return False
+    value = inside[:, 2].astype(int)
+    tone = float(np.median(value))
+    return (float(np.median(inside[:, 1])) <= MAX_SATURATION and tone >= MIN_BRIGHT
+            and float((np.abs(value - tone) <= PLAIN_TONE).mean()) >= MIN_PLAIN)
+
+
+def _edge_quad(img: np.ndarray) -> np.ndarray | None:
+    """The largest closed four-sided outline that looks like a board inside, in `img`'s
+    pixels, or None."""
+    h, w = img.shape[:2]
+    scale = min(1.0, EDGE_WIDTH / w)
+    small = img if scale == 1.0 else cv2.resize(img, (round(w * scale), round(h * scale)),
+                                                interpolation=cv2.INTER_AREA)
+    area = small.shape[0] * small.shape[1]
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    edges = cv2.Canny(cv2.GaussianBlur(_grey(small), (3, 3), 0), *CANNY)
+    best, best_area = None, 0.0
+    for k in CLOSE:
+        closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE,
+                                  cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
+        contours, _ = cv2.findContours(closed, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            hull = cv2.convexHull(contour)
+            hull_area = cv2.contourArea(hull)
+            if not (MIN_FRAMED * area <= hull_area <= MAX_FRAMED * area) or hull_area <= best_area:
+                continue
+            if cv2.contourArea(contour) < MIN_FILL * hull_area:
+                continue
+            quad = _quad4(hull)
+            if quad is None or cv2.contourArea(quad) < MIN_FILL * hull_area:
+                continue
+            tl, tr, br, bl = quad
+            sides = [np.linalg.norm(a - b) for a, b in ((tr, tl), (br, tr), (bl, br), (tl, bl))]
+            if max(sides) > MAX_ASPECT * max(1.0, min(sides)):
+                continue
+            if _plain_inside(hsv, quad):
+                best, best_area = quad, hull_area
+    return None if best is None else (best / scale).astype(np.float32)
+
+
+WAYS = ("bright", "edges")
+
+
+def find_board(img: np.ndarray, ways=WAYS) -> Found | None:
+    """Where the board is, by the first of `ways` that finds it, or None."""
+    for way in ways:
+        quad = _bright_quad(img) if way == "bright" else _edge_quad(img)
+        if quad is not None:
+            return Found(quad, _box_of(quad), way)
     return None
 
 
