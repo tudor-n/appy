@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""appy-request: a Claude Code session asks Tudor for workbench measurements.
+
+    appy-request [--wait] "<title>" "<item>" ["<item>" ...]
+
+The request shows up on the workbench tablet's NOTES tab as a checklist (and Appy says so, if
+Tudor's in the room). His answers become a tablet note; with --wait this command also blocks
+(up to 9 minutes) and prints them. Standard library only: it runs from any venv or none.
+Replaces ATLAS's atlas-request (README, "Tablet")."""
+import http.client
+import json
+import os
+import sys
+import time
+
+PORT = 8003  # the tablet server (tablet/__init__.py); it takes requests on loopback only
+TIMEOUT_S = 5.0
+POLL_S = 50  # each long poll; the server holds it up to 60 s
+WAIT_S = 9 * 60  # Claude Code's Bash tool gives up at 10 minutes
+USAGE = ('usage: appy-request [--wait] "<title>" "<item>" ["<item>" ...]\n'
+         'Asks Tudor, at his workbench tablet, for measurements (one per item, e.g. '
+         '"ArUco ID 3 to arm base"). With --wait, waits up to 9 minutes and prints his answers; '
+         'without it they arrive as a tablet note, not here.')
+
+
+def call(port: int, method: str, path: str, body: dict | None = None, timeout: float = TIMEOUT_S):
+    """(status, data) from the tablet server; OSError when nothing's listening."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        conn.request(method, path, body=json.dumps(body).encode("utf-8") if body is not None else None,
+                     headers=headers)
+        resp = conn.getresponse()
+        status, raw = resp.status, resp.read()
+    finally:
+        conn.close()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        data = {}
+    return status, data if isinstance(data, dict) else {}
+
+
+def wait_for(port: int, req_id: str) -> int:
+    deadline = time.monotonic() + WAIT_S
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            print("No answer within 9 minutes. It's still on the tablet; his answer will arrive "
+                  "as a tablet note.", file=sys.stderr)
+            return 3
+        poll = max(0.0, min(POLL_S, left))
+        try:
+            status, data = call(port, "GET", f"/api/requests/{req_id}?wait={poll:g}", timeout=poll + 10)
+        except OSError:
+            print("Lost Appy while waiting; his answer will arrive as a tablet note.", file=sys.stderr)
+            return 1
+        req = data.get("request") if status == 200 else None
+        if not isinstance(req, dict):
+            print(f"Lost the request while waiting ({status}).", file=sys.stderr)
+            return 1
+        if req.get("status") == "answered":
+            print(req.get("answer") or "")
+            return 0
+        if req.get("status") == "dismissed":
+            print("Tudor skipped this request on the tablet.", file=sys.stderr)
+            return 4
+
+
+def main(argv: list[str]) -> int:
+    args, port, wait = list(argv), PORT, False
+    while args[:1] and args[0] in ("--port", "--wait"):
+        if args[0] == "--wait":
+            wait, args = True, args[1:]
+            continue
+        try:
+            port, args = int(args[1]), args[2:]
+        except (IndexError, ValueError):
+            print(USAGE, file=sys.stderr)
+            return 2
+    if len(args) < 2 or args[0] in ("-h", "--help"):
+        print(USAGE, file=sys.stderr)
+        return 2
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = None
+    try:
+        status, data = call(port, "POST", "/api/requests", {"title": args[0], "items": args[1:], "cwd": cwd})
+    except OSError:
+        print("Appy isn't running; nothing was sent.", file=sys.stderr)
+        return 1
+    req = data.get("request")
+    if status != 201 or not isinstance(req, dict):
+        reason = data.get("error")
+        print(f"Appy didn't take it ({status}{': ' + reason if reason else ''}); nothing was sent.",
+              file=sys.stderr)
+        return 2 if status == 400 else 1
+    if not wait:
+        print(f"Sent to the workbench tablet ({req.get('id')}). Tudor's answers arrive as a tablet "
+              "note, not here.")
+        return 0
+    print(f"Sent to the workbench tablet ({req.get('id')}); waiting for Tudor's answers...", flush=True)
+    return wait_for(port, req["id"])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
