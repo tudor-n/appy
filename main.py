@@ -358,6 +358,9 @@ def main():
         put_heard=lambda text: (robots.heard_now(text, "dummy_ear"),
                                 turn_queue.put(("dummy_ear", text, time.monotonic()))))
     tools.set_robots(robots)
+    # where Tudor is goes to Dummy (his personality): every move and arrival, and every 60 s
+    robots.place = presence.place
+    presence.on_place(robots.place_changed)
     robots.start()
     if printer:
         def desk_projects():
@@ -620,13 +623,14 @@ def main():
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
-                robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
+                robots.turn_started(user_input, source)  # Dummy's mic hears Appy now, not Tudor
                 status.begin_turn(queued=False)
                 said = False
                 try:
                     now = datetime.now()
                     text, hint = greeting_seeds.split_note(user_input)  # the hello's seed
-                    agent.run_turn(text, hint=address.join(hint, titles.pick(tools.current_mode())),
+                    agent.run_turn(text, hint=address.join(hint, titles.pick(tools.current_mode()),
+                                                           robots.hint(text, source)),
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
@@ -636,7 +640,7 @@ def main():
                     said = True
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
-                    robots.turn_done()
+                    robots.turn_done(agent.last_reply() if said else "")
                     turn_done()  # the remark rules keep quiet for a minute after any turn
                     if source == "remark":  # with his line: a yes to it does what it offered
                         presence.remark_result(said, agent.last_reply() if said else "")
@@ -698,14 +702,15 @@ def main():
             if memory:  # the Mac's consolidator yields to live chat
                 threading.Thread(target=memory.activity, daemon=True).start()
             ear.pause()  # don't let Appy hear itself
-            robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
+            robots.turn_started(user_input, source)  # Dummy's mic hears Appy now, not Tudor
             status.begin_turn(queued=source == "text")
             try:
                 agent.run_turn(
                     user_input,
                     hint=address.join(seeds.first_turn(user_input),  # a seed for his greeting
                                       titles.pick(tools.current_mode()),  # sometimes a "sir"
-                                      yes_to_remark),
+                                      yes_to_remark,
+                                      robots.hint(user_input, source)),  # about Dummy: the framing
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(
@@ -718,7 +723,7 @@ def main():
                     replied_at = time.monotonic()  # an answer to this needs no name
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
-                robots.turn_done()
+                robots.turn_done(agent.last_reply())  # a dig at Dummy goes to him (robots/banter.py)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
                 turn_done()
             # Between turns, once Appy has finished speaking; anything said meanwhile is

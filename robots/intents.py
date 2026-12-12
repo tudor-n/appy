@@ -22,7 +22,7 @@ _SLEEP = re.compile(
     re.IGNORECASE)
 _POLITE = r"(?:(?:please|now|just|can\s+you|could\s+you|would\s+you)\s+)*"
 # "Dummy, <command>": the comma, or a word that starts one of his commands
-_VERBS = (r"pick|grab|bring|give|hand|put|place|set|drop|let|release|go|move|come|follow|up|down|left|right|"
+_VERBS = (r"pick|grab|take|bring|give|hand|put|place|set|drop|let|release|go|move|come|follow|up|down|left|right|"
           r"higher|lower|raise|lift|turn|rotate|swing|tilt|roll|twist|look|point|straighten|open|close|grip|"
           r"squeeze|clamp|wave|dance|nod|bow|shake|relax|rest|fold|tuck|stand|find|undo|again|repeat|slow|"
           r"faster|full|normal|stop|freeze|stay|hold|good|bad|hello|hi|thanks|thank|say|show|do|yes|no")

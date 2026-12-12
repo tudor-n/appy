@@ -194,6 +194,97 @@ class TalkingTests(unittest.TestCase):
         r.turn_done()
 
 
+class FakeLink:
+    url = "http://x"
+
+    def __init__(self):
+        self.said, self.places = [], []
+
+    def say(self, text, need_wake=False, intent="tudor_asked"):
+        self.said.append((text, intent))
+        return {"ok": True}
+
+    def presence(self, body):
+        self.places.append(body)
+        return {"ok": True}
+
+    def talking(self, on):
+        return {"ok": True}
+
+
+def make_with_link(mode="banter"):
+    r, dummy, turns, heard, box = make(mode)
+    dummy.link = FakeLink()
+    r.pump.up = True
+    return r, dummy, turns, box
+
+
+class BanterWiringTests(unittest.TestCase):
+    def test_a_dig_goes_to_dummy_after_the_reply(self):
+        r, dummy, _, _ = make_with_link()
+        r.turn_started("how's dummy", "voice")
+        r.turn_done("Dummy? Still an overeager puppy, sir.")
+        self.assertEqual(dummy.link.said, [("Dummy? Still an overeager puppy, sir.", "appy_tease")])
+
+    def test_never_in_focus_and_never_answering_a_report(self):
+        r, dummy, turns, box = make_with_link("focus")
+        r.turn_started("how's dummy", "voice")
+        r.turn_done("Dummy? Still an overeager puppy, sir.")
+        box["mode"] = "banter"
+        r.on_dummy_event({"kind": "report", "did": "turned his back on you", "why": "you called him a puppy",
+                          "at": "appy", "mood": {"grudge": 0.8}})
+        self.assertEqual(len(turns), 1)
+        r.turn_started(turns[0], "robot")
+        r.turn_done("Dummy, you big puppy, turn around.")
+        self.assertEqual(dummy.link.said, [])
+        self.assertIn("Don't tease", r.hint("dummy", "voice"))  # 2 min after a report
+
+    def test_an_order_of_tudors_is_not_also_appys_own(self):
+        r, dummy, _, _ = make_with_link()
+        r.turn_started("tell dummy to wave", "voice")
+        r.tool_dummy("wave")
+        r.turn_done("On it, sir. Dummy, give us a wave, good boy.")
+        self.assertEqual([i for _, i in dummy.link.said], ["appy_tease"])  # the dig, not a second wave
+
+    def test_the_hint_only_on_turns_about_dummy_while_he_is_there(self):
+        r, dummy, _, box = make_with_link()
+        self.assertIn("overeager puppy", r.hint("is dummy awake", "voice"))
+        self.assertIn("overeager puppy", r.hint("[robot] Dummy finished", "robot"))
+        self.assertEqual(r.hint("what's the weather", "voice"), "")
+        r.pump.up = False
+        self.assertEqual(r.hint("is dummy awake", "voice"), "")
+        r.pump.up, box["mode"] = True, "focus"
+        self.assertEqual(r.hint("is dummy awake", "voice"), "")
+
+    def test_report_text_reads_his_mood(self):
+        text = report_text("report", "", {"did": "turned his back on you", "why": "a puppy joke", "at": "appy",
+                                          "mood": {"grudge": 0.7, "score": -0.5, "energy": 0.2},
+                                          "ok": False})
+        for part in ["turned his back on you at you", "still sulking", "upset him", "sleepy",
+                     "say nothing about it working", "don't give him another order or tease him"]:
+            self.assertIn(part, text)
+        plain = report_text("report", "", {"did": "nodded", "at": "tudor", "mood": {"energy": 0.9}})
+        self.assertNotIn("sleepy", plain)
+        self.assertIn("nodded at Tudor", plain)
+
+
+class PresenceWiringTests(unittest.TestCase):
+    def test_moves_go_to_dummy_without_waiting_and_only_while_he_is_there(self):
+        r, dummy, _, _ = make_with_link()
+        r.place_changed("workbench", True, 3600.04)
+        for _ in range(100):
+            if dummy.link.places:
+                break
+            threading.Event().wait(0.01)
+        body = dummy.link.places[0]
+        self.assertEqual({k: body[k] for k in ("place", "first_today", "away_s")},
+                         {"place": "workbench", "first_today": True, "away_s": 3600.0})
+        r.pump.up = False
+        r.place_changed("out")
+        threading.Event().wait(0.05)
+        self.assertEqual(len(dummy.link.places), 1)
+
+
 class MainWiringSourceTests(unittest.TestCase):
     """main() is one long loop: its robot wiring is checked in the source."""
 
@@ -205,6 +296,16 @@ class MainWiringSourceTests(unittest.TestCase):
         self.assertIn('robots.heard_now(text, "dummy_ear")', src)
         self.assertIn('source != "dummy_ear"', src)
         self.assertLess(src.index('robots.heard_now(spoken, "voice")'), src.index('turn_queue.put(("voice"'))
+
+    def test_turns_tell_robots_what_was_said_and_presence_is_wired(self):
+        import inspect
+        import main
+        src = inspect.getsource(main.main)
+        self.assertEqual(src.count("robots.turn_started(user_input, source)"), 2)  # his turns, self-started
+        self.assertIn("robots.turn_done(agent.last_reply())", src)
+        self.assertIn("robots.hint(user_input, source)", src)
+        self.assertIn("presence.on_place(robots.place_changed)", src)
+        self.assertIn("robots.place = presence.place", src)
 
 
 class EventTests(unittest.TestCase):

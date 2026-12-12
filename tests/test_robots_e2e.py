@@ -96,7 +96,10 @@ class DummyEndToEnd(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.proc.kill()
         cls.log.close()
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+        if os.getenv("DUMMY_E2E_KEEP"):  # to read Dummy's server.log after a failure
+            print(f"\nDummy's log: {cls.tmp}/server.log")
+        else:
+            shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def setUp(self):
         self.mode = "banter"
@@ -125,6 +128,16 @@ class DummyEndToEnd(unittest.TestCase):
         self.assertTrue(st["live"] and st["awake"], st)
         self.assertEqual(self.strip.switched, [])  # the server was up: no power steps
         self.assertIn("already", json.loads(self.robots.tool_dummy_power(True)))
+
+        # Appy's own words: where Tudor is, and a dig with a command in it, which is never an order
+        self.assertEqual(self.dummy.link.presence({"place": "workbench", "first_today": True,
+                                                   "away_s": 60.0, "t": time.time()}), {"ok": True})
+        self.assertIn("error", self.dummy.link.presence({"place": "bench"}))
+        r = self.dummy.link.say("Dummy, up 2 cm, you puppy", intent="appy_tease")
+        self.assertFalse(r.get("ok"), r)
+        self.assertFalse(self.dummy.state().get("moving"))
+        r = self.dummy.link.say("Dummy, up 2 cm", intent="appy_own")
+        self.assertFalse(r.get("ok"), r)  # Appy's own orders are gestures only
 
         # a step: on it now, done once the arm got there; the next request waits for it
         out = json.loads(self.robots.tool_dummy("up 2 cm"))

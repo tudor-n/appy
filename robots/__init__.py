@@ -22,11 +22,13 @@ from robots.dummy import Dummy
 from robots.fifi import Fifi
 from robots.intents import robot_request
 from robots.link import EventPump
-from robots.router import Route, Router, stop_target
+from robots.banter import Banter
+from robots.router import Route, Router, names_robot, stop_target
 
 QUICK_ANSWER_S = 2.5  # a wake-up or bedtime that fails at once is answered in the tool result
 UNCLAIMED_S = 30.0  # a "done" that beat its job's registration waits this long to be claimed
 JOB_KEEP_S = 600.0  # a job not reported in this long is forgotten (a pick takes ~1 min)
+PLACE_BEAT_S = 60.0  # where Tudor is goes to Dummy at least this often
 REPORT_GAP_S = 60.0  # Dummy's own remarks ("report" events) get at most one line a minute
 FOCUS_ERROR = "Focus mode: Tudor talks to Dummy himself (\"Dummy, ...\"); don't drive him now."
 
@@ -41,14 +43,17 @@ def _schema(name: str, description: str, properties: dict, required: list[str]) 
         "parameters": {"type": "object", "properties": properties, "required": required}}}
 
 
+def _num(v, default: float = 0.0) -> float:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
+
+
 def report_text(kind: str, what: str, ev: dict) -> str:
     """The self-started turn's text for a finished robot job (main queues it as "robot")."""
     result = ev.get("result") or ""
     if kind == "wake":
         if ev.get("ok"):
             how = result or "Live is on, at his start pose"  # his own words: a stretch only if he did one
-            return (f"[robot] Dummy is awake: {how}. Tell Tudor in one short line; you may tease Dummy "
-                    "a little (a puppy, a golden retriever). No greeting.")
+            return f"[robot] Dummy is awake: {how}. Tell Tudor in one short line. No greeting."
         return (f"[robot] Waking Dummy up didn't work: {result}. Tell Tudor in one short line what "
                 f"stalled, in plain words. No greeting.")
     if kind == "bed":
@@ -57,14 +62,27 @@ def report_text(kind: str, what: str, ev: dict) -> str:
         return (f"[robot] Putting Dummy to bed didn't finish: {result}. Tell Tudor in one short line "
                 f"what happened, in plain words. No greeting.")
     if kind == "report":
+        # Dummy's own reaction (his personality, life.py): answer it, never with a new dig or order
         why = f" ({ev['why']})" if ev.get("why") else ""
-        return (f"[robot] Dummy just {ev.get('did', 'reacted')}{why}. You may answer him in one short "
-                f"line; don't give him another order or tease him again.")
+        at = "at you" if ev.get("at") == "appy" else "at Tudor" if ev.get("at") == "tudor" else ""
+        mood = ev.get("mood") if isinstance(ev.get("mood"), dict) else {}
+        notes = []
+        if _num(mood.get("grudge")) > 0.5:
+            notes.append("he's still sulking at you")
+        if _num(mood.get("score")) < -0.3:
+            notes.append("Tudor seems to have upset him")
+        if mood.get("energy") is not None and _num(mood.get("energy"), 1.0) < 0.3:
+            notes.append("he's sleepy")
+        if ev.get("ok") is False or ev.get("interrupted"):
+            notes.append("it didn't come off, so say nothing about it working")
+        tone = f" ({'; '.join(notes)})" if notes else ""
+        return (f"[robot] Dummy just {ev.get('did', 'reacted')}{' ' + at if at else ''}{why}{tone}. "
+                f"You may answer it in one short line; don't give him another order or tease him "
+                f"again. No greeting.")
     held = f" He's holding the {ev['held']}." if ev.get("held") else ""
     if ev.get("ok"):
         return (f"[robot] Dummy finished what Tudor asked ({what}): {result}.{held} Tell Tudor in one "
-                f"short line that it's done; you may tease Dummy a little (a puppy, a golden "
-                f"retriever). No greeting.")
+                f"short line that it's done. No greeting.")
     return (f"[robot] Dummy couldn't finish what Tudor asked ({what}): {result}.{held} Tell Tudor in "
             f"one short line what went wrong, in plain words. No greeting.")
 
@@ -88,6 +106,12 @@ class Robots:
         self.pump = EventPump(dummy.link, mode, self.on_dummy_event) if dummy else None
         if dummy is not None:
             dummy.on_bedtime = self._bedtime
+        self.banter = Banter(clock)  # Appy's own lines to Dummy (robots/banter.py)
+        self._turn = ("", "")  # the running turn's (text, source)
+        self._tudor_asked = False  # the running turn passed a request of Tudor's on to Dummy
+        self.report_turns: set[str] = set()  # queued turns answering a Dummy "report"
+        self.place: Callable[[], str] | None = None  # where Tudor is (presence), for the heartbeat
+        self._stop_beat = threading.Event()
 
     @classmethod
     def build(cls, power_strip, mode, queue_turn, put_heard=None, env=os.environ) -> "Robots":
@@ -100,10 +124,55 @@ class Robots:
     def start(self) -> None:
         if self.pump:
             self.pump.start()
+            threading.Thread(target=self._heartbeat, daemon=True, name="dummy-presence").start()
 
     def close(self) -> None:
+        self._stop_beat.set()
         if self.pump:
             self.pump.stop()
+
+    # ---------- where Tudor is, for Dummy ----------
+    def place_changed(self, place: str, first_today: bool = False, away_s: float | None = None) -> None:
+        """From presence (Places.on_place): every move and arrival goes to Dummy at once. Called
+        from the camera thread: never waits on Dummy."""
+        self._send_place(place, first_today, away_s)
+
+    def _send_place(self, place: str, first_today: bool = False, away_s: float | None = None) -> None:
+        if self.dummy is None or self.pump is None or not self.pump.up:
+            return
+        body = {"place": place, "first_today": bool(first_today),
+                "away_s": None if away_s is None else round(float(away_s), 1), "t": time.time()}
+        threading.Thread(target=self.dummy.link.presence, args=(body,), daemon=True).start()
+
+    def _heartbeat(self) -> None:
+        """Where he is, every PLACE_BEAT_S (Dummy counts older than 120 s as unknown)."""
+        while not self._stop_beat.wait(PLACE_BEAT_S):
+            if self.place is not None:
+                try:
+                    self._send_place(self.place())
+                except Exception as e:  # a presence hiccup never ends the beat
+                    print(f"[robots] presence heartbeat: {type(e).__name__}: {e}")
+
+    # ---------- Appy's own lines, for Dummy ----------
+    def hint(self, text: str, source: str) -> str:
+        """The framing for a turn about Dummy (banter, while he's there), else ""."""
+        if (self.mode() != "banter" or self.dummy is None or self.pump is None or not self.pump.up
+                or not (source == "robot" or names_robot(text or "") == "dummy")):
+            return ""
+        return self.banter.hint()
+
+    def _after_reply(self, reply: str) -> None:
+        """What Appy just said, if it's a dig, a compliment or an order of his own, goes to Dummy with
+        its intent (never in focus, never answering a report, never for Tudor's own request's sake)."""
+        text, source = self._turn
+        if (not reply or self.mode() != "banter" or self.dummy is None or self.pump is None
+                or not self.pump.up or (source == "robot" and text in self.report_turns)):
+            return
+        if not (tag := self.banter.tag(reply, tudor_asked=self._tudor_asked)):
+            return
+        intent, line = tag
+        print(f"[robots] Dummy <- {intent}: {line!r}")
+        self.run(lambda: self.dummy.link.say(line, intent=intent))
 
     # ---------- what's heard ----------
     def route(self, text: str, source: str, at: float | None = None) -> Route:
@@ -113,15 +182,22 @@ class Robots:
             self.stop(r.stop)
         return r
 
-    def turn_started(self) -> None:
+    def turn_started(self, text: str = "", source: str = "") -> None:
         """Appy starts talking: the router's echo window, and Dummy's ear ignores what it hears
         (his voice) until turn_done, a stop apart."""
+        self._turn, self._tudor_asked = (text or "", source or ""), False
         self.router.turn_started()
         self._talking(True)
 
-    def turn_done(self) -> None:
+    def turn_done(self, reply: str = "") -> None:
+        """Appy has finished talking; `reply` is what he said (for Dummy, robots/banter.py)."""
         self.router.turn_done()
         self._talking(False)
+        try:
+            self._after_reply(reply)
+        finally:
+            if self._turn[1] == "robot":
+                self.report_turns.discard(self._turn[0])
 
     def _talking(self, on: bool) -> None:
         """Told in order by one worker (two threads could deliver "on" after "off")."""
@@ -184,11 +260,14 @@ class Robots:
                     self.unclaimed[ev.get("id")] = (ev, self.clock())
             if job is not None:
                 self._job_done(job, ev)
-        elif kind == "report" and self.mode() == "banter":
+        elif kind == "report":
+            self.banter.report_came()  # no dig at him for 2 min, answered or not
             now = self.clock()
-            if now - self.last_report >= REPORT_GAP_S:
+            if self.mode() == "banter" and now - self.last_report >= REPORT_GAP_S:
                 self.last_report = now
-                self.queue_turn(report_text("report", "", ev))
+                text = report_text("report", "", ev)
+                self.report_turns.add(text)
+                self.queue_turn(text)
 
     def _register(self, job_id, kind: str, what: str) -> None:
         if job_id is None:
@@ -294,6 +373,7 @@ class Robots:
         return out
 
     def tool_dummy(self, say: str) -> str:
+        self._tudor_asked = True
         if self.mode() == "focus":
             return _json({"error": FOCUS_ERROR})
         if self.dummy is None:
@@ -322,6 +402,7 @@ class Robots:
         return _json({"ok": True, "done": r.get("result")})
 
     def tool_dummy_power(self, on=True) -> str:
+        self._tudor_asked = True
         if isinstance(on, str):
             on = on.strip().lower() in ("true", "on", "1", "yes")
         if self.mode() == "focus":

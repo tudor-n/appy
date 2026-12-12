@@ -172,6 +172,24 @@ Another session is designing Dummy's mood engine (`life.py`, RobotArmControl bra
 - `Link.mode == "focus"` means no attitude and no comebacks.
 - `POST /appy/presence` (Tudor's place) will be added by that session.
 
+### Appy and Dummy, the interaction (built 12 Dec, to the Dummy-life session's spec)
+
+- **Where Tudor is** (`POST /appy/presence {place, first_today, away_s, t}`): every change of
+  place and every arrival (presence `Places.on_place`), plus every 60 s; Appy's own place names.
+  Fire-and-forget, never blocking the camera thread; only while Dummy is there.
+- **Appy's own lines** (`robots/banter.py`, banter only, after Appy has said them): a dig at Dummy
+  goes as `appy_tease` (at most one per 15 min, none within 2 min of a Dummy report); a grudging
+  compliment as `appy_praise` (one an hour); an order of Appy's own as `appy_own` (one per 30 min),
+  **gestures only** (wave, bow, dance, sent as Dummy's own phrase), never a pick, a carry or a move,
+  and never on top of a request of Tudor's. Never in reply to a report. Found in code; the model
+  gets the framing ("you'd rather have another robot; an overeager puppy you underestimate; fond
+  underneath") only on turns about Dummy, with whether a dig is welcome right now.
+- **Dummy enforces it too**: `appy_tease`/`appy_praise` are never acted on as orders, even with a
+  command inside; `appy_own` acts only on the spoken reactions (gestures). A stop is always a stop.
+- **Reports**: answered in one line (banter, at most one a minute), never with a new dig or order;
+  his mood shapes it (grudge > 0.5 sulking at Appy, score < -0.3 Tudor upset him, energy < 0.3
+  sleepy; not ok or interrupted: nothing about success).
+
 ## Built as (12 Dec)
 
 - A step from Appy also reports when the arm has arrived, and `dummy` waits (up to 20 s) for the

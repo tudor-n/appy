@@ -454,10 +454,6 @@ class HubTests(unittest.TestCase):
         self.assertEqual(self.places.heard_n, 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BlindWithRealPlacesTests(unittest.TestCase):
     """The hub and the real place machine together (review: a blind camera only hid the
     place from questions; the place machine still said bye and hello)."""
@@ -506,3 +502,27 @@ class BlindWithRealPlacesTests(unittest.TestCase):
         self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
         self.assertEqual(len(self.events), 1)  # only the first hello: no second arrival
         self.assertEqual(self.places.place(), "desk")
+
+
+class HubPlaceTests(unittest.TestCase):
+    """For Dummy (robots/): where he is, and every move."""
+
+    def test_place_and_on_place(self):
+        places = FakePlaces("workbench")
+        places.on_place = None
+        hub = Hub(places)
+        self.assertEqual(hub.place(), "workbench")
+        handler = lambda place, first, away: None  # noqa: E731
+        hub.on_place(handler)
+        self.assertIs(places.on_place, handler)
+        hub.camera_ok(False)
+        self.assertEqual(hub.place(), "unknown")  # a blind camera's place is unreliable
+
+    def test_no_cameras(self):
+        hub = Hub(None)
+        self.assertEqual(hub.place(), "unknown")
+        hub.on_place(lambda *a: None)  # nothing to hook: fine
+
+
+if __name__ == "__main__":
+    unittest.main()

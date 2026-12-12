@@ -42,6 +42,17 @@ class Hub:
         else:
             self._places.pause()
 
+    def place(self) -> str:
+        """Where he is, in the place machine's names; "unknown" while the laptop camera is blind
+        or there are no cameras."""
+        p = self._live()
+        return "unknown" if p is None else p.place()
+
+    def on_place(self, handler) -> None:
+        """handler(place, first_today, away_s) on every change of place and every arrival."""
+        if self._places is not None:
+            self._places.on_place = handler
+
     def _live(self) -> Places | None:
         return self._places if self._seeing else None
 
