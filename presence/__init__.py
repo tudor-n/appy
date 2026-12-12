@@ -133,6 +133,8 @@ def _start(queue, mode, state, env, data, models_dir, sysfs, without, kept_news=
     hub.remarks = remarks
     hub.watcher = Watcher(frames, detector, faces, places, hub, door=door,
                           furniture=config.furniture(data / "presence.json"),
+                          bench_furniture=config.furniture(data / "presence.json",
+                                                           config.BENCH_FURNITURE),
                           debug=env.get("APPY_PRESENCE_DEBUG", "").strip() == "1")
     hub.watcher.start()
     print(f"[presence] watching {' + '.join(frames)} ({'GPU' if detector.on_gpu else 'CPU'})")

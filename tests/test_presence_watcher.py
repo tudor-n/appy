@@ -85,13 +85,15 @@ class FakeHub:
 
 
 class WatcherTests(unittest.TestCase):
-    def make(self, boxes=(HIM,), faces=((FACE, True),), cameras=None, door=None, furniture=None):
+    def make(self, boxes=(HIM,), faces=((FACE, True),), cameras=None, door=None, furniture=None,
+             bench_furniture=None):
         self.clock = Clock()
         self.detector, self.faces = FakeDetector(boxes), FakeFaces(faces)
         self.places, self.hub = FakePlaces(), FakeHub()
         self.cams = cameras or {"laptop": FakeFrames()}
         return Watcher(self.cams, self.detector, self.faces, self.places, self.hub,
-                       clock=self.clock, door=door, furniture=furniture)
+                       clock=self.clock, door=door, furniture=furniture,
+                       bench_furniture=bench_furniture)
 
     def test_detail_lists_each_track_with_its_box(self):
         # APPY_PRESENCE_DEBUG=1 prints this every second in Appy's terminal
@@ -198,6 +200,54 @@ class WatcherTests(unittest.TestCase):
             self.clock.t = float(t)
             w.step("laptop")
         self.assertFalse(furniture.matches(chair))
+
+    # The bench camera's chair (live 2026-12-12): the empty orange chair scored 0.39-0.58 in
+    # every frame, over the bench's 0.20 bar. Each time the laptop lost him (the whiteboard
+    # corner) he was "at the workbench", never in the corner, and got the soldering remark.
+    BENCH_CHAIR = (0.73, 0.34, 1.0, 0.77)
+
+    def bench(self, **kw):
+        return self.make(boxes=[self.BENCH_CHAIR], faces=(),
+                         cameras={"laptop": FakeFrames(), "bench": FakeFrames()}, **kw)
+
+    def test_the_bench_chair_is_nobody(self):
+        self.bench(bench_furniture=Furniture([self.BENCH_CHAIR])).step("bench")
+        self.assertEqual(self.places.seen, [("bench", None)])
+
+    def test_the_bench_learns_its_furniture_while_he_is_at_the_desk_or_out(self):
+        for where in ("desk", "out"):
+            furniture = Furniture([])
+            w = self.bench(bench_furniture=furniture)
+            self.places.where = where
+            for t in range(int(FURNITURE_S) + 1):
+                self.clock.t = float(t)
+                w.step("bench")
+            self.assertTrue(furniture.matches(self.BENCH_CHAIR), where)
+            self.clock.t += 0.5   # the next frame: the chair is nobody
+            w.step("bench")
+            self.assertEqual(self.places.seen[-1], ("bench", None), where)
+
+    def test_the_bench_learns_nothing_while_he_could_be_at_the_bench(self):
+        for where in ("workbench", "corner", "unknown"):
+            furniture = Furniture([])
+            w = self.bench(bench_furniture=furniture)
+            self.places.where = where
+            for t in range(int(FURNITURE_S) + 1):
+                self.clock.t = float(t)
+                w.step("bench")
+            self.assertFalse(furniture.matches(self.BENCH_CHAIR), where)
+            self.assertEqual(self.places.seen[-1], ("bench", self.BENCH_CHAIR))
+
+    def test_each_camera_keeps_its_own_furniture(self):
+        laptop, bench = Furniture([]), Furniture([])
+        w = self.bench(furniture=laptop, bench_furniture=bench)
+        self.places.where = "desk"
+        for t in range(int(FURNITURE_S) + 1):
+            self.clock.t = float(t)
+            w.step("bench")
+            w.step("laptop")   # at the desk the laptop camera learns nothing
+        self.assertTrue(bench.matches(self.BENCH_CHAIR))
+        self.assertEqual(laptop.boxes(), [])
 
     def test_a_face_is_never_furniture(self):
         # someone sitting still at the desk while he's out, facing the camera
