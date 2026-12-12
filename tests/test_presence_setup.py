@@ -53,6 +53,19 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.load_door(path), (0.2, 0.2, 0.3, 0.4))
         self.assertEqual(config.load_furniture(self.dir / "nope.json"), [])
 
+    def test_the_bench_furniture_has_its_own_key(self):
+        path = self.dir / "presence.json"
+        config.save_door((0.1, 0.2, 0.3, 0.4), path)
+        config.save_furniture([(0.41, 0.49, 0.7, 0.99)], path)
+        config.save_furniture([(0.73, 0.34, 1.0, 0.77)], path, key=config.BENCH_FURNITURE)
+        self.assertEqual(config.load_furniture(path), [(0.41, 0.49, 0.7, 0.99)])
+        self.assertEqual(config.load_furniture(path, key=config.BENCH_FURNITURE),
+                         [(0.73, 0.34, 1.0, 0.77)])
+        self.assertEqual(config.load_door(path), (0.1, 0.2, 0.3, 0.4))
+        learned = config.furniture(path, key=config.BENCH_FURNITURE)
+        self.assertTrue(learned.matches((0.73, 0.34, 1.0, 0.77)))
+        self.assertFalse(learned.matches((0.41, 0.49, 0.7, 0.99)))
+
     def test_missing_or_broken_files_are_none(self):
         self.assertIsNone(config.load_door(self.dir / "nope.json"))
         (self.dir / "presence.json").write_text("{bad")
