@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.2
+- You hear his Claude Code sessions: when one needs his permission or asks him something, you tell him, in focus mode too, and once more if it's still waiting ten minutes later. A long turn that finishes in a session he isn't looking at gets a line too.
+- "How's my Claude usage?" puts the 5-hour and weekly numbers on a card ("put it away" closes it), and you warn him once past 80% and again at 95%.
+
 ## jv4.5.1
 - "Look at this" (or "this window", "both screens"): you take a screenshot of his screen and get a description of it. Only when he asks, and never for the robots themselves.
 - You know which app he's in and for how long, and you can open and close apps for him ("open the slicer", "close Bambu Studio", "what's open?"). Closing is like clicking the X, so save prompts still show.
