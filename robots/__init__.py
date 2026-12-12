@@ -13,6 +13,7 @@ Design: docs/superpowers/specs/2026-12-12-robots-design.md.
 """
 import json
 import os
+import queue
 import threading
 import time
 from typing import Callable
@@ -45,9 +46,9 @@ def report_text(kind: str, what: str, ev: dict) -> str:
     result = ev.get("result") or ""
     if kind == "wake":
         if ev.get("ok"):
-            return ("[robot] Dummy is awake: Live is on, he's at his start pose and did his wake-up "
-                    "stretch. Tell Tudor in one short line; you may tease Dummy a little (a puppy, a "
-                    "golden retriever). No greeting.")
+            how = result or "Live is on, at his start pose"  # his own words: a stretch only if he did one
+            return (f"[robot] Dummy is awake: {how}. Tell Tudor in one short line; you may tease Dummy "
+                    "a little (a puppy, a golden retriever). No greeting.")
         return (f"[robot] Waking Dummy up didn't work: {result}. Tell Tudor in one short line what "
                 f"stalled, in plain words. No greeting.")
     if kind == "bed":
@@ -79,6 +80,7 @@ class Robots:
         self.clock = clock
         self.run = run or (lambda fn: threading.Thread(target=fn, daemon=True).start())
         self.router = Router(mode, clock)
+        self._talk_q = None  # Appy talking on/off, for Dummy's ear (_talking)
         self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked, when)
         self.unclaimed: dict = {}  # job id -> (its "done" event, when it came)
         self.last_report = -REPORT_GAP_S
@@ -110,6 +112,29 @@ class Robots:
         if r.stop:
             self.stop(r.stop)
         return r
+
+    def turn_started(self) -> None:
+        """Appy starts talking: the router's echo window, and Dummy's ear ignores what it hears
+        (his voice) until turn_done, a stop apart."""
+        self.router.turn_started()
+        self._talking(True)
+
+    def turn_done(self) -> None:
+        self.router.turn_done()
+        self._talking(False)
+
+    def _talking(self, on: bool) -> None:
+        """Told in order by one worker (two threads could deliver "on" after "off")."""
+        if self.dummy is None or self.pump is None or not self.pump.up:  # only while he's there
+            return
+        if self._talk_q is None:
+            self._talk_q = queue.SimpleQueue()
+
+            def tell():
+                while True:
+                    self.dummy.link.talking(self._talk_q.get())
+            threading.Thread(target=tell, daemon=True, name="dummy-talking").start()
+        self._talk_q.put(on)
 
     def heard_now(self, text: str, source: str) -> bool:
         """The moment a line is heard (the ear's thread, before the turn queue, the music filter and

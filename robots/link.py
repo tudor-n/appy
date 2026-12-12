@@ -51,6 +51,9 @@ class RobotLink:
     def stop(self) -> dict:
         return self._call("POST", "/appy/stop", timeout=1.5)
 
+    def talking(self, on: bool) -> dict:
+        return self._call("POST", "/appy/talking", {"on": on}, timeout=1.0)
+
     def wake(self) -> dict:
         return self._call("POST", "/appy/wake")
 

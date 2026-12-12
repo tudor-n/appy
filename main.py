@@ -575,7 +575,7 @@ def main():
                 samples = byes.audio(line)
                 log.user(text=user_input, source="presence")
                 ear.pause()
-                robots.router.turn_started()  # Dummy's mic hears Appy now, not Tudor
+                robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
                 try:
                     print(f"Appy [{expression}]: {line}\n", flush=True)
                     if samples is not None:
@@ -590,7 +590,7 @@ def main():
                     speaker.wait()
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
-                    robots.router.turn_done()
+                    robots.turn_done()
                     turn_done()
                 continue
             if source in SELF_STARTED:
@@ -620,7 +620,7 @@ def main():
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
-                robots.router.turn_started()  # Dummy's mic hears Appy now, not Tudor
+                robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
                 status.begin_turn(queued=False)
                 said = False
                 try:
@@ -636,7 +636,7 @@ def main():
                     said = True
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
-                    robots.router.turn_done()
+                    robots.turn_done()
                     turn_done()  # the remark rules keep quiet for a minute after any turn
                     if source == "remark":  # with his line: a yes to it does what it offered
                         presence.remark_result(said, agent.last_reply() if said else "")
@@ -698,7 +698,7 @@ def main():
             if memory:  # the Mac's consolidator yields to live chat
                 threading.Thread(target=memory.activity, daemon=True).start()
             ear.pause()  # don't let Appy hear itself
-            robots.router.turn_started()  # Dummy's mic hears Appy now, not Tudor
+            robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
             status.begin_turn(queued=source == "text")
             try:
                 agent.run_turn(
@@ -718,7 +718,7 @@ def main():
                     replied_at = time.monotonic()  # an answer to this needs no name
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
-                robots.router.turn_done()
+                robots.turn_done()
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
                 turn_done()
             # Between turns, once Appy has finished speaking; anything said meanwhile is

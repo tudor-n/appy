@@ -173,6 +173,27 @@ class HeardNowTests(unittest.TestCase):
         self.assertTrue(r.heard_now("stop", "voice"))
 
 
+class TalkingTests(unittest.TestCase):
+    def test_dummy_is_told_when_appy_talks_in_order(self):
+        r, dummy, _, _, _ = make()
+        told = []
+        done = threading.Event()
+        dummy.link.talking = lambda on: (told.append(on), len(told) == 2 and done.set())
+        r.pump.up = True
+        r.turn_started()
+        r.turn_done()
+        self.assertTrue(done.wait(2))
+        self.assertEqual(told, [True, False])
+        self.assertTrue(r.router.quiet_from > r.router.talk_from)  # the router's echo window too
+
+    def test_not_told_while_he_is_away(self):
+        r, dummy, _, _, _ = make()
+        dummy.link.talking = lambda on: self.fail("told while away")
+        r.pump.up = False
+        r.turn_started()
+        r.turn_done()
+
+
 class MainWiringSourceTests(unittest.TestCase):
     """main() is one long loop: its robot wiring is checked in the source."""
 
