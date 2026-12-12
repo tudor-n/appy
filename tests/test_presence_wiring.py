@@ -408,7 +408,7 @@ class OpenersWiringTests(unittest.TestCase):
         self.assertRegex(late, r"It's \d\d:\d\d and")
         r.devices(["dummy"])
         _, idle = self.due(r, "event", "desk", 0, "devices_idle")
-        self.assertIn("Dummy on the workbench", idle)
+        self.assertIn("since: Dummy.", idle)
         source, backoff = self.due(r, "backoff", "desk", 0)
         self.assertEqual(source, "proactive")
         self.assertIn("in no mood for conversation", backoff)

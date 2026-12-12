@@ -114,7 +114,8 @@ def cases():
         ("devices_idle", stamp("04:45 PM", desk),
          event_turn("devices_idle", "desk", 16, offer_music=False,
                     devices="Dummy and the USB ports"),
-         r"Dummy|USB|ports"),
+         # both named, and not as "the power strip" (QA 12 Dec)
+         r"^(?=.*\bDummy\b)(?=.*\bUSB\b)(?!.*power strip)"),
     ]
 
 
