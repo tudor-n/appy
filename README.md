@@ -360,8 +360,9 @@ keyboard.
   doesn't parse, else shown as text with "couldn't draw this diagram"). A screenshot is never
   sent unless asked. Files: `~/.local/share/appy/shown/` (images at most 2048 px wide).
 - **NOTES:** type a note on the tablet, SEND. It shows in the overlay as a "from the tablet"
-  bubble; click it to copy it. "Copy that" (within 15 minutes) or "copy my last note" puts it on
-  the clipboard by voice (through Klipper). Appy sees the note on your next turn, so "what did I
+  bubble; click it to copy it. "Copy that" (within 2 minutes: it's also a plain "understood"),
+  "copy it to the clipboard" (within 15 minutes) or "copy my last note" puts it on the clipboard
+  by voice (through Klipper). Appy sees the note on your next turn, so "what did I
   just write?" works; he doesn't answer every note out loud. Notes:
   `~/.local/share/appy/tablet-notes.jsonl`.
 - **Pairing:** on the laptop the page needs no pairing. For the tablet, say "pair the tablet":
