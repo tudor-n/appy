@@ -66,6 +66,9 @@ class Timings:
 # Still quick: a remark ~20 s after he settles, but a "back" line only after 3+ min away and
 # at most one per half hour. The break hour and the once-per-place hour stay an hour (a nudge
 # every minute nagged him). Timings() is the minute-scale set from the design: APPY_PRESENCE_CALM=1
+# APPY_ROBOTS_CHATTY=1 (testing the robots): Dummy or the USB ports on, him away from the bench,
+# this long before the idle line (instead of an hour)
+CHATTY_IDLE_S = 90.0
 LIVELY = Timings(settle_s=20.0, corner_settle_s=30.0, repeat_s=3600.0, break_s=3600.0,
                  quiet_s=30.0, pending_s=30.0, away_s=180.0, back_repeat_s=1800.0)
 

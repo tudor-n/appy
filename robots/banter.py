@@ -25,6 +25,13 @@ TEASE_GAP_S = 15 * 60.0
 OWN_GAP_S = 30 * 60.0
 PRAISE_GAP_S = 60 * 60.0
 NO_TEASE_AFTER_REPORT_S = 120.0
+# APPY_ROBOTS_CHATTY=1 (testing: watch Appy and Dummy interact without waiting an hour). Only the
+# gaps shrink: what may be sent (gestures only as Appy's own orders, never in focus, never
+# answering a report) is the same.
+CHATTY_TEASE_GAP_S = 45.0
+CHATTY_OWN_GAP_S = 60.0
+CHATTY_PRAISE_GAP_S = 60.0
+CHATTY_NO_TEASE_AFTER_REPORT_S = 10.0
 
 _DUMMY = re.compile(r"\b(?:dummy|dummie|dumby|dumbie)\b", re.IGNORECASE)
 _TEASE = re.compile(
@@ -63,8 +70,11 @@ def gesture_order(text: str) -> str | None:
 
 
 class Banter:
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, clock: Callable[[], float] = time.monotonic, chatty: bool = False):
         self.clock = clock
+        self.tease_gap, self.own_gap, self.praise_gap, self.after_report = (
+            (CHATTY_TEASE_GAP_S, CHATTY_OWN_GAP_S, CHATTY_PRAISE_GAP_S, CHATTY_NO_TEASE_AFTER_REPORT_S)
+            if chatty else (TEASE_GAP_S, OWN_GAP_S, PRAISE_GAP_S, NO_TEASE_AFTER_REPORT_S))
         never = float("-inf")
         self.last = {"appy_tease": never, "appy_own": never, "appy_praise": never}
         self.last_report = never
@@ -75,8 +85,8 @@ class Banter:
 
     def tease_ok(self) -> bool:
         now = self.clock()
-        return (now - self.last["appy_tease"] >= TEASE_GAP_S
-                and now - self.last_report >= NO_TEASE_AFTER_REPORT_S)
+        return (now - self.last["appy_tease"] >= self.tease_gap
+                and now - self.last_report >= self.after_report)
 
     def hint(self) -> str:
         """The framing for a turn about Dummy, with whether a dig is welcome right now."""
@@ -92,7 +102,7 @@ class Banter:
         now = self.clock()
         about = reply  # the whole line: "Dummy? Still an overeager puppy." is about him throughout
         if (not tudor_asked and (order := gesture_order(reply))
-                and now - self.last["appy_own"] >= OWN_GAP_S):
+                and now - self.last["appy_own"] >= self.own_gap):
             self.last["appy_own"] = now
             return "appy_own", order
         if _TEASE.search(about):
@@ -100,7 +110,7 @@ class Banter:
                 self.last["appy_tease"] = now
                 return "appy_tease", reply
             return None  # a dig too soon: not a compliment either
-        if _PRAISE.search(about) and now - self.last["appy_praise"] >= PRAISE_GAP_S:
+        if _PRAISE.search(about) and now - self.last["appy_praise"] >= self.praise_gap:
             self.last["appy_praise"] = now
             return "appy_praise", reply
         return None

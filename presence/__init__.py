@@ -5,6 +5,7 @@ The screen lock this used to follow is gone (Tudor, 2026-12-04). Without a camer
 Appy treats him as in the room and says no hello or bye.
 """
 
+import dataclasses
 import os
 import threading
 import time
@@ -17,7 +18,7 @@ from presence.cameras import SYSFS
 from presence.hub import Hub
 from presence.models import FILES, MODELS_DIR
 from presence.openers import Kinds, OpenerClock
-from presence.remarks import LIVELY, Remarks, Timings
+from presence.remarks import CHATTY_IDLE_S, LIVELY, Remarks, Timings
 from presence.state import read_state
 from presence.turns import (READS, _room_facts, backoff_turn, break_turn, bye_turn, event_turn,
                             hello_turn, hello_with_news, offer_keys, opener_turn, printer_busy,
@@ -193,7 +194,11 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
         else:
             threading.Thread(target=say, args=due, daemon=True).start()
 
-    remarks = Remarks(spawn, mode, Timings() if calm else LIVELY, clock=clock,
+    timings = Timings() if calm else LIVELY
+    if env.get("APPY_ROBOTS_CHATTY", "").strip() == "1":  # testing the robots: Dummy's idle line soon
+        timings = dataclasses.replace(timings, idle_s=CHATTY_IDLE_S)
+        print(f"[presence] chatty test mode (APPY_ROBOTS_CHATTY): Dummy's idle line after {CHATTY_IDLE_S:.0f} s")
+    remarks = Remarks(spawn, mode, timings, clock=clock,
                       on_result=on_result, openers=openers, rng=rng,
                       **({"hour": hour} if hour is not None else {}))
     return remarks

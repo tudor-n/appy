@@ -22,7 +22,7 @@ from robots.dummy import Dummy
 from robots.fifi import Fifi
 from robots.intents import robot_request
 from robots.link import EventPump
-from robots.banter import Banter
+from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, Banter
 from robots.router import Route, Router, names_robot, stop_target
 
 QUICK_ANSWER_S = 2.5  # a wake-up or bedtime that fails at once is answered in the tool result
@@ -30,6 +30,15 @@ UNCLAIMED_S = 30.0  # a "done" that beat its job's registration waits this long 
 JOB_KEEP_S = 600.0  # a job not reported in this long is forgotten (a pick takes ~1 min)
 PLACE_BEAT_S = 60.0  # where Tudor is goes to Dummy at least this often
 REPORT_GAP_S = 60.0  # Dummy's own remarks ("report" events) get at most one line a minute
+CHATTY_REPORT_GAP_S = 10.0  # APPY_ROBOTS_CHATTY=1 (testing): one every 10 s at most
+CHATTY_ENV = "APPY_ROBOTS_CHATTY"
+CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you and Dummy spar every "
+                 "minute or so instead of every quarter to full hour. If Tudor asks about it, or why "
+                 "you two are so talkative, say chatty test mode is on.")
+
+
+def chatty_on(env) -> bool:
+    return env.get(CHATTY_ENV, "").strip() == "1"
 FOCUS_ERROR = "Focus mode: Tudor talks to Dummy himself (\"Dummy, ...\"); don't drive him now."
 
 
@@ -90,8 +99,10 @@ def report_text(kind: str, what: str, ev: dict) -> str:
 class Robots:
     def __init__(self, dummy: Dummy | None, fifi: Fifi, mode: Callable[[], str],
                  queue_turn: Callable[[str], None], put_heard: Callable[[str], None] | None = None,
-                 clock: Callable[[], float] = time.monotonic, run=None):
+                 clock: Callable[[], float] = time.monotonic, run=None, chatty: bool = False):
         self.dummy, self.fifi = dummy, fifi
+        self.chatty = chatty  # APPY_ROBOTS_CHATTY: shorter gaps for testing, the same rules
+        self.report_gap = CHATTY_REPORT_GAP_S if chatty else REPORT_GAP_S
         self.mode = mode
         self.queue_turn = queue_turn  # a "robot" self-started turn with this text
         self.put_heard = put_heard  # a line Dummy's mic heard, for the turn queue
@@ -106,7 +117,7 @@ class Robots:
         self.pump = EventPump(dummy.link, mode, self.on_dummy_event) if dummy else None
         if dummy is not None:
             dummy.on_bedtime = self._bedtime
-        self.banter = Banter(clock)  # Appy's own lines to Dummy (robots/banter.py)
+        self.banter = Banter(clock, chatty)  # Appy's own lines to Dummy (robots/banter.py)
         self._turn = ("", "")  # the running turn's (text, source)
         self._tudor_asked = False  # the running turn passed a request of Tudor's on to Dummy
         self.report_turns: set[str] = set()  # queued turns answering a Dummy "report"
@@ -119,7 +130,12 @@ class Robots:
         fifi = Fifi.from_env(env)
         print(f"[robots] Dummy {'at ' + dummy.link.url if dummy else 'off'}; "
               f"fifi {'at ' + fifi.link.url if fifi.online else 'not online yet'}")
-        return cls(dummy, fifi, mode, queue_turn, put_heard)
+        chatty = chatty_on(env)
+        if chatty:
+            print(f"[robots] chatty test mode on ({CHATTY_ENV}=1): Appy's digs every "
+                  f"{CHATTY_TEASE_GAP_S:.0f} s, orders and praise every {CHATTY_OWN_GAP_S:.0f} s, "
+                  f"Dummy's reports every {CHATTY_REPORT_GAP_S:.0f} s; the safety rules are unchanged")
+        return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=chatty)
 
     def start(self) -> None:
         if self.pump:
@@ -273,7 +289,7 @@ class Robots:
         elif kind == "report":
             self.banter.report_came()  # no dig at him for 2 min, answered or not
             now = self.clock()
-            if self.mode() == "banter" and now - self.last_report >= REPORT_GAP_S:
+            if self.mode() == "banter" and now - self.last_report >= self.report_gap:
                 self.last_report = now
                 text = report_text("report", "", ev)
                 self.report_turns.add(text)

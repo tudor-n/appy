@@ -53,6 +53,7 @@ from led_strip import LedStrip
 from power_strip import PowerStrip
 from printer import Printer
 from printer_news import PrinterNews
+import robots as robots_pkg
 from robots import Robots
 from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
@@ -95,6 +96,7 @@ TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm", "proactive", "
 REMARK_LIKE = ("remark", "proactive")
 # How often the power strip is read for the idle-devices line (Dummy, the USB ports: 4.4 PR 3)
 DEVICES_EVERY_S = 300.0
+CHATTY_DEVICES_EVERY_S = 30.0  # APPY_ROBOTS_CHATTY=1: Dummy's idle line comes within a minute or two
 # Appy's own prompts, logged as "presence": the memory side leaves those out (not Tudor's words)
 LOGGED_AS_PRESENCE = ("remark", "printer", "startup", "proactive", "tablet", "claude",
                       "whiteboard", "robot")
@@ -550,6 +552,8 @@ def main():
     version = startup.read_version()
     if startup.version_line(version):
         prompt += "\n\n" + startup.version_line(version)
+    if robots.chatty:  # testing the robots: he can say so when asked
+        prompt += "\n\n" + robots_pkg.CHATTY_PROMPT
     # The desk (tasks, reminders, project notes) lives on the Mac beside memory
     desk_client = DeskClient.from_memory(memory)
     desk_box["client"] = desk_client
@@ -786,7 +790,7 @@ def main():
     devices_stop = threading.Event()
     if power_strip and presence.remarks is not None and presence.remarks.openers is not None:
         def watch_devices():
-            while not devices_stop.wait(DEVICES_EVERY_S):
+            while not devices_stop.wait(CHATTY_DEVICES_EVERY_S if robots.chatty else DEVICES_EVERY_S):
                 try:
                     status_json = power_strip.status()
                     seen = {name: outlet_on(status_json, name) for name in ("dummy", "usb")}

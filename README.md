@@ -282,6 +282,14 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
 use it too), `DUMMY_APP_CMD`,
 `DUMMY_CLOSE_CMD`, `FIFI_URL` (empty: fifi isn't online yet).
 
+**Chatty test mode** (`APPY_ROBOTS_CHATTY=1`, off by default): to watch Appy and Dummy interact
+without waiting. Appy's digs come every 45 s at most (not 15 min), his own gesture orders and
+grudging praise every 60 s (not 30 and 60 min), no dig for 10 s after a Dummy report (not 2 min),
+Dummy's reports get a line every 10 s (not 1 min), and the strip is read every 30 s so Dummy's idle
+line comes after 90 s away from the bench (not an hour). Startup logs `[robots] chatty test mode on`,
+and Appy says so when asked. Only the gaps change: stops, gestures-only orders of his own, the power
+guard, Live and focus work exactly as without it (`tests/test_robots_chatty.py`).
+
 ## 3D printer
 
 The Bambu Lab A1 in the lab corner, over the local network only (MQTT over TLS on port 8883,
