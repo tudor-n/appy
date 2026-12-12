@@ -643,7 +643,8 @@ def main():
                         news.result(said)
                     elif source == "presence" and news:
                         news.hello_result(said)
-                    elif source == "startup" and said and start_news and starts:
+                    elif source == "startup" and starts \
+                            and startup.should_mark(said, agent.last_reply(), start_news):
                         starts.mark_announced(version)  # told: old news from now on
                 agent.maybe_compact()
                 continue

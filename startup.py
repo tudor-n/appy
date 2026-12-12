@@ -185,3 +185,10 @@ def startup_turn(hour: int, count: int | None, mention: bool, news: str | None,
 def version_line(version: str | None) -> str:
     """The system prompt's line with his version ("" without one)."""
     return f"You are Appy, version {version}." if version else ""
+
+
+def should_mark(said: bool, reply: str, news: str | None) -> bool:
+    """Whether the greeting told the news, so its version is old news from now on: it ran
+    (not dropped as stale) and Appy replied (an LLM error leaves no reply: run_turn rolls back
+    and never raises)."""
+    return bool(said and reply.strip() and news)

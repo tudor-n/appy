@@ -207,6 +207,29 @@ class StartupTurnTests(unittest.TestCase):
         self.assertIn("Fifi passed", note)
 
 
+class ShouldMarkTests(unittest.TestCase):
+    """The news counts as told only if the greeting was actually said (review: run_turn never
+    raises, an LLM error rolls back and leaves no reply, and the news was lost for good)."""
+
+    def test_said_with_a_reply_and_news_marks(self):
+        self.assertTrue(startup.should_mark(True, "[happy] Morning, sir. I'm on jv4.4.0 now.", "n"))
+
+    def test_an_llm_error_does_not(self):
+        self.assertFalse(startup.should_mark(True, "", "n"))
+
+    def test_dropped_as_stale_does_not(self):
+        self.assertFalse(startup.should_mark(False, "", "n"))
+
+    def test_no_news_has_nothing_to_mark(self):
+        self.assertFalse(startup.should_mark(True, "[happy] Morning, sir.", None))
+
+    def test_main_marks_through_it_with_the_reply(self):
+        import inspect
+
+        import main
+        self.assertIn("startup.should_mark(said, agent.last_reply()", inspect.getsource(main.main))
+
+
 class WiringTests(unittest.TestCase):
     def test_version_line(self):
         self.assertEqual(startup.version_line("jv4.4.0"), "You are Appy, version jv4.4.0.")
