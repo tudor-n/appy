@@ -18,7 +18,9 @@ class MainWiringTests(unittest.TestCase):
         self.assertIn('keep_latest_tools=frozenset({"look"})', src)
         # the hint rides on Tudor's turns only, not on the ones Appy starts
         turn = src[src.index("agent.run_turn(\n                    user_input"):]
-        self.assertIn('activity.hint() if activity else ""', turn[:600])
+        # within that call's hint (up to its stamp), not a fixed number of characters: other hint
+        # parts (4.4's loose ends, the robots) go there too, in any order
+        self.assertIn('activity.hint() if activity else ""', turn[:turn.index("stamp=")])
         self_started = src[src.index("if source in SELF_STARTED:"):src.index("HEARING-WORKAROUND(respeaker): while music")]
         self.assertNotIn("activity.hint()", self_started)
 
