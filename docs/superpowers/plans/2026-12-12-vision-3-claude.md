@@ -280,3 +280,52 @@ and expression), `.card_closed()`, `.stop()`; `badge_text(n) -> str | None` ("1 
   switch). (The transcript "answered" check noted here first was replaced in the review fixes.)
 - `tests.test_agent.ContextSizeTests.test_preheat_racing_a_turn_keeps_the_turns_ratio` fails
   now and then on the base branch too (a timing race, not touched here).
+
+## Review fixes
+
+After merging `feat/vision-look` (its tablet merge and review fixes; the only conflict was
+main's shutdown, where `activity.stop()` moved to the top of the `finally`), one commit each:
+
+1. **A second wait in the same turn** (a second permission prompt, or a question after one) is a
+   new wait: every waiting Notification resets `since`, reports a change, and the news makes a
+   fresh line (the repeat counts from it).
+2. **"Answered" comes from hooks, not the transcript.** The transcript-mtime check
+   (`answered()`, `ANSWER_GRACE_S`, `claude_root`, the `transcript_path` field) is gone: it was
+   wrong both ways. `PostToolUse` is hooked again (async; the spec's piece 3 notes why) and
+   `appy-hook` sends it with `agent_id`. A PostToolUse of the waiting thread, or a prompt, Stop
+   or StopFailure, moves the session to `running`; a background subagent's tool calls don't
+   answer the main thread's prompt (Claude Code sets `agent_id` only inside a subagent; a wait
+   that came from a subagent is answered by that subagent's PostToolUse). The 5 s settle stays.
+   The "needs you" line is withdrawn wherever it is: pending, kept, taken by the hello (not kept
+   again if the hello is dropped) or queued (`ClaudeNews.recheck()`, called by main just before
+   a claude turn, rebuilds the prompt from the lines still true, or drops it). PostToolUse is
+   handled in memory only: no repo lookups, no row made, no disk writes.
+   Not done: "a newer child of the claude pid means answered". Background subagents in the same
+   claude process start Bash shells (and the status line and other hooks are children too), so
+   a new child doesn't say the waiting thread moved on. Residual case, documented in README and
+   claude_news: a tool approved within the 5 s settle that runs longer than that (a long Bash
+   command) is announced once.
+3. **Running hot said once:** `usage_changed` also looks at the queued and hello lines, and a hot
+   line whose window was already warned (`UsageStore.is_warned`, now public) is dropped.
+4. **The endpoint:** no Content-Length → 411, a negative one → 400 (it used to read to EOF past
+   BODY_MAX), and the handler times out after 5 s (`HANDLER_TIMEOUT_S`).
+5. **Dead sessions:** a row whose claude pid no longer runs a claude (`/proc/<pid>/comm` is
+   `claude` or `node`, so a reused pid doesn't count; rows without a pid can't be told and keep
+   the 12 h stale rule) is left out of `needing()` and the news' relevance check, and
+   `ClaudeWatch` prunes every 60 s (`PRUNE_S`) on its own thread (it runs with
+   `APPY_CLAUDE_WATCH=0` too), telling each as "gone", which forgets its lines and redoes the
+   badge. The prune every 200 events is gone.
+6. **Usage routes:** an ask has to name Claude, "my usage", the plan usage or the card ("what's
+   the limit?", "how's the usage", "check the limits", "what is my limit now" are the model's).
+   "Close/hide/put away the usage (card)" works whenever the card is up; a bare "put it away",
+   "close it/that", "hide this", "close the card" only within 2 minutes (`RECENT_S`) of the card
+   coming up or being talked about (the "show" route or the hot card). `route(text, card_open,
+   recent=False)`.
+7. **Smaller ones:** `appy-hook` sends `entrypoint` (`CLAUDE_CODE_ENTRYPOINT`) and `sdk-*`
+   sessions are ignored; Stop and StopFailure clear `turn_started` (a later Stop with no new
+   prompt isn't a finished turn); warned windows match when their `resets_at` is within
+   SAME_WINDOW_S (also `still_hot` and the news' held check); warned entries are checked for the
+   `window:resets_at:threshold` shape on load (a bad one used to fail every usage post).
+
+`tests.test_agent.ContextSizeTests.test_preheat_racing_a_turn_keeps_the_turns_ratio` still fails
+now and then in the full suite (also on `feat/vision-look` alone; a 0.3 s join in the test).
