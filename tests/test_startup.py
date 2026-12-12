@@ -253,6 +253,24 @@ class WiringTests(unittest.TestCase):
         self.assertIn("startup", main.SELF_STARTED)
         self.assertIn("startup", main.TALK_ONLY)
 
+    def test_proactive_is_a_talk_only_self_started_source(self):
+        import main
+        self.assertIn("proactive", main.SELF_STARTED)
+        self.assertIn("proactive", main.TALK_ONLY)
+        self.assertTrue(main.self_started_is_stale("proactive", 0, 10, 100))
+
+    def test_openers_are_wired_in(self):
+        import inspect
+
+        import main
+        source = inspect.getsource(main.main)
+        for wiring in ("presence.heard_speech(", "presence.set_topics(", '["hub"].music(',
+                       "presence.devices(", "set_usb_things(", "OpenerTopics("):
+            self.assertIn(wiring, source)
+        # a proactive line is reported back like a remark, with what Appy said
+        self.assertIn('if source in REMARK_LIKE:', source)
+        self.assertEqual(main.REMARK_LIKE, ("remark", "proactive"))
+
 
 if __name__ == "__main__":
     unittest.main()

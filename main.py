@@ -19,7 +19,9 @@ import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 from presence.byes import Byes
 from presence.state import led_on, outlet_on, project_names, today_tasks
-from presence.turns import READS, printer_busy
+from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, memory_topics,
+                             moment_topics)
+from presence.turns import READS, printer_busy, set_usb_things, usb_things
 import tools
 from agent import Agent, model_client
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
@@ -70,7 +72,12 @@ SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup"
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
 # An alarm too (4.4 PR 2 review): its prompt can't say "no tools" (that stays in the history and
 # stopped his "push it to 4"), so the code holds it
-TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm")
+TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm", "proactive")
+# Reported back to presence's remark rules, said or dropped: remarks, and the openers, event
+# lines and back-off of 4.4 PR 3 ("proactive")
+REMARK_LIKE = ("remark", "proactive")
+# How often the power strip is read for the idle-devices line (Dummy, the USB ports: 4.4 PR 3)
+DEVICES_EVERY_S = 300.0
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 
@@ -242,6 +249,9 @@ def main():
     # the lab power strip, over the local network (see power_strip.py)
     power_strip = PowerStrip.from_env()
     tools.set_power_strip(power_strip)
+    if power_strip:  # what's plugged into the USB ports, for the offers (4.4 PR 3)
+        usb = next((o for o in power_strip.outlets if o.get("name") == "usb"), {})
+        set_usb_things(usb_things(usb.get("location")))
     # the lab LED strip, through the same CLI (see led_strip.py)
     led_strip = LedStrip.from_env()
     tools.set_led_strip(led_strip)
@@ -273,9 +283,17 @@ def main():
             if card:
                 ui.widget(card)
 
+    # whether music plays, for presence (4.4 PR 3): while it does, the ear hears lyrics, so only
+    # his turns break the quiet before an opener; and a stop that lasts is an event line
+    music_now: dict = {"playing": False, "hub": None}  # "hub": presence, once it's made
+
     def on_player_tick():
+        own, riffs = appy_player.is_playing(), riff.is_playing()
         if auto_dj is not None:  # the pause and moved-to-Riff stop rules
-            auto_dj.tick(own_playing=appy_player.is_playing(), riff_playing=riff.is_playing())
+            auto_dj.tick(own_playing=own, riff_playing=riffs)
+        music_now["playing"] = own or riffs
+        if music_now["hub"] is not None:
+            music_now["hub"].music(own or riffs)
 
     # so "resume" follows what Tudor last played (also by hand in Riff), and for the auto-DJ
     music.watch(on_track_change=on_track_change, on_tick=on_player_tick)
@@ -300,6 +318,7 @@ def main():
     # re-send the real state so the mascot doesn't stay stuck listening.
     def on_speech_start():
         turn_started()  # no remark while he's talking
+        presence.heard_speech(music_now["playing"])  # the quiet before an opener is over
         status.heard_speech()
         ui.wake()
         ducker.hold("user")
@@ -356,6 +375,7 @@ def main():
         kept_news=lambda: news.take_kept() if news else None,
         on_printer_said=lambda job, kind: news.told(job, kind) if news else None)
     tools.set_presence(presence)
+    music_now["hub"] = presence
     if printer:
         def desk_projects():
             return project_names(desk_box["client"].projects()) if desk_box["client"] else None
@@ -473,6 +493,18 @@ def main():
     seeds = greeting_seeds.start(desk_view, memory.context if memory else None,
                                  lambda: tools.TOOL_MAP["get_weather"](0))
     titles = address.Address()  # when he says "sir"/"boss": about 1 reply in 3, chosen in code
+    # What openers talk about (4.4 PR 3): journal moments and follow-ups, ideas on notes and
+    # specs, memory; the cooldown is the greeting seeds' own. Only with the cameras (no remarks,
+    # no openers); APPY_OPENERS=0 turns them off
+    topics = None
+    if presence.remarks is not None and presence.remarks.openers is not None:
+        topics = OpenerTopics(seeds, {
+            "moment": lambda: moment_topics(desk_view, date.today()),
+            "follow_up": lambda: follow_up_topics(desk_view, date.today()),
+            "idea": lambda: idea_topics(desk_view, date.today()),
+            "memory": lambda: memory_topics(memory.context() if memory else None)})
+        topics.start()
+        presence.set_topics(topics)
     if os.getenv("APPY_DUMP_PROMPT"):  # exactly what the model gets as its system prompt
         dump = log.path.with_suffix(".prompt.txt")
         try:
@@ -569,6 +601,20 @@ def main():
                         mode=tools.current_mode,
                         queue=lambda text: queue_self_started("alarm", text))
         alarms.start()
+    # Dummy and the USB ports left on while he's away from the bench (4.4 PR 3): the strip is
+    # read every few minutes, only while openers run
+    devices_stop = threading.Event()
+    if power_strip and presence.remarks is not None and presence.remarks.openers is not None:
+        def watch_devices():
+            while not devices_stop.wait(DEVICES_EVERY_S):
+                try:
+                    status_json = power_strip.status()
+                    seen = {name: outlet_on(status_json, name) for name in ("dummy", "usb")}
+                    presence.devices(None if all(v is None for v in seen.values())
+                                     else [name for name, on in seen.items() if on])
+                except Exception as exc:
+                    print(f"[presence] devices: {type(exc).__name__}: {exc}")
+        threading.Thread(target=watch_devices, daemon=True).start()
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 
     reason = "quit"
@@ -611,7 +657,7 @@ def main():
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
                 if self_started_is_stale(source, queued_at, turn_times["user"], time.monotonic()):
                     print(f"[{source}] dropped: Tudor spoke meanwhile, or it waited too long")
-                    if source == "remark":
+                    if source in REMARK_LIKE:
                         presence.remark_result(False)  # still due: it comes in the next quiet minute
                     elif source == "printer" and news:
                         news.result(False)  # comes again once it's quiet
@@ -622,9 +668,9 @@ def main():
                     print("[alarm] held: he left the room; it comes again when he's back")
                     alarms.result(False)
                     continue
-                if source == "remark" and not presence.remark_wanted():
+                if source in REMARK_LIKE and not presence.remark_wanted():
                     # he moved on, spoke, went into focus or on a break since it was queued
-                    print("[remark] dropped: no longer fits")
+                    print(f"[{source}] dropped: no longer fits")
                     presence.remark_result(False)
                     continue
                 turn_started()
@@ -633,8 +679,8 @@ def main():
                 # logged as "presence": the memory side leaves those prompts out (it's Appy's own
                 # prompt, not something Tudor said)
                 log.user(text=user_input,
-                         source="presence" if source in ("remark", "printer", "startup")
-                         else source)
+                         source="presence" if source in ("remark", "printer", "startup",
+                                                         "proactive") else source)
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
@@ -656,7 +702,7 @@ def main():
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
                     turn_done()  # the remark rules keep quiet for a minute after any turn
-                    if source == "remark":  # with his line: a yes to it does what it offered
+                    if source in REMARK_LIKE:  # with his line: a yes to it does what it offered
                         presence.remark_result(said, agent.last_reply() if said else "")
                     elif source == "printer" and news:
                         news.result(said)
@@ -739,6 +785,9 @@ def main():
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
         if alarms:
             alarms.stop()
+        devices_stop.set()
+        if topics:
+            topics.stop()
         log.end(reason=reason)
         presence.stop()  # after the log: stopping waits on the camera threads
         if news:

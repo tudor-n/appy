@@ -381,7 +381,9 @@ NO_NAME = "Don't call him by name."
 
 # What each opener kind does with its thing, from Tudor's examples in the spec
 _OPENER_ANGLES = {
-    "moment": "bring it back up as a shared memory, in your own words (a 'remember when...')",
+    # live check 12 Dec: "Remember when...?" then a second question, 3 of 3
+    "moment": "bring it back up as a shared memory, in your own words (a 'remember when...'), "
+              "and ask nothing else",
     "follow_up": "ask how it's holding up or how it turned out",
     "idea": "share an idea or opinion of your own about it, then ask what he thinks",
     "memory": "bring it up casually, to get a chat going",
@@ -436,11 +438,13 @@ def event_turn(event: str, place: str, hour: int, offer_music: bool, clock_text:
         return (f"[presence] {when} getting late; he's still {where}. One short, dry line "
                 f"about the hour, in your own words. No offer. {NO_NAME}")
     if event == "devices_idle":
+        # live check 12 Dec: told "he hasn't been at the workbench", 2 of 3 replies talked
+        # about him ("He's definitely abandoned the workbench"): the facts leave him out
         return (f"[presence] {devices or 'Dummy and the USB ports'} on the workbench's power "
-                f"strip have been on for over an hour, and he hasn't been at the workbench since; "
-                f"he's {where}. Say one short, spoken line about it, in your own words; you may "
-                f"ask whether to switch them off, as one yes/no question. No other offer. "
-                f"{NO_NAME}")
+                f"strip have been on for over an hour, with nobody at the workbench since; he's "
+                f"{where}. Say one short, spoken line to him about it, in your own words, naming "
+                f"what's on; you may ask whether to switch it off, as one yes/no question. No "
+                f"other offer. {NO_NAME}")
     raise ValueError(f"unknown event: {event}")
 
 
