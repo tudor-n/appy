@@ -1645,7 +1645,8 @@ class MisfiledAnswerTests(unittest.TestCase):
 
     def test_other_broken_markers(self):
         for parts in (("\n", "ek", "le", "[neutral]", " Hi there."), ("ekthought", "\n", "Hi there."),
-                      ("Hi there.",)):
+                      ("Hi there.",), ("ek<tool_call|>", "[neutral] Hi there."),  # both live
+                      ("ekosystem: ", "[neutral] Hi there.")):
             agent, _ = self.run_round([reasoning_chunk(p) for p in parts] + [finish_chunk("stop")])
             self.assertEqual(agent.last_reply(), "Hi there.", parts)
 

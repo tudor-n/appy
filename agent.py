@@ -834,7 +834,9 @@ class Agent:
 
 
 # The broken start of Gemma's thinking channel that sends an answer to reasoning_content
-_BROKEN_MARKER = re.compile(r"^\s*(?:ek\w*|thought)(?=\s|\[)\s*")
+# ("ekthought", "ekle", "ek<tool_call|>", "ekosystem:" seen live): up to the answer's expression
+# tag when it has one, else that first word
+_BROKEN_MARKER = re.compile(r"^\s*(?:ek[^\[]{0,40}?(?=\[[a-z]+\])|(?:ek\S*|thought)(?=\s|\[))\s*")
 
 
 def _written_key(name: str, args: dict) -> tuple[str, str]:
