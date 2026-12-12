@@ -1,0 +1,183 @@
+import json
+import unittest
+
+from robots.dummy import Dummy
+
+
+class FakeLink:
+    def __init__(self, states):
+        self.states = list(states)  # state() answers, in turn (the last one repeats)
+        self.calls: list[str] = []
+        self.wake_answer = {"ok": True, "id": 7, "pending": True}
+        self.sleep_answer = {"ok": True, "id": 9, "pending": True}
+
+    def state(self):
+        self.calls.append("state")
+        return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+
+    def wake(self):
+        self.calls.append("wake")
+        return self.wake_answer
+
+    def sleep(self):
+        self.calls.append("sleep")
+        return self.sleep_answer
+
+    def say(self, text, need_wake=False, intent="tudor_asked"):
+        self.calls.append(f"say:{text}")
+        return {"ok": True}
+
+    def stop(self):
+        self.calls.append("stop")
+        return {"ok": True}
+
+
+class FakeStrip:
+    def __init__(self, log, error=None):
+        self.log, self.error = log, error
+
+    def switch(self, outlet, on=True):
+        self.log.append(f"{outlet} {'on' if on else 'off'}")
+        if self.error:
+            return json.dumps({"error": self.error})
+        return json.dumps({"outlets": {outlet: on}})
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+DOWN = {"error": "Dummy isn't answering"}
+UP_NO_PAGE = {"live": False, "awake": False, "limp": True, "page_open": False}
+UP = {"live": False, "awake": False, "limp": True, "page_open": True}
+AWAKE = {"live": True, "awake": True, "limp": False, "page_open": True}
+
+
+def make(states, present=True, strip_error=None):
+    log: list[str] = []
+    clock = Clock()
+    link = FakeLink(states)
+    d = Dummy(link, FakeStrip(log, strip_error), launch=lambda: log.append("launch"),
+              close=lambda: log.append("close"), arm_present=lambda: present,
+              clock=clock, sleep=clock.sleep)
+    return d, link, log, clock
+
+
+class WakeTests(unittest.TestCase):
+    def test_wake_full_sequence_order(self):
+        d, link, log, _ = make([DOWN, DOWN, UP])
+        r = d.wake_up()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["job"], 7)
+        self.assertEqual(log, ["usb on", "dummy on", "launch"])
+        self.assertEqual(link.calls[-1], "wake")
+        self.assertEqual(r["steps"], ["power on", "arm found", "app opened", "live on"])
+
+    def test_wake_skips_done_steps(self):
+        d, link, log, _ = make([AWAKE])
+        r = d.wake_up()
+        self.assertEqual(r, {"ok": True, "already": True, "steps": []})
+        self.assertEqual(log, [])
+        self.assertNotIn("wake", link.calls)
+
+    def test_wake_with_the_app_open_only_turns_live_on(self):
+        d, link, log, _ = make([UP])
+        r = d.wake_up()
+        self.assertTrue(r["ok"])
+        self.assertEqual(log, [])
+        self.assertEqual(link.calls, ["state", "wake"])
+
+    def test_wake_with_the_server_but_no_page_opens_the_app(self):
+        d, link, log, _ = make([UP_NO_PAGE, UP_NO_PAGE, UP])
+        r = d.wake_up()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(log, ["launch"])
+
+    def test_wake_timeout_names_step(self):
+        d, _, log, clock = make([DOWN], present=False)
+        r = d.wake_up()
+        self.assertIn("didn't show up within 20 s", r["error"])
+        self.assertEqual(log, ["usb on", "dummy on"])  # never opened the app on no arm
+        d, _, log, clock = make([DOWN])
+        r = d.wake_up()
+        self.assertIn("app didn't come up", r["error"])
+        self.assertGreaterEqual(clock.t, 90)
+
+    def test_a_strip_error_stops_the_wake(self):
+        d, _, log, _ = make([DOWN], strip_error="strip unreachable")
+        r = d.wake_up()
+        self.assertEqual(r["error"], "I couldn't switch the usb outlet on: strip unreachable")
+        self.assertEqual(log, ["usb on"])
+
+    def test_a_refused_wake_says_why(self):
+        d, link, _, _ = make([UP])
+        link.wake_answer = {"ok": False, "result": "refused: no page is open (open the DUMMY app first)"}
+        self.assertIn("no page is open", d.wake_up()["error"])
+
+    def test_can_drive_is_the_live_gate(self):
+        d, _, _, _ = make([AWAKE])
+        self.assertIsNone(d.can_drive())
+        self.assertIn("Live is off", d.can_drive(UP))
+        self.assertIn("isn't running", d.can_drive(DOWN))
+
+
+class SleepTests(unittest.TestCase):
+    def test_sleep_parks_then_cuts_power(self):
+        d, link, log, _ = make([AWAKE, {**AWAKE, "live": True, "limp": True, "awake": False}, DOWN])
+        told = []
+        d.on_bedtime = lambda ok, what: told.append((ok, what))
+        r = d.put_to_bed()
+        self.assertEqual(r, {"ok": True, "job": 9})
+        self.assertEqual(log, [])  # nothing cut while he's still parking
+        d.on_event({"kind": "done", "id": 9, "ok": True, "result": "Voice: relaxed in the rest pose"})
+        self.assertEqual(log, ["close", "dummy off"])
+        self.assertEqual(told, [(True, "parked, limp, and his power is off")])
+
+    def test_sleep_refuses_power_cut_when_not_limp(self):
+        d, link, log, _ = make([{**AWAKE, "live": False}])
+        r = d.put_to_bed()
+        self.assertIn("left his power on", r["error"])
+        self.assertEqual(log, [])
+        self.assertNotIn("sleep", link.calls)
+
+    def test_a_park_that_fails_leaves_the_power_on(self):
+        d, _, log, _ = make([AWAKE])
+        told = []
+        d.on_bedtime = lambda ok, what: told.append((ok, what))
+        d.put_to_bed()
+        d.on_event({"kind": "done", "id": 9, "ok": False, "result": "stopped before it finished"})
+        self.assertEqual(log, [])
+        self.assertFalse(told[0][0])
+        self.assertIn("stays on", told[0][1])
+
+    def test_already_limp_goes_straight_to_power_off(self):
+        d, link, log, _ = make([{**UP, "limp": True}, DOWN])
+        r = d.put_to_bed()
+        self.assertEqual(r, {"ok": True, "done": "parked, limp, and his power is off"})
+        self.assertEqual(log, ["close", "dummy off"])
+
+    def test_no_server_cuts_power_only_if_last_seen_limp(self):
+        d, link, log, _ = make([DOWN])
+        self.assertIn("can't park him", d.put_to_bed()["error"])
+        d.last_state = {"limp": True}
+        self.assertTrue(d.put_to_bed()["ok"])
+        self.assertEqual(log, ["dummy off"])
+
+    def test_other_events_are_ignored(self):
+        d, _, log, _ = make([AWAKE])
+        d.put_to_bed()
+        d.on_event({"kind": "done", "id": 3, "ok": True})
+        d.on_event({"kind": "live", "on": False})
+        self.assertEqual(log, [])
+        self.assertEqual(d.bed_job, 9)
+
+
+if __name__ == "__main__":
+    unittest.main()
