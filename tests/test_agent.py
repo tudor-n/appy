@@ -1048,16 +1048,18 @@ class ContextSizeTests(unittest.TestCase):
 
         def estimate_during_preheat(obj):
             # the preheat's first estimate: the whole turn runs right here
-            if threading.current_thread() is not threading.main_thread() and not turned:
+            # only the preheat's own thread: a thread left over from an earlier test (or the
+            # turn's own) calling estimate_tokens first made this flake in full-suite runs
+            if threading.current_thread() is preheater and not turned:
                 turned.append(True)
                 runner = threading.Thread(target=run_quietly, args=(agent, "hi"))
                 runner.start()
                 runner.join(timeout=0.3)
             return real_estimate(obj)
 
+        preheater = threading.Thread(target=agent.preheat)
         agent_mod.estimate_tokens = estimate_during_preheat
         try:
-            preheater = threading.Thread(target=agent.preheat)
             preheater.start()
             preheater.join(timeout=5)
         finally:
