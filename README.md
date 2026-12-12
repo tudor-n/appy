@@ -314,12 +314,13 @@ A pass runs when the desk changed, or every 3 hours, only while the laptop is id
 `"dismiss"` marks one. `APPY_THREADS=0` in the Mac's `.env` turns it off.
 
 On the laptop they're one more opener kind ("loose_end", with the openers: `APPY_OPENERS=0` turns
-them off too). Each is asked at most once every 3 days, at the workbench Dummy's first, as one
-question that could close it. His first answer within 3 minutes is read in code
+them off too). Each is asked at most once every 3 days, not before the Mac has seen it for 2
+days (only tasks due by today; reminders are the alarms' job), at the workbench Dummy's first,
+as one question that could close it. His first answer within 3 minutes is read in code
 (`loose_ends.py`): "drop it" dismisses it on the Mac (and a task gets a hint to remove it),
-"done"/"fixed"/"sorted" (or a yes, when the journal said it may be done) adds a hint naming the
-task to tick off or the line to note in the journal, and "not yet" or anything else changes
-nothing.
+"done"/"fixed"/"sorted" (or a short yes, when the journal said it may be done) adds a hint to
+tick the task off or note it in the journal if his words say so, and "not yet", "don't forget
+it" or anything else changes nothing.
 
 ```sh
 git clone macmini:appy-desk /tmp/desk-copy
