@@ -213,6 +213,16 @@ class StartupTurnTests(unittest.TestCase):
         self.assertIn("Fifi passed", note)
 
 
+class SeveralUpdatesTests(unittest.TestCase):
+    def test_several_versions_ask_for_the_main_ones(self):
+        # mock-main QA 12 Dec: given all of 4.4's news, 6 of 6 greetings told only jv4.4.3's
+        news = "jv4.4.0:\n- a\n\njv4.4.1:\n- b"
+        text = startup.startup_turn(10, 1, False, news, "jv4.4.1")
+        self.assertIn("several updates", text)
+        self.assertNotIn("several updates", startup.startup_turn(10, 1, False, "jv4.4.1:\n- b",
+                                                                 "jv4.4.1"))
+
+
 class ShouldMarkTests(unittest.TestCase):
     """The news counts as told only if the greeting was actually said (review: run_turn never
     raises, an LLM error rolls back and leaves no reply, and the news was lost for good)."""
