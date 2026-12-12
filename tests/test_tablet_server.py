@@ -190,7 +190,7 @@ class HubTests(unittest.TestCase):
 
     def test_build_honours_the_off_switch(self):
         self.assertIsNone(tablet_pkg.build(env={"APPY_TABLET": "0"}))
-        t = tablet_pkg.build(env={"APPY_DUMMY_URL": "http://10.0.0.2:8080"}, root=Path(self.tmp.name) / "d")
+        t = tablet_pkg.build(env={"DUMMY_URL": "http://10.0.0.2:8080"}, root=Path(self.tmp.name) / "d")
         self.assertEqual(t.dummy_url, "http://10.0.0.2:8080")
 
 

@@ -5,7 +5,8 @@ in ./.env: MEMORY_TOKEN (required), MEMORY_DIR (default ~/appy-data), DESK_DIR (
 MEMORY_HOST (default 0.0.0.0) and MEMORY_PORT (default 8765). For the consolidator:
 BASE_URL and MODEL (LM Studio), optional API_KEY, CONSOLIDATOR_EFFORT (low),
 CONSOLIDATOR_WINDOW_TOKENS (2500), CONSOLIDATOR_IDLE_SECONDS (120) and
-CONSOLIDATOR_DUMP=1 to write every prompt and output to MEMORY_DIR/dumps/.
+CONSOLIDATOR_DUMP=1 to write every prompt and output to MEMORY_DIR/dumps/. APPY_THREADS=0 turns
+off the loose-end pass (appy_memory/threads.py), which otherwise runs beside the consolidator.
 
 Every endpoint needs `Authorization: Bearer <MEMORY_TOKEN>`. All vault calls go through
 one lock, so there's only ever one writer.
@@ -30,6 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from .desk import Desk
 from .consolidator import Consolidator, Worker
 from .llm import LLM
+from .threads import Threads
 from .vault import NoteFormatError, Vault, VaultError, check_note
 
 
@@ -100,6 +102,10 @@ class DeskRemoveSpecBody(BaseModel):
     session: str = ""
 
 
+class ThreadBody(BaseModel):
+    action: str  # asked | dismiss
+
+
 class DeskUndoBody(BaseModel):
     expect: Optional[str] = None
     session: str = ""
@@ -113,9 +119,11 @@ def _short(text: str, n: int = 60) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = None) -> FastAPI:
+def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = None,
+               threads: Optional[Threads] = None) -> FastAPI:
     """`worker` (a consolidator Worker, also settable later as app.state.worker) is kicked
-    whenever a new session log arrives."""
+    whenever a new session log arrives. `threads`: the loose-end pass (4.4 PR 4), also
+    settable later as app.state.threads."""
     # no /docs, /redoc or /openapi.json: they would be served without the token
     app = FastAPI(title="Appy memory", docs_url=None, redoc_url=None, openapi_url=None)
     lock = threading.Lock()
@@ -123,6 +131,7 @@ def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = Non
     app.state.lock = lock  # the consolidator takes it for its vault reads and writes
     app.state.worker = worker
     app.state.desk = desk
+    app.state.threads = threads
     desk_lock = threading.Lock()  # the desk is its own git repo: its own single writer
     app.state.last_activity = 0.0  # time.time() of the laptop's last turn start
     expected = f"Bearer {token}".encode()
@@ -348,6 +357,20 @@ def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = Non
         _say(f"desk {body.action} {item_id} -> {result['commit']}")
         return result
 
+    @app.get("/desk/threads", dependencies=guarded)
+    def desk_threads():
+        found = app.state.threads
+        return {"threads": found.threads() if found else []}
+
+    @app.post("/desk/threads/{thread_id}", dependencies=guarded)
+    def desk_thread(thread_id: str, body: ThreadBody):
+        found = app.state.threads
+        if found is None:
+            raise VaultError(404, "no loose-end pass on this service")
+        result = found.mark(thread_id, body.action)
+        _say(f"desk thread {body.action} {thread_id}")
+        return result
+
     @app.post("/desk/undo", dependencies=guarded)
     def desk_undo(body: Optional[DeskUndoBody] = None):
         result = on_desk(desk.undo if desk else None, body.expect if body else None,
@@ -387,6 +410,14 @@ def main() -> None:
         app.state.worker = Worker(consolidator)
         app.state.worker.start()
         app.state.worker.kick()  # sessions uploaded while the service was down
+        if os.getenv("APPY_THREADS", "1") != "0":  # loose ends (4.4 PR 4)
+            app.state.threads = Threads(
+                desk, llm, root / "threads.json",
+                idle_seconds=float(os.getenv("CONSOLIDATOR_IDLE_SECONDS") or "120"),
+                last_activity=lambda: app.state.last_activity)
+            app.state.threads.start()
+            print("[threads] on: a loose-end pass when the desk changes or every 3 h",
+                  flush=True)
         print(f"[consolidator] on: {model} at {base_url}, effort {llm.effort}"
               f"{f', dumps in {dumps}' if dumps else ''}", flush=True)
     else:

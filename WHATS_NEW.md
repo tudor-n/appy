@@ -1,0 +1,29 @@
+# What's new
+
+Newest first. One section per version, a few plain lines Appy can retell in his own words.
+
+## jv4.5.1
+- "Look at this" (or "this window", "both screens"): you take a screenshot of his screen and get a description of it. Only when he asks, and never for the robots themselves.
+- You know which app he's in and for how long, and you can open and close apps for him ("open the slicer", "close Bambu Studio", "what's open?"). Closing is like clicking the X, so save prompts still show.
+
+## jv4.5.0
+- The workbench tablet is your screen now: "put that on the tablet" shows the last screenshot, a whiteboard capture or anything you write there, diagrams drawn properly.
+- A note Tudor types on the tablet pops up in your chat; "copy that" copies it, and you can see what he wrote. "Pair the tablet" reads out the pairing code.
+- Claude Code sessions can ask him for measurements on the tablet, and his answers go straight back to them.
+
+## jv4.4.3
+- Now and then, in a quiet moment, you ask about a loose end in his projects: a bug he never got back to, an idea not built yet, an open task, or one his journal says may be done already. One question, as his partner checking in.
+- His answer closes it: done gets ticked off or noted in the journal, "drop it" drops it for good, and "not yet" just waits.
+
+## jv4.4.2
+- In quiet moments you now start a conversation on your own from time to time: about something from his project journals (a win, or how a fix is holding up), an idea of yours about his notes, something you remember, or what's on in the room.
+- You also speak up when the music stopped a while ago, or when it's getting late.
+- If he ignores you twice in a row, you leave him alone for a while.
+
+## jv4.4.1
+- Reminders Tudor sets with a time are now said out loud when they come due, even in focus mode (just one short line there).
+
+## jv4.4.0
+- You now know your own version number at all times.
+- You greet Tudor every time you start, and if he restarts you a lot in one day you may tease him about it.
+- After an update, you tell him what's new, once.

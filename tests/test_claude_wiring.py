@@ -265,7 +265,8 @@ class MainWiringTests(unittest.TestCase):
         self.assertIn("claude.show_hot_card()", src)
         self.assertIn("claude_news.recheck()", src)  # answered meanwhile: withdrawn
         self.assertIn("claude.stop()", src)
-        self.assertIn('("remark", "printer", "tablet", "claude")', src)  # logged as presence
+        self.assertIn("claude", main.LOGGED_AS_PRESENCE)
+        self.assertIn("source in LOGGED_AS_PRESENCE", src)  # logged as presence
 
 
 if __name__ == "__main__":

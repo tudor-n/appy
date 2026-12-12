@@ -170,6 +170,47 @@ class ScreenToolTests(unittest.TestCase):
         self.assertEqual(self.forced("what apps are open?"), ("apps", {"action": "list"}))
         self.assertEqual(self.forced("what's open"), ("apps", {"action": "list"}))
 
+    def test_more_list_phrasings(self):
+        # live, 12 Dec (mock main): "what apps have I got open?" wasn't routed; Gemma wrote
+        # "apps list" as text and the turn ended in "lost my train of thought"
+        for said in ("what apps have I got open?", "what apps have i got running",
+                     "which apps are open?", "what windows have I got open", "what've I got open?",
+                     "what have I got open on the laptop?", "what programs are running right now"):
+            self.assertEqual(self.forced(said), ("apps", {"action": "list"}), said)
+        for said in ("what have I got on today?", "what apps should I get for the arm?",
+                     "which apps do you like?"):
+            call = self.forced(said)
+            self.assertNotEqual(call and call[0], "apps", said)
+
+    def test_no_look_when_he_talks_about_the_music(self):
+        # live, 12 Dec (mock main): "check out this song, it's sick" -> Gemma called look, 2 of 2
+        for said in ("check out this song, it's sick", "listen to this track", "this tune slaps",
+                     "what do you think of this album?"):
+            tools.new_turn(said)
+            self.assertIn("error", json.loads(tools.run_tool("look", "{}")), said)
+        self.assertEqual(self.look.calls, [])
+        for said in ("what's this song on my screen?", "look at this playlist I made",
+                     "what do you make of what's on my screen?", "check this out"):
+            tools.new_turn(said)
+            self.assertNotIn("error", json.loads(tools.run_tool("look", "{}")), said)
+        self.assertEqual(len(self.look.calls), 4)
+
+    def test_no_look_when_he_means_the_robot(self):
+        # QA 12 Dec (mock main, real Gemma): "look at Dummy" and "take a look at the arm" took a
+        # screenshot 6 of 6, and the reply described Dummy from it
+        for said in ("look at Dummy", "take a look at the arm, does it look straight to you?",
+                     "look at the robot arm", "can you look at fifi"):
+            tools.new_turn(said)
+            self.assertIn("error", json.loads(tools.run_tool("look", "{}")), said)
+            call = self.forced(said)
+            self.assertNotEqual(call and call[0], "look", said)
+        self.assertEqual(self.look.calls, [])
+        for said in ("look at Dummy's app on my screen", "look at this window, Dummy's page is weird",
+                     "look at this"):
+            tools.new_turn(said)
+            self.assertNotIn("error", json.loads(tools.run_tool("look", "{}")), said)
+        self.assertEqual(len(self.look.calls), 3)
+
     def test_not_apps(self):
         for said in ("start a timer", "open a can of worms", "close it", "close the card",
                      "open the window", "run the tests"):
