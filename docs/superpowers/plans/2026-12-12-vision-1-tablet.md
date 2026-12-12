@@ -228,3 +228,21 @@ class Copyable:                                               # what "copy that"
 - Create: `docs/whats-new-4.5.md` (PR 1 heading), `dev/check_tablet.py` (serves the real page on loopback with sample items, for a browser check; `--lan` to try the tablet)
 - [ ] **Step 1:** Write them; run both full suites.
 - [ ] **Step 2: Commit** `docs(tablet): README, protocol and what's new for the tablet`.
+
+## As built (notes for review)
+
+- `tablet/voice.py` holds the code routes and lines; `main.py` runs them right after the quit
+  check through `say_ready` (like the bye). The pairing code is also in the chat (the said line)
+  and printed in the terminal.
+- `Copyable` and `Klipper` live in `main.py`'s scope (`copyable.offer(text, what)` is where PR 4
+  wires the whiteboard Markdown).
+- The request turn's prompt (`voice.request_turn`) carries only the item count and the project
+  name, never the agent's title or items (they come from an agent, not Tudor). It's logged as
+  `presence`, so memory leaves it out, like the remark and printer turns.
+- `appy-request --wait` exits 0 with the answers, 3 after 9 minutes, 4 when Tudor skips it, 1
+  when Appy is gone, 2 on bad input.
+- The page opens on SHOWN or NOTES with `#shown` / `#notes` (for previews on the laptop);
+  `dev/check_tablet.py --shot DIR` takes headless screenshots of all three.
+- Not verified on the real tablet (Tudor's away and the tablet isn't to be touched): Android 4.2
+  WebKit, AppCache offline start, pinch-zoom memory with 2048 px images. Klipper isn't called by
+  any test or check that ran (`dev/check_clipboard.py` is there for Tudor).
