@@ -140,7 +140,9 @@ class Robots:
     def _send_place(self, place: str, first_today: bool = False, away_s: float | None = None) -> None:
         if self.dummy is None or self.pump is None or not self.pump.up:
             return
-        body = {"place": place, "first_today": bool(first_today),
+        # presence.place() is None while the laptop camera is blind or there are no cameras: Dummy's
+        # API calls that "unknown" (QA mock: 4.5's Hub.place and robots' merged into one)
+        body = {"place": place or "unknown", "first_today": bool(first_today),
                 "away_s": None if away_s is None else round(float(away_s), 1), "t": time.time()}
         threading.Thread(target=self.dummy.link.presence, args=(body,), daemon=True).start()
 

@@ -1,5 +1,6 @@
 """The conversation loop: stream a reply from the LLM, speak it, run tools, repeat."""
 import json
+import re
 import threading
 from pathlib import Path
 from collections import deque
@@ -70,11 +71,25 @@ ALREADY_SAID_NOTE = (
 )
 
 
-def prune_old_tool_outputs(messages: list[dict], keep_recent: int = KEEP_RECENT_TOOL_OUTPUTS):
-    """Blank out tool results older than the last `keep_recent` messages to save context."""
+def prune_old_tool_outputs(messages: list[dict], keep_recent: int = KEEP_RECENT_TOOL_OUTPUTS,
+                           keep_latest: frozenset[str] = frozenset()):
+    """Blank out tool results older than the last `keep_recent` messages to save context. The
+    newest result of each tool in `keep_latest` stays (a look's description, so "what was the
+    error again?" works a few turns on; the screenshot itself never enters the history)."""
     if len(messages) <= keep_recent:
         return
-    for msg in messages[:-keep_recent]:
+    names = {call["id"]: call["function"]["name"]
+             for msg in messages for call in msg.get("tool_calls") or ()}
+    kept: set[int] = set()
+    for name in keep_latest:
+        for i in range(len(messages) - 1, -1, -1):
+            msg = messages[i]
+            if msg.get("role") == "tool" and names.get(msg.get("tool_call_id")) == name:
+                kept.add(i)
+                break
+    for i, msg in enumerate(messages[:-keep_recent]):
+        if i in kept:
+            continue
         if msg.get("role") == "tool" and msg.get("content") != PRUNED_TOOL_OUTPUT:
             msg["content"] = PRUNED_TOOL_OUTPUT
 
@@ -171,6 +186,7 @@ class Agent:
         compaction_dump: Path | None = None,
         note_attacher=None,
         pinned_expression=lambda: None,
+        keep_latest_tools: frozenset[str] = frozenset(),
     ):
         """`on_tool_result(name, result)` is called after each tool runs, e.g. so the
         UI can show a card for it. Its errors are logged, never fatal to the turn.
@@ -187,6 +203,9 @@ class Agent:
         self.temperature = temperature
         self.speaker = speaker
         self.ui = ui
+        # whether the last run_turn got a reply (it never raises: an LLM error rolls the turn
+        # back and shows an apology). main.py counts a self-started line said only if so (4.4)
+        self.last_turn_ok = True
         self.status = status
         self.tools = tools
         self.run_tool = run_tool
@@ -194,6 +213,8 @@ class Agent:
         self.pinned_expression = pinned_expression
         self.log = log or NullLogger()
         self.stale_tools = stale_tools
+        # The newest result of each of these is never pruned (prune_old_tool_outputs)
+        self.keep_latest_tools = keep_latest_tools
         self.compact_at = compact_at
         self.tail_budget = tail_budget
         self.summary_max = summary_max
@@ -227,6 +248,9 @@ class Agent:
         # next user message instead.
         self._memory_notes: list[str] = []
         self._memory_lock = threading.Lock()
+        # Other things that happened since the last turn (a note typed on the tablet), each a
+        # bracketed line: they ride on the next message and stay in the history
+        self._next_notes: list[str] = []
         # note_attach.NoteAttacher: puts the memory notes a message names in front of it
         self.note_attacher = note_attacher
 
@@ -252,6 +276,13 @@ class Agent:
         """Tell Appy about a memory change on his next turn (any thread)."""
         with self._memory_lock:
             self._memory_notes.append(line)
+
+    def note_for_next_turn(self, line: str) -> None:
+        """A line for Appy's next turn (any thread), e.g. a note typed on the tablet. It goes in
+        front of that message and, unlike `hint`, stays in the history ("what did I just
+        write?" works later on)."""
+        with self._memory_lock:
+            self._next_notes.append(line)
 
     @property
     def recent_tools(self) -> frozenset[str]:
@@ -373,6 +404,7 @@ class Agent:
         checkpoint = len(self.messages)
         with self._memory_lock:
             notes, self._memory_notes = self._memory_notes, []
+            asides, self._next_notes = self._next_notes, []
         attached_block, attached = "", []
         if self.note_attacher is not None:
             try:
@@ -382,6 +414,7 @@ class Agent:
         parts = []
         if notes:
             parts.append(f"[Memory changed since your last reply: {' | '.join(notes)}]")
+        parts.extend(asides)
         if attached_block:
             parts.append(attached_block)
         content = "\n\n".join(parts + [user_text] + ([hint] if hint else []))
@@ -389,8 +422,10 @@ class Agent:
             content = f"{stamp} {content}"
         self.messages.append({"role": "user", "content": content})
         self.status.set_phase("thinking")
+        self.last_turn_ok = False
         try:
             self._run_rounds(effort, speak_aloud, force, use_tools=tools, act=act)
+            self.last_turn_ok = True
         except Exception as exc:
             # Roll the whole turn back. Keeping the unanswered user message would put two
             # user messages in a row on the next turn, which strict chat templates
@@ -398,6 +433,7 @@ class Agent:
             del self.messages[checkpoint:]
             with self._memory_lock:  # Appy never saw them: keep them for the next turn
                 self._memory_notes[:0] = notes
+                self._next_notes[:0] = asides
             if attached:
                 self.note_attacher.release(attached)
             print(f"\n[llm error] {type(exc).__name__}: {exc}\n")
@@ -419,7 +455,7 @@ class Agent:
                 for call in msg.get("tool_calls") or ()
             ))
             drop_stale_tool_exchanges(self.messages, checkpoint, self.stale_tools)
-            prune_old_tool_outputs(self.messages)
+            prune_old_tool_outputs(self.messages, keep_latest=self.keep_latest_tools)
             self.report_context()
 
     def maybe_compact(self, force: bool = False) -> bool:
@@ -725,6 +761,7 @@ class Agent:
         chunker = SpeechChunker()
         tool_calls: dict[int, dict] = {}
         reply = ""
+        misfiled, content_seen = "", False  # reasoning_content with reasoning off (below)
         self.last_written_call = None
         probe, started = "", hold  # the start of an unheld reply, until it's clear it isn't a call
 
@@ -786,13 +823,26 @@ class Agent:
                 if delta.tool_calls:
                     _accumulate_tool_calls(tool_calls, delta.tool_calls)
                 if delta.content:
+                    content_seen = True
                     text = tags.feed(hidden.feed(delta.content))
                     if text:
                         gate(text)
+                elif effort == "none" and (thought := getattr(delta, "reasoning_content", None)):
+                    misfiled += thought
         except openai.APITimeoutError:
             if not force_tool:
                 raise
             finish = "timeout"  # the caller falls back as for a skipped call
+
+        if misfiled.strip() and not content_seen and not tool_calls:
+            # With reasoning off there's no thinking to file: live (12 Dec, after a tool result)
+            # Gemma opened with a broken channel marker ("ekthought", "ekle") and LM Studio filed
+            # the whole answer as reasoning_content, leaving content empty ("lost my train of
+            # thought" instead of the answer, 4 of 6). That text is the answer
+            print("[the answer came as reasoning; said as the answer] ", end="", flush=True)
+            text = tags.feed(hidden.feed(_BROKEN_MARKER.sub("", misfiled, count=1)))
+            if text:
+                gate(text)
 
         # A very short reply may still be held back waiting for a closing "]"
         leftover = tags.feed(hidden.flush()) + tags.flush()
@@ -816,6 +866,12 @@ class Agent:
         if self.last_written_call and calls:
             reply = ""  # a real call came too: the written one is never shown
         return drop_repeats(reply.strip(), said), expression, calls, finish
+
+
+# The broken start of Gemma's thinking channel that sends an answer to reasoning_content
+# ("ekthought", "ekle", "ek<tool_call|>", "ekosystem:" seen live): up to the answer's expression
+# tag when it has one, else that first word
+_BROKEN_MARKER = re.compile(r"^\s*(?:ek[^\[]{0,40}?(?=\[[a-z]+\])|(?:ek\S*|thought)(?=\s|\[))\s*")
 
 
 def _written_key(name: str, args: dict) -> tuple[str, str]:

@@ -25,6 +25,11 @@ class Hub:
         # main.py: whether the printer is what the corner is about (printer.py); None: no printer
         self.corner_busy: Callable[[], bool | None] | None = None
 
+    def bench_camera(self):
+        """The workbench camera presence holds (presence.cameras.BenchCamera), or None: the
+        whiteboard borrows it for a full-size still when Dummy's server isn't running."""
+        return self.watcher.camera("bench") if self.watcher is not None else None
+
     def stop(self) -> None:
         if self.watcher is not None:
             self.watcher.stop()
@@ -41,12 +46,6 @@ class Hub:
                 self.remarks.reset()
         else:
             self._places.pause()
-
-    def place(self) -> str:
-        """Where he is, in the place machine's names; "unknown" while the laptop camera is blind
-        or there are no cameras."""
-        p = self._live()
-        return "unknown" if p is None else p.place()
 
     def on_place(self, handler) -> None:
         """handler(place, first_today, away_s) on every change of place and every arrival."""
@@ -100,9 +99,48 @@ class Hub:
         keys, line = got
         return yes_note(offered_in(line, keys))
 
+    def place(self) -> str | None:
+        """Where he is ("desk", "workbench", "corner", "doorway", "out"), or None while the
+        camera can't see (or there are no cameras)."""
+        p = self._live()
+        return None if p is None else p.place()
+
     def heard(self) -> None:
         if p := self._live():
             p.heard()
+
+    # openers (4.4 PR 3): what the opener clock and the event lines hear about
+
+    def heard_speech(self, music: bool) -> None:
+        """The ear heard speech; `music`: music was playing (then it's most likely lyrics)."""
+        if self.remarks is not None:
+            self.remarks.heard_speech(music)
+
+    def music(self, playing: bool, by_him: bool = False) -> None:
+        if self.remarks is not None:
+            self.remarks.music(playing, by_him)
+
+    def appy_spoke(self, source: str) -> None:
+        """A self-started line was said (main.py; Remarks.appy_spoke)."""
+        if self.remarks is not None:
+            self.remarks.appy_spoke(source)
+
+    def devices(self, on: list[str] | None) -> None:
+        """Which of Dummy and the USB ports are on (None: the strip couldn't be read)."""
+        if self.remarks is not None:
+            self.remarks.devices(on)
+
+    def set_topics(self, topics, loose=None) -> None:
+        """What openers talk about (presence.topics.OpenerTopics), and who hears that a
+        loose-end question was said (loose_ends.LooseEnds, 4.4 PR 4)."""
+        if self.remarks is not None:
+            self.remarks.topics = topics
+            self.remarks.loose = loose
+
+    def set_screen(self, screen) -> None:
+        """What screen remarks read (presence.screen.ScreenWatch; 4.5 PR 5). None: none."""
+        if self.remarks is not None:
+            self.remarks.screen = screen
 
     def place_line(self) -> str | None:
         p = self._live()

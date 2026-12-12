@@ -82,6 +82,18 @@ class DeskClient:
         return self._data("POST", f"/desk/item/{id}",
                           body={**fields, "action": action, "session": self.session_id})
 
+    def threads(self) -> Optional[list]:
+        """The desk's loose ends (4.4 PR 4): [] when the Mac has none (or no pass yet, or an
+        older service without the route), None when it's unreachable."""
+        data = self._data("GET", "/desk/threads")
+        if data is None:
+            return None
+        return [] if "error" in data else list(data.get("threads") or [])
+
+    def thread(self, id: str, action: str) -> Optional[dict]:
+        """Mark a loose end `asked` or `dismiss`."""
+        return self._data("POST", f"/desk/threads/{id}", body={"action": action})
+
     def rename(self, project: str, to: str) -> Optional[dict]:
         return self._data("POST", "/desk/rename",
                           body={"project": project, "to": to, "session": self.session_id})

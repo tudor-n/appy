@@ -35,6 +35,8 @@ $EDITOR prompt.txt              # system prompt (gitignored)
 # kokoro-onnx pulls in the CPU-only onnxruntime, which overwrites onnxruntime-gpu
 # (same package folder). Put the GPU build back after every install:
 .venv/bin/pip install --force-reinstall --no-deps onnxruntime-gpu
+# The tablet's diagram renderer (Mermaid, drawn with the system Chrome; README "Tablet")
+(cd tablet/mermaid && PUPPETEER_SKIP_DOWNLOAD=1 npm ci)
 .venv/bin/python main.py
 
 # Overlay
@@ -70,6 +72,37 @@ of `main.py`.
 .venv/bin/python -m unittest discover -s tests -t .
 cd appy-ui && cargo test
 ```
+
+## Version and startup
+
+`VERSION` holds Appy's version (`jv4.4.0`; "jv" is Jarvis version, on purpose) and
+`WHATS_NEW.md` a few lines per version for him to retell. Every release PR bumps both (a test
+checks `WHATS_NEW.md` has the current version). The version goes into the system prompt, so he
+always knows it.
+
+Every start greets Tudor (`startup.py`), in focus mode too: one real thing from memory or the
+desk, like the hellos. From the 3rd start of a day he sometimes teases him about the count; the
+first start on a newer version he tells what's new, once. Both are kept in
+`~/.local/share/appy/starts.json` (`{date, count, announced_version}`); the version counts as
+told only once the greeting was actually said.
+
+Only the checkout `~/.local/bin/appy` points into counts starts and announces versions, so
+running a dev copy doesn't use up the news. `APPY_OWN_STARTS=1` / `0` overrides that, and
+`APPY_STARTS_FILE` moves the state file (test runs). `dev/check_startup.py` checks the greeting
+against the real model.
+
+## Spoken reminders
+
+`alarms.py`: every 30 s Appy reads the desk's agenda and says the items whose `remind` time has
+come (a reminder, or a task with a remind time; a date-only one is due from 09:00), while Tudor
+is in the room, in banter and in focus mode (one short line there). While he's out they wait,
+and are said together when he's back. An alarm turn is never dropped as stale: it waits behind
+his turn, and runs talk-only (no tool calls in that turn; his "push it to 4" after it works as
+usual). Each fires once per remind time (kept in `~/.local/share/appy/alarms.json`), counted only
+once it was actually said: an LLM error, or quitting first, brings it back. Pushing a reminder
+makes it fire again at its new time. The first run ever takes reminders more than an hour old as
+already told. `APPY_ALARMS=0` turns them off.
+`dev/check_alarms.py` checks what the model says.
 
 ## Session logs and compaction
 
@@ -299,6 +332,29 @@ voice).
 .venv/bin/python dev/check_desk.py 3            # live check that the model picks the right desk tool
 ```
 
+**Loose ends** (4.4). Beside the consolidator, the Mac reads each project's notes and journal and
+asks the model which lines are still open (a bug, "need to look into…", an idea not built yet,
+with nothing later saying it was sorted), and, as a second question, which open tasks a later
+line says are done. It keeps only lines that really are on the desk, plus every open task, in
+`MEMORY_DIR/threads.json` (not in the desk repo, so Undo never meets a commit Tudor didn't make).
+A pass runs when the desk changed, or every 3 hours, only while the laptop is idle.
+`GET /desk/threads` lists them; `POST /desk/threads/{id}` with `{"action": "asked"}` or
+`"dismiss"` marks one. `APPY_THREADS=0` in the Mac's `.env` turns it off.
+
+On the laptop they're one more opener kind ("loose_end", with the openers: `APPY_OPENERS=0` turns
+them off too). Each is asked at most once every 3 days, not before the Mac has seen it for 2
+days (only tasks due by today; reminders are the alarms' job), at the workbench Dummy's first,
+as one question that could close it. His first answer within 3 minutes is read in code
+(`loose_ends.py`): "drop it" dismisses it on the Mac (and a task gets a hint to remove it),
+"done"/"fixed"/"sorted" (or a short yes, when the journal said it may be done) adds a hint to
+tick the task off or note it in the journal if his words say so, and "not yet", "don't forget
+it" or anything else changes nothing.
+
+```sh
+git clone macmini:appy-desk /tmp/desk-copy
+.venv/bin/python dev/check_threads.py /tmp/desk-copy 3   # live: what the pass finds
+```
+
 ## Presence
 
 Appy knows where Tudor is in the room (`presence/`, design in
@@ -318,8 +374,8 @@ A person detector (YOLO11n) finds bodies, even from behind. A face check (YuNet 
 whether one is Tudor, and a tracker keeps that name while his back is turned. Strangers are
 ignored.
 
-**Hello and bye:** in banter mode Appy says hello the first time it sees him each day, and
-every time he comes back into the room. It says a short bye every time he
+**Hello and bye:** in banter mode Appy says hello every time he comes back into the room (the
+first sighting after a start says nothing: the start greets him, see "Version and startup"). It says a short bye every time he
 walks out: a ready-made line (`presence/byes.py`) whose audio is made at startup, so it plays the
 moment he steps through the door. Focus mode tracks but says nothing. Every turn's stamp
 says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).
@@ -338,6 +394,26 @@ tool) resets the hour, and nothing is said while he's on a break. These quick ti
 the live test and stayed (Tudor, v4.3.1: "it makes it feel quite alive"); `APPY_PRESENCE_CALM=1`
 switches to the calmer ones from the design (settle a minute, the corner two, quiet a minute,
 back at the desk after 10 min).
+
+**Openers** (`presence/openers.py`, `presence/topics.py`, 4.4; design in
+`docs/superpowers/specs/2026-12-12-proactivity-design.md`): in banter mode, while the cameras
+run, Appy starts conversations on his own. After a random quiet stretch (4-15 min at first,
+growing x1.5-2.5 after each one; anything Tudor says starts it over) he brings up one real
+thing, picked in code, taking turns between the kinds: a journal win or event ("remember
+when..."), a journal or note line about a fix or change ("how's the hot glue holding up?"), an
+idea of his own on a note or spec line, something from long-term memory, or what's on in the
+room (with the usual offers). A thing brought up isn't brought up again for about 3 days, shared
+with the greeting seeds. Any voice the ear hears breaks the quiet (a call, a visitor), except
+while music plays: then only his turns do. Event lines can come in any 30 s pause: the music
+stopped 10 min ago and stayed off, the first quiet moment after 21:00 and after midnight, and
+Dummy or the USB ports on for an hour while he stays away from the workbench (the strip is read
+every 5 min). Two of these lines unanswered (3 min each) and he says one dry "I'll leave you to
+it" line, then none of them for an hour, or until Tudor speaks first. Remarks, "back" lines, the
+break nudge, hellos and printer news don't count and are never silenced. `APPY_OPENERS=0` turns
+openers and event lines off. The USB ports' things come from the strip: in
+`~/nedis-strip/config.toml`, the `usb` outlet's location after a ":" (`location = "all USB ports
+(one switch): Dummy's tablet charger and the magnifying glass light"`); offers then name them,
+and the desk can offer the USB ports too. `dev/check_openers.py` checks what the model says.
 
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
@@ -365,6 +441,377 @@ kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
 - **Checks:** `dev/watch_presence.py` prints live what Appy sees (walk around and watch it).
   `APPY_PRESENCE_DEBUG=1 appy` prints it every second while Appy runs.
   `dev/check_presence.py` checks what the model says.
+
+## Tablet
+
+The workbench tablet (a Galaxy Tab 3 on Android 4.2) is Appy's screen (`tablet/`, design in
+`docs/superpowers/specs/2026-12-12-vision-design.md`, piece 1). `main.py` serves it at
+`http://<laptop>:8003/tablet`; it took over from ATLAS's tablet page and keeps its look and
+keyboard.
+
+- **HOME:** the DUMMY tile opens the arm UI (port 8080) with `‹ HOME` pointing back here, and
+  says whether the arm's server is up. The APPY tile shows his state and "N new" when something
+  arrived while the tablet was in the arm UI. The page is cached by the tablet's browser: with
+  Appy off it says "can't reach Appy" and the DUMMY tile still works.
+- **SHOWN:** what Appy put on the tablet, newest first (the last 20): pinch or double-tap to
+  zoom, swipe or ◂ OLDER / NEWER ▸. Something new jumps there by itself, unless the tablet is in
+  the arm UI. Ask "put that on the tablet" / "draw that on the tablet": the `show_on_tablet` tool
+  sends the last screenshot Appy looked at, the last whiteboard capture, or text he writes
+  (Markdown; a ```` ```mermaid ```` block is drawn as a diagram, with one fix by the model if it
+  doesn't parse, else shown as text with "couldn't draw this diagram"). A screenshot is never
+  sent unless asked. Files: `~/.local/share/appy/shown/` (images at most 2048 px wide).
+- **NOTES:** type a note on the tablet, SEND. It shows in the overlay as a "from the tablet"
+  bubble; click it to copy it. "Copy that" (within 2 minutes: it's also a plain "understood"),
+  "copy it to the clipboard" (within 15 minutes) or "copy my last note" puts it on the clipboard
+  by voice (through Klipper). Appy sees the note on your next turn, so "what did I
+  just write?" works; he doesn't answer every note out loud. Notes:
+  `~/.local/share/appy/tablet-notes.jsonl`.
+- **Pairing:** on the laptop the page needs no pairing. For the tablet, say "pair the tablet":
+  Appy says a 6-digit code (also in the chat and the terminal), good for 5 minutes; type it on
+  the tablet. It stays paired (a long-lived cookie). Over Wi-Fi only the page and
+  `/api/tablet/*` answer (the API only to a paired tablet); the rest of port 8003 is for the
+  laptop.
+- **Measurement requests:** a Claude Code session runs
+  `bin/appy-request "<title>" "<item>" ["<item>" ...]` (e.g. `"Arm geometry" "ArUco ID 3 to arm
+  base"`). The checklist shows at the top of NOTES; fill in what you have and SEND, or SKIP.
+  Appy says one line about it if you're in the room and not in focus mode. The answers become a
+  tablet note (a copyable bubble). With `--wait` the command waits up to 9 minutes and prints
+  the answers, so the session gets them directly; Claude Code must run it with a 600000 ms Bash
+  timeout (its default 2 minutes cuts the wait short). `--wait-for <id>` waits again on a
+  request already sent, without sending it twice (the id is printed when it's sent). It exits
+  non-zero when Appy isn't running.
+- **Switches:** `APPY_TABLET=0` turns it all off (no server, no tool). `APPY_TABLET_HOST`
+  (default `0.0.0.0`) is the address it listens on; `127.0.0.1` keeps it to the laptop.
+  `DUMMY_URL` (default `http://127.0.0.1:8080`) is where Dummy's server is checked (one setting for everything that talks to Dummy).
+  `APPY_MMDC` points at another `mmdc`.
+- **Diagrams** need the renderer installed once:
+  `cd tablet/mermaid && PUPPETEER_SKIP_DOWNLOAD=1 npm ci` (it uses `/usr/bin/google-chrome`,
+  no second Chrome). Without it a diagram is shown as text.
+- **Checks:** `dev/check_tablet.py` serves the page with sample items on
+  `http://127.0.0.1:8013/tablet` (`--lan` for the real tablet, `--shot DIR` for screenshots).
+  `dev/check_mermaid.py` draws sample diagrams (`--fix` asks the model to fix a broken one).
+
+**Moving over from ATLAS (once, by hand).** So two servers never claim the tablet:
+
+1. In ATLAS, Settings → Tablet: turn off "tablet on the LAN" (`tablet_lan`).
+2. On the tablet, set the browser's start page (and home-screen shortcut) to
+   `http://192.168.0.200:8003/tablet`, then say "pair the tablet" to Appy and type the code.
+3. Make the old command name call Appy's, so instructions that say `atlas-request` keep
+   working. Replace `~/.local/bin/atlas-request` with:
+
+   ```sh
+   #!/bin/sh
+   # atlas-request: now Appy's measurement requests (bin/appy-request in the appy checkout)
+   exec /home/tudor/dev/appy/bin/appy-request "$@"
+   ```
+
+   and `ln -s "$PWD/bin/appy-request" ~/.local/bin/appy-request` for the new name.
+
+## Screen sight
+
+Appy can look at the laptop screen when asked, knows which app Tudor is in, and opens and closes
+apps.
+
+- **"Look at this"** (`look.py`, the `look` tool): "look at this", "check this out", "what's on my
+  screen?", "look at this window", "look at both screens". Spectacle takes the screenshot in the
+  background (no prompt, no notification); "the screen" is the monitor the active window is on.
+  The Mac's Gemma describes it in a side call (reasoning off, 250 tokens, 20 s), and only the
+  description (≤ 120 words) goes into the chat; the image never does. The last 20 screenshots are
+  kept in `~/.local/share/appy/looks/`, and "put it on the tablet" sends the last one there.
+  Appy never takes a screenshot nobody asked for. `APPY_LOOK=0` turns it off.
+- **What he's in** (`activity.py`, `kwin.py`, `kwin_scripts/activity.js`): at startup Appy loads a
+  KWin script (`appy-activity`, through `org.kde.kwin.Scripting`; unloaded when he quits) that tells
+  his D-Bus service `org.appy.Activity` which window is active, which are open, and where the
+  screens are. Window information only, never pixels. He keeps the app in front (Claude Code and
+  its project come from the process tree: a `claude` process under the window, its working
+  folder), today's time per app and project in `~/.local/share/appy/activity/<date>.json` (time
+  counts only while presence has Tudor in the room), and each of Tudor's turns gets a one-line
+  hint such as `On his screen now: Claude Code on appy, 40 min`. It's a hint, not part of the
+  system prompt. `APPY_ACTIVITY=0` turns the watcher off (then `apps` can only open).
+- **Privacy:** browsers, messengers and mail are known by app name only (their window titles are
+  dropped as they arrive); password managers and private/incognito windows are dropped entirely,
+  as is anything in `APPY_ACTIVITY_PRIVATE` (comma-separated window classes or app names, e.g.
+  `APPY_ACTIVITY_PRIVATE=discord,signal`). Window titles never reach the disk or the hint.
+- **Apps** (`apps.py`, the `apps` tool): "open the slicer", "close Bambu Studio", "what's open?".
+  Names are matched against the installed `.desktop` entries (plus a few aliases: "the slicer" is
+  Bambu Studio, "the arm" is Dummy's app); the app starts with `kstart --application` in its own
+  scope (so stopping Appy doesn't stop it), or comes to the front if it's already open. Closing is
+  KWin's `closeWindow()`, the same as clicking the X, so "save changes?" still shows; nothing is
+  ever killed. The app is found by its name, never by a window title ("close dummy" isn't the
+  terminal titled "dummy : claude"). With several windows of an app he closes the active one or
+  asks which. A word that's only part of a name ("open the spec", "kill the system") isn't acted
+  on: he asks "did you mean Spectacle?". He won't close the terminal he runs in or his overlay.
+- **Screen remarks** (`presence/screen.py`, 4.5 PR 5): now and then Appy brings up what Tudor is
+  doing, through the same openers, spacing and backing off as 4.4's (see "Openers" under
+  Presence). Three event lines: a long stretch in one app or project (90 min at the desk; a
+  detour under 2 min doesn't end it, time at the workbench or out of the room doesn't count), a
+  notable app just opened and in front (Bambu Studio, with how the printer is, KiCad and its
+  editors, Dummy's app; `APPY_SCREEN_APPS=KiCad,FreeCAD` sets the list, with the names Appy gives
+  the apps: its own friendly names in `activity.py`, else the app's menu name;
+  `APPY_SCREEN_APPS=none` turns these lines off), and coming
+  back to a Claude Code project after 3+ days away (once he's been on it 5 min). And a `screen`
+  opener that takes its turn with the other kinds: what he's on and for how long, or today's
+  total for it. Only while the cameras have him settled at the desk, banter only, each thing at
+  most once a day (remembered with the greeting seeds, so a restart doesn't repeat it), never on
+  a window switch, never a window title, nothing about messengers. Two of them unanswered and he
+  backs off as for any opener. `APPY_SCREEN_REMARKS=0` turns them off; so do `APPY_ACTIVITY=0`
+  and `APPY_OPENERS=0`. `dev/check_screen_remarks.py` checks what the model says.
+- **Checks:** `dev/check_look.py [--at screen|screens|window]` takes a real screenshot and asks
+  the Mac (timings and the description). `dev/check_activity.py [seconds]` loads the watcher for
+  a while and prints what Appy would know. Both unload the KWin script when done.
+
+## Claude Code
+
+Appy hears Claude Code's hooks and status line (design: piece 3 of
+`docs/superpowers/specs/2026-12-12-vision-design.md`), as ATLAS did.
+
+- **The hook:** `bin/appy-hook` (standard library only, run as `python3 -I -S`). `appy-hook event`
+  posts a hook's few fields (event, session, folder, notification type, subagent id; never
+  the prompt, messages or tool input), its entrypoint (Agent SDK sessions, `sdk-…`, are
+  ignored) and the pid of the `claude` process above it to
+  `http://127.0.0.1:8004/api/claude/event`. `appy-hook statusline` posts the status line's
+  `rate_limits` to `/api/claude/usage` and prints the status line,
+  `appy-44 · Opus · 5h 42% ↻16:40 · 7d 13%`. It never slows Claude down: ~1 s at most, always
+  exit 0, and silent when Appy is off (the status line still prints).
+- **The endpoint** (`claude_server.py`) is loopback-only: other machines, odd `Host`s, anything
+  with an `Origin` (a browser), non-JSON bodies and bodies without a sane `Content-Length` are
+  refused, and a connection that stalls is dropped after 5 s. It runs with the tablet off too.
+- **Sessions** (`claude_sessions.py`): one per session, `running` after a prompt, `waiting` on a
+  permission prompt, a question or input, `finished` at Stop, `failed` at StopFailure, gone at
+  SessionEnd; the project is the worktree's folder ("appy-44") and its branch. Only those names
+  and the state ever reach Appy's prompt. A session whose `claude` process is gone (it crashed,
+  or its terminal was closed: no SessionEnd) is never announced and is dropped within a minute,
+  badge included.
+- **What he says** (`claude_news.py`, a self-started turn like the printer news):
+  - "Claude on appy-44 needs your permission": always, in focus mode too, about 5 s after it
+    asks (one you answer straight away isn't announced). Still waiting 10 minutes later: once
+    more, never a third time. Answered means the session moved on: the tool ran (PostToolUse, of
+    the same thread: a background subagent's tools don't count), or a new prompt or a stop; a
+    line still due or queued for it is then dropped. A second prompt in the same turn is a new
+    wait with its own line. One case still slips through: a tool you approve within those 5 s
+    that then runs longer (a long Bash command) is announced once, since its PostToolUse only
+    comes when it's done.
+  - "Finished": only for a turn that ran over a minute, and only when you're not looking at that
+    session (its terminal or editor in front, from the window watcher, and presence has you at the
+    desk). In focus mode it waits for banter.
+  - Lines a few seconds apart become one ("appy-44 and Dummy both finished"). While you're out of
+    the room they wait, and come as one "while you were out" when you're back (in the hello).
+  - The tablet's APPY tile shows "1 Claude waiting".
+- **Usage** (`claude_usage.py`): "show my usage" / "how's my Claude usage?" brings up a card with
+  the 5-hour and weekly windows (bar, percentage, reset time; "updated N min ago" when the numbers
+  are over 10 minutes old: they only refresh while a session runs) and says them in one line.
+  It stays until "close the usage card" or a click; a bare "put it away" / "close it" counts only
+  within 2 minutes of the card coming up or being talked about. Only asks that name Claude, "my
+  usage", the plan usage or the card bring it up ("what's the limit?" or "how's the usage" are
+  left to the model). When a window crosses 80% Appy says so once and the
+  card comes up for ~14 s; at 95% a last warning. Not while you're out (said when you're back if
+  it still holds); in focus mode too. Numbers and warnings: `~/.local/share/appy/claude-usage.json`.
+- **Switches:** `APPY_CLAUDE_WATCH=0` silences everything he'd say on his own about Claude
+  (sessions and running hot) and the tablet badge; the card still works. `APPY_CLAUDE_PORT`
+  (default 8004) moves the endpoint (`appy-hook` reads the same variable, or `--port`).
+- **Checks:** `dev/check_claude_hooks.py` replays a session (start, prompt, permission, stop,
+  a hot status line, end) through the real `appy-hook` into a test endpoint on a free port and
+  prints what Appy would do. `dev/claude_settings.py` prints the change below as a diff against
+  your current `~/.claude/settings.json` (`--json` for the whole file); it never writes.
+
+**Switching the hooks from ATLAS to Appy (once, by hand, when you're happy with it).** Back the
+file up first (`cp ~/.claude/settings.json ~/.claude/settings.json.bak-atlas`), then replace the
+`hooks` and `statusLine` keys with these, leaving every other key as it is. `PostToolUse` stays
+(async, so it never holds Claude up): it's how Appy knows a waiting session was answered. The
+paths assume Appy runs from `~/dev/appy-main`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "/usr/bin/python3 -I -S /home/tudor/dev/appy-main/bin/appy-hook statusline"
+  }
+}
+```
+
+To go back, restore the backup. ATLAS itself is untouched.
+
+## Whiteboard
+
+Turn Dummy's workbench camera to the whiteboard by hand and say "grab the whiteboard" (or "read
+the whiteboard for Fifi"). Appy says "on it" and reads it in the background (`whiteboard/`,
+design in `docs/superpowers/specs/2026-12-12-vision-design.md`, piece 4); 10-30 s later he says
+one line: "Got it: two to-dos and a diagram, filed under Fifi. It's on the tablet."
+
+- **What it does:** three frames over a second, keeps the sharpest; finds the board: first
+  locally, as a large bright, colourless, solid region (not one mostly at full white: that's a
+  window), else by its frame (a closed four-sided outline from the edges, plain and colourless
+  inside: a board as grey as a light wall, a third of the frame wide). If neither finds it, a
+  small side call (~2.5 s) asks Gemma on the whole frame whether there's a whiteboard and where;
+  only then is "I don't see the board" said, when Gemma says there's none. The board is
+  straightened from its corners (or cut out of Gemma's padded box, straightened when its frame
+  shows inside), so the read sees the board alone at the most detail it can. It's cleaned
+  (divides by a blurred copy, so glare goes and the board turns white). Gemma reads it in one
+  side call (reasoning off, JSON, ~6-10 s): the text copied exactly, unreadable parts listed,
+  never guessed, and each diagram as Mermaid. To-dos are lines the board marks (a box, `TODO`, `to do:`,
+  items under a "To do" heading). Diagrams are drawn with the tablet's Mermaid renderer (one fix
+  by the model); one that won't draw shows as the cropped photo of that area, "couldn't turn this
+  into a diagram". One whose labels are mostly "???", "[?]" or empty isn't drawn: its photo shows
+  instead, "couldn't read this diagram", and the desk note has no Mermaid for it.
+- **A board it can't read:** when most of it is unreadable (60% of its lines, diagrams and listed
+  unreadable parts; 40% when the board is under 1000 px wide in the frame, where the model has
+  made labels up; `whiteboard/read.py`), nothing is filed and no tasks: the photo is shown on the
+  tablet and kept, and Appy says he could see the board but couldn't read most of it, and why
+  (the board's width in pixels: "the camera's too far, move it closer"; else glare or faint
+  marker). On the first real test (T1) the board was ~500 px wide, letters ~10 px: unreadable.
+- **Where it goes:** a desk note "Whiteboard, 12 Dec: <title>" in the project named (General when
+  none is named or the desk doesn't know it), with the Markdown and the Mermaid as fenced blocks
+  under it, and each to-do as a task there. The photo and the Markdown stay on the laptop:
+  `~/.local/share/appy/whiteboard/<date>-<hash>.jpg` and `.md`. The tablet gets the cleaned photo,
+  the text and each diagram (`show_on_tablet("last_whiteboard")` brings them back). "Copy that"
+  (within 15 minutes) copies the Markdown, ready to paste into Claude.
+- **One at a time:** asking again while it reads gets "still reading the last one". The result is
+  said even in focus mode and is never dropped as stale; it waits until you've finished talking.
+- **The camera:** with Dummy's server running, Appy asks it for its plain full-size frame
+  (`/frame.jpg?raw=1&full=1`, 1920×1080). An older Dummy server ignores `full=1` and sends its
+  640-wide preview: then Appy says "Dummy's camera only gives me a small preview; Dummy's server
+  needs updating" instead of taking the camera from it (update RobotArmControl to the branch with
+  `full=1`). Only when Dummy's server isn't running does Appy open the camera himself, at
+  1920×1080 MJPG, borrowing it from presence for ~3 s (presence reopens it at 640×480 after).
+- **Turning it back:** 15 minutes after a capture, if the camera still shows the same board, Appy
+  says once "Camera's still on the whiteboard, by the way" (only while you're in the room and not
+  in focus mode; he keeps looking every minute for up to 2 hours). It's judged from the frames
+  alone: Dummy only pushes its marker-pose health to its own UI's live feed, so that isn't used.
+- **Switch:** `APPY_WHITEBOARD=0` turns it off (no tool, no route). `DUMMY_URL` (as for the
+  tablet) is where Dummy's server is.
+- **Check (test T1):** `.venv/bin/python dev/check_whiteboard.py photo.jpg` (or `--dummy` for the
+  camera, `--synthetic` for a drawn test board) runs the whole read against the Mac with nothing
+  filed or shown, prints where the board is (its size in pixels and which way found it: bright
+  region, frame edges or the model's box), the JSON, the to-dos and the timings, and saves every
+  step's image and the Markdown to a temp dir. `--crop-from-model` asks Gemma where the board is
+  even when it's found locally.
+- **Needs on the Mac:** the desk's multi-line note body is new. Until `appy_memory` is deployed
+  (`appy_memory/deploy/deploy.sh`), the desk keeps only the note's title line and Appy says the
+  full text is in the `.md` on the laptop.
 
 ## Long-term memory
 

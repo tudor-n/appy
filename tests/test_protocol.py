@@ -103,6 +103,51 @@ class ProtocolDriftTests(unittest.TestCase):
     def test_status_states_are_known_to_ui(self):
         self.assertLessEqual(PYTHON_STATES, set(rust_enum("AppyState").values()))
 
+    def test_tablet_note_matches_rust_variant(self):
+        from ui_bridge import UiBridge
+
+        sent = []
+        bridge = UiBridge()
+        bridge.emit = sent.append
+        bridge.note("n-1", "text", "14:02")
+        (payload,) = sent
+        src = PROTOCOL_RS.read_text()
+        block = re.search(r"\n    Note \{(.*?)\n    \},", src, re.DOTALL)
+        self.assertIsNotNone(block, "BackendEvent::Note not found in protocol.rs")
+        fields = set(re.findall(r"^\s+(\w+): String,", block.group(1), re.MULTILINE))
+        self.assertEqual(fields | {"type"}, set(payload))
+        self.assertEqual(payload["type"], snake("Note"))
+
+    def test_usage_card_matches_rust_widget(self):
+        import tempfile
+        from pathlib import Path
+
+        from claude_usage import UsageStore, card
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = UsageStore(Path(tmp) / "u.json", now=lambda: 1000.0)
+            store.update({"rate_limits": {"five_hour": {"used_percentage": 81, "resets_at": 5000}}})
+            payload = card(store, sticky=True)
+        self.assertEqual(payload.pop("widget"), snake("Usage"))
+        self.assertEqual(set(payload), rust_struct_fields("UsageCard"))
+        self.assertEqual(set(payload["five_hour"]), rust_struct_fields("UsageWindow"))
+
+    def test_usage_card_close_messages_are_known_to_ui(self):
+        from ui_bridge import UiBridge
+
+        sent = []
+        bridge = UiBridge()
+        bridge.emit = sent.append
+        bridge.usage_card_close()
+        src = PROTOCOL_RS.read_text()
+        self.assertEqual(sent, [{"type": snake("UsageCardClose")}])
+        self.assertIn("\n    UsageCardClose,", src)  # BackendEvent
+        self.assertIn("\n    UsageCardClosed,", src)  # ClientEvent: the card clicked away
+        import inspect
+
+        import ui_bridge
+        self.assertIn('"usage_card_closed"', inspect.getsource(ui_bridge))
+
     def test_memory_kinds_and_decisions_match(self):
         kinds = set(rust_enum("MemoryKind").values()) - {"other"}
         self.assertEqual(kinds, set(MEMORY_KINDS))

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 SEP = " · "
+BODY_INDENT = "    "  # a note's body lines (whiteboards) sit under it, indented this much
 WHEN_ERROR = "due/remind must be YYYY-MM-DD or YYYY-MM-DD HH:MM"
 _WHEN = re.compile(r"^(\d{4}-\d{2}-\d{2})(?: (\d{1,2}):(\d{2}))?$")
 _ITEM = re.compile(r"^- \[([ xX])\] (.*)$")
@@ -226,15 +227,29 @@ def parse_journal(text: str) -> List[dict]:
     return sorted((d for d in days if d["date"]), key=lambda d: d["date"], reverse=True)
 
 
-def parse_notes(text: str) -> List[dict]:
+def parse_notes(text: str, with_body: bool = False) -> List[dict]:
+    """Notes, newest first. A note's body (a whiteboard's Markdown) is the lines indented by
+    4 spaces under it; `with_body` adds it as "body" (the card shows only the lines)."""
     notes = []
+    current = None
     for raw in text.splitlines():
         line = raw.rstrip("\r")
+        if current is not None and (line.startswith(BODY_INDENT) or not line.strip()):
+            current.setdefault("_body", []).append(line[len(BODY_INDENT):])
+            continue
+        current = None
         if not line.startswith("- "):
             continue
         day, sep, body = line[2:].partition(SEP)
         if sep and _DAY.match(day.strip()):
-            notes.append({"date": day.strip(), "text": body.strip()})
+            current = {"date": day.strip(), "text": body.strip()}
+            notes.append(current)
+    for note in notes:
+        lines = note.pop("_body", [])
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if with_body and lines:
+            note["body"] = "\n".join(lines)
     notes.reverse()  # stable sort below then keeps later entries of a day first
     return sorted(notes, key=lambda n: n["date"], reverse=True)
 

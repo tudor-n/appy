@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest import mock
 
 from desk_attach import SpecAttacher
 from note_attach import combine
@@ -105,19 +106,35 @@ class SelfQuestionTests(unittest.TestCase):
         return SpecAttacher(self.view).attach(text)[1]  # fresh: nothing attached yet
 
     def test_questions_about_him_attach_his_spec(self):
-        for text in ("what version are you on?", "which jv version are you running?",
-                     "hey bud, which jv version are you running these days?",
-                     "what model are you running on?", "how big is your context window?",
-                     "how big is your context window now?", "what's new in your latest version?",
-                     "what are your specs?", "are you on the latest?", "Appy, what version are you on?",
-                     "what's your brain?", "did you get updated?", "have you been upgraded?",
-                     "how much context can you hold?", "are you on jv4.3?",
-                     "what model are you?", "which version are you?", "what llm are you?",
-                     "when were you last updated?", "did you get an update?",
-                     "what are your latest updates?", "are you up to date?",
-                     "what's the context window?", "what will your future version entail?"):
+        for text in ("what model are you running on?", "how big is your context window?",
+                     "how big is your context window now?", "what are your specs?",
+                     "what's your brain?", "how much context can you hold?",
+                     "what model are you?", "what llm are you?", "what's the context window?"):
             with self.subTest(text=text):
                 self.assertEqual(self.slugs(text), ["appy"])
+
+    def test_version_questions_do_not(self):
+        # 4.4: his version is in the system prompt (VERSION); the desk's "Version" line went
+        # stale (jv4.3.4 on 12 Dec) and sat right next to the question
+        for text in ("what version are you on?", "which jv version are you running?",
+                     "hey bud, which jv version are you running these days?",
+                     "what's new in your latest version?", "are you on the latest?",
+                     "Appy, what version are you on?", "did you get updated?",
+                     "have you been upgraded?", "are you on jv4.3?", "which version are you?",
+                     "when were you last updated?", "did you get an update?",
+                     "what are your latest updates?", "are you up to date?",
+                     "what will your future version entail?"):
+            with self.subTest(text=text):
+                self.assertNotIn("appy", self.slugs(text))
+
+    def test_the_startup_announcement_does_not(self):
+        import greeting_seeds
+        import startup
+        with mock.patch.object(greeting_seeds, "hello_note", return_value=""):
+            text = startup.startup_turn(9, 4, True, "jv4.4.0:\n" + "\n".join(
+                startup.whats_new().get("jv4.4.0", "").splitlines()), "jv4.4.0")
+        self.assertIn("updated to jv4.4.0", text)
+        self.assertNotIn("appy", self.slugs(text))
 
     def test_other_turns_do_not(self):
         for text in ("what's the weather?", "you're funny", "add a task for fifi to update the firmware",
@@ -160,7 +177,7 @@ class SelfQuestionTests(unittest.TestCase):
 
     def test_no_appy_project_no_error(self):
         self.view.list = [{"slug": "fifi", "title": "Fifi"}]
-        self.assertEqual(self.slugs("what version are you on?"), [])
+        self.assertEqual(self.slugs("what model are you?"), [])
 
 
 class Fake:

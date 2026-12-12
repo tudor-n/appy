@@ -46,6 +46,10 @@ class Watcher:
     def cameras(self) -> list[str]:
         return list(self._cams)
 
+    def camera(self, name: str):
+        """One camera's frame source (LaptopCamera, BenchCamera), or None."""
+        return self._cams.get(name)
+
     def fps(self, camera: str) -> float:
         return self._fps.get(camera, 2.0) if self._detector.on_gpu else CPU_FPS
 
