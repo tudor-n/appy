@@ -43,6 +43,7 @@ class SourceTests(unittest.TestCase):
         self.assertIn("tools.WHITEBOARD_TOOL_SCHEMAS if board_job else []", src)
         self.assertIn("board_job.stop()", src)
         self.assertIn("bench=presence.bench_camera", src)
+        self.assertIn('dummy=os.getenv("DUMMY_URL", "")', src)  # the one setting for Dummy (QA 12 Dec)
         # its prompt is Appy's own, not Tudor's words: logged as presence, like the remark
         self.assertIn("whiteboard", main.LOGGED_AS_PRESENCE)
         self.assertIn("source in LOGGED_AS_PRESENCE", src)

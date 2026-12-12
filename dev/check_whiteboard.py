@@ -125,7 +125,7 @@ def main() -> int:
         cv2.imwrite(str(out / "synthetic.jpg"), frames[0])
     elif args.dummy:
         try:
-            frames = Camera(dummy=os.getenv("APPY_DUMMY_URL", "").strip() or "http://127.0.0.1:8080").grab()
+            frames = Camera(dummy=os.getenv("DUMMY_URL", "").strip() or "http://127.0.0.1:8080").grab()
         except CaptureError as exc:
             print(f"capture: {exc}")
             return 1

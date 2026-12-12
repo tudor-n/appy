@@ -760,7 +760,7 @@ one line: "Got it: two to-dos and a diagram, filed under Fifi. It's on the table
   says once "Camera's still on the whiteboard, by the way" (only while you're in the room and not
   in focus mode; he keeps looking every minute for up to 2 hours). It's judged from the frames
   alone: Dummy only pushes its marker-pose health to its own UI's live feed, so that isn't used.
-- **Switch:** `APPY_WHITEBOARD=0` turns it off (no tool, no route). `APPY_DUMMY_URL` (as for the
+- **Switch:** `APPY_WHITEBOARD=0` turns it off (no tool, no route). `DUMMY_URL` (as for the
   tablet) is where Dummy's server is.
 - **Check (test T1):** `.venv/bin/python dev/check_whiteboard.py photo.jpg` (or `--dummy` for the
   camera, `--synthetic` for a drawn test board) runs the whole read against the Mac with nothing

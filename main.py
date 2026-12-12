@@ -612,7 +612,7 @@ def main():
     # through Dummy's camera, files it, shows it on the tablet and says one line when it's done
     board_job = whiteboard_pkg.build(
         camera=WhiteboardCamera(bench=presence.bench_camera,
-                                dummy=os.getenv("APPY_DUMMY_URL", "").strip() or "http://127.0.0.1:8080"),
+                                dummy=os.getenv("DUMMY_URL", "").strip() or "http://127.0.0.1:8080"),
         llm=JsonLLM(client, model, max_tokens=WHITEBOARD_MAX_TOKENS),
         diagrams=tablet.diagrams if tablet else Diagrams(fix=llm_fixer(JsonLLM(client, model,
                                                                               max_tokens=1200))),
