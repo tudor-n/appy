@@ -1,0 +1,290 @@
+"""The robots in the lab, through Appy: Dummy (the arm, RobotArmControl) and fifi (the desk robot).
+
+- `link.py`: the HTTP link to a robot's /appy API, and the event pump.
+- `dummy.py`: waking Dummy up (power, app, Live) and putting him to bed.
+- `fifi.py`: fifi, offline until her head serves the same API (FIFI_URL).
+- `router.py`: what happens to a heard line before the model (stop, focus names, two ears).
+- `intents.py`: clear requests about Dummy, for tools.forced_call.
+
+`Robots` ties them together for main.py: routing, stopping, the tools the model calls, and the
+lines Appy says when a robot's job finishes (a self-started "robot" turn; in banter only, except
+a wake-up or bedtime, which he always reports since he did it himself).
+Design: docs/superpowers/specs/2026-12-12-robots-design.md.
+"""
+import json
+import os
+import threading
+import time
+from typing import Callable
+
+from robots.dummy import Dummy
+from robots.fifi import Fifi
+from robots.intents import robot_request
+from robots.link import EventPump
+from robots.router import Route, Router
+
+QUICK_ANSWER_S = 2.5  # a wake-up or bedtime that fails at once is answered in the tool result
+UNCLAIMED_S = 30.0  # a "done" that beat its job's registration waits this long to be claimed
+REPORT_GAP_S = 60.0  # Dummy's own remarks ("report" events) get at most one line a minute
+FOCUS_ERROR = "Focus mode: Tudor talks to Dummy himself (\"Dummy, ...\"); don't drive him now."
+
+
+def _json(d: dict) -> str:
+    return json.dumps(d, separators=(",", ":"))
+
+
+def report_text(kind: str, what: str, ev: dict) -> str:
+    """The self-started turn's text for a finished robot job (main queues it as "robot")."""
+    result = ev.get("result") or ""
+    if kind == "wake":
+        if ev.get("ok"):
+            return ("[robot] Dummy is awake: Live is on, he's at his start pose and did his wake-up "
+                    "stretch. Tell Tudor in one short line; you may tease Dummy a little (a puppy, a "
+                    "golden retriever). No greeting.")
+        return (f"[robot] Waking Dummy up didn't work: {result}. Tell Tudor in one short line what "
+                f"stalled, in plain words. No greeting.")
+    if kind == "bed":
+        if ev.get("ok"):
+            return f"[robot] Dummy is in bed: {result}. Tell Tudor in one short line. No greeting."
+        return (f"[robot] Putting Dummy to bed didn't finish: {result}. Tell Tudor in one short line "
+                f"what happened, in plain words. No greeting.")
+    if kind == "report":
+        why = f" ({ev['why']})" if ev.get("why") else ""
+        return (f"[robot] Dummy just {ev.get('did', 'reacted')}{why}. You may answer him in one short "
+                f"line; don't give him another order or tease him again.")
+    held = f" He's holding the {ev['held']}." if ev.get("held") else ""
+    if ev.get("ok"):
+        return (f"[robot] Dummy finished what Tudor asked ({what}): {result}.{held} Tell Tudor in one "
+                f"short line that it's done; you may tease Dummy a little (a puppy, a golden "
+                f"retriever). No greeting.")
+    return (f"[robot] Dummy couldn't finish what Tudor asked ({what}): {result}.{held} Tell Tudor in "
+            f"one short line what went wrong, in plain words. No greeting.")
+
+
+class Robots:
+    def __init__(self, dummy: Dummy | None, fifi: Fifi, mode: Callable[[], str],
+                 queue_turn: Callable[[str], None], put_heard: Callable[[str], None] | None = None,
+                 clock: Callable[[], float] = time.monotonic, run=None):
+        self.dummy, self.fifi = dummy, fifi
+        self.mode = mode
+        self.queue_turn = queue_turn  # a "robot" self-started turn with this text
+        self.put_heard = put_heard  # a line Dummy's mic heard, for the turn queue
+        self.clock = clock
+        self.run = run or (lambda fn: threading.Thread(target=fn, daemon=True).start())
+        self.router = Router(mode, clock)
+        self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked)
+        self.unclaimed: dict = {}  # job id -> (its "done" event, when it came)
+        self.last_report = -REPORT_GAP_S
+        self.lock = threading.Lock()
+        self.pump = EventPump(dummy.link, mode, self.on_dummy_event) if dummy else None
+        if dummy is not None:
+            dummy.on_bedtime = self._bedtime
+
+    @classmethod
+    def build(cls, power_strip, mode, queue_turn, put_heard=None, env=os.environ) -> "Robots":
+        dummy = Dummy.from_env(power_strip, env)
+        fifi = Fifi.from_env(env)
+        print(f"[robots] Dummy {'at ' + dummy.link.url if dummy else 'off'}; "
+              f"fifi {'at ' + fifi.link.url if fifi.online else 'not online yet'}")
+        return cls(dummy, fifi, mode, queue_turn, put_heard)
+
+    def start(self) -> None:
+        if self.pump:
+            self.pump.start()
+
+    def close(self) -> None:
+        if self.pump:
+            self.pump.stop()
+
+    # ---------- what's heard ----------
+    def route(self, text: str, source: str) -> Route:
+        """Route a line (see router.py); stops go out at once, before anything else."""
+        r = self.router.route(text, source)
+        if r.stop:
+            self.stop(r.stop)
+        return r
+
+    def stop(self, targets: list[str]) -> None:
+        robots = []
+        if self.dummy and ("all" in targets or "dummy" in targets):
+            robots.append(self.dummy)
+        if self.fifi.online and ("all" in targets or "fifi" in targets):
+            robots.append(self.fifi)
+        for robot in robots:
+            print(f"[robots] STOP -> {robot.name}")
+            self.run(robot.stop)
+
+    def to_robot(self, route: Route, text: str) -> None:
+        """Focus mode: a line naming a robot goes to that robot, which answers it itself."""
+        if route.robot == "dummy" and self.dummy:
+            r = self.dummy.say(text, need_wake=True)
+            print(f"[robots] Dummy <- {text!r}: {r.get('result') or r.get('error')}")
+            if "error" in r and robot_request(text) == ("dummy_power", {"on": True}):
+                self._start_wake()  # "Dummy, wake up" with his app not running: only Appy can
+        elif route.robot == "fifi":
+            r = self.fifi.say(text, need_wake=True)
+            print(f"[robots] fifi <- {text!r}: {r.get('result') or r.get('error')}")
+
+    # ---------- Dummy's events ----------
+    def on_dummy_event(self, ev: dict) -> None:
+        self.dummy.on_event(ev)  # a bedtime's park finishing
+        kind = ev.get("kind")
+        if kind == "heard" and self.put_heard and ev.get("text"):
+            self.put_heard(ev["text"])
+        elif kind == "done":
+            with self.lock:
+                job = self.jobs.pop(ev.get("id"), None)
+                if job is None:
+                    self.unclaimed[ev.get("id")] = (ev, self.clock())
+            if job is not None:
+                self._job_done(job, ev)
+        elif kind == "report" and self.mode() == "banter":
+            now = self.clock()
+            if now - self.last_report >= REPORT_GAP_S:
+                self.last_report = now
+                self.queue_turn(report_text("report", "", ev))
+
+    def _register(self, job_id, kind: str, what: str) -> None:
+        if job_id is None:
+            return
+        with self.lock:
+            now = self.clock()
+            self.unclaimed = {k: v for k, v in self.unclaimed.items() if now - v[1] <= UNCLAIMED_S}
+            early = self.unclaimed.pop(job_id, None)
+            if early is None:
+                self.jobs[job_id] = (kind, what)
+        if early is not None:
+            self._job_done((kind, what), early[0])
+
+    def _job_done(self, job: tuple, ev: dict) -> None:
+        kind, what = job
+        if kind == "bed":  # Dummy.on_event finishes it (app closed, power off), then _bedtime
+            return
+        if kind == "wake" or self.mode() == "banter":  # in focus, his own beep was the answer
+            self.queue_turn(report_text(kind, what, ev))
+
+    def _bedtime(self, ok: bool, what: str) -> None:
+        self.queue_turn(report_text("bed", "", {"ok": ok, "result": what}))
+
+    # ---------- waking up and bedtime, off the turn ----------
+    def _in_background(self, work: Callable[[], dict], then: Callable[[dict], None]) -> dict | None:
+        """Run `work` in the background. Its answer if it came within QUICK_ANSWER_S; else None,
+        and `then` gets the answer whenever it comes."""
+        lock = threading.Lock()
+        box: dict = {"r": None, "late": False}
+        ready = threading.Event()
+
+        def go():
+            try:
+                r = work()
+            except Exception as e:  # never leave a robot half-handled without a word
+                r = {"error": f"{type(e).__name__}: {e}"}
+            with lock:
+                box["r"] = r
+                late = box["late"]
+            ready.set()
+            if late:
+                then(r)
+
+        self.run(go)
+        ready.wait(QUICK_ANSWER_S)
+        with lock:
+            if box["r"] is not None:
+                return box["r"]
+            box["late"] = True
+            return None
+
+    def _wake_then(self, r: dict) -> None:
+        if "error" in r:
+            self.queue_turn(report_text("wake", "", {"ok": False, "result": r["error"]}))
+        elif r.get("already"):
+            self.queue_turn(report_text("wake", "", {"ok": True}))
+        else:
+            self._register(r.get("job"), "wake", "wake up")
+
+    def _start_wake(self) -> dict | None:
+        r = self._in_background(self.dummy.wake_up, self._wake_then)
+        if r is not None and "error" not in r and not r.get("already"):
+            self._register(r.get("job"), "wake", "wake up")
+        return r
+
+    def _bed_then(self, r: dict) -> None:
+        if "error" in r:
+            self._bedtime(False, r["error"])
+        elif "done" in r:
+            self._bedtime(True, r["done"])
+        else:
+            self._register(r.get("job"), "bed", "bedtime")
+
+    # ---------- the tools ----------
+    def tool_dummy(self, say: str) -> str:
+        if self.mode() == "focus":
+            return _json({"error": FOCUS_ERROR})
+        if self.dummy is None:
+            return _json({"error": "Dummy isn't set up."})
+        say = str(say or "").strip()
+        if not say:
+            return _json({"error": "Say what Dummy should do, like 'pick up the pliers' or 'up 3 cm'."})
+        if why := self.dummy.can_drive():
+            return _json({"error": why})
+        r = self.dummy.say(say)
+        if "error" in r:
+            return _json({"error": r["error"]})
+        if not r.get("ok"):
+            return _json({"error": f"Dummy: {r.get('result')}"})
+        if r.get("pending"):
+            self._register(r.get("id"), "do", say)
+            return _json({"ok": True, "dummy": f"on it: {r.get('result')}",
+                          "note": "He's doing it now: don't say it's done, you'll be told when he finishes."})
+        return _json({"ok": True, "done": r.get("result")})
+
+    def tool_dummy_power(self, on=True) -> str:
+        if isinstance(on, str):
+            on = on.strip().lower() in ("true", "on", "1", "yes")
+        if self.mode() == "focus":
+            return _json({"error": FOCUS_ERROR})
+        if self.dummy is None:
+            return _json({"error": "Dummy isn't set up."})
+        if on:
+            r = self._start_wake()
+            if r is None or (r.get("ok") and not r.get("already")):
+                return _json({"ok": True, "waking": "Waking Dummy up: power, his app, then Live. It takes "
+                                                    "about 20 s; you'll be told when he's up, so don't "
+                                                    "say he's awake yet."})
+            if r.get("already"):
+                return _json({"ok": True, "already": "Dummy is already awake and Live is on."})
+            return _json({"error": r["error"]})
+        r = self._in_background(self.dummy.put_to_bed, self._bed_then)
+        if r is None:
+            return _json({"ok": True, "going": "Putting Dummy to bed. You'll be told when it's done."})
+        if "error" in r:
+            return _json({"error": r["error"]})
+        if "done" in r:
+            return _json({"ok": True, "done": r["done"]})
+        self._register(r.get("job"), "bed", "bedtime")
+        return _json({"ok": True, "going": "Dummy is parking, then going limp; then his power goes "
+                                           "off. You'll be told when it's done."})
+
+    def tool_robot_status(self, robot: str = "dummy") -> str:
+        robot = str(robot or "dummy").strip().lower()
+        if robot == "fifi":
+            st = self.fifi.state()
+            return _json({"fifi": st.get("error") or st})
+        if self.dummy is None:
+            return _json({"error": "Dummy isn't set up."})
+        st = self.dummy.state()
+        if "error" in st:
+            return _json({"dummy": "his app isn't running (he's off or asleep)"})
+        arm = {"up": "connected", "sim": "simulated (no arm)", "lost": "not connected"}
+        return _json({"dummy": {"live": st.get("live"), "awake": st.get("awake"),
+                                "busy": st.get("busy"), "holding": st.get("held"),
+                                "arm": arm.get(st.get("arm"), st.get("arm")),
+                                "takes_orders": bool(st.get("live")) and self.mode() == "banter"}})
+
+    def tool_fifi(self, say: str) -> str:
+        if self.mode() == "focus":
+            return _json({"error": "Focus mode: Tudor talks to fifi himself."})
+        r = self.fifi.say(str(say or ""))
+        if "error" in r:
+            return _json({"error": r["error"]})
+        return _json({"ok": bool(r.get("ok")), "fifi": r.get("result")})
