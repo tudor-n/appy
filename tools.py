@@ -500,6 +500,25 @@ TABLET_TOOL_SCHEMAS = [
     },
 ]
 
+# Sent to the model only while whiteboard capture is on (main.py, APPY_WHITEBOARD; whiteboard/)
+WHITEBOARD_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "whiteboard",
+            "description": (
+                "Read the whiteboard through Dummy's camera (grab / read the whiteboard): it "
+                "runs in the background, files it on the desk and puts it on the tablet; you "
+                "get the result later. project: a slug from [Projects] if he names one."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"project": {"type": "string"}},
+            },
+        },
+    },
+]
+
 # Sent to the model only when MEMORY_URL is set (see MEMORY_TOOL_SCHEMAS).
 DESK_TOOL_SCHEMAS = [
     {
@@ -800,6 +819,54 @@ def show_on_tablet(what: str = "", text: str | None = None) -> str:
     return _tablet.show(what, text) if _tablet else _NO_TABLET
 
 
+_whiteboard = None  # the whiteboard job (whiteboard.job.Whiteboard), set by main()
+
+
+def set_whiteboard(job) -> None:
+    global _whiteboard
+    _whiteboard = job
+
+
+def project_slug(name: str | None) -> str | None:
+    """The desk project `name` means (its slug, or words that name it), None for General or one
+    the desk doesn't have: the whiteboard files there rather than making a new project."""
+    said = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")
+    if not said or said == "general":
+        return None
+    if said in _desk_slugs:
+        return said
+    return known_project(str(name))
+
+
+def whiteboard(project: str | None = None) -> str:
+    if _whiteboard is None:
+        return json.dumps({"error": "Whiteboard capture is off."})
+    return _whiteboard.start(project_slug(project))
+
+
+# "grab the whiteboard (for fifi)": Gemma skips tools for requests like this (the weather's
+# follow-ups, agent.py's measurements), so it's forced. Only "whiteboard" counts: "the board" is
+# as often a PCB. Not about the tablet ("show the last whiteboard"), nor the past ("what was on
+# the whiteboard?": the history answers that).
+_WB = r"white\s?-?board\b(?!\s*(?:markers?|pens?|eraser|cleaner|wipes?)\b)"
+_WHITEBOARD_ASK = re.compile(
+    r"\b(?:grab|read|capture|scan|snap|take|get|save|file|transcribe|photograph|shoot|copy\s+down"
+    r"|write\s+up|note\s+down)\b(?:\s+[\w']+){0,4}?\s+(?:(?:the|my|that|this)\s+)?" + _WB
+    + r"|\bwhat'?s\s+(?:on|written\s+on)\s+(?:the|my)\s+" + _WB, re.IGNORECASE)
+_WHITEBOARD_NOT = re.compile(r"\b(?:tablet|show|put|send|was|were|did)\b", re.IGNORECASE)
+_FOR_PROJECT = re.compile(r"\b(?:for|under|into|in|to)\s+(?:the\s+|my\s+)?([\w-]+)", re.IGNORECASE)
+
+
+def whiteboard_call(text: str) -> ForcedCall | None:
+    if not _WHITEBOARD_ASK.search(text) or _WHITEBOARD_NOT.search(text):
+        return None
+    slug = next((s for m in _FOR_PROJECT.finditer(text) if (s := project_slug(m[1]))), None)
+    slug = slug or known_project(text)
+    if slug:
+        return ForcedCall("whiteboard", {"project": slug}, pinned=("project",))
+    return ForcedCall("whiteboard", {})
+
+
 _presence = None  # the presence hub (presence.Hub), set by main()
 
 
@@ -890,6 +957,7 @@ TOOL_MAP = {
     "printer_status": printer_status,
     "printer_light": printer_light,
     "show_on_tablet": show_on_tablet,
+    "whiteboard": whiteboard,
 }
 
 # Words that make a message about the weather. "cold"/"hot"/"warm" only about outside ("is it
@@ -2133,6 +2201,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
+    if _whiteboard is not None and (board := whiteboard_call(text)):  # before "file ..." desk routes
+        return board
     if desk := desk_call(text, now):
         return desk
     if _memory is not None and (forget := _FORGET.match(text)):
