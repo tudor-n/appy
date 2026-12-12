@@ -170,24 +170,51 @@ class LineTests(unittest.TestCase):
 
 
 class RouteTests(unittest.TestCase):
-    def test_show(self):
-        for text in ("show my usage", "How's my Claude usage?", "what's my claude usage",
-                     "Appy, show me my Claude usage please", "how much Claude have I got left?",
-                     "pull up my claude code usage", "how's my usage", "show the usage card",
-                     "am I close to my Claude limit?"):
-            self.assertEqual(route(text, card_open=False), "show", text)
+    SHOW = ("show my usage", "How's my Claude usage?", "what's my claude usage",
+            "Appy, show me my Claude usage please", "how much Claude have I got left?",
+            "pull up my claude code usage", "how's my usage", "show the usage card",
+            "am I close to my Claude limit?", "what are my Claude limits?",
+            "what's the claude rate limit", "check my claude usage", "claude usage",
+            "show my plan usage", "what's my plan usage", "how much claude usage do I have left",
+            "bring up the usage card", "how are my claude code limits")
+    # review: these don't name Claude (or "my usage"), so they're the model's, not the card's
+    NOT_SHOW = ("what's the limit?", "what are the limits?", "what's the rate limit",
+                "check the limits", "how's the usage", "what is my limit now",
+                "what's my limit", "show the limits", "how's my usage of the printer",
+                "show my tasks", "show me the usage of grep", "claude's a good model",
+                "what's the CPU usage", "what's the speed limit here")
+    CLOSE_ANY_TIME = ("hide the usage card", "close the usage", "put the usage card away",
+                      "close my usage card", "dismiss the usage card", "put away the usage card",
+                      "close the claude usage")
+    CLOSE_JUST_AFTER = ("put it away", "Close it.", "put that away please", "close that",
+                        "hide this", "close the card")
 
-    def test_close_only_when_open(self):
-        for text in ("put it away", "Close it.", "hide the usage card", "put that away please",
-                     "close the usage"):
-            self.assertEqual(route(text, card_open=True), "close", text)
+    def test_show(self):
+        for text in self.SHOW:
+            self.assertEqual(route(text, card_open=False), "show", text)
+            self.assertEqual(route(text, card_open=True, recent=True), "show", text)
+
+    def test_not_show(self):
+        for text in self.NOT_SHOW:
             self.assertIsNone(route(text, card_open=False), text)
+            self.assertIsNone(route(text, card_open=True, recent=True), text)
+
+    def test_close_naming_the_card_any_time_its_up(self):
+        for text in self.CLOSE_ANY_TIME:
+            self.assertEqual(route(text, card_open=True, recent=False), "close", text)
+            self.assertEqual(route(text, card_open=True, recent=True), "close", text)
+            self.assertIsNone(route(text, card_open=False, recent=True), text)
+
+    def test_bare_close_only_just_after_it_came_up(self):
+        for text in self.CLOSE_JUST_AFTER:
+            self.assertEqual(route(text, card_open=True, recent=True), "close", text)
+            self.assertIsNone(route(text, card_open=True, recent=False), text)
+            self.assertIsNone(route(text, card_open=False, recent=True), text)
 
     def test_not_ours(self):
-        for text in ("how's my usage of the printer", "show my tasks", "show me the usage of grep",
-                     "put it away in the drawer", "claude's a good model", "close the window",
-                     "what's the CPU usage"):
-            self.assertIsNone(route(text, card_open=True), text)
+        for text in ("put it away in the drawer", "close the window", "close it later",
+                     "hide the terminal"):
+            self.assertIsNone(route(text, card_open=True, recent=True), text)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -18,6 +19,7 @@ from claude_sessions import Sessions
 from claude_usage import DATA, UsageStore, card, route as usage_route, usage_line
 
 BADGE = "claude"
+RECENT_S = 120  # a bare "put it away" is the usage card's only this soon after it was up or said
 PRUNE_S = 60  # how often sessions whose claude is gone (or stale) are dropped
 
 
@@ -51,6 +53,8 @@ class ClaudeWatch:
         self.server = None
         self.port: int | None = None
         self._stop = threading.Event()
+        self.clock: Callable[[], float] = time.monotonic
+        self._card_at: float | None = None  # when the card last came up or was talked about
 
     # -- from the endpoint ------------------------------------------------------------------------
     def on_event(self, payload: dict) -> None:
@@ -85,13 +89,17 @@ class ClaudeWatch:
 
     # -- the card ---------------------------------------------------------------------------------
     def route(self, text: str, expression: str = "neutral") -> tuple[str, str] | None:
-        """"show my usage" / "put it away" (while the card is up): done here, said as a
-        ready-made line (main's say_ready). None when it isn't one of those."""
-        what = usage_route(text, self.ui.usage_card_open())
+        """"show my usage" / "close the usage card" (while it's up; a bare "put it away" only
+        within RECENT_S of it coming up): done here, said as a ready-made line (main's
+        say_ready). None when it isn't one of those."""
+        recent = self._card_at is not None and self.clock() - self._card_at < RECENT_S
+        what = usage_route(text, self.ui.usage_card_open(), recent)
         if what == "close":
             self.ui.usage_card_close()
+            self._card_at = None
             return "Put away.", expression
         if what == "show":
+            self._card_at = self.clock()
             if self.usage.has_data():
                 self.ui.usage_card(card(self.usage, sticky=True))
             return usage_line(self.usage), expression
@@ -100,6 +108,7 @@ class ClaudeWatch:
     def show_hot_card(self) -> None:
         """Running hot: the card comes up with the line, and flies back by itself."""
         self.ui.usage_card(card(self.usage, sticky=False))
+        self._card_at = self.clock()
 
     def stop(self) -> None:
         self._stop.set()

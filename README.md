@@ -483,7 +483,10 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
 - **Usage** (`claude_usage.py`): "show my usage" / "how's my Claude usage?" brings up a card with
   the 5-hour and weekly windows (bar, percentage, reset time; "updated N min ago" when the numbers
   are over 10 minutes old: they only refresh while a session runs) and says them in one line.
-  It stays until "put it away" or a click. When a window crosses 80% Appy says so once and the
+  It stays until "close the usage card" or a click; a bare "put it away" / "close it" counts only
+  within 2 minutes of the card coming up or being talked about. Only asks that name Claude, "my
+  usage", the plan usage or the card bring it up ("what's the limit?" or "how's the usage" are
+  left to the model). When a window crosses 80% Appy says so once and the
   card comes up for ~14 s; at 95% a last warning. Not while you're out (said when you're back if
   it still holds); in focus mode too. Numbers and warnings: `~/.local/share/appy/claude-usage.json`.
 - **Switches:** `APPY_CLAUDE_WATCH=0` silences everything he'd say on his own about Claude

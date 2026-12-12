@@ -209,33 +209,40 @@ def usage_line(store: UsageStore, now: float | None = None) -> str:
 
 
 # "show my usage", "how's my Claude usage?": the card comes up and stays. Asked of Appy, whole
-# messages only, so "how's my usage of the printer" or "the CPU usage" aren't his
+# messages only, and naming Claude, "my usage", the plan usage or the card: "what's the limit?",
+# "how's the usage", "how's my usage of the printer" or "the CPU usage" aren't his
 _LEAD = (r"^\W*(?:(?:ok(?:ay)?|so|hey|yo|oh|well|alright|appy|bro|dude|buddy|bud|man|quick)\W+)*"
          r"(?:(?:can|could|would|will)\s+(?:you|ya|u)\s+|please\s+|pls\s+)*")
 _END = r"[\s,.!?]*(?:(?:appy|bud|buddy|man|dude|bro|please|pls|for\s+me|real\s+quick|now)[\s,.!?]*)*$"
-_CLAUDE = r"(?:claude(?:\s+code)?(?:'s)?\s+)?"
-_USAGE = r"(?:usage|limits?|rate\s+limits?)(?:\s+card)?"
+_CLAUDE = r"claude(?:\s+code)?(?:'s)?"
+_NOUN = (r"(?:(?:my|the)\s+" + _CLAUDE + r"\s+(?:plan\s+)?(?:usage|limits?|rate\s+limits?)"
+         r"|my\s+(?:plan\s+)?usage|the\s+plan\s+usage|(?:my|the)\s+usage\s+card)(?:\s+card)?")
 _SHOW = re.compile(
     _LEAD + r"(?:"
-    r"(?:show|bring\s+up|pull\s+up|open|put\s+up|display|give)\s+(?:me\s+)?(?:my|the)\s+"
-    + _CLAUDE + _USAGE +
-    r"|(?:how'?s|how\s+is|how\s+are|what'?s|what\s+is|what\s+are|check)\s+(?:on\s+)?(?:my|the)\s+"
-    + _CLAUDE + _USAGE +
+    r"(?:show|bring\s+up|pull\s+up|open|put\s+up|display|give)\s+(?:me\s+)?" + _NOUN +
+    r"|(?:how'?s|how\s+is|how\s+are|what'?s|what\s+is|what\s+are|check)\s+(?:on\s+)?" + _NOUN +
     r"|how\s+much\s+(?:of\s+my\s+)?claude(?:\s+code)?(?:\s+usage)?\s+(?:have\s+i\s+got|do\s+i\s+have"
     r"|is|have\s+i)\s+left"
-    r"|am\s+i\s+(?:close\s+to|near|nearly\s+at|over)\s+(?:my|the)\s+claude(?:\s+code)?\s+limits?"
-    r"|claude\s+usage)" + _END,
+    r"|am\s+i\s+(?:close\s+to|near|nearly\s+at|over)\s+(?:my|the)\s+claude(?:\s+code)?\s+(?:usage\s+)?"
+    r"limits?"
+    r"|(?:my\s+)?claude(?:\s+code)?\s+usage)" + _END,
     re.IGNORECASE)
-_CLOSE = re.compile(
-    _LEAD + r"(?:(?:close|hide|dismiss)\s+(?:it|this|that|the\s+card|(?:the|my)\s+usage(?:\s+card)?)"
-    r"|put\s+(?:it|that|this|the\s+card|(?:the|my)\s+usage(?:\s+card)?)\s+away)" + _END,
-    re.IGNORECASE)
+# Naming the card: any time it's up. "Put it away" and the like: only just after it came up or
+# was talked about (RECENT_S in claude_watch), else it may well mean another card
+_THE_CARD = r"(?:the|my)\s+(?:claude\s+)?usage(?:\s+card)?"
+_CLOSE_NAMED = re.compile(
+    _LEAD + r"(?:(?:close|hide|dismiss)\s+" + _THE_CARD +
+    r"|put\s+(?:away\s+" + _THE_CARD + r"|" + _THE_CARD + r"\s+away))" + _END, re.IGNORECASE)
+_CLOSE_BARE = re.compile(
+    _LEAD + r"(?:(?:close|hide|dismiss)\s+(?:it|this|that|the\s+card)"
+    r"|put\s+(?:it|that|this|the\s+card)\s+away)" + _END, re.IGNORECASE)
 
 
-def route(text: str, card_open: bool) -> str | None:
-    """"show" for an ask to see the usage; "close" for "put it away" while the card is up."""
+def route(text: str, card_open: bool, recent: bool = False) -> str | None:
+    """"show" for an ask to see the usage; "close" for "close the usage card" while it's up, or
+    a bare "put it away" while it's up and `recent` (shown or talked about just now)."""
     text = text.replace("’", "'").strip()
-    if card_open and _CLOSE.match(text):
+    if card_open and (_CLOSE_NAMED.match(text) or (recent and _CLOSE_BARE.match(text))):
         return "close"
     if _SHOW.match(text):
         return "show"

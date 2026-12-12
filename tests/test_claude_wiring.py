@@ -130,6 +130,21 @@ class WatchTests(unittest.TestCase):
         self.assertIsNone(watch.route("put it away"))  # closed: not ours any more
         self.assertIsNone(watch.route("what's the weather"))
 
+    def test_bare_put_it_away_only_within_two_minutes(self):
+        now = [1000.0]
+        watch = self.build()
+        watch.clock = lambda: now[0]
+        self.post(watch, "/api/claude/usage", {"rate_limits": {
+            "five_hour": {"used_percentage": 42, "resets_at": RESET}}})
+        watch.route("show my usage")
+        now[0] += claude_watch.RECENT_S + 1
+        self.assertIsNone(watch.route("put it away"))  # long after: maybe another card
+        self.assertEqual(watch.route("close the usage card"), ("Put away.", "neutral"))
+        watch.show_hot_card()  # running hot: spoken about just now
+        now[0] += 30
+        self.assertEqual(watch.route("close it"), ("Put away.", "neutral"))
+        self.assertEqual(claude_watch.RECENT_S, 120)
+
     def test_off_switch_keeps_the_card(self):
         watch = self.build({"APPY_CLAUDE_WATCH": "0"})
         self.assertIsNone(watch.news)
