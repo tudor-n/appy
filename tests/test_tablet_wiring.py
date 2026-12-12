@@ -183,3 +183,32 @@ class MainWiringTests(unittest.TestCase):
         self.assertIn("agent.note_for_next_turn(note_line(note))", src)
         self.assertIn("tools.TABLET_TOOL_SCHEMAS if tablet else []", src)
         self.assertIn("tablet.stop()", src)
+
+    def test_a_ready_line_ends_its_status_turn(self):
+        """"pair the tablet" / "copy that" is said by say_ready (no model round): it must start
+        and end a status turn like any other, or a typed one stays "thinking" (its queue_turn
+        never taken back) and a spoken one stays "listening"/"speaking"."""
+        import inspect
+
+        import main
+        from status import StatusTracker
+        src = inspect.getsource(main.main)
+        body = src[src.index("    def say_ready("):src.index("\n\n", src.index("    def say_ready("))]
+        self.assertIn('status.begin_turn(queued=source == "text")', body)
+        self.assertIn('status.set_phase("idle")', body[body.index("finally:"):])
+        # what that does to the tracker, typed and spoken
+        for source in ("text", "voice"):
+            sent = []
+            tracker = StatusTracker(sent.append)
+            if source == "text":
+                tracker.queue_turn()  # on_user_text
+            else:
+                tracker.heard_speech()  # the wake
+            tracker.begin_turn(queued=source == "text")
+            tracker.set_audio("queued")
+            tracker.set_audio("playing")
+            tracker.set_audio("silent")
+            tracker.set_phase("idle")
+            self.assertEqual(tracker.state, "idle", source)
+            self.assertEqual(sent[-1], "idle", source)
+
