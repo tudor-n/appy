@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -204,6 +205,7 @@ class BenchCamera:
         self._fresh_at = 0.0
         self._last_frame_at: float | None = None
         self._took_back_at = 0.0
+        self._lent = False  # the whiteboard has the camera for a full-size still (lend)
 
     def poll(self) -> None:
         answer = self._fetch()
@@ -229,6 +231,26 @@ class BenchCamera:
             if self.mode != "dummy":
                 self._ensure_open()
 
+    @contextmanager
+    def lend(self):
+        """The camera for someone else for a moment (the whiteboard's full-size still): yields
+        its device with presence's capture closed, or None while Dummy's server has it.
+        Presence reads nothing meanwhile (a blind bench camera, harmless) and reopens it at
+        its own size afterwards."""
+        with self._lock:
+            if self.mode == "dummy" or self._lent:
+                device = None
+            else:
+                self._lent = True
+                self._release()
+                device = self._device
+        try:
+            yield device
+        finally:
+            if device is not None:
+                with self._lock:
+                    self._lent = False
+
     def _take(self, answer: tuple[int, bytes], now: float) -> bool:
         status, body = answer
         if status == 200 and body and body != self._jpg:
@@ -244,6 +266,8 @@ class BenchCamera:
                 if jpg:
                     import cv2
                     frame = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+            elif self._lent:
+                frame = None
             else:
                 self._ensure_open()
                 try:
@@ -259,7 +283,7 @@ class BenchCamera:
         return self._last_frame_at is not None and self._clock() - self._last_frame_at < READ_FAIL_S
 
     def _ensure_open(self) -> None:
-        if self._cap is None:
+        if self._cap is None and not self._lent:
             self._cap = self._open(self._device)
 
     def _release(self) -> None:

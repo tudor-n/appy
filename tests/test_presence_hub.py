@@ -339,6 +339,12 @@ class HubTests(unittest.TestCase):
         self.clock = Clock()
         self.hub = Hub(self.places, clock=self.clock)
 
+    def test_the_bench_camera_for_the_whiteboard(self):
+        self.assertIsNone(self.hub.bench_camera())  # no camera loop
+        bench = object()
+        self.hub.watcher = type("W", (), {"camera": lambda self, name: bench if name == "bench" else None})()
+        self.assertIs(self.hub.bench_camera(), bench)
+
     def test_the_hub_follows_places_while_the_camera_sees(self):
         self.places._place = "out"
         self.assertFalse(self.hub.is_present())

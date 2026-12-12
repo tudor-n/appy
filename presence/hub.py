@@ -25,6 +25,11 @@ class Hub:
         # main.py: whether the printer is what the corner is about (printer.py); None: no printer
         self.corner_busy: Callable[[], bool | None] | None = None
 
+    def bench_camera(self):
+        """The workbench camera presence holds (presence.cameras.BenchCamera), or None: the
+        whiteboard borrows it for a full-size still when Dummy's server isn't running."""
+        return self.watcher.camera("bench") if self.watcher is not None else None
+
     def stop(self) -> None:
         if self.watcher is not None:
             self.watcher.stop()

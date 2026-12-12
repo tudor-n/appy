@@ -261,6 +261,25 @@ class BenchCameraTests(unittest.TestCase):
             self.poll_for(0.5)
         self.assertEqual(self.cam.mode, "dummy")
 
+    def test_lending_the_camera_to_the_whiteboard(self):
+        self.cam.poll()
+        self.cam.read()
+        with self.cam.lend() as device:
+            self.assertEqual(device, "/dev/video2")
+            self.assertEqual(self.opener.open_now(), [])   # presence let go
+            self.assertIsNone(self.cam.read())
+            self.poll_for(1.0)
+            self.assertEqual(self.opener.open_now(), [])   # and doesn't take it back meanwhile
+        self.assertEqual(self.cam.read().shape, BRIGHT.shape)  # reopened at its own size
+        self.assertEqual(len(self.opener.open_now()), 1)
+
+    def test_nothing_to_lend_while_dummy_has_it(self):
+        self.cam.poll()
+        self.answer = (200, jpeg(90))
+        self.cam.poll()
+        with self.cam.lend() as device:
+            self.assertIsNone(device)
+
     def test_a_frozen_dummy_frame_is_no_frame(self):
         self.cam.poll()
         self.answer = (200, jpeg(70))
