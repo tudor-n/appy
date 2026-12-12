@@ -534,10 +534,72 @@ class OpenersInRemarksTests(RemarksBase):
     def kinds(self, kind):
         return [d for d in self.due if d[0] == kind]
 
-    def no_openers(self):
+    def no_openers(self, late_jitter_s=0.0):
         """A clock whose openers never come due: for the event lines on their own."""
+        from dataclasses import replace
         self.first = (1e9, 1e9)
-        self.r = self.make()
+        self.r = self.make(replace(LIVELY, late_jitter_s=late_jitter_s))
+
+    # -- 4.4 PR 3 review -------------------------------------------------------------------
+
+    def test_no_opener_right_after_a_remark(self):
+        self.stay("desk", 280)
+        self.stay("workbench", 21)                      # a remark at the bench, said
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+        self.stay("workbench", 230)
+        self.assertEqual(self.kinds("opener"), [])      # was 30 s later
+        self.stay("workbench", 20)
+        self.assertEqual(len(self.kinds("opener")), 1)
+
+    def test_no_opener_right_after_any_line_appy_says(self):
+        self.stay("desk", 290)
+        self.r.appy_spoke("presence")                   # the hello when he came back
+        self.stay("desk", 230)
+        self.assertEqual(self.kinds("opener"), [])
+        self.stay("desk", 20)
+        self.assertEqual(len(self.kinds("opener")), 1)
+
+    def test_leaving_the_room_forgets_ignored_lines(self):
+        self.stay("desk", 905)                          # two openers, unanswered
+        self.assertEqual(len(self.kinds("opener")), 2)
+        self.stay("out", 7200)                          # he walked out before they timed out
+        self.stay("desk", 60)
+        self.assertEqual(self.kinds("backoff"), [])     # no "no mood" right after the hello
+
+    def test_statements_dont_lead_to_the_backoff(self):
+        self.answer = None
+        self.stay("desk", 301)
+        self.r.result(True, "[happy] Remember when Fifi stayed on the table edge?")
+        self.stay("desk", 601)
+        self.r.result(True, "[neutral] The sun's been down for hours.")
+        self.stay("desk", 400)
+        self.assertEqual(self.kinds("backoff"), [])
+        self.stay("desk", 1200)
+        self.r.result(True, "[curious] How's the hot glue holding up?")
+        self.assertEqual(self.kinds("backoff"), [])
+
+    def test_late_line_isnt_on_the_hour(self):
+        import random as _random
+        self.no_openers(late_jitter_s=2700.0)
+        self.r._rng = _random.Random(5)
+        self.hour = 21
+        self.stay("desk", 60)
+        self.assertEqual(self.kinds("event"), [])       # not at 21:00:0x every night
+        self.stay("desk", 2700)
+        self.assertEqual(self.kinds("event"), [("event", "desk", 0, "late")])
+
+    def test_music_he_stopped_himself_is_no_event(self):
+        self.no_openers()
+        self.r.music(True)
+        self.stay("desk", 100)
+        self.r.music(False, by_him=True)                # "stop the music"
+        self.stay("desk", 2000)
+        self.assertEqual(self.kinds("event"), [])
+
+    def test_a_later_line_ends_an_old_offers_yes(self):
+        self.r.offers.said(["lamp"], "Want the lamp on?")
+        self.r.appy_spoke("alarm")                      # a reminder came in between
+        self.assertEqual(self.r.replied("yes"), ([], ""))
 
     def test_opener_comes_after_the_quiet_gap(self):
         self.stay("desk", 290)
@@ -571,7 +633,9 @@ class OpenersInRemarksTests(RemarksBase):
         self.stay("workbench", 25)                      # the opener is due too, but waits
         self.assertEqual(self.due, [("remark", "workbench", 0)])
         self.r.result(True)
-        self.stay("workbench", 1)
+        self.stay("workbench", 1)                       # not right after it (PR 3 review)
+        self.assertEqual(len(self.due), 1)
+        self.stay("workbench", 240)
         self.assertEqual(self.due[-1], ("opener", "workbench", 0))
         self.assertEqual(len(self.due), 2)
 

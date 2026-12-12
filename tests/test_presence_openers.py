@@ -140,6 +140,39 @@ class OpenerClockTests(ClockBase):
         self.assertFalse(self.c.backoff_due())
 
 
+class ReviewFixTests(ClockBase):
+    """4.4 PR 3 review."""
+
+    def test_pushed_keeps_openers_4_min_after_any_line(self):
+        self.wait_due()
+        self.c.pushed()                                 # a remark, a hello, an alarm was said
+        self.assertFalse(self.c.opener_due())
+        self.t += 239
+        self.assertFalse(self.c.opener_due())
+        self.t += 2
+        self.assertTrue(self.c.opener_due())
+
+    def test_pushed_never_brings_one_closer(self):
+        self.c.pushed()
+        self.assertGreaterEqual(self.wait_due(), 240)
+
+    def test_leaving_forgets_the_ignored_lines(self):
+        self.c.said("opener")
+        self.t += 200
+        self.c.said("opener")
+        self.t += 200
+        self.assertTrue(self.c.backoff_due())
+        self.c.left()                                   # he walked out: no "no mood" on return
+        self.assertFalse(self.c.backoff_due())
+
+    def test_a_statement_isnt_waiting_for_an_answer(self):
+        self.c.said("opener", asks=False)               # "Remember when Fifi..."
+        self.t += 200
+        self.c.said("event", asks=False)                # "The sun's been down for hours."
+        self.t += 200
+        self.assertFalse(self.c.backoff_due())
+
+
 class KindsTests(unittest.TestCase):
     def test_kinds_rotate_without_repeats(self):
         kinds = Kinds(random.Random(3))

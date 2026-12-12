@@ -51,6 +51,9 @@ class Timings:
     offer_repeat_s: float = 3600.0  # a thing offered isn't offered again for this long
     music_off_s: float = 600.0  # the music stopped this long ago and stayed off: an event line
     idle_s: float = 3600.0     # Dummy or the USB ports on, and him away from the bench, this long
+    # the late line comes up to this long after 21:00 (two thirds of it after midnight), drawn
+    # each night: not at 21:00:0x every evening (4.4 PR 3 review; spec anti-goal: fixed times)
+    late_jitter_s: float = 2700.0
 
 
 # What Appy runs with. Made for the live test (Tudor: "make it immediate", v4.3.1), then calmed
@@ -138,6 +141,11 @@ class Offers:
             self._last_offered = bool(offered)
             self._said_at = now
 
+    def superseded(self) -> None:
+        """Appy said something else since the last remark: a yes isn't to its offer any more."""
+        with self._lock:
+            self._said_offered, self._said_line = [], ""
+
     def replied(self, text: str) -> tuple[list[str], str]:
         """Something Tudor said: the first thing after a remark is his answer to it; a no keeps
         offers out of remarks for a while (decline_s). A bare yes gives back what the remark
@@ -171,10 +179,12 @@ class Remarks:
                  timings: Timings = Timings(), clock: Callable[[], float] = time.monotonic,
                  log: Callable[[str], None] = print,
                  on_result: Callable[[bool], None] | None = None,
-                 openers=None, hour: Callable[[], int] = lambda: datetime.now().hour):
+                 openers=None, hour: Callable[[], int] = lambda: datetime.now().hour,
+                 rng: random.Random | None = None):
         self._on_due, self._mode, self._t, self._clock, self._log = on_due, mode, timings, clock, log
         # presence.openers.OpenerClock (None: no openers, no event lines; APPY_OPENERS=0)
         self.openers, self._hour = openers, hour
+        self._rng = rng or random.Random()
         self.topics = None  # presence.topics.OpenerTopics, once main.py has made them
         self._on_result = on_result  # told what became of each due line (the printer's marks)
         self._lock = threading.Lock()
@@ -200,6 +210,7 @@ class Remarks:
         self._music_on = False
         self._music_stopped_at: float | None = None
         self._late_done: set[str] = set()       # this night's "late" lines: "21", "00"
+        self._late_wait: dict[str, tuple[float, float]] = {}  # slot: (first seen, its delay)
         self._devices_on: list[str] = []        # Dummy, the USB ports: which are on
         self._devices_since: float | None = None
         self._devices_told = False              # said for this stretch of them being on
@@ -215,7 +226,10 @@ class Remarks:
                 self._bench_at = now
             if 5 <= self._hour() < 21:  # daytime: the next night's "late" lines count again,
                 self._late_done.clear()  # even after a day in focus
+                self._late_wait.clear()
             if place not in ROOM:  # out of the room (a break) or not seen yet
+                if self.openers is not None:
+                    self.openers.left()
                 self._room_since, self._on_break = None, False
                 # back by voice, Places goes out -> corner with no on_arrive (final review)
                 self._arriving = True
@@ -299,8 +313,12 @@ class Remarks:
         if self._music_stopped_at is not None \
                 and now - self._music_stopped_at >= self._t.music_off_s:
             return "music_stopped"
-        if self._late_slot() is not None:
-            return "late"
+        slot = self._late_slot()
+        if slot is not None:
+            jitter = self._t.late_jitter_s * (1.0 if slot == "21" else 2 / 3)
+            seen, delay = self._late_wait.setdefault(slot, (now, self._rng.uniform(0, jitter)))
+            if now - seen >= delay:
+                return "late"
         if self._devices_since is not None and not self._devices_told and place != "workbench":
             idle_from = max(self._devices_since, self._bench_at or self._devices_since)
             if now - idle_from >= self._t.idle_s:
@@ -346,15 +364,19 @@ class Remarks:
             if self._pending is not None and said:
                 kind = self._pending[0]
                 if kind in PROACTIVE:  # the opener clock, not the place's hour
-                    self.openers.said(kind)
+                    self.openers.said(kind, asks="?" in line if line else True)
                     if kind == "event":
                         self._told(self._event)
                 else:
                     self._mark(kind, self._pending[1], self._clock())
+                if self.openers is not None:  # no opener right after it (review)
+                    self.openers.pushed()
                 # the lines that offer things: remarks and "back" lines, and a room opener or
                 # music-stopped line (offering() was told what it may offer, maybe nothing)
                 if kind in ("remark", "back") or self._offering is not None:
                     self.offers.said(self._offering or [], line)
+                else:  # a yes now isn't to an older offer (review)
+                    self.offers.superseded()
             self._pending, self._offering, self._event = None, None, None
         if self._on_result is not None:
             self._on_result(said)
@@ -387,13 +409,26 @@ class Remarks:
         if self.openers is not None:
             self.openers.heard(music)
 
-    def music(self, playing: bool) -> None:
-        """Whether music is playing (main.py's player tick): a stop counts once."""
+    def music(self, playing: bool, by_him: bool = False) -> None:
+        """Whether music is playing (main.py's player tick): a stop counts once. `by_him`: he
+        stopped it ("stop the music", right after a turn of his): no line about the quiet then
+        (4.4 PR 3 review; the spec's "after the last track")."""
         with self._lock:
             if playing:
                 self._music_on, self._music_stopped_at = True, None
             elif self._music_on:
-                self._music_on, self._music_stopped_at = False, self._clock()
+                self._music_on = False
+                self._music_stopped_at = None if by_him else self._clock()
+
+    def appy_spoke(self, source: str) -> None:
+        """main.py: a self-started line of any kind was said (a hello, printer news, a reminder,
+        the startup greeting too): no opener right after it, and a yes from now on isn't to an
+        older remark's offer (4.4 PR 3 review). Remarks and "proactive" lines do this in
+        result()."""
+        if self.openers is not None:
+            self.openers.pushed()
+        if source not in ("remark", "proactive"):
+            self.offers.superseded()
 
     def devices(self, on: list[str] | None) -> None:
         """Which of Dummy and the USB ports ("dummy", "usb") are on, from the power strip; None:

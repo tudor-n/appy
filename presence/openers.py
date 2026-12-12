@@ -54,16 +54,19 @@ class OpenerClock:
             self._fresh(self._clock())
             self._awaiting, self._ignored, self._backed_off_until = [], 0, None
 
-    def said(self, kind: str) -> None:
-        """An "opener", "event" or "backoff" line was said."""
+    def said(self, kind: str, asks: bool = True) -> None:
+        """An "opener", "event" or "backoff" line was said. `asks`: it asked him something; a
+        statement ("The sun's been down for hours.") waits for no answer, so it's never ignored
+        (4.4 PR 3 review: two of those led to "you're in no mood for conversation")."""
         with self._lock:
             now = self._clock()
             self._expire(now)
             if kind == "opener":
                 self._quiet_from = now
                 self._gap *= self._rng.uniform(*self._grow)
-                self._awaiting.append(now)
-            elif kind == "event":
+                if asks:
+                    self._awaiting.append(now)
+            elif kind == "event" and asks:
                 self._awaiting.append(now)
             elif kind == "backoff":
                 self._backed_off_until = now + self._backoff_s
@@ -71,6 +74,20 @@ class OpenerClock:
                 # isn't on the hour mark (scripted, spec anti-goals)
                 self._quiet_from = self._backed_off_until
                 self._ignored, self._awaiting = 0, []
+
+    def pushed(self, min_s: float = 240.0) -> None:
+        """Appy said something else (a remark, a hello, a reminder, an event line): no opener
+        within min_s of it (4.4 PR 3 review: one came 30 s after a remark, and after every
+        hello). Never brings one closer."""
+        with self._lock:
+            now = self._clock()
+            self._quiet_from = max(self._quiet_from, now - self._gap + min_s)
+
+    def left(self) -> None:
+        """He left the room: lines he didn't answer before he went weren't ignored (review: he
+        came back to "Welcome back" and, 30 s later, the back-off line). A back-off stays."""
+        with self._lock:
+            self._awaiting, self._ignored = [], 0
 
     def skip_opener(self) -> None:
         """An opener came due with nothing to talk about: wait the grown gap, nothing awaited."""

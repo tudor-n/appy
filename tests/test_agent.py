@@ -119,6 +119,7 @@ class AgentTurnTests(unittest.TestCase):
             text_chunk(" you?"),
         ]])
         run_quietly(agent, "hi")
+        self.assertTrue(agent.last_turn_ok)
 
         self.assertEqual(speaker.spoken, ["Hello there, my good friend.", "How are you?"])
         self.assertIn(("response", "Hello there, my good friend. How are you?", "happy"), ui.events)
@@ -182,6 +183,7 @@ class AgentTurnTests(unittest.TestCase):
     def test_llm_error_rolls_back_and_reports(self):
         agent, _, _, ui = make_agent([ConnectionError("server down")])
         run_quietly(agent, "hi")  # must not raise
+        self.assertFalse(agent.last_turn_ok)  # 4.4 PR 3 review: main.py doesn't count it said
 
         self.assertEqual([m["role"] for m in agent.messages], ["system"])
         responses = [e for e in ui.events if e[0] == "response"]

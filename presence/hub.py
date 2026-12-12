@@ -100,9 +100,14 @@ class Hub:
         if self.remarks is not None:
             self.remarks.heard_speech(music)
 
-    def music(self, playing: bool) -> None:
+    def music(self, playing: bool, by_him: bool = False) -> None:
         if self.remarks is not None:
-            self.remarks.music(playing)
+            self.remarks.music(playing, by_him)
+
+    def appy_spoke(self, source: str) -> None:
+        """A self-started line was said (main.py; Remarks.appy_spoke)."""
+        if self.remarks is not None:
+            self.remarks.appy_spoke(source)
 
     def devices(self, on: list[str] | None) -> None:
         """Which of Dummy and the USB ports are on (None: the strip couldn't be read)."""

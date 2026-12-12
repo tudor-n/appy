@@ -292,8 +292,8 @@ def main():
         if auto_dj is not None:  # the pause and moved-to-Riff stop rules
             auto_dj.tick(own_playing=own, riff_playing=riffs)
         music_now["playing"] = own or riffs
-        if music_now["hub"] is not None:
-            music_now["hub"].music(own or riffs)
+        if music_now["hub"] is not None:  # a stop right after a turn of his was his own
+            music_now["hub"].music(own or riffs, by_him=time.monotonic() - turn_times["user"] < 20)
 
     # so "resume" follows what Tudor last played (also by hand in Riff), and for the auto-DJ
     music.watch(on_track_change=on_track_change, on_tick=on_player_tick)
@@ -698,7 +698,11 @@ def main():
                                    effort=effort_state["value"], force=None,
                                    act=source not in TALK_ONLY)
                     speaker.wait()
-                    said = True
+                    said = agent.last_turn_ok  # an LLM error rolled it back: not said (review)
+                    if said:
+                        presence.appy_spoke(source)  # no opener right after it
+                        if source in TALK_ONLY:  # HEARING-WORKAROUND(respeaker)
+                            replied_at = time.monotonic()  # his answer needs no "Appy"
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
                     turn_done()  # the remark rules keep quiet for a minute after any turn

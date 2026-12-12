@@ -231,6 +231,18 @@ class ShouldMarkTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_main_review_fixes_for_self_started_turns(self):
+        # 4.4 PR 3 review: a failed turn isn't "said"; any said line pushes the openers back;
+        # his answer to a talk-only line needs no "Appy" while music plays; his own stop isn't
+        # an event
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("said = agent.last_turn_ok", src)
+        self.assertIn("presence.appy_spoke(source)", src)
+        self.assertIn("if source in TALK_ONLY:  # HEARING-WORKAROUND(respeaker)", src)
+        self.assertIn(".music(own or riffs, by_him=", src)
     def test_main_reports_an_alarm_said_only_with_a_reply(self):
         import inspect
 

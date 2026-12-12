@@ -519,7 +519,7 @@ class HubOpenerForwardTests(unittest.TestCase):
             def heard_speech(self, music):
                 calls.append(("heard", music))
 
-            def music(self, playing):
+            def music(self, playing, by_him=False):
                 calls.append(("music", playing))
 
             def devices(self, on):
