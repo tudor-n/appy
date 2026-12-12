@@ -476,6 +476,30 @@ PRESENCE_TOOL_SCHEMAS = [
     },
 ]
 
+# Sent to the model only while the tablet is on (main.py, APPY_TABLET): the workbench tablet is
+# Appy's screen (tablet/)
+TABLET_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "show_on_tablet",
+            "description": (
+                "Put something on the workbench tablet, only when Tudor asks: the last "
+                "screenshot you looked at, the last whiteboard capture, or text you write "
+                "(Markdown; a ```mermaid block is drawn as a diagram)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "what": {"type": "string", "enum": ["last_look", "last_whiteboard", "text"]},
+                    "text": {"type": "string", "description": "for what=text"},
+                },
+                "required": ["what"],
+            },
+        },
+    },
+]
+
 # Sent to the model only when MEMORY_URL is set (see MEMORY_TOOL_SCHEMAS).
 DESK_TOOL_SCHEMAS = [
     {
@@ -763,6 +787,19 @@ def printer_light(on: bool = True) -> str:
     return _printer.light(on) if _printer else _NO_PRINTER
 
 
+_tablet = None  # the workbench tablet (tablet.hub.Tablet), set by main()
+_NO_TABLET = json.dumps({"error": "The tablet isn't set up."})
+
+
+def set_tablet(tablet) -> None:
+    global _tablet
+    _tablet = tablet
+
+
+def show_on_tablet(what: str = "", text: str | None = None) -> str:
+    return _tablet.show(what, text) if _tablet else _NO_TABLET
+
+
 _presence = None  # the presence hub (presence.Hub), set by main()
 
 
@@ -852,6 +889,7 @@ TOOL_MAP = {
     "led_strip_set": led_strip_set,
     "printer_status": printer_status,
     "printer_light": printer_light,
+    "show_on_tablet": show_on_tablet,
 }
 
 # Words that make a message about the weather. "cold"/"hot"/"warm" only about outside ("is it

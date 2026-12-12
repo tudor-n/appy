@@ -833,6 +833,28 @@ class MemoryNoteTests(unittest.TestCase):
         self.assertEqual(self.user_contents(client)[1],
                          "[Memory changed since your last reply: a | b]\n\nagain")
 
+    def test_a_tablet_note_rides_on_the_next_turn_and_stays(self):
+        line = '[Tudor typed on the tablet at 14:02: "M3 x 12, four of them"]'
+        agent, client, _, _ = make_agent([[text_chunk("Got it.")], [text_chunk("M3.")]])
+        agent.note_memory_change("a")
+        agent.note_for_next_turn(line)
+        run_quietly(agent, "hi", hint="[a seed]")
+        self.assertEqual(self.user_contents(client)[0],
+                         f"[Memory changed since your last reply: a]\n\n{line}\n\nhi\n\n[a seed]")
+        run_quietly(agent, "what did I just write?")
+        self.assertEqual(self.user_contents(client)[1], "what did I just write?")
+        history = [m["content"] for m in agent.messages if m["role"] == "user"]
+        self.assertIn(line, history[0])  # the hint went, the note stayed
+        self.assertNotIn("[a seed]", history[0])
+
+    def test_a_tablet_note_survives_a_failed_turn(self):
+        agent, client, _, _ = make_agent([ConnectionError("down"), [text_chunk("ok")]])
+        agent.note_for_next_turn("[n]")
+        run_quietly(agent, "hi")
+        run_quietly(agent, "again")
+        self.assertEqual(self.user_contents(client)[1], "[n]\n\nagain")
+
+
 class ContextSizeTests(unittest.TestCase):
     def test_usage_chunk_sets_context_tokens(self):
         agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(9000, 50)]])
@@ -1592,10 +1614,10 @@ class CacheFriendlyRequestTests(unittest.TestCase):
         run_quietly(agent, "weather?")
         self.assertEqual(ran, [("get_weather", {})])
 
-    def test_main_runs_presence_remark_and_printer_turns_talk_only(self):
+    def test_main_runs_presence_remark_printer_and_tablet_turns_talk_only(self):
         import main
 
-        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer"})
+        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "tablet"})
         self.assertTrue(set(main.TALK_ONLY) <= set(main.SELF_STARTED))
         self.assertNotIn("alarm", main.TALK_ONLY)  # an alarm turn may act, as before
         # main() is one long loop with no seam to drive a turn through, so its wiring is

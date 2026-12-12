@@ -18,6 +18,10 @@ import presence as presence_pkg
 from presence.byes import Byes
 from presence.state import led_on, outlet_on, project_names, today_tasks
 from presence.turns import READS, printer_busy
+import tablet as tablet_pkg
+from tablet.clipboard import Copyable, Klipper
+from tablet.mermaid import Diagrams, llm_fixer
+from tablet.voice import note_line, request_turn, route as tablet_route
 import tools
 from agent import Agent, model_client
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
@@ -62,10 +66,10 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
-SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive")
+SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "tablet")
 # The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
-TALK_ONLY = ("presence", "remark", "printer")
+TALK_ONLY = ("presence", "remark", "printer", "tablet")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 
@@ -104,8 +108,16 @@ def main():
         turn_queue.put(("text", text))
         status.queue_turn()
 
+    # The workbench tablet (tablet/), once it's made below: its APPY tile shows his state too
+    tablet_box: dict = {"tablet": None}
+
+    def emit_status(state: str):
+        ui.status(state)
+        if tablet_box["tablet"]:
+            tablet_box["tablet"].set_appy_state(state)
+
     # Created before the bridge so a message arriving right away finds it
-    status = StatusTracker(lambda state: ui.status(state))
+    status = StatusTracker(emit_status)
     # The memory review coordinator, once memory is set up (the bridge's callbacks need it)
     review_box: dict = {"review": None}
 
@@ -472,6 +484,27 @@ def main():
         threading.Thread(target=memory.upload_leftovers, args=(log.path.parent, log.path),
                          daemon=True).start()
 
+    # The workbench tablet is Appy's screen (APPY_TABLET=0 turns it off): notes typed there
+    # come to the overlay and to his next turn; a measurement request is said once
+    copyable, clipboard = Copyable(), Klipper()
+
+    def on_tablet_note(note: dict):
+        print(f"[tablet] note: {note['text'][:60]!r}")
+        ui.note(note["id"], note["text"], (note.get("at") or "")[11:16])
+        agent.note_for_next_turn(note_line(note))
+        copyable.offer(note["text"], "note")
+
+    def on_tablet_request(req: dict):
+        print(f"[tablet] measurement request: {len(req['items'])} item(s)")
+        if presence.is_present() and tools.current_mode() != "focus":
+            queue_self_started("tablet", request_turn(req))
+
+    tablet = tablet_box["tablet"] = tablet_pkg.build(
+        on_note=on_tablet_note, on_request=on_tablet_request,
+        diagrams=Diagrams(fix=llm_fixer(JsonLLM(client, os.getenv("MODEL", "google/gemma-4-26b-a4b"),
+                                                max_tokens=1200))))
+    tools.set_tablet(tablet)
+
     agent = Agent(
         client,
         model=model,
@@ -482,7 +515,8 @@ def main():
                + (tools.PRESENCE_TOOL_SCHEMAS if presence.remarks is not None else [])
                + (power_strip.schemas() if power_strip else [])
                + (led_strip.schemas() if led_strip else [])
-               + (printer.schemas() if printer else [])),
+               + (printer.schemas() if printer else [])
+               + (tools.TABLET_TOOL_SCHEMAS if tablet else [])),
         speaker=speaker,
         ui=ui,
         status=status,
@@ -500,6 +534,9 @@ def main():
     )
     if printer:
         printer.start()  # its events can queue printer news from now on
+    if tablet:  # after the agent: a note typed on the tablet goes to it
+        tablet.set_appy_state(status.state)
+        tablet.start(os.getenv("APPY_TABLET_HOST", "0.0.0.0").strip() or "0.0.0.0", tablet_pkg.PORT)
 
     # Presence's bye: ready-made lines, their audio made now, so it plays the moment Tudor
     # steps through the door (the model was 1-11 s late, he was out of earshot)
@@ -528,6 +565,27 @@ def main():
             if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
                 turn_queue.put(("voice", spoken, getattr(spoken, "began", None),
                                 getattr(spoken, "utterance", None)))
+
+    def say_ready(user_text: str, line: str, expression: str, source: str):
+        """Say a line made in code (no model round), and keep it in the history."""
+        turn_started()
+        presence.heard()
+        tools.new_turn(user_text)
+        log.user(text=user_text, source=source)
+        ear.pause()
+        try:
+            print(f"Appy [{expression}]: {line}\n", flush=True)
+            speaker.speak(line)
+            now = datetime.now()
+            agent.record_said(user_text, line, expression,
+                              stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
+                                                     now.strftime("%a %-d %b %Y"),
+                                                     presence.place_words()))
+            speaker.wait()
+        finally:
+            ear.resume(grace=ECHO_GRACE_S)
+            ducker.release("user")
+            turn_done()
 
     threading.Thread(target=_voice_forwarder, daemon=True).start()
     # Pre-heat the LLM server's KV cache in the background; the first turn waits for it
@@ -646,6 +704,12 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
+            # "pair the tablet", "copy that": done in code, said as a ready-made line
+            if tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard)):
+                turn_times["user"] = time.monotonic()
+                say_ready(user_input, *ready, source=source)
+                continue
+
             turn_times["user"] = time.monotonic()
             turn_started()
             # a turn of his (not any voice: the DJ's lyrics start the ear too) means he's here
@@ -701,6 +765,8 @@ def main():
             review_box["review"].stop()
         if desk_view:
             desk_view.stop()
+        if tablet:
+            tablet.stop()
         if memory:
             uploaded = memory.upload_log(log.path)
             print(f"[memory] log {'uploaded' if uploaded else 'kept locally'}")
