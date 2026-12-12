@@ -284,25 +284,25 @@ class HelloTests(unittest.TestCase):
         self.addCleanup(gs.install, None)
 
     def test_hello_gets_a_seed_as_a_separate_note(self):
-        text = hello_turn(None, True, "desk", "banter", 21)
+        text = hello_turn(600, "desk", "banter", 21)
         body, note = gs.split_note(text)
         self.assertRegex(note, r"^\[For your greeting, a real thing you could mention, or not: "
                                r"(Fifi passed her health check|he likes apples)\]$")
         self.assertTrue(body.endswith("something is due soon."))
 
     def test_no_seed_for_a_quick_trip_or_off_banter(self):
-        self.assertNotIn("could mention", hello_turn(40, False, "desk", "banter", 15))
-        self.assertIsNone(hello_turn(600, False, "desk", "focus", 15))
+        self.assertNotIn("could mention", hello_turn(40, "desk", "banter", 15))
+        self.assertIsNone(hello_turn(600, "desk", "focus", 15))
 
     def test_hello_with_news_uses_one_seed(self):
-        text = hello_with_news(600, False, "desk", "banter", 15, lambda: "the print finished")
+        text = hello_with_news(600, "desk", "banter", 15, lambda: "the print finished")
         self.assertIn("Also tell him: the print finished.", text)
         self.assertIn("could mention", text)
         self.assertIsNotNone(self.s.pick("text"))  # the other seed is still there
 
     def test_without_seeds_the_hello_is_unchanged(self):
         gs.install(None)
-        self.assertTrue(hello_turn(None, True, "desk", "banter", 21).endswith("something is due soon."))
+        self.assertTrue(hello_turn(600, "desk", "banter", 21).endswith("something is due soon."))
         self.assertEqual(gs.fill_later("[presence] Greet him."), "[presence] Greet him.")
 
 
@@ -325,7 +325,7 @@ class EarlyHelloTests(unittest.TestCase):
 
     def test_a_hello_before_the_seeds_exist_gets_one_at_its_turn(self):
         gs.expect()  # main.py, before presence starts
-        text = hello_turn(None, True, "desk", "banter", 15)
+        text = hello_turn(600, "desk", "banter", 15)
         self.assertNotIn("could mention", text)
         s = self.seeds()
         gs.install(s)
@@ -340,13 +340,13 @@ class EarlyHelloTests(unittest.TestCase):
         s = self.seeds()
         gs.install(s)
         s.refresh_async()
-        text = hello_turn(None, True, "desk", "banter", 15)  # the camera's thread: no waiting
+        text = hello_turn(600, "desk", "banter", 15)  # the camera's thread: no waiting
         self.gathered.set()
         self.assertIn("Fifi passed her health check", gs.fill_later(text, wait_s=2))
 
     def test_a_gathering_that_takes_too_long_leaves_the_hello_without_a_seed(self):
         gs.expect()
-        text = hello_turn(None, True, "desk", "banter", 15)
+        text = hello_turn(600, "desk", "banter", 15)
         gs.install(self.seeds())  # never gathered
         filled = gs.fill_later(text, wait_s=0.01)
         self.assertTrue(filled.endswith("something is due soon."), filled)

@@ -112,10 +112,9 @@ def _start(queue, mode, state, env, data, models_dir, sysfs, without, kept_news=
     door = config.load_door(data / "presence.json")
     remarks = remarks_for(queue, mode, state, env, on_printer_said)
 
-    def on_arrive(away, first, place):
+    def on_arrive(away, first, place):  # `first` (of the day): the start greets him now (4.4)
         remarks.arrived()  # no remark where he arrives: the hello is the line (Tudor)
-        queue("presence", hello_with_news(away, first, place, mode(), datetime.now().hour,
-                                          kept_news))
+        queue("presence", hello_with_news(away, place, mode(), datetime.now().hour, kept_news))
 
     places = Places(
         door,

@@ -45,7 +45,7 @@ def main() -> int:
 
     def arrive(away, first, place):
         remarks.arrived()
-        said = hello_turn(away, first, place, "banter", datetime.now().hour)
+        said = hello_turn(away, place, "banter", datetime.now().hour)
         away_txt = "start" if away is None else f"{away / 60:.1f} min out"
         print(f"\n>>> ARRIVED at {place} ({away_txt}, first today: {first}): "
               f"{'Appy would say hello' if said else 'no hello'}")

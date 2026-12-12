@@ -35,44 +35,40 @@ def _where(place: str) -> str:
     return PLACE_WORDS.get(place, "in the room")
 
 
-def hello_turn(away_s: float | None, first_today: bool, place: str, mode: str,
+def hello_turn(away_s: float | None, place: str, mode: str,
                hour: int, printer: str | None = None) -> str | None:
-    """What Appy is told when Tudor comes into the room, or None to say nothing: banter mode
-    only, the first time today or whenever he comes back in (not after a restart: he never
-    left)."""
-    if mode != "banter":
-        return None
-    back = away_s is not None
-    if not (first_today or back):
+    """What Appy is told when Tudor comes back into the room, or None to say nothing: banter
+    mode only, whenever he comes back in. The first sighting after a start (`away_s` None) gets
+    nothing: every start greets him on its own (startup.py, 4.4; Tudor: the camera's first
+    hello of the day always came at the coding desk, right at the start)."""
+    if mode != "banter" or away_s is None:
         return None
     when = _part_of_day(hour)
-    if back and away_s < QUICK_TRIP_S:
+    if away_s < QUICK_TRIP_S:
         what = (f"Tudor just came back into the room from a quick trip out; he's "
                 f"{_where(place)}, and it's {when}.")
-    elif back:
+    else:
         what = (f"Tudor just came back into the room after {_duration(away_s)} out; he's "
                 f"{_where(place)}, and it's {when}.")
-    else:
-        what = f"You're seeing Tudor for the first time today; he's {_where(place)}, and it's {when}."
     if printer:  # the printer news kept while he was out (printer_news.py)
         what += f" Also tell him: {printer}."
     # One real thing of his, picked by code (greeting_seeds.py): asked for "something specific"
     # with nothing given, the model said the same hello (QA 2026-12-09: 4 distinct of 10). Its
     # own paragraph, split off by main.py so the attachers don't match on it
     import greeting_seeds
-    seed = "" if back and away_s < QUICK_TRIP_S else greeting_seeds.hello_note()
+    seed = "" if away_s < QUICK_TRIP_S else greeting_seeds.hello_note()
     return (f"[presence] {what} Greet him in one short line, casual: something specific (what "
             f"you two were on, or the time of day), not a stock line. No question unless "
             f"something is due soon." + (f"\n\n{seed}" if seed else ""))
 
 
-def hello_with_news(away_s: float | None, first_today: bool, place: str, mode: str, hour: int,
+def hello_with_news(away_s: float | None, place: str, mode: str, hour: int,
                     kept_news: Callable[[], str | None] | None) -> str | None:
     """The hello, also telling him the printer news kept while he was out. The news is taken
     only when there is a hello: otherwise it stays kept, and printer_news says it on its own."""
-    if kept_news is None or hello_turn(away_s, first_today, place, mode, hour) is None:
-        return hello_turn(away_s, first_today, place, mode, hour)
-    return hello_turn(away_s, first_today, place, mode, hour, printer=kept_news())
+    if kept_news is None or hello_turn(away_s, place, mode, hour) is None:
+        return hello_turn(away_s, place, mode, hour)
+    return hello_turn(away_s, place, mode, hour, printer=kept_news())
 
 
 def bye_turn(mode: str) -> str | None:
