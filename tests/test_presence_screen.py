@@ -185,6 +185,41 @@ class TopicTests(ScreenBase):
         self.assertIsNone(w.topic())
 
 
+class RealActivityTests(unittest.TestCase):
+    """With activity.Activity itself (review, 4.5 PR 5): the place and today's total come from
+    one reading."""
+
+    def test_a_tab_switch_to_another_project_isnt_given_the_old_ones_time(self):
+        import tempfile
+
+        from activity import Activity
+        t = [1_800_000_000.0]
+        project = ["appy"]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        a = Activity(tmp.name, clock=lambda: t[0],
+                     procs=lambda: {100: (1, "konsole"), 200: (100, "claude")},
+                     cwd_of=lambda pid: "/x", project_of=lambda cwd: project[0])
+        a.event({"kind": "hello", "windows": [], "active": {
+            "id": "w1", "cls": "org.kde.konsole", "df": "org.kde.konsole", "caption": "appy",
+            "pid": 100}})
+        w = ScreenWatch(a, today=lambda: DAY)
+        for _ in range(80):                             # 40 min on appy
+            t[0] += 30
+            a.tick()
+        project[0] = "fifi"                             # a Konsole tab switch
+        for _ in range(80):                             # 40 min on fifi
+            t[0] += 30
+            a.tick()
+        topic = w.topic()
+        self.assertIn("Claude Code on fifi", topic.text)
+        self.assertNotIn("today", topic.text)           # fifi has 40 min, not appy's 1 h 20
+        self.assertRegex(topic.text, r"for the last (39|40) min$")  # within a tick
+        t[0] += 60 * 60
+        a.tick()
+        self.assertIsNone(w.event())                    # 1 h 40 min, not 2 h 20 min
+
+
 class BuildTests(unittest.TestCase):
     def test_build_switches(self):
         a = FakeActivity(lambda: 0.0)

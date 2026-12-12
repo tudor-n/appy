@@ -323,6 +323,44 @@ class EventsTests(Base):
         self.later(a, 60)
         self.assertLessEqual(a.stretch()[1], 90)
 
+    def test_a_new_project_in_the_same_window_is_a_new_stretch(self):
+        # review (4.5 PR 5): a Konsole tab switch only changes the caption; the tick finds the
+        # other Claude, and the stretch has to follow, or "Claude Code on fifi" got appy's time
+        a = self.make()
+        self.hello(a)
+        self.later(a, 40 * 60)
+        self.cwds[102] = "/x/fifi"
+        self.later(a, 60)
+        place, seconds = a.stretch()
+        self.assertEqual(place, "Claude Code on fifi")
+        self.assertLessEqual(seconds, 60)
+        now = a.on_screen()
+        self.assertEqual((now["place"], now["current"]["project"]), ("Claude Code on fifi", "fifi"))
+        self.assertAlmostEqual(now["seconds"], seconds)
+        self.assertLessEqual(now["total"], 60)          # fifi's time today, not appy's
+        self.assertAlmostEqual(a.today()["projects"]["appy"], 40 * 60, delta=31)
+
+    def test_claude_starting_in_the_terminal_moves_the_stretch(self):
+        del self.procs[102]
+        a = self.make()
+        self.hello(a)
+        self.later(a, 600)
+        self.assertEqual(a.stretch()[0], "the terminal")
+        self.procs[102] = (101, "claude")
+        self.later(a, 30)
+        self.assertEqual(a.stretch()[0], "Claude Code on appy")
+        self.assertEqual(a.on_screen()["place"], "Claude Code on appy")
+
+    def test_on_screen(self):
+        a = self.make()
+        self.assertIsNone(a.on_screen())
+        self.hello(a, active=FIREFOX)
+        self.later(a, 300)
+        now = a.on_screen()
+        self.assertEqual((now["place"], now["current"]["app"]), ("Firefox", "Firefox"))
+        self.assertAlmostEqual(now["seconds"], 300)
+        self.assertAlmostEqual(now["total"], 300, delta=1)
+
     def test_opened_and_switch_events(self):
         a = self.make()
         got = []

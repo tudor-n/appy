@@ -419,10 +419,17 @@ class Activity:
         self._dirty = True
 
     def tick(self) -> None:
-        """Every TICK_S: count the time, and look for a Claude started since the switch."""
+        """Every TICK_S: count the time, and look for a Claude started (or another project, a
+        terminal tab switch) since the switch. The time so far is the old place's; a new place
+        moves the stretch, as a switch of window does (4.5 PR 5 review)."""
         with self._lock:
+            now = self._clock()
+            self._accrue(now)
+            before = self.place()
             self._scan_claude()
-            self._accrue(self._clock())
+            place = self.place()
+            if before is not None and place is not None and place != before:
+                self._move_stretch(before, place, now)
 
     def _load(self, day: date) -> dict:
         blank = {"date": day.isoformat(), "apps": {}, "projects": {}, "switches": 0, "opened": {}}
@@ -474,6 +481,24 @@ class Activity:
             if self._current is None or self._stretch is None:
                 return None
             return self._stretch[0], self._clock() - self._stretch[1]
+
+    def on_screen(self) -> dict | None:
+        """What's in front, read at once (4.5 PR 5 review: the place, the stretch and the totals
+        read apart could be two different windows): {"place", "seconds" (its stretch),
+        "current" (as current()), "total" (today's time for that place: the project's for
+        Claude Code on one, the app's otherwise, None for Claude Code on no one project)}."""
+        with self._lock:
+            got = self.stretch()
+            cur = self.current()
+            if got is None or cur is None:
+                return None
+            place = self.place()
+            seconds = got[1] if got[0] == place else 0.0
+            if cur["claude"]:
+                total = self._day["projects"].get(cur["project"], 0) if cur["project"] else None
+            else:
+                total = self._day["apps"].get(cur["app"], 0)
+            return {"place": place, "seconds": seconds, "current": cur, "total": total}
 
     def hint(self) -> str:
         """The line on Tudor's turns, or "" when nothing's known."""

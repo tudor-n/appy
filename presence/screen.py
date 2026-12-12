@@ -79,11 +79,10 @@ class ScreenWatch:
     def event(self) -> ScreenEvent | None:
         """The screen event due now, if any: back, then opened, then stretch."""
         with self._lock:
-            got = self.activity.stretch()
-            cur = self.activity.current()
-            if got is None or cur is None or self._quiet(cur):
+            now = self.activity.on_screen()  # one reading: place, stretch and totals agree
+            if now is None or self._quiet(now["current"]):
                 return None
-            place, seconds = got[0], self._held(got[1])
+            cur, place, seconds = now["current"], now["place"], self._held(now["seconds"])
             day = self._today().isoformat()
             if self._stretch_told == place and seconds < STRETCH_S:
                 # that stretch ended: back at it with a fresh one (a detour elsewhere doesn't
@@ -163,21 +162,16 @@ class ScreenWatch:
     def topic(self) -> Topic | None:
         """One fact about what he's on now, for a `screen` opener; None if nothing (yet)."""
         with self._lock:
-            got = self.activity.stretch()
-            cur = self.activity.current()
-            if got is None or cur is None or self._quiet(cur):
+            now = self.activity.on_screen()
+            if now is None or self._quiet(now["current"]):
                 return None
-            place, seconds = got[0], self._held(got[1])
+            place, seconds = now["place"], self._held(now["seconds"])
             if seconds < OPENER_MIN_S:
                 return None
             key = f"screen:{self._today().isoformat()}:{place}"
             if not self._fresh(key):
                 return None
-            today = self.activity.today()
-            if cur.get("claude") and cur.get("project"):
-                total = (today.get("projects") or {}).get(cur["project"], 0)
-            else:
-                total = (today.get("apps") or {}).get(cur.get("app"), 0)
+            total = now["total"] or 0
             if total >= TOTAL_MIN_S and total >= 2 * seconds:
                 text = f"on the laptop, he's spent {span(total)} in {place} today"
             else:

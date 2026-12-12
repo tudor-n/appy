@@ -278,6 +278,17 @@ class FakeActivity:
         return {"app": self.app, "project": self.project, "claude": self.project is not None,
                 "since": self.since, "window": {"cls": self.cls, "df": "", "caption": ""}}
 
+    def on_screen(self):
+        self._check()
+        if self.app is None:
+            return None
+        if self.project:
+            total = self.totals["projects"].get(self.project, 0)
+        else:
+            total = self.totals["apps"].get(self.app, 0)
+        return {"place": self.place(), "seconds": self.clock() - self.since,
+                "current": self.current(), "total": total}
+
     def recent_opened(self, within_s=600):
         self._check()
         return [(t, a) for t, a in self.opened if self.clock() - t <= within_s]
