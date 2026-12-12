@@ -50,7 +50,13 @@ class VersionTests(unittest.TestCase):
         s = {"jv4.4.2": "- c", "jv4.4.1": "- b", "jv4.4.0": "- a"}
         self.assertEqual(startup.news_since("jv4.4.0", "jv4.4.2", s),
                          "jv4.4.1:\n- b\n\njv4.4.2:\n- c")
-        self.assertEqual(startup.news_since(None, "jv4.4.2", s), "jv4.4.2:\n- c")  # first ever
+        # first start ever: the whole current release (mock-main QA 12 Dec: all of 4.4 merged
+        # before the first 4.4 start told only jv4.4.3's news), not older ones
+        s_old = dict(s, **{"jv4.3.4": "- old"})
+        self.assertEqual(startup.news_since(None, "jv4.4.2", s_old),
+                         "jv4.4.0:\n- a\n\njv4.4.1:\n- b\n\njv4.4.2:\n- c")
+        self.assertEqual(startup.news_since(None, "jv4.4.1", s_old),
+                         "jv4.4.0:\n- a\n\njv4.4.1:\n- b")
         self.assertIsNone(startup.news_since("jv4.4.2", "jv4.4.2", s))
         self.assertIsNone(startup.news_since("jv4.4.2", "jv4.4.1", s))  # an older checkout
         self.assertEqual(startup.news_since("jv4.3.4", "jv4.4.1", {"jv4.4.1": "- b"}),
