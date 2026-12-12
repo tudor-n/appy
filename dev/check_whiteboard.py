@@ -8,6 +8,10 @@ every step's image and the Markdown.
                                                               # camera when Dummy's server is off)
     .venv/bin/python dev/check_whiteboard.py --synthetic      # a drawn test board
 
+Prints where the board is (its size in the camera's pixels) and which way found it: "bright"
+(a bright region), "edges" (its frame's outline) or "model" (the model's box, on the whole
+frame). --crop-from-model asks the model where the board is even when it's found locally.
+
 Options: --out DIR (default: a new temp dir), --env PATH (default: .env here, else
 ~/dev/appy-main/.env). Needs `cd tablet/mermaid && npm ci` for the diagrams.
 """
@@ -27,6 +31,8 @@ import numpy as np  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 
 
+WAYS = {"bright": "the local bright region", "edges": "the local frame outline (edges)",
+        "model": "the model's box", "whole frame": "nothing (the whole frame was read)"}
 SCRIPT_FONT = "/usr/share/fonts/opentype/urw-base35/Z003-MediumItalic.otf"
 
 
@@ -93,6 +99,8 @@ def main() -> int:
     src.add_argument("image", nargs="?", help="a photo of a whiteboard")
     src.add_argument("--dummy", action="store_true", help="grab Dummy's full frame")
     src.add_argument("--synthetic", action="store_true", help="draw a test board")
+    ap.add_argument("--crop-from-model", action="store_true",
+                    help="ask the model where the board is even when it's found locally")
     ap.add_argument("--out", help="where to save the outputs (default: a new temp dir)")
     ap.add_argument("--env", help="the .env with BASE_URL, API_KEY, MODEL")
     args = ap.parse_args()
@@ -137,10 +145,12 @@ def main() -> int:
     job = Whiteboard(None, llm, diagrams, store_dir=out)  # no desk, no tablet, no queue
 
     print(f"frames: {len(frames)} x {frames[0].shape[1]}x{frames[0].shape[0]} (grab {grab_s:.2f} s)")
-    print(f"board check: {board.looks_like_board(board.sharpest(frames)[0])}")
+    local = board.find_board(board.sharpest(frames)[0])
+    print("found locally: " + (f"{local.how}, {local.size[0]}x{local.size[1]} px"
+                               if local else "no"))
     t = time.monotonic()
     try:
-        cap = job.process(frames)
+        cap = job.process(frames, crop_from_model=args.crop_from_model)
     except NotABoard:
         print("not a board (the cheap check or the model said so)")
         return 1
@@ -162,7 +172,10 @@ def main() -> int:
     (out / "whiteboard.md").write_text(md, encoding="utf-8")
     (out / "reading.json").write_text(json.dumps(cap.reading, indent=2, ensure_ascii=False))
 
-    print(f"sharpness: {[round(s) for s in cap.scores]}; corners found: {cap.quad is not None}")
+    f = cap.found
+    print(f"sharpness: {[round(s) for s in cap.scores]}")
+    print(f"the board: found by {WAYS.get(f.how, f.how)}, {f.size[0]}x{f.size[1]} px in the "
+          f"frame, box {f.box}; corners {'found (straightened)' if f.quad is not None else 'not found (cut out)'}")
     print("\nThe model's JSON:")
     print(json.dumps(cap.reading, indent=2, ensure_ascii=False))
     print(f"\nTo-dos (code rules + the model): {cap.todos}")
@@ -170,6 +183,9 @@ def main() -> int:
         state = "drawn" if d["drawn"] else ("couldn't draw: crop" if d["crop"] is not None
                                            else "couldn't draw: whole photo")
         print(f"Diagram {d['caption']!r}: {state}")
+    if cap.unreadable_board:
+        print(f"\nMostly unreadable (the board is {f.size[0]} px wide): Appy would show the photo, "
+              "file nothing, and say why")
     print("\nTimings: " + ", ".join(f"{k} {v:.2f} s" for k, v in cap.timings.items())
           + f", total {total:.2f} s")
     print(f"\nMarkdown:\n{md}")
