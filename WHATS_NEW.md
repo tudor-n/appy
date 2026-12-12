@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.4
+- Now and then, in a quiet moment while he's settled at the desk, you bring up what he's doing on the laptop yourself: a long stretch on one project, opening the slicer or KiCad, or coming back to a project after a few days away. Never on every window switch, and never anything from a browser or chat title.
+
 ## jv4.5.3
 - "Grab the whiteboard" (or "for Fifi"): with Dummy's camera turned to the board, you read it in the background, file the text word for word as a desk note, turn the to-dos into tasks and draw the diagrams on the tablet. What you can't read, you say so; you never guess.
 - If the camera isn't turned back afterwards, you remind him once after a quarter of an hour.
