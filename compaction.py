@@ -44,6 +44,9 @@ MODE_TOOLS = frozenset({"set_mode"})
 # what Appy said back is kept, so he still knows he said it (tests keep this in sync with
 # presence/turns.py).
 PRESENCE_TAG = "[presence] "
+# every self-started prompt's tag: the tablet's measurement-request turn (tablet/voice.py
+# request_turn) is one too. (The memory log leaves these turns out by their log source.)
+SELF_STARTED_TAGS = (PRESENCE_TAG, "[tablet] ")
 PRESENCE_LINE = "(Appy spoke up on its own; Tudor said nothing)"
 # Start of the greeting seed (PR #47), a hint for Appy's hello appended to Tudor's first
 # message as its own last paragraph. He didn't say it, so it stays out of GOAL and FACTS.
@@ -127,20 +130,28 @@ def _is_presence_prompt(text: str) -> bool:
     turn's own text is the last paragraph (agent.run_turn: notes, attached notes, then the
     text), so only that one counts: a memory note quoting a prompt, or Tudor pasting one
     above his question, is still something he said."""
-    return text.rsplit("\n\n", 1)[-1].startswith(PRESENCE_TAG)
+    return text.rsplit("\n\n", 1)[-1].startswith(SELF_STARTED_TAGS)
 
 
 def render(messages: list[dict]) -> str:
     """Plain-text transcript for the summariser, with tool output cut short,
     placeholders for pruned tool output left out, and Appy's own prompts for turns he
-    started himself (presence) replaced by a marker."""
+    started himself (presence, the tablet's requests) replaced by a marker."""
     lines = []
     hidden_calls = set()  # ids of MODE_TOOLS calls, so their results are skipped too
     for msg in messages:
         role, content = msg.get("role"), msg.get("content")
         if role == "user" and content:
             text = _without_greeting_seed(TURN_STAMP.sub("", str(content), count=1))
-            lines.append(PRESENCE_LINE if _is_presence_prompt(text) else f"User: {text}")
+            if _is_presence_prompt(text):
+                # only the prompt (the last paragraph) goes: notes in front of it (a note
+                # typed on the tablet, memory changes) are kept
+                front = text.rpartition("\n\n")[0]
+                if front.strip():
+                    lines.append(f"User: {front}")
+                lines.append(PRESENCE_LINE)
+            else:
+                lines.append(f"User: {text}")
         elif role == "assistant":
             if content:
                 lines.append(f"Appy: {content}")
