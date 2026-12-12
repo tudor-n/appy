@@ -21,3 +21,8 @@
 - It's on the tablet too: the cleaned-up photo, the text and the diagrams. "Copy that" puts it on
   your clipboard, ready for Claude.
 - If you forget to turn the camera back, I'll remind you once after a quarter of an hour.
+- I find the board even when it's small in the picture on a light wall: by its frame, or by
+  asking my model where it is. I only say I can't see it when the model can't either.
+- If I can see the board but can't read most of it, I say so and why (usually: it's too small in
+  the picture, move the camera closer), show you the photo, and file nothing. A diagram I can't
+  read shows as its photo, not as boxes of question marks.

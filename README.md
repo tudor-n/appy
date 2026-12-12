@@ -413,15 +413,27 @@ the whiteboard for Fifi"). Appy says "on it" and reads it in the background (`wh
 design in `docs/superpowers/specs/2026-12-12-vision-design.md`, piece 4); 10-30 s later he says
 one line: "Got it: two to-dos and a diagram, filed under Fifi. It's on the tablet."
 
-- **What it does:** three frames over a second, keeps the sharpest; checks it's a board (a large,
-  bright, colourless, solid region: Dummy's white bench with its black mat isn't one); finds the
-  board's corners and flattens it (the whole frame if it can't); cleans it (divides by a blurred
-  copy, so glare goes and the board turns white). Gemma reads the cleaned photo in one side call
-  (reasoning off, JSON, ~10-15 s): the text copied exactly, unreadable parts listed, never
-  guessed, and each diagram as Mermaid. To-dos are lines the board marks (a box, `TODO`, `to do:`,
+- **What it does:** three frames over a second, keeps the sharpest; finds the board: first
+  locally, as a large bright, colourless, solid region (not one mostly at full white: that's a
+  window), else by its frame (a closed four-sided outline from the edges, plain and colourless
+  inside: a board as grey as a light wall, a third of the frame wide). If neither finds it, a
+  small side call (~2.5 s) asks Gemma on the whole frame whether there's a whiteboard and where;
+  only then is "I don't see the board" said, when Gemma says there's none. The board is
+  straightened from its corners (or cut out of Gemma's padded box, straightened when its frame
+  shows inside), so the read sees the board alone at the most detail it can. It's cleaned
+  (divides by a blurred copy, so glare goes and the board turns white). Gemma reads it in one
+  side call (reasoning off, JSON, ~6-10 s): the text copied exactly, unreadable parts listed,
+  never guessed, and each diagram as Mermaid. To-dos are lines the board marks (a box, `TODO`, `to do:`,
   items under a "To do" heading). Diagrams are drawn with the tablet's Mermaid renderer (one fix
   by the model); one that won't draw shows as the cropped photo of that area, "couldn't turn this
-  into a diagram".
+  into a diagram". One whose labels are mostly "???", "[?]" or empty isn't drawn: its photo shows
+  instead, "couldn't read this diagram", and the desk note has no Mermaid for it.
+- **A board it can't read:** when most of it is unreadable (60% of its lines, diagrams and listed
+  unreadable parts; 40% when the board is under 1000 px wide in the frame, where the model has
+  made labels up; `whiteboard/read.py`), nothing is filed and no tasks: the photo is shown on the
+  tablet and kept, and Appy says he could see the board but couldn't read most of it, and why
+  (the board's width in pixels: "the camera's too far, move it closer"; else glare or faint
+  marker). On the first real test (T1) the board was ~500 px wide, letters ~10 px: unreadable.
 - **Where it goes:** a desk note "Whiteboard, 12 Dec: <title>" in the project named (General when
   none is named or the desk doesn't know it), with the Markdown and the Mermaid as fenced blocks
   under it, and each to-do as a task there. The photo and the Markdown stay on the laptop:
@@ -444,8 +456,10 @@ one line: "Got it: two to-dos and a diagram, filed under Fifi. It's on the table
   tablet) is where Dummy's server is.
 - **Check (test T1):** `.venv/bin/python dev/check_whiteboard.py photo.jpg` (or `--dummy` for the
   camera, `--synthetic` for a drawn test board) runs the whole read against the Mac with nothing
-  filed or shown, prints the JSON, the to-dos and the timings, and saves every step's image and
-  the Markdown to a temp dir.
+  filed or shown, prints where the board is (its size in pixels and which way found it: bright
+  region, frame edges or the model's box), the JSON, the to-dos and the timings, and saves every
+  step's image and the Markdown to a temp dir. `--crop-from-model` asks Gemma where the board is
+  even when it's found locally.
 - **Needs on the Mac:** the desk's multi-line note body is new. Until `appy_memory` is deployed
   (`appy_memory/deploy/deploy.sh`), the desk keeps only the note's title line and Appy says the
   full text is in the `.md` on the laptop.

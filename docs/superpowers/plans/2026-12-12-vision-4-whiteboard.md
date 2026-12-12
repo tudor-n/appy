@@ -200,3 +200,68 @@ class Whiteboard:
   is kept for a line in a TODO section or marked "(todo)" (this replaces the "only the code
   rules decide" note above for those lines); a plain list without a heading still gives none.
 - **Tablet in the line:** `_show` gives a reason like `_file` ("it's off" / "couldn't show it").
+
+### Real test (T1) fixes
+
+T1 was run on real 1920×1080 stills from Dummy's camera (kept out of git): the board, with an
+aluminium frame, hangs on a light grey wall tilted ~20°, 503×342 px in the frame (~9% of it),
+beside a blown-out window, a person, a poster and a lamp. Its writing is ~10 px high: too small
+to read from there, so "couldn't read most of it" is the right outcome. The tests reproduce it
+with a synthetic scene (`tests/test_whiteboard_board.light_wall`).
+
+- **The cheap check is no longer the gate.** On T1 the bright-region mask held only the window
+  (17%, solidity 0.71); the board is as grey as the wall (V ~100-136 vs ~108-149), so no
+  brightness threshold separates it. `board.find_board` tries the bright region (now refusing a
+  region mostly at full white: a window passed every other test in the synthetic scene), then
+  the **edges** way: Canny (20/60) at 960 wide, gaps closed (5, 9 px), the largest closed outline
+  whose hull is 2-90% of the frame, filled ≥ 0.85, four convex corners, aspect ≤ 3, and inside
+  colourless, not dark and ≥ 60% one tone (the poster fails on colour, a screen on darkness).
+  It finds the T1 board on all four saved frames in ~20 ms.
+- **Then the model:** with no local find, `read.locate_board` asks Gemma on the whole frame
+  (1280 wide, reasoning off) for `is_whiteboard` and the box. Asked for `[left, top, right,
+  bottom]` it answered in its own detection order `[top, left, bottom, right]` (T1, 6 of 6), so
+  the box's edges are **named** (`{top, left, bottom, right}`), which came back right. The read
+  prompt's diagram boxes kept the list: there the model followed the asked order (synthetic
+  board, box matches the drawn diagram). `board.in_box` pads the box 8% a side and looks for the
+  frame inside (an outline ≥ 30% of the box) to straighten; else the padded box is cut out.
+  Only the model says "no board"; if the side call fails, the whole frame is read as before. A
+  local find that the read calls no board (a window, a sheet of paper) gets one locate and a
+  second read.
+- **The read sees the board alone** (straightened or cut out), never the whole frame when the
+  board is found. The Mac's time per image was the same for 300 to 1920 px wide crops (~2.2 s
+  for a one-word answer), i.e. the server feeds the vision encoder a fixed size; so no local
+  upscale of a small crop.
+- **The reminder** goes by `same_view` alone: a board only the model found isn't found in a
+  640-wide preview.
+- **Mostly unreadable** (`read.mostly_unreadable`): a line is unreadable when ≥ 50% of its words
+  are placeholders (`[?]`, `???`, `[-]`, `[unreadable]`, `[box]`: the model wrote all of these on
+  live runs; `[unreadable]`/`[illegible]` in a line become `[?]`), a diagram when ≥ 50% of its
+  labels are placeholders, empty or only "box"/"text". The board is mostly unreadable when ≥ 60%
+  (`MOSTLY_UNREADABLE`) of its parts (lines, diagrams, and each part the model lists as
+  unreadable) are, or ≥ 40% (`SMALL_BOARD_UNREADABLE`) on a board under 1000 px wide
+  (`SMALL_BOARD_PX`): on one T1 run the model made up labels ("Router Core", "Control Plane")
+  while listing "text inside boxes and labels" as unreadable, half its parts. Then: no desk note,
+  no tasks, nothing to copy; the photo is kept and shown on the tablet ("couldn't read most of
+  it"); the line gives the board's width in pixels and "the camera's too far, move it closer"
+  (else glare, faint marker or blur). A read that runs past its token limit on a board under
+  `SMALL_BOARD_PX` (one T1 run: line after line of `[?]`) counts as all unreadable (`LLMCutOff`,
+  new in `taste/llm.py`); on a larger board it stays a failed read.
+  Deviation: the spec example says "≥ 60% of lines"; the listed unreadable parts and diagrams
+  count too, and small boards have the lower bar, because of the made-up labels.
+- **Unreadable diagrams** aren't drawn (no fix asked): the photo crop shows, "couldn't read this
+  diagram", the desk note says so without the Mermaid, and the line counts them apart.
+  Deviation: "mostly" (≥ 50% of labels) rather than "all", as `A["box"] --> B["???"]` helps
+  nobody either.
+- **Live results** (`dev/check_whiteboard.py`, the real Mac, 12 Dec):
+
+  | input | found by | board | locate | read | total | outcome |
+  |---|---|---|---|---|---|---|
+  | t1/full.jpg | edges | 503×342 | - | 5.6 s | 6.6 s | mostly unreadable (made-up labels, small-board bar) |
+  | t1/full.jpg --crop-from-model | model (+frame) | 507×341 | 2.6 s | 8.1 s | 10.7 s | mostly unreadable; diagram "couldn't read" |
+  | t1/live/full-1.jpg | edges | 503×342 | - | 10.4 s | 10.5 s | mostly unreadable; diagram "couldn't read" |
+  | t1/live/full-1.jpg --crop-from-model | model (+frame) | 507×338 | 2.5 s | 7.4 s | 10.9 s | mostly unreadable |
+  | --synthetic | bright | 1468×819 | - | 5.7 s | 6.9 s | exact: 6 lines, 2 to-dos, diagram drawn |
+  | --synthetic --crop-from-model | model (+frame) | 1470×820 | 2.5 s | 8.3 s | 11.9 s | exact |
+
+  The model path adds ~2.5 s (the locate call). An earlier run of t1/live/full-1.jpg
+  --crop-from-model ran past the read's 1500 tokens; that's what the `LLMCutOff` rule handles.
