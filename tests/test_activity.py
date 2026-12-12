@@ -130,6 +130,11 @@ class PrivacyTests(Base):
         self.assertNotIn("secret", json.dumps(a.current()).lower())
         self.assertNotIn("secret", a.hint().lower())
 
+    def test_messenger_titles_are_never_kept(self):
+        a = self.make()
+        a.event({"kind": "added", "window": win("{z}", "com.rtosta.zapzap", 401, "Mum")})
+        self.assertEqual(a.windows()[0]["caption"], "")
+
     def test_private_windows_and_password_managers_are_dropped(self):
         for w in (win("{p}", "firefox", 301, "Mozilla Firefox Private Browsing"),
                   win("{p}", "google-chrome", 302, "New Tab - Google Chrome (Incognito)"),

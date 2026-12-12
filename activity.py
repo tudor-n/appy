@@ -7,7 +7,8 @@ the open windows, today's time per app and project (saved to
 model a one-line hint on Tudor's turns. PR 3 asks it whether he's looking at a Claude Code
 session (`is_looking_at`); PR 5's screen remarks read `stretch`, `recent_opened`, `days_away`.
 
-Privacy: browsers are kept by app name only (their titles are dropped as they arrive);
+Privacy: browsers, messengers and mail are kept by app name only (their titles are dropped as
+they arrive);
 password managers, private browser windows and anything in APPY_ACTIVITY_PRIVATE are dropped
 entirely. Captions never reach the disk or the hint.
 """
@@ -34,7 +35,7 @@ SWITCHES_KEPT = 20
 FRIENDLY = {
     "org.kde.konsole": "the terminal", "konsole": "the terminal",
     "code": "VS Code", "code-oss": "VS Code", "com.visualstudio.code": "VS Code",
-    "bambu-studio": "Bambu Studio", "com.bambulab.bambustudio": "Bambu Studio",
+    "bambu-studio": "Bambu Studio", "bambustudio": "Bambu Studio", "com.bambulab.bambustudio": "Bambu Studio",
     "firefox": "Firefox", "org.mozilla.firefox": "Firefox",
     "google-chrome": "Chrome", "chromium": "Chromium",
     "org.kde.dolphin": "the file manager", "dolphin": "the file manager",
@@ -53,6 +54,13 @@ BROWSERS = frozenset({
     "firefox", "org.mozilla.firefox", "firefox-esr", "librewolf", "zen", "google-chrome",
     "chromium", "chromium-browser", "brave-browser", "com.brave.browser", "microsoft-edge",
     "vivaldi-stable", "opera", "org.kde.falkon", "falkon", "epiphany", "org.gnome.epiphany",
+})
+# Messengers and mail: their titles name people and chats, so they're dropped like a browser's
+MESSENGERS = frozenset({
+    "discord", "com.discordapp.discord", "com.rtosta.zapzap", "zapzap", "org.telegram.desktop",
+    "telegramdesktop", "signal", "org.signal.signal", "slack", "com.slack.slack", "element",
+    "im.riot.riot", "thunderbird", "org.mozilla.thunderbird", "thunderbird_thunderbird",
+    "org.kde.kmail2", "kmail", "evolution", "org.gnome.evolution",
 })
 PASSWORD_MANAGERS = frozenset({
     "keepassxc", "org.keepassxc.keepassxc", "bitwarden", "com.bitwarden.desktop", "1password",
@@ -176,7 +184,8 @@ class Activity:
 
     def _clean(self, w: dict) -> dict:
         cls, df = str(w.get("cls", "")), str(w.get("df", ""))
-        caption = "" if cls.lower() in BROWSERS or df.lower() in BROWSERS else str(w.get("caption", ""))
+        hidden = BROWSERS | MESSENGERS
+        caption = "" if cls.lower() in hidden or df.lower() in hidden else str(w.get("caption", ""))
         return {"id": str(w.get("id", "")), "cls": cls, "df": df, "caption": caption,
                 "pid": int(w.get("pid") or 0), "output": str(w.get("output", "")),
                 "closeable": bool(w.get("closeable", True)), "app": self.friendly(cls, df)}
