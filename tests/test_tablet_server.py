@@ -80,6 +80,17 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(when("2026-12-10T09:05:00", now), "12-10 09:05")
         self.assertEqual(when(None, now), "")
 
+    def test_an_item_carries_a_stable_shown_key(self):
+        # "when" changes format at midnight; the page keys "something new" on shown_seq
+        from tablet.view import item_view
+        item = {"id": "s-1", "kind": "text", "type": "text", "blocks": [], "shown_seq": 7,
+                "shown_at": "2026-12-12T23:59:00", "created": "2026-12-12T23:59:00"}
+        before = item_view(item, datetime(2026, 12, 12, 23, 59, 30))
+        after = item_view(item, datetime(2026, 12, 13, 0, 0, 30))
+        self.assertNotEqual(before["when"], after["when"])
+        self.assertEqual(before["shown_seq"], 7)
+        self.assertEqual(before["shown_seq"], after["shown_seq"])
+
 
 class HubTests(unittest.TestCase):
     def setUp(self):
