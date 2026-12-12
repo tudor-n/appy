@@ -224,6 +224,11 @@ class Apps:
     def _watching(self) -> bool:
         return self.activity is not None and getattr(self.activity, "watching", True)
 
+    @property
+    def watching(self) -> bool:
+        """Whether the windows are known (closing and listing need the activity watcher)."""
+        return self._watching()
+
     # -- open ---------------------------------------------------------------------------------
     def _open(self, name: str) -> dict:
         entry, _, close = self.index.find(name)
