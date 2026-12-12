@@ -1,1 +1,187 @@
-/* placeholder */
+/* Appy on the workbench tablet (SM-T110: Android 4.2 WebKit, 1024x600 at DPR 1), ported from ATLAS's
+   tablet page, whose rules hold: fixed absolute layout, every box border-box, hex colours only, solid
+   1 px borders, radius 3 px (cards 4 px, keyboard keys 6 px), no grid, gap, flex, variables, shadows,
+   gradients, transparency or animations.
+   bg #000  ink #fff  dim #8a8a8a  faint #5c5c5c  line #262626  line2 #3a3a3a  green #30d158  amber #ffb020 */
+
+* { -webkit-box-sizing: border-box; box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #000000; overflow: hidden; }
+body { font: 400 15px/1.4 Roboto, "Droid Sans", sans-serif; color: #ffffff; -webkit-user-select: none;
+       -webkit-tap-highlight-color: rgba(0,0,0,0); -webkit-text-size-adjust: none; }
+#root { position: absolute; left: 0; top: 0; width: 1024px; height: 600px; overflow: hidden;
+        background: #000000; -webkit-transform-origin: 0 0; }
+.screen { position: absolute; left: 0; top: 0; width: 1024px; height: 600px; display: none; }
+.screen.on { display: block; }
+.abs { position: absolute; }
+.label { font-size: 11px; line-height: 11px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase;
+         color: #8a8a8a; white-space: nowrap; }
+.mono { font-family: "Droid Sans Mono", "Roboto Mono", Menlo, Consolas, monospace; font-weight: 500; }
+.dim { color: #8a8a8a; }
+.faint { color: #5c5c5c; }
+.amber { color: #ffb020; }
+.green { color: #30d158; }
+.ellip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dot { position: absolute; width: 8px; height: 8px; border-radius: 4px; background: #5c5c5c; }
+.dot.ok { background: #30d158; }
+.dot.warn { background: #ffb020; }
+
+/* the logos (index.html's hidden templates, cloned by tablet.js): the knockout matches what the
+   logo sits on, black here and the pressed tile's #262626 there */
+#marks { display: none; }
+.logo svg { display: block; }
+.mk .ks { stroke: #000000; }
+.mk .kf { fill: #000000; }
+.mode.down .mk .ks { stroke: #262626; }
+.mode.down .mk .kf { fill: #262626; }
+/* ATLAS's lockup, top left (the arm UI's brand: 26px mark, 10px gap, 13px tracked wordmark) */
+.wordmark { height: 26px; line-height: 26px; font-size: 13px; font-weight: 600; letter-spacing: 0.14em; color: #ffffff;
+            white-space: nowrap; }
+
+/* buttons: a #3a3a3a outline; primary = white fill; pressed = white (primary pressed #b8b8b8) */
+.btn { position: absolute; height: 48px; line-height: 46px; border: 1px solid #3a3a3a; border-radius: 3px;
+       font-size: 12px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; text-align: center;
+       color: #ffffff; background: #000000; white-space: nowrap; }
+.btn.primary { background: #ffffff; color: #000000; border-color: #ffffff; font-weight: 700; }
+.btn.down { background: #ffffff; color: #000000; border-color: #ffffff; }
+.btn.primary.down { background: #b8b8b8; border-color: #b8b8b8; }
+.btn.armed { background: #ffb020; color: #000000; border-color: #ffb020; }
+.btn.off { color: #3a3a3a; border-color: #262626; background: #000000; }
+
+/* pairing */
+.codebox { position: absolute; top: 210px; width: 64px; height: 80px; line-height: 78px; border: 1px solid #3a3a3a;
+           border-radius: 3px; text-align: center; font-size: 40px; }
+.codebox.cur { border-color: #ffffff; }
+
+/* home */
+.mode { position: absolute; top: 90px; width: 452px; height: 380px; border: 1px solid #3a3a3a; border-radius: 4px; }
+.mode.down { background: #262626; }
+/* the hero lockup (logo handoff): 104px mark at 32,92; the column 24px right of it, shrink-to-fit,
+   so the ribbon or rule is the wordmark's width (its negative margin drops the trailing tracking) */
+.mode .hero { position: absolute; left: 160px; top: 98px; }
+.hero .word { font-size: 56px; line-height: 56px; font-weight: 600; letter-spacing: 0.14em; margin-right: -0.14em;
+              white-space: nowrap; color: #ffffff; }
+.hero .ribbon { margin-top: 12px; }
+.hero .ribbon i { display: block; height: 4px; }
+.hero .ribbon i + i { margin-top: 3px; }
+.hero .ribbon .gnd { background: #7a4a2a; }
+.hero .ribbon .vp { background: #d92d20; }
+.hero .ribbon .sig { background: #ffc21a; }
+.hero .rule { margin-top: 12px; height: 1px; background: #3a3a3a; }
+.hero .tag { margin-top: 12px; font-size: 13px; line-height: 13px; letter-spacing: 0.14em; color: #8a8a8a;
+             white-space: nowrap; }
+.mode .sub { position: absolute; left: 52px; top: 330px; width: 380px; font-size: 17px; line-height: 20px; }
+.mode .dot { left: 32px; top: 336px; }
+/* the footer: a hairline, then the status line centred in the 79px below it */
+.mode .sep { position: absolute; left: 0; top: 300px; width: 450px; height: 1px; background: #262626; }
+.mode.down .sep { background: #3a3a3a; }
+
+/* journal: the top bar (HOME in the brand slot, the tabs, the status), the panes, the message line */
+.bar { position: absolute; left: 0; top: 0; width: 1024px; height: 56px; border-bottom: 1px solid #262626; }
+.brand { position: absolute; left: 0; top: 0; width: 92px; height: 55px; line-height: 55px; text-align: center;
+         border-right: 1px solid #262626; font-size: 13px; font-weight: 600; letter-spacing: 0.14em;
+         text-indent: 0.14em; white-space: nowrap; }
+.brand.hold { background: #ffb020; color: #000000; }
+.tabs { position: absolute; left: 92px; top: 0; height: 55px; white-space: nowrap; }
+.tab { display: inline-block; vertical-align: top; position: relative; height: 55px; line-height: 55px; padding: 0 22px;
+       font-size: 13px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: #8a8a8a; }
+.tab.sel, .tab.down { color: #ffffff; }
+.tab .under { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: #ffffff; display: none; }
+.tab.sel .under { display: block; }
+.stat { position: absolute; right: 0; top: 0; height: 55px; line-height: 55px; padding: 0 20px; white-space: nowrap; }
+.wchip { display: none; vertical-align: middle; height: 28px; line-height: 26px; padding: 0 10px; margin-right: 14px;
+         border: 1px solid #ffb020; border-radius: 3px; color: #ffb020; font-size: 11px; font-weight: 600;
+         letter-spacing: 0.1em; text-transform: uppercase; }
+.wchip.on { display: inline-block; }
+.sq { display: inline-block; position: relative; top: -1px; width: 6px; height: 6px; margin-right: 8px;
+      background: #ffb020; vertical-align: middle; }
+.link { display: inline-block; vertical-align: middle; line-height: 12px; font-size: 12px; color: #8a8a8a; }
+.link .dot { display: inline-block; position: relative; top: -1px; margin-right: 8px; vertical-align: middle; }
+.foot { position: absolute; left: 0; top: 544px; width: 1024px; height: 56px; border-top: 1px solid #262626; }
+.msg { position: absolute; left: 20px; top: 0; width: 984px; height: 55px; line-height: 55px; font-size: 15px; }
+
+/* scrolling panes (a custom drag scroller: no page scroll, so the fixed layout never moves) */
+.pane { position: absolute; left: 0; top: 56px; width: 1024px; height: 488px; overflow: hidden; display: none; }
+.pane.on { display: block; }
+.pane.stale { color: #5c5c5c; }  /* the hub is out of reach: what shows is the last known */
+.scroll { position: absolute; left: 0; top: 0; width: 1024px; }
+.gh { position: relative; height: 40px; }
+.gh .label { position: absolute; left: 20px; top: 15px; }
+.row { position: relative; height: 48px; border-bottom: 1px solid #262626; }
+.row .t { position: absolute; left: 20px; top: 0; width: 760px; line-height: 47px; font-size: 17px; }
+.row .m { position: absolute; right: 20px; top: 0; width: 200px; line-height: 47px; text-align: right; font-size: 14px; }
+.empty { position: relative; height: 80px; }
+.empty .t { position: absolute; left: 20px; top: 0; line-height: 80px; font-size: 17px; color: #5c5c5c; }
+
+/* NOTES */
+.card { position: relative; margin: 12px 16px 0 16px; border: 1px solid #3a3a3a; border-radius: 4px; }
+.card .head { position: relative; height: 52px; border-bottom: 1px solid #262626; }
+.card .head .t { position: absolute; left: 16px; top: 0; width: 640px; line-height: 51px; font-size: 17px; font-weight: 600; }
+.card .head .m { position: absolute; right: 16px; top: 0; width: 300px; line-height: 51px; text-align: right; font-size: 13px; }
+.item { position: relative; height: 60px; border-bottom: 1px solid #262626; }
+.item .t { position: absolute; left: 16px; top: 0; width: 500px; line-height: 59px; font-size: 17px; }
+.field { position: absolute; border: 1px solid #3a3a3a; border-radius: 3px; background: #000000; font-size: 17px; }
+.field.cur { border-color: #ffffff; }
+.item .field { left: 540px; top: 6px; width: 326px; height: 46px; line-height: 44px; padding: 0 12px; white-space: nowrap;
+               overflow: hidden; }
+.field .ph { color: #5c5c5c; }
+.card .act { position: relative; height: 72px; }
+.notefield { position: relative; margin: 0 16px; height: 108px; }
+.notefield .field { left: 0; top: 0; width: 816px; height: 92px; padding: 8px 12px; overflow: hidden; white-space: pre-wrap;
+                    word-wrap: break-word; line-height: 23px; }
+.note { position: relative; height: 72px; border-bottom: 1px solid #262626; }
+.note .w { position: absolute; left: 20px; top: 13px; width: 110px; font-size: 12px; line-height: 16px; }
+.note .t { position: absolute; left: 140px; top: 12px; width: 690px; height: 48px; overflow: hidden; font-size: 15px;
+           line-height: 24px; white-space: pre-wrap; word-wrap: break-word; }
+.note .ans { position: absolute; left: 20px; top: 36px; width: 110px; font-size: 11px; line-height: 14px; }
+
+/* the in-page keyboard (design §6.3; the arm handoff §5a): no <input> anywhere. Keys stay 80 px tall
+   (no suggestions row here, and big keys suit typing notes) with the arm's radius 6 and 22 px letters. */
+#kbtop { position: absolute; left: 0; top: 56px; width: 1024px; height: 172px; background: #000000; display: none; }
+#kbtop .label { position: absolute; left: 20px; top: 12px; }
+#kbtop .txt { position: absolute; left: 20px; top: 34px; width: 984px; height: 128px; overflow: hidden; font-size: 17px;
+              line-height: 25px; white-space: pre-wrap; word-wrap: break-word; }
+.caret { display: inline-block; width: 2px; height: 22px; background: #ffffff; vertical-align: -5px; margin-left: 1px; }
+#kb { position: absolute; left: 0; top: 228px; width: 1024px; height: 372px; background: #000000;
+      border-top: 1px solid #3a3a3a; display: none; }
+#kbtop.on, #kb.on { display: block; }
+.keys { position: absolute; left: 0; top: 0; width: 1024px; height: 371px; display: none; }
+.keys.on { display: block; }
+.key { position: absolute; height: 80px; line-height: 78px; border: 1px solid #2a2a2a; border-radius: 6px;
+       background: #141414; color: #ffffff; text-align: center; font-size: 22px; font-weight: 500; white-space: nowrap; }
+.key.sp { font-size: 12px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: #8a8a8a; }
+.key.glyph { font-size: 28px; color: #8a8a8a; }
+.key.act { background: #ffffff; color: #000000; font-weight: 700; border-color: #ffffff; }
+.key.unit { font-size: 20px; }
+.key.down { background: #ffffff; color: #000000; border-color: #ffffff; }
+.key.act.down { background: #b8b8b8; border-color: #b8b8b8; }
+.key.lit { color: #ffffff; border-color: #8a8a8a; }
+
+/* HOME: the APPY tile's extra lines (badges: a Claude waiting, a request) */
+.mode .badge { position: absolute; left: 32px; width: 390px; font-size: 15px; line-height: 20px; }
+
+/* SHOWN: one item at a time, full pane; the foot line names it and steps through */
+.view { position: absolute; left: 0; top: 0; width: 1024px; height: 488px; overflow: hidden; background: #000000; }
+.zoomimg { position: absolute; left: 0; top: 0; }
+.doc { padding: 20px 40px 24px 40px; color: #ffffff; }
+.doc .h1 { font-size: 30px; line-height: 38px; font-weight: 600; margin: 8px 0 12px 0; }
+.doc .h2 { font-size: 24px; line-height: 32px; font-weight: 600; margin: 8px 0 10px 0; }
+.doc .h3 { font-size: 20px; line-height: 28px; font-weight: 600; margin: 6px 0 8px 0; }
+.doc .p { font-size: 19px; line-height: 29px; margin: 0 0 12px 0; white-space: pre-wrap; word-wrap: break-word; }
+.doc .li { position: relative; font-size: 19px; line-height: 29px; margin: 0 0 6px 0; padding-left: 34px;
+           word-wrap: break-word; }
+.doc .li .mark { position: absolute; left: 6px; top: 0; color: #8a8a8a; }
+.doc .quote { font-size: 19px; line-height: 29px; margin: 0 0 12px 0; padding-left: 16px; border-left: 3px solid #3a3a3a;
+              color: #8a8a8a; }
+.doc .code { font-family: "Droid Sans Mono", "Roboto Mono", monospace; font-size: 16px; line-height: 23px;
+             margin: 0 0 12px 0; padding: 10px 14px; border: 1px solid #262626; border-radius: 3px; background: #141414;
+             white-space: pre-wrap; word-wrap: break-word; }
+.doc .note { font-size: 14px; line-height: 20px; margin: -6px 0 14px 0; color: #ffb020; }
+.doc .b { font-weight: 700; }
+.doc .i { font-style: italic; }
+.doc .c { font-family: "Droid Sans Mono", "Roboto Mono", monospace; color: #ffc21a; }
+.doc .img { margin: 0 0 14px 0; background: #ffffff; border-radius: 3px; }
+.doc .img img { display: block; }
+.shownfoot .cap { position: absolute; left: 180px; top: 0; width: 664px; height: 55px; line-height: 55px; text-align: center;
+                  font-size: 15px; }
+.shownfoot .btn { top: 4px; width: 150px; }
+.empty .big { position: absolute; left: 40px; top: 60px; font-size: 26px; line-height: 34px; color: #5c5c5c; }
