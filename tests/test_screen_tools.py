@@ -195,6 +195,22 @@ class ScreenToolTests(unittest.TestCase):
             self.assertNotIn("error", json.loads(tools.run_tool("look", "{}")), said)
         self.assertEqual(len(self.look.calls), 4)
 
+    def test_no_look_when_he_means_the_robot(self):
+        # QA 12 Dec (mock main, real Gemma): "look at Dummy" and "take a look at the arm" took a
+        # screenshot 6 of 6, and the reply described Dummy from it
+        for said in ("look at Dummy", "take a look at the arm, does it look straight to you?",
+                     "look at the robot arm", "can you look at fifi"):
+            tools.new_turn(said)
+            self.assertIn("error", json.loads(tools.run_tool("look", "{}")), said)
+            call = self.forced(said)
+            self.assertNotEqual(call and call[0], "look", said)
+        self.assertEqual(self.look.calls, [])
+        for said in ("look at Dummy's app on my screen", "look at this window, Dummy's page is weird",
+                     "look at this"):
+            tools.new_turn(said)
+            self.assertNotIn("error", json.loads(tools.run_tool("look", "{}")), said)
+        self.assertEqual(len(self.look.calls), 3)
+
     def test_not_apps(self):
         for said in ("start a timer", "open a can of worms", "close it", "close the card",
                      "open the window", "run the tests"):

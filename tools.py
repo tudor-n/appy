@@ -527,7 +527,8 @@ APPS_TOOL_SCHEMAS = [
             "name": "apps",
             "description": (
                 "Open or close an app on the laptop when Tudor asks, or list what's open. "
-                "Closing is like clicking its X: save prompts still show."
+                "Closing is like clicking its X: save prompts still show. To restart one: close, "
+                "then open."
             ),
             "parameters": {
                 "type": "object",
@@ -860,6 +861,18 @@ def set_apps(apps_) -> None:
 _LOOK_MUSIC = re.compile(r"\b(?:songs?|tracks?|tunes?|music|album|playlist|beat|banger|listen\w*)\b",
                          re.IGNORECASE)
 _LOOK_SCREEN_WORDS = re.compile(r"\b(?:screens?|monitor|window|look(?:ing)?|see)\b", re.IGNORECASE)
+# QA 12 Dec: "look at Dummy" and "take a look at the arm" made Gemma take a screenshot (6 of 6),
+# then describe the robot from it. A turn about a robot that doesn't name the screen gets none
+_LOOK_ROBOT = re.compile(r"\b(?:dummy|dummie|dumby|fifi|robots?|(?:the|robot|robotic)\s+arm)\b",
+                         re.IGNORECASE)
+_LOOK_ON_SCREEN = re.compile(r"\b(?:screens?|monitor|window|display|app|tab|laptop)\b", re.IGNORECASE)
+LOOK_ROBOT_ERROR = ("He means the robot itself, on the workbench, not his screen: a screenshot "
+                    "can't show it. Answer without looking, and don't describe what you can't see.")
+
+
+def about_a_robot(text: str) -> bool:
+    """The turn is about Dummy or fifi themselves, not something on the screen."""
+    return bool(_LOOK_ROBOT.search(text)) and not _LOOK_ON_SCREEN.search(text)
 
 
 def look(at: str = "screen") -> str:
@@ -869,6 +882,8 @@ def look(at: str = "screen") -> str:
     if _LOOK_MUSIC.search(said) and not _LOOK_SCREEN_WORDS.search(said):
         return json.dumps({"error": "He's talking about the music, not his screen: answer without "
                                     "looking."})
+    if about_a_robot(said):
+        return json.dumps({"error": LOOK_ROBOT_ERROR})
     return _look.look(at)
 
 
@@ -2363,7 +2378,7 @@ def look_call(text: str, recent_tools: frozenset[str]) -> ForcedCall | None:
             asked = riff is None or riff() != "playing"
         except Exception:
             asked = True
-    if not asked or _LOOK_NOT.search(text) or _LOOK_LATER.search(text):
+    if not asked or _LOOK_NOT.search(text) or _LOOK_LATER.search(text) or about_a_robot(text):
         return None
     at = "screens" if _BOTH_SCREENS.search(text) else "window" if _A_WINDOW.search(text) else "screen"
     return ForcedCall("look", {"at": at})
