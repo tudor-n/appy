@@ -31,6 +31,7 @@ mod net;
 mod protocol;
 mod state;
 mod tick;
+mod usage;
 mod ui;
 mod weather;
 
