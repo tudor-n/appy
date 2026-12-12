@@ -278,5 +278,74 @@ class AppsTests(unittest.TestCase):
         self.assertFalse(a.is_open("firefox"))
 
 
+# Review finding 2: a word that's only part of an app's name ("open the spec": Spectacle) isn't
+# that app. Names from the real index on Tudor's laptop
+MORE_ENTRIES = {
+    "org.kde.spectacle": "Spectacle", "org.kde.bluedevilsendfile": "Bluetooth File Transfer",
+    "org.kde.kdeconnect.app": "KDE Connect", "org.kde.kmenuedit": "Menu Editor",
+    "apport-kde": "Report a problem...", "org.kde.drkonqi.coredump.gui": "Crashed Processes Viewer",
+    "org.kde.partitionmanager": "KDE Partition Manager", "org.kubuntu.driver-manager": "Driver Manager",
+    "org.kde.bluedevilwizard": "Add Bluetooth Device", "systemsettings": "System Settings",
+    "org.kde.plasma-systemmonitor": "System Monitor", "org.kde.dolphin": "Dolphin", "info": "TeXInfo",
+}
+VAGUE = ("the info", "the spec", "the file", "the app", "the editor", "the menu", "the report", "the viewer",
+         "the manager", "the drive", "the device", "the studio", "the system")
+
+
+class VagueNameTests(unittest.TestCase):
+    def setUp(self):
+        capture_stdout(self)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        for app_id, text in ENTRIES.items():
+            (folder / f"{app_id}.desktop").write_text(text)
+        for app_id, name in MORE_ENTRIES.items():
+            (folder / f"{app_id}.desktop").write_text(f"[Desktop Entry]\nType=Application\nName={name}\n")
+        (folder / "com.microsoft.VSCode.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Visual Studio Code\nGenericName=Text Editor\n"
+            "Keywords=vscode;\nStartupWMClass=com.microsoft.VSCode\n")
+        self.index = apps.AppIndex(dirs=[folder])
+        self.launched, self.kwin = [], FakeKWin()
+        self.windows = [win("{s}", "systemsettings", 600, "Display Configuration — System Settings",
+                            app="System Settings"),
+                        win("{f}", "firefox", 300, "", app="Firefox", active=True)]
+        self.apps = apps.Apps(self.index, activity=FakeActivity(self.windows), kwin=self.kwin,
+                              launch=lambda i: self.launched.append(i) or True, own_pids=set)
+        import tools
+        self.tools = tools
+        tools.set_apps(self.apps)
+        self.addCleanup(tools.set_apps, None)
+
+    def test_a_part_of_a_name_isnt_confident(self):
+        for said in VAGUE:
+            self.assertFalse(self.index.confident(said), said)
+        for said in ("bambu studio", "the slicer", "firefox", "vs code", "konsole", "a terminal",
+                     "spectacle", "visual studio code", "dolphin", "system settings"):
+            self.assertTrue(self.index.confident(said), said)
+
+    def test_the_route_leaves_them_to_the_model(self):
+        for said in VAGUE:
+            self.assertIsNone(self.tools.apps_call(f"open {said}"), said)
+        for said in ("shut down the system", "kill the system", "close the system", "quit the manager"):
+            self.assertIsNone(self.tools.apps_call(said), said)
+        for said, name in (("open bambu studio", "bambu studio"), ("open the slicer", "the slicer"),
+                           ("open firefox", "firefox"), ("open vs code", "vs code"),
+                           ("open konsole", "konsole"), ("open a terminal", "a terminal")):
+            self.assertEqual(self.tools.apps_call(said).fallback_args, {"action": "open", "name": name}, said)
+        self.assertEqual(self.tools.apps_call("close firefox").fallback_args, {"action": "close", "name": "firefox"})
+        self.assertEqual(self.tools.apps_call("close system settings").fallback_args["action"], "close")
+
+    def test_the_tool_asks_did_you_mean(self):
+        result = json.loads(self.apps.run("open", "the spec"))
+        self.assertEqual(result["did_you_mean"], "Spectacle")
+        self.assertEqual(self.launched, [])
+        result = json.loads(self.apps.run("close", "the system"))
+        self.assertEqual(result["did_you_mean"], "System Settings")
+        self.assertEqual(self.kwin.ran, [])
+        self.assertIn("opening", json.loads(self.apps.run("open", "spectacle")))
+        self.assertEqual(self.launched, ["org.kde.spectacle"])
+
+
 if __name__ == "__main__":
     unittest.main()

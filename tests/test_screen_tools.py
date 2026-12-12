@@ -25,7 +25,8 @@ class FakeApps:
     def __init__(self, open_now=("bambu studio",)):
         self.index, self.open_now, self.calls = FakeIndex(), open_now, []
 
-    def is_open(self, name):
+    def is_open(self, name, strong=False):
+        self.strong = strong
         return name.lower().removeprefix("the ") in self.open_now
 
     def run(self, action="", name=""):
@@ -113,6 +114,7 @@ class ScreenToolTests(unittest.TestCase):
         self.assertEqual(self.forced("can you launch firefox please"), ("apps", {"action": "open", "name": "firefox"}))
         self.assertEqual(self.forced("fire up bambu studio"), ("apps", {"action": "open", "name": "bambu studio"}))
         self.assertEqual(self.forced("close bambu studio"), ("apps", {"action": "close", "name": "bambu studio"}))
+        self.assertTrue(self.apps.strong)  # only a sure name is closed by the route
         self.assertEqual(self.forced("quit the slicer"), None)  # not open
         self.assertEqual(self.forced("what apps are open?"), ("apps", {"action": "list"}))
         self.assertEqual(self.forced("what's open"), ("apps", {"action": "list"}))

@@ -34,7 +34,11 @@ DESKTOP_DIRS = [HOME / ".local/share/applications", HOME / ".local/share/flatpak
                 Path("/var/lib/flatpak/exports/share/applications"), Path("/usr/local/share/applications"),
                 Path("/usr/share/applications"), Path("/var/lib/snapd/desktop/applications")]
 MATCH = 0.75  # below this a name isn't that app
-CONFIDENT = 0.85  # the forced route only acts on a name this sure (and never on a keyword)
+CONFIDENT = 0.85  # acted on only this sure: a whole name, alias, desktop id or WM class
+PART = 0.8  # a word of the name ("spec", "editor"): offered as "did you mean", never acted on
+# Desktop ids or id tails that are plain words, not the app's name (org.kde.kdeconnect.app,
+# dev.dummy.desktop, TeXInfo's "info")
+GENERIC_TAILS = frozenset({"app", "apps", "application", "desktop", "gui", "client", "launcher", "main", "info"})
 LAUNCH_WAIT_S = 3.0
 
 # Said name (normalised: see _norm) -> .desktop id
@@ -126,8 +130,9 @@ class AppIndex:
 
     @staticmethod
     def score(q: str, entry: dict, strong: bool = False) -> float:
-        """How well normalised name `q` names `entry` (0-1). `strong`: names only, no keywords
-        or generic names ("start a timer" mustn't open KTimer)."""
+        """How well normalised name `q` names `entry` (0-1). `strong`: whole names only, no parts
+        of one, keywords or generic names ("start a timer" mustn't open KTimer, "open the spec"
+        mustn't open Spectacle)."""
         if not q:
             return 0.0
         qc = _compact(q)
@@ -139,11 +144,12 @@ class AppIndex:
         if q == name or qc == nc:
             return 1.0
         app_id = entry["id"].lower()
-        if q == app_id or qc == _compact(app_id.rsplit(".", 1)[-1]) or qc == _compact(entry.get("wmclass", "").lower()):
+        tail = _compact(app_id.rsplit(".", 1)[-1])
+        if (q == app_id and q not in GENERIC_TAILS) or (qc == tail and tail not in GENERIC_TAILS) or qc == _compact(entry.get("wmclass", "").lower()):
             return 0.95
         best = 0.0
-        if set(q.split()) <= set(name.split()) or (len(qc) >= 4 and nc.startswith(qc)):
-            best = 0.88
+        if not strong and (set(q.split()) <= set(name.split()) or (len(qc) >= 4 and nc.startswith(qc))):
+            best = PART
         ratio = difflib.SequenceMatcher(None, qc, nc).ratio()
         if ratio >= 0.8:
             best = max(best, ratio * 0.9)
@@ -234,12 +240,15 @@ class Apps:
 
     # -- open ---------------------------------------------------------------------------------
     def _open(self, name: str) -> dict:
-        entry, _, close = self.index.find(name)
+        entry, score, close = self.index.find(name)
         if entry is None:
             result = {"error": f"I don't have an app called {name!r}."}
             if close:
                 result["closest"] = close
             return result
+        if score < CONFIDENT:
+            return {"did_you_mean": entry["name"],
+                    "note": f"Not sure {name!r} means {entry['name']}: ask Tudor before opening it."}
         if self._watching() and self.kwin is not None:
             mine = [w for w in self.activity.windows() if self._is_entry(w, entry)]
             if mine:
@@ -267,7 +276,7 @@ class Apps:
         return entry or next((e for e in self.index.entries.values()
                               if cls and e.get("wmclass", "").lower() == cls), None)
 
-    def _window_score(self, q: str, w: dict) -> float:
+    def _window_score(self, q: str, w: dict, strong: bool = False) -> float:
         if q and q == _norm(w.get("app", "")):
             return 1.0
         entry = self._entry_of(w)
@@ -275,15 +284,19 @@ class Apps:
         if alias and alias.lower() in (w.get("df", "").lower(), w.get("cls", "").lower(),
                                        entry["id"].lower() if entry else ""):
             return 1.0
-        if q and q in (w.get("cls", "").lower(), _compact(w.get("cls", "").lower().rsplit(".", 1)[-1])):
+        cls = w.get("cls", "").lower()
+        tail = _compact(cls.rsplit(".", 1)[-1])
+        if q and (q == cls or (q == tail and tail not in GENERIC_TAILS)):
             return 0.95
-        return self.index.score(q, entry) if entry else 0.0
+        return self.index.score(q, entry, strong) if entry else 0.0
 
-    def is_open(self, name: str) -> bool:
+    def is_open(self, name: str, strong: bool = False) -> bool:
+        """Whether a window of that app is open; `strong`: named surely (for the forced route)."""
         if not self._watching():
             return False
         q = _norm(name)
-        return any(self._window_score(q, w) >= MATCH for w in self.activity.windows())
+        floor = CONFIDENT if strong else MATCH
+        return any(self._window_score(q, w, strong) >= floor for w in self.activity.windows())
 
     def _close(self, name: str) -> dict:
         if not self._watching() or self.kwin is None:
@@ -300,9 +313,14 @@ class Apps:
         if len(matched) > 1 and len(said) >= 4:  # the title narrows among that app's windows
             titled = [w for w in matched if said in w.get("caption", "").lower()]
             matched = titled or matched
-        if not matched:  # a title: the whole of one, or one picked from the "which" answer
-            matched = [w for w in windows if said and (said == w.get("caption", "").lower().strip() or (
-                w["id"] in which and len(said) >= 3 and said in w.get("caption", "").lower()))]
+        # a title: the whole of one, or one picked from the "which" answer
+        titled = [w for w in windows if said and (said == w.get("caption", "").lower().strip() or (
+            w["id"] in which and len(said) >= 3 and said in w.get("caption", "").lower()))]
+        if titled and (not matched or top < CONFIDENT):
+            matched = titled
+        elif matched and top < CONFIDENT:  # "the system": only a part of System Settings' name
+            return {"did_you_mean": matched[0]["app"],
+                    "note": f"Not sure {name!r} means {matched[0]['app']}: ask Tudor before closing it."}
         if not matched:
             open_now = sorted({w["app"] for w in windows})
             return {"error": f"Nothing called {name!r} is open.", "open": open_now}

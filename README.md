@@ -436,8 +436,10 @@ apps.
   Bambu Studio, "the arm" is Dummy's app); the app starts with `kstart --application` in its own
   scope (so stopping Appy doesn't stop it), or comes to the front if it's already open. Closing is
   KWin's `closeWindow()`, the same as clicking the X, so "save changes?" still shows; nothing is
-  ever killed. With several windows of an app he closes the active one or asks which. He won't
-  close the terminal he runs in or his overlay.
+  ever killed. The app is found by its name, never by a window title ("close dummy" isn't the
+  terminal titled "dummy : claude"). With several windows of an app he closes the active one or
+  asks which. A word that's only part of a name ("open the spec", "kill the system") isn't acted
+  on: he asks "did you mean Spectacle?". He won't close the terminal he runs in or his overlay.
 - **Checks:** `dev/check_look.py [--at screen|screens|window]` takes a real screenshot and asks
   the Mac (timings and the description). `dev/check_activity.py [seconds]` loads the watcher for
   a while and prints what Appy would know. Both unload the KWin script when done.

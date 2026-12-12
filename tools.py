@@ -2339,8 +2339,9 @@ def look_call(text: str, recent_tools: frozenset[str]) -> ForcedCall | None:
 
 
 # "open the slicer", "close bambu studio", "what's open?": forced only for a name that surely is
-# an app (apps.AppIndex.confident: names and aliases, never keywords: "start a timer" isn't
-# KTimer), or for closing, an app that's open. The desk's "open dummy" comes first (desk_call)
+# an app (apps.AppIndex.confident: whole names, aliases, desktop ids, WM classes; never keywords
+# or a word of a name: "start a timer" isn't KTimer, "open the spec" isn't Spectacle), or for
+# closing, an app that's open and named as surely. The desk's "open dummy" comes first (desk_call)
 _APP_OPEN = re.compile(_SCREEN_LEAD + r"(?:open(?:\s+up)?|launch|fire\s+up|start\s+up|boot\s+up)\s+"
                        r"(?P<name>.+?)" + _SCREEN_END, re.IGNORECASE)
 _APP_CLOSE = re.compile(_SCREEN_LEAD + r"(?:close|quit|exit|shut(?:\s+down)?|kill)\s+(?P<name>.+?)"
@@ -2358,7 +2359,7 @@ def apps_call(text: str) -> ForcedCall | None:
         return ForcedCall("apps", {"action": "list"}) if getattr(_apps, "watching", False) else None
     if (opened := _APP_OPEN.match(text)) and _apps.index.confident(opened["name"]):
         return ForcedCall("apps", {"action": "open", "name": opened["name"]})
-    if (closed := _APP_CLOSE.match(text)) and _apps.is_open(closed["name"]):
+    if (closed := _APP_CLOSE.match(text)) and _apps.is_open(closed["name"], strong=True):
         return ForcedCall("apps", {"action": "close", "name": closed["name"]})
     return None
 
