@@ -352,9 +352,12 @@ class JobTests(unittest.TestCase):
 
     # -- a board it can't read (T1) -----------------------------------------------------------
     def test_a_mostly_unreadable_board_isnt_filed_but_is_shown(self):
-        wb = self.make(llm=FakeLLM(T1_READING))
+        diagrams = FakeDiagrams()
+        reading = dict(T1_READING, diagrams=T1_READING["diagrams"] + READING["diagrams"][:1])
+        wb = self.make(llm=FakeLLM(reading), diagrams=diagrams)
         cap = wb.process([scene()])
         self.assertTrue(cap.unreadable_board)
+        self.assertEqual(diagrams.deadlines, [])  # nothing drawn: none of it is used
         width = cap.found.size[0]
         self.assertLess(width, job_mod.SMALL_BOARD_PX)
         self.queued.clear()

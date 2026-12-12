@@ -194,12 +194,13 @@ class Whiteboard:
         if not reading["is_whiteboard"]:
             raise NotABoard()
         todos = sort_todos(reading["lines"], reading["todos"])
+        unreadable = mostly_unreadable(reading, found.size[0])
         t = time.monotonic()
         diagrams = []
         # one time budget for all of them, like a tablet show(); past it (or when mmdc can't
         # draw at all) draw_src gives None without asking for a fix, and the crop is shown
         deadline = self.diagrams.clock() + SHOW_BUDGET_S
-        for d in reading["diagrams"]:
+        for d in [] if unreadable else reading["diagrams"]:  # unreadable: only the photo shows
             if not d.get("readable", True):  # its labels are "???": the photo of it instead
                 diagrams.append({"caption": d["caption"], "mermaid": d["mermaid"], "drawn": False,
                                  "unreadable": True, "png": None,
@@ -210,7 +211,7 @@ class Whiteboard:
                              "png": png, "crop": None if png else board.crop(clean, d["box"])})
         timings["diagrams"] = time.monotonic() - t
         return Capture(frame, scores, found, straight, clean, reading, todos, diagrams, timings,
-                       mostly_unreadable(reading, found.size[0]))
+                       unreadable)
 
     def _locate(self, frame: np.ndarray, timings: dict) -> board.Found:
         """Asks the model where the board is. Raises NotABoard when it says there's none; the
