@@ -4,7 +4,7 @@ Sends each startup prompt with the real system prompt (prompt.txt + docs/desk-pr
 sample memory block + projects block + the version line) and the full tool set to the LLM in
 .env (BASE_URL / MODEL), like main.py does, and checks the reply: no tool call, Appy's
 [expression] tag first, no "[presence]" echoed, short, the start count said when asked for,
-the news told when there is some, and never as a list. Nothing is run or written.
+the news told when there is some, and never as a list; "sir"/"boss", not his name. Nothing is run or written.
 
     .venv/bin/python dev/check_startup.py [runs, default 1]
 """
@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv
 from openai import OpenAI
 
+import address
 import greeting_seeds
 import startup
 import tools
@@ -61,6 +62,8 @@ def main():
             with mock.patch.object(greeting_seeds, "hello_note", return_value=SEED):
                 text = startup.startup_turn(hour, count, mention, news, VERSION)
             body, hint = greeting_seeds.split_note(text)
+            mode = "focus" if "FOCUS" in stamp else "banter"
+            hint = address.join(hint, address.Address().pick(mode, greeting=True))  # as main.py
             r = client.chat.completions.create(
                 model=model, messages=[{"role": "system", "content": prompt},
                                        {"role": "user", "content": f"{stamp} {body}\n\n{hint}"}],
@@ -78,6 +81,8 @@ def main():
                 ("count not said", mention and not re.search(COUNT_WORDS[count], reply, re.I)),
                 ("no news told", bool(news) and not FEATURE.search(reply)),
                 ("news as a list", bool(news) and bool(LIST_LINE.search(reply))),
+                ("calls him Tudor", "tudor" in reply.lower()),  # Tudor: "more sir/boss"
+                ("no sir/boss", mode == "banter" and not re.search(r"\b(sir|boss)\b", reply, re.I)),
             ) if bad]
             total += 1
             passed += not problems

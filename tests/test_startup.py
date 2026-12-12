@@ -173,6 +173,7 @@ class StartupTurnTests(unittest.TestCase):
         self.assertIn("one short line", t)
         self.assertNotIn("started you today", t)
         self.assertNotIn("updated", t)
+        self.assertIn("Don't call him by name.", t)  # Tudor: "less name calling, more sir/boss"
 
     def test_count_line(self):
         t = startup.startup_turn(20, 3, True, None, "jv4.4.0")

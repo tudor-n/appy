@@ -288,7 +288,7 @@ class HelloTests(unittest.TestCase):
         body, note = gs.split_note(text)
         self.assertRegex(note, r"^\[For your greeting, a real thing you could mention, or not: "
                                r"(Fifi passed her health check|he likes apples)\]$")
-        self.assertTrue(body.endswith("something is due soon."))
+        self.assertTrue(body.endswith("Don't call him by name."))
 
     def test_no_seed_for_a_quick_trip_or_off_banter(self):
         self.assertNotIn("could mention", hello_turn(40, "desk", "banter", 15))
@@ -302,7 +302,7 @@ class HelloTests(unittest.TestCase):
 
     def test_without_seeds_the_hello_is_unchanged(self):
         gs.install(None)
-        self.assertTrue(hello_turn(600, "desk", "banter", 21).endswith("something is due soon."))
+        self.assertTrue(hello_turn(600, "desk", "banter", 21).endswith("Don't call him by name."))
         self.assertEqual(gs.fill_later("[presence] Greet him."), "[presence] Greet him.")
 
 
@@ -332,7 +332,7 @@ class EarlyHelloTests(unittest.TestCase):
         s.refresh_async()
         threading.Timer(0.05, self.gathered.set).start()
         body, note = gs.split_note(gs.fill_later(text, wait_s=2))
-        self.assertTrue(body.endswith("something is due soon."))
+        self.assertTrue(body.endswith("Don't call him by name."))
         self.assertIn("Fifi passed her health check", note)
 
     def test_a_hello_while_the_first_gathering_runs_waits_for_it_at_its_turn(self):
@@ -349,7 +349,7 @@ class EarlyHelloTests(unittest.TestCase):
         text = hello_turn(600, "desk", "banter", 15)
         gs.install(self.seeds())  # never gathered
         filled = gs.fill_later(text, wait_s=0.01)
-        self.assertTrue(filled.endswith("something is due soon."), filled)
+        self.assertTrue(filled.endswith("Don't call him by name."), filled)
         self.gathered.set()
 
     def test_other_turns_are_left_alone(self):

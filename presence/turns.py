@@ -59,7 +59,8 @@ def hello_turn(away_s: float | None, place: str, mode: str,
     seed = "" if away_s < QUICK_TRIP_S else greeting_seeds.hello_note()
     return (f"[presence] {what} Greet him in one short line, casual: something specific (what "
             f"you two were on, or the time of day), not a stock line. No question unless "
-            f"something is due soon." + (f"\n\n{seed}" if seed else ""))
+            f"something is due soon. Don't call him by name."
+            + (f"\n\n{seed}" if seed else ""))
 
 
 def hello_with_news(away_s: float | None, place: str, mode: str, hour: int,

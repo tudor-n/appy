@@ -48,6 +48,7 @@ class TurnTests(unittest.TestCase):
     def test_hello_rules(self):
         back = hello_turn(600, "workbench", "banter", 15)
         self.assertIn("[presence]", back)
+        self.assertIn("Don't call him by name.", back)  # Tudor: "less name calling"
         self.assertIn("10 min", back)
         self.assertIn("workbench", back)
         # every return, however short (Tudor, 2026-12-04: "we can tune it later")

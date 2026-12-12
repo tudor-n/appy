@@ -169,7 +169,8 @@ def startup_turn(hour: int, count: int | None, mention: bool, news: str | None,
     lines = "two or three short lines" if news else "one short line"
     text = (f"[presence] You just started up; Tudor is here, and it's {_part_of_day(hour)}. "
             f"Greet him in {lines}, casual: something specific (what you two were on, or the "
-            f"time of day), not a stock line. No question unless something is due soon.")
+            f"time of day), not a stock line. No question unless something is due soon. Don't "
+            f"call him by name.")
     if mention and count:
         # "you may tease him" let Gemma say "Back again?" without the number (live check)
         text += (f" This is the {_ordinal(count)} time he's started you today: tease him about "
