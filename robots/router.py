@@ -4,9 +4,10 @@
    model reply. A named stop is only that (no turn); a bare "stop" stops the robots and still goes
    on as a normal line (it may be for the music).
 2. Typed text is always for Appy.
-3. Focus mode: each one answers to his own name. Appy takes what names him (or answers his last
-   reply within FOLLOW_UP_S); a line naming Dummy goes to Dummy's own matcher (he decides, as his own
-   ear does); fifi's go to fifi; the rest isn't for anyone here and is dropped.
+3. Focus mode: a line naming Dummy goes to Dummy's own matcher (he decides, as his own ear does);
+   fifi's go to fifi; Appy takes what names him first. A line naming nobody is Appy's, as it is
+   without the robots ("copy that", "put it away", "pause the music"), except within FOLLOW_UP_S
+   of a line to a robot (and before Appy's answered anything since): "a bit more" is for Dummy.
 4. Banter mode: Appy routes everything: every line is his turn.
 
 Two ears: Dummy's webcam mic forwards what it hears (source "dummy_ear"). A line the other ear
@@ -107,6 +108,7 @@ class Router:
         self.clock = clock
         self.recent: list[tuple[str, str, float]] = []  # (normalized text, source, when)
         self.replied_at: float | None = None  # focus: when Appy last finished a reply
+        self.robot_at: float | None = None  # focus: when Tudor last spoke to a robot by name
         # Appy's last turn: from talk_from to quiet_from (its end + ECHO_S), Dummy's ear may be
         # hearing Appy himself
         self.talk_from = float("inf")
@@ -164,11 +166,18 @@ class Router:
         appy_at = m.start() if (m := _APPY_NAMED.search(said)) else None
         robot_at = min(rx.search(said).start() for rx in _ROBOT.values() if rx.search(said)) if robot else None
         appy = appy_at is not None and (robot_at is None or appy_at <= robot_at)  # the first one named
-        if appy or (not robot and self.replied_at is not None
-                    and now - self.replied_at <= FOLLOW_UP_S):
+        if appy:
             return Route("turn", stop=stops)
-        if robot == "dummy" and source == "voice":
-            return Route("robot", robot="dummy", stop=stops)
-        if robot == "fifi":
-            return Route("robot", robot="fifi", stop=stops)
-        return Route("drop", stop=stops, note="focus: not addressed to Appy")
+        if robot:
+            self.robot_at = now
+            if robot == "dummy" and source == "voice":
+                return Route("robot", robot="dummy", stop=stops)
+            if robot == "fifi":
+                return Route("robot", robot="fifi", stop=stops)
+            return Route("drop", stop=stops, note="focus: Dummy's own ear acts on his name")
+        # nobody named: Appy's, as without the robots (QA 12 Dec: "copy that", "put it away", "show
+        # my usage" were dropped in focus), unless it follows a line to a robot ("a bit more")
+        if (self.robot_at is not None and now - self.robot_at <= FOLLOW_UP_S
+                and (self.replied_at is None or self.replied_at < self.robot_at)):
+            return Route("drop", stop=stops, note="focus: a follow-up to the robot he just spoke to")
+        return Route("turn", stop=stops)

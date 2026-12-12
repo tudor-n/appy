@@ -67,17 +67,37 @@ class RouterTests(unittest.TestCase):
         self.mode = "focus"
         self.clock.t += 10
         route = self.r.route("stop", "voice")
-        self.assertEqual((route.action, route.stop), ("drop", ["all"]))  # focus: not for Appy
+        self.assertEqual((route.action, route.stop), ("turn", ["all"]))  # focus too: may be the music
 
     def test_banter_everything_is_a_turn(self):
         for text in ["Dummy, up a bit", "what's the weather", "fifi come here", "hmm"]:
             self.assertEqual(self.r.route(text, "voice").action, "turn", text)
             self.clock.t += 10
 
-    def test_focus_needs_name(self):
+    def test_focus_a_line_naming_nobody_is_appys(self):
+        # QA 12 Dec (mock main): in focus "copy that", "put it away", "show my usage", "pair the
+        # tablet", "what did I just write?" were all dropped; without the robots they're Appy's
         self.mode = "focus"
-        self.assertEqual(self.r.route("what's the weather", "voice").action, "drop")
+        for text in ["what's the weather", "copy that", "put it away", "show my usage",
+                     "pair the tablet", "what did I just write?", "pause the music"]:
+            self.assertEqual(self.r.route(text, "voice").action, "turn", text)
+            self.clock.t += 10
         self.assertEqual(self.r.route("Appy, what's the weather", "voice").action, "turn")
+
+    def test_focus_a_follow_up_to_a_robot_stays_his(self):
+        self.mode = "focus"
+        self.assertEqual(self.r.route("Dummy, up a bit", "voice").action, "robot")
+        self.clock.t += FOLLOW_UP_S - 1
+        self.assertEqual(self.r.route("a bit more", "voice").action, "drop")
+        self.clock.t += 2
+        self.assertEqual(self.r.route("a bit more", "voice").action, "turn")  # a while later: Appy's
+        # Appy answered since: the next line naming nobody is his
+        self.r.route("fifi, come here", "voice")
+        self.clock.t += 1
+        self.r.turn_started()
+        self.r.turn_done()
+        self.clock.t += 1
+        self.assertEqual(self.r.route("thanks", "voice").action, "turn")
 
     def test_focus_typed_always_appy(self):
         self.mode = "focus"
@@ -91,7 +111,7 @@ class RouterTests(unittest.TestCase):
         self.clock.t += FOLLOW_UP_S - 1
         self.assertEqual(self.r.route("yes please", "voice").action, "turn")
         self.clock.t += 2
-        self.assertEqual(self.r.route("and the other one", "voice").action, "drop")
+        self.assertEqual(self.r.route("and the other one", "voice").action, "turn")  # still his
 
     def test_focus_dummy_goes_to_dummy(self):
         self.mode = "focus"

@@ -270,14 +270,16 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
 - **Banter: Appy routes.** Everything said goes through Appy; he passes requests on with the
   `dummy` tool (forced in code for clear ones: `robots/intents.py`), and says how it went when
   Dummy's job finishes (a talk-only "robot" turn). Picks he asks for need no "yes".
-- **Focus: each to his own name.** "Dummy, ..." goes straight to Dummy's own matcher; Appy
-  answers only what names him (or answers his last reply within 8 s); typed text is always his.
+- **Focus: the robots answer to their own names.** "Dummy, ..." goes straight to Dummy's own
+  matcher, "fifi, ..." to fifi; everything else is Appy's, as without the robots, except a line
+  naming nobody within 8 s of one to a robot ("a bit more"); typed text is always his.
 - **Stop never waits for the model**: a named stop ("Dummy, stop") goes out at once and is
   nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music).
 - **Two ears.** While Appy is there, Dummy's webcam mic forwards what it hears; a line both mics
   brought counts once, and what it hears while Appy talks is Appy (`robots/router.py`).
 
-`.env`: `DUMMY_URL` (default `http://127.0.0.1:8080`; empty: off), `DUMMY_APP_CMD`,
+`.env`: `DUMMY_URL` (default `http://127.0.0.1:8080`; empty: off; the tablet and the whiteboard
+use it too), `DUMMY_APP_CMD`,
 `DUMMY_CLOSE_CMD`, `FIFI_URL` (empty: fifi isn't online yet).
 
 ## 3D printer
