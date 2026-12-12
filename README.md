@@ -457,7 +457,8 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
   `appy-44 · Opus · 5h 42% ↻16:40 · 7d 13%`. It never slows Claude down: ~1 s at most, always
   exit 0, and silent when Appy is off (the status line still prints).
 - **The endpoint** (`claude_server.py`) is loopback-only: other machines, odd `Host`s, anything
-  with an `Origin` (a browser) and non-JSON bodies are refused. It runs with the tablet off too.
+  with an `Origin` (a browser), non-JSON bodies and bodies without a sane `Content-Length` are
+  refused, and a connection that stalls is dropped after 5 s. It runs with the tablet off too.
 - **Sessions** (`claude_sessions.py`): one per session, `running` after a prompt, `waiting` on a
   permission prompt, a question or input, `finished` at Stop, `failed` at StopFailure, gone at
   SessionEnd; the project is the worktree's folder ("appy-44") and its branch. Only those names

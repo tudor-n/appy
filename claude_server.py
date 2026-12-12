@@ -6,7 +6,8 @@
 127.0.0.1 only (APPY_CLAUDE_PORT, default 8004), and on top of that it refuses: a peer that
 isn't loopback, a Host that isn't an IP address or localhost (DNS rebinding), any request with an
 Origin (only a browser sends one; appy-hook never does) and a body that isn't JSON. So a web page
-can neither read from it nor post to it.
+can neither read from it nor post to it. A body needs a Content-Length (411 without, 400 when it's
+negative, 413 past BODY_MAX), and a connection that stalls is dropped after HANDLER_TIMEOUT_S.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from typing import Callable
 
 PORT = 8004
 BODY_MAX = 64 * 1024
+HANDLER_TIMEOUT_S = 5  # a request that stalls this long (headers or body) is dropped
 ROUTES = ("/api/claude/event", "/api/claude/usage")
 
 
@@ -57,6 +59,7 @@ def guard(method: str, path: str, peer: str, host: str, origin: str | None,
 
 class _Handler(BaseHTTPRequestHandler):
     server_version = "AppyClaude"
+    timeout = HANDLER_TIMEOUT_S
     on_event: Callable[[dict], object] | None = None
     on_usage: Callable[[dict], object] | None = None
 
@@ -79,9 +82,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(refused[0], {"error": refused[1]})
         if self.path not in ROUTES:
             return self._json(404, {"error": "not found"})
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            return self._json(411, {"error": "send a Content-Length"})
         try:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = int(raw)
         except ValueError:
+            return self._json(400, {"error": "bad Content-Length"})
+        if length < 0:
             return self._json(400, {"error": "bad Content-Length"})
         if length > BODY_MAX:
             return self._json(413, {"error": "too big"})
@@ -105,11 +113,13 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def serve(on_event: Callable[[dict], object], on_usage: Callable[[dict], object],
-          host: str = "127.0.0.1", port: int = PORT) -> ThreadingHTTPServer:
+          host: str = "127.0.0.1", port: int = PORT,
+          timeout: float = HANDLER_TIMEOUT_S) -> ThreadingHTTPServer:
     """Start serving on a daemon thread; `server.shutdown()` stops it. Raises OSError when the
     port is taken (a second Appy)."""
     handler = type("ClaudeHandler", (_Handler,), {"on_event": staticmethod(on_event),
-                                                  "on_usage": staticmethod(on_usage)})
+                                                  "on_usage": staticmethod(on_usage),
+                                                  "timeout": timeout})
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True, name="claude-server").start()

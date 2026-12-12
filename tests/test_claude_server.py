@@ -1,6 +1,8 @@
 import http.client
 import json
+import socket
 import threading
+import time
 import unittest
 
 from claude_server import guard, serve
@@ -65,6 +67,39 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.post("/api/claude/nope", {})[0], 404)
         self.assertEqual(self.post("/api/claude/event", {}, ctype="text/plain")[0], 415)
         self.assertEqual(self.events, [])
+
+    def raw(self, head: bytes, port=None) -> bytes:
+        with socket.create_connection(("127.0.0.1", port or self.port), timeout=3) as s:
+            s.sendall(head)
+            return s.recv(200)
+
+    def test_a_negative_length_is_refused(self):
+        # review (neg.py): read(-1) waited for EOF, past BODY_MAX
+        began = time.monotonic()
+        resp = self.raw(b"POST /api/claude/event HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                        b"Content-Type: application/json\r\nContent-Length: -1\r\n\r\n")
+        self.assertTrue(resp.startswith(b"HTTP/1.0 400"), resp)
+        self.assertLess(time.monotonic() - began, 2)
+        self.assertEqual(self.events, [])
+
+    def test_a_length_is_required(self):
+        resp = self.raw(b"POST /api/claude/event HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                        b"Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n")
+        self.assertTrue(resp.startswith(b"HTTP/1.0 411"), resp)
+
+    def test_a_stalled_request_is_dropped(self):
+        import claude_server
+        self.assertEqual(claude_server.HANDLER_TIMEOUT_S, 5)
+        server = serve(self.events.append, self.usage.append, port=0, timeout=0.3)
+        try:
+            with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=3) as s:
+                s.sendall(b"POST /api/claude/event HTTP/1.1\r\n")  # and never the rest
+                began = time.monotonic()
+                self.assertEqual(s.recv(200), b"")  # closed by the server
+                self.assertLess(time.monotonic() - began, 2)
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_a_failing_callback_is_a_500_and_the_server_lives(self):
         def broken(d):
