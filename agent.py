@@ -188,6 +188,9 @@ class Agent:
         self.temperature = temperature
         self.speaker = speaker
         self.ui = ui
+        # whether the last run_turn got a reply (it never raises: an LLM error rolls the turn
+        # back and shows an apology). main.py counts a self-started line said only if so (4.4)
+        self.last_turn_ok = True
         self.status = status
         self.tools = tools
         self.run_tool = run_tool
@@ -390,8 +393,10 @@ class Agent:
             content = f"{stamp} {content}"
         self.messages.append({"role": "user", "content": content})
         self.status.set_phase("thinking")
+        self.last_turn_ok = False
         try:
             self._run_rounds(effort, speak_aloud, force, use_tools=tools, act=act)
+            self.last_turn_ok = True
         except Exception as exc:
             # Roll the whole turn back. Keeping the unanswered user message would put two
             # user messages in a row on the next turn, which strict chat templates

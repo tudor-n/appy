@@ -327,6 +327,23 @@ class GreetingSeeds:
         self._save(used)
         return text
 
+    # the cooldown, shared with Appy's openers (presence/topics.py, 4.4 PR 3): a thing an opener
+    # brought up isn't a greeting's seed for COOLDOWN_S, and the other way round
+
+    def is_fresh(self, key: str) -> bool:
+        """Whether the thing with this key wasn't brought up within COOLDOWN_S."""
+        with self._lock:
+            return self._clock() - self._used.get(_hash(key), -COOLDOWN_S) >= COOLDOWN_S
+
+    def use(self, key: str) -> None:
+        """The thing with this key was brought up now (saved, as a pick is)."""
+        with self._lock:
+            now = self._clock()
+            self._used[_hash(key)] = now
+            self._used = {k: t for k, t in self._used.items() if now - t < COOLDOWN_S}
+            used = dict(self._used)
+        self._save(used)
+
     def first_turn(self, text: str) -> str:
         """The seed note for Tudor's first message of the session when the whole message is a
         greeting ("hey bud", "morning"), else "" (a request first: no seed this session)."""
