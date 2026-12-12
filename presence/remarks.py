@@ -15,6 +15,13 @@ docs/superpowers/specs/2026-12-04-remarks-design.md.
   offered 5 times in one session): about one remark in three may offer, never two in a row; a
   thing offered isn't offered again within the hour, whatever he answered; and a no to a remark
   ("no thanks", "nah") keeps offers out for half an hour (they came again 10 times of 10).
+- Openers (4.4 PR 3, docs/superpowers/specs/2026-12-12-proactivity-design.md): with an
+  OpenerClock (presence/openers.py), three more kinds of line come after the ones above, behind
+  the same gates: "event" (the music stopped and stayed off 10 min; the first quiet moment after
+  21:00 and after midnight; Dummy or the USB ports on for an hour while he stays away from the
+  bench), "backoff" (two of those lines went unanswered) and "opener" (a random quiet stretch,
+  at a spot he has settled at). In focus they aren't due at all: nothing is used up. The
+  back-off silences only them; remarks, "back" lines and breaks go on as before.
 """
 from __future__ import annotations
 
@@ -23,6 +30,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Callable
 
 ROOM = ("desk", "workbench", "corner", "doorway")
@@ -41,6 +49,8 @@ class Timings:
     back_repeat_s: float = 0.0  # at most one "back" line this often (0: one per trip)
     decline_s: float = 1800.0  # after a no to a remark, no offer for this long
     offer_repeat_s: float = 3600.0  # a thing offered isn't offered again for this long
+    music_off_s: float = 600.0  # the music stopped this long ago and stayed off: an event line
+    idle_s: float = 3600.0     # Dummy or the USB ports on, and him away from the bench, this long
 
 
 # What Appy runs with. Made for the live test (Tudor: "make it immediate", v4.3.1), then calmed
@@ -150,12 +160,22 @@ class Offers:
         return self._declined_at is not None and now - self._declined_at < self._t.decline_s
 
 
+# the lines 4.4 PR 3 adds: they don't need the place he was at when they came due
+PROACTIVE = ("event", "opener", "backoff")
+# what the idle-devices line calls each outlet
+_DEVICE_WORDS = {"dummy": "Dummy", "usb": "the USB ports"}
+
+
 class Remarks:
     def __init__(self, on_due: Callable[..., None], mode: Callable[[], str],
                  timings: Timings = Timings(), clock: Callable[[], float] = time.monotonic,
                  log: Callable[[str], None] = print,
-                 on_result: Callable[[bool], None] | None = None):
+                 on_result: Callable[[bool], None] | None = None,
+                 openers=None, hour: Callable[[], int] = lambda: datetime.now().hour):
         self._on_due, self._mode, self._t, self._clock, self._log = on_due, mode, timings, clock, log
+        # presence.openers.OpenerClock (None: no openers, no event lines; APPY_OPENERS=0)
+        self.openers, self._hour = openers, hour
+        self.topics = None  # presence.topics.OpenerTopics, once main.py has made them
         self._on_result = on_result  # told what became of each due line (the printer's marks)
         self._lock = threading.Lock()
         self._place: str | None = None
@@ -174,7 +194,16 @@ class Remarks:
         self._back_after: float | None = None
         self._last_back: float | None = None   # when the last "back" line was said
         self.offers = Offers(timings, clock)
-        self._offering: list[str] = []         # what the pending remark offers (offering())
+        self._offering: list[str] | None = None  # what the pending line offers (offering())
+        # the event lines (4.4 PR 3)
+        self._event: str | None = None          # which event the pending line is about
+        self._music_on = False
+        self._music_stopped_at: float | None = None
+        self._late_done: set[str] = set()       # this night's "late" lines: "21", "00"
+        self._devices_on: list[str] = []        # Dummy, the USB ports: which are on
+        self._devices_since: float | None = None
+        self._devices_told = False              # said for this stretch of them being on
+        self._bench_at: float | None = None     # when he was last at the workbench
 
     def tick(self, place: str) -> None:
         with self._lock:
@@ -182,6 +211,8 @@ class Remarks:
             if place != self._place:
                 self._trip(place, now)
                 self._place, self._since = place, now
+            if place == "workbench":
+                self._bench_at = now
             if place not in ROOM:  # out of the room (a break) or not seen yet
                 self._room_since, self._on_break = None, False
                 # back by voice, Places goes out -> corner with no on_arrive (final review)
@@ -193,14 +224,17 @@ class Remarks:
                 self._pending = None
             due = self._check(now)
             if due is not None and self._mode() != "banter":
-                self._mark(due[0], due[1], now)  # focus: nothing said, nothing saved up
+                if due[0] not in PROACTIVE:  # those are never due in focus: nothing to use up
+                    self._mark(due[0], due[1], now)  # focus: nothing said, nothing saved up
                 due = None
             if due is not None:
                 self._pending = (due[0], due[1], now)
+                self._event = due[3] if due[0] == "event" else None
         if due is not None:
             self._log(f"[presence] break due: {due[2]} min" if due[0] == "break" else
                       f"[presence] back at the desk due: {due[2]} min at the {due[3]}"
-                      if due[0] == "back" else f"[presence] remark due: {due[1]}")
+                      if due[0] == "back" else f"[presence] event due: {due[3]}"
+                      if due[0] == "event" else f"[presence] {due[0]} due: {due[1]}")
             self._on_due(*due)
 
     def _trip(self, place: str, now: float) -> None:
@@ -242,7 +276,54 @@ class Remarks:
         last = self._remarked.get(place)
         if settled and (last is None or now - last >= self._t.repeat_s):
             return ("remark", place, 0)
+        return self._proactive(now, place, settled)
+
+    def _proactive(self, now: float, place: str, settled: bool) -> tuple | None:
+        """The 4.4 lines, after the ones above. Banter only: in focus they aren't due, so
+        nothing is used up (the opener still comes, later, in banter). The back-off line comes
+        before anything else new: after two unanswered lines, a third would be nagging."""
+        if self.openers is None or self._mode() != "banter":
+            return None
+        if self.openers.backoff_due():
+            return ("backoff", place, 0)
+        event = self._event_due(now, place)
+        if event is not None and self.openers.event_ok():
+            return ("event", place, 0, event)
+        if settled and self.openers.opener_due():
+            return ("opener", place, 0)
         return None
+
+    def _event_due(self, now: float, place: str) -> str | None:
+        if self._music_stopped_at is not None \
+                and now - self._music_stopped_at >= self._t.music_off_s:
+            return "music_stopped"
+        if self._late_slot() is not None:
+            return "late"
+        if self._devices_since is not None and not self._devices_told and place != "workbench":
+            idle_from = max(self._devices_since, self._bench_at or self._devices_since)
+            if now - idle_from >= self._t.idle_s:
+                return "devices_idle"
+        return None
+
+    def _late_slot(self) -> str | None:
+        """"21" (after 21:00) or "00" (after midnight) while that one isn't said yet tonight."""
+        hour = self._hour()
+        if 5 <= hour < 21:  # daytime: the next night counts again
+            self._late_done.clear()
+            return None
+        slot = "00" if hour < 5 else "21"
+        return None if slot in self._late_done else slot
+
+    def _told(self, event: str | None) -> None:
+        """An event line was said: it's used up."""
+        if event == "music_stopped":
+            self._music_stopped_at = None
+        elif event == "late":
+            slot = self._late_slot()
+            if slot is not None:  # after midnight the evening's one is over too
+                self._late_done.update(("21", "00") if slot == "00" else ("21",))
+        elif event == "devices_idle":
+            self._devices_told = True
 
     def _busy(self, now: float) -> bool:
         # a voice start whose turn was thrown away never ends: it stops blocking after a while
@@ -262,22 +343,75 @@ class Remarks:
         spoke meanwhile)."""
         with self._lock:
             if self._pending is not None and said:
-                self._mark(self._pending[0], self._pending[1], self._clock())
-                if self._pending[0] in ("remark", "back"):  # the lines that offer things
-                    self.offers.said(self._offering, line)
-            self._pending, self._offering = None, []
+                kind = self._pending[0]
+                if kind in PROACTIVE:  # the opener clock, not the place's hour
+                    self.openers.said(kind)
+                    if kind == "event":
+                        self._told(self._event)
+                else:
+                    self._mark(kind, self._pending[1], self._clock())
+                # the lines that offer things: remarks and "back" lines, and a room opener or
+                # music-stopped line (offering() was told what it may offer, maybe nothing)
+                if kind in ("remark", "back") or self._offering is not None:
+                    self.offers.said(self._offering or [], line)
+            self._pending, self._offering, self._event = None, None, None
         if self._on_result is not None:
             self._on_result(said)
 
+    def skip_opener(self) -> None:
+        """The due opener had nothing to talk about (presence/__init__.py): nothing is said, and
+        the next one waits the grown gap."""
+        if self.openers is not None:
+            self.openers.skip_opener()
+        self.result(False)
+
     def offering(self, keys) -> None:
-        """What the queued remark offers (OFFERS keys), counted once it's said."""
+        """What the queued line offers (OFFERS keys), counted once it's said."""
         with self._lock:
             self._offering = list(keys)
 
     def replied(self, text: str) -> tuple[list[str], str]:
         """Something Tudor said (main.py), for the offers: a no to a remark, or a yes (what it
-        offered, and its line)."""
+        offered, and its line). It's a turn of his, for the opener clock too."""
+        self.his_turn()
         return self.offers.replied(text)
+
+    def his_turn(self) -> None:
+        """A turn of his: the opener clock starts over, and he answered any line waiting."""
+        if self.openers is not None:
+            self.openers.his_turn()
+
+    def heard_speech(self, music: bool) -> None:
+        """The ear heard speech (main.py's on_speech_start); `music`: music was playing."""
+        if self.openers is not None:
+            self.openers.heard(music)
+
+    def music(self, playing: bool) -> None:
+        """Whether music is playing (main.py's player tick): a stop counts once."""
+        with self._lock:
+            if playing:
+                self._music_on, self._music_stopped_at = True, None
+            elif self._music_on:
+                self._music_on, self._music_stopped_at = False, self._clock()
+
+    def devices(self, on: list[str] | None) -> None:
+        """Which of Dummy and the USB ports ("dummy", "usb") are on, from the power strip; None:
+        it couldn't be read (nothing changes)."""
+        if on is None:
+            return
+        with self._lock:
+            on = [name for name in _DEVICE_WORDS if name in on]
+            if not on:
+                self._devices_since, self._devices_told = None, False
+            elif self._devices_since is None:
+                self._devices_since = self._clock()
+            self._devices_on = on
+
+    def idle_words(self) -> str:
+        """"Dummy and the USB ports": what's on, for the idle line."""
+        with self._lock:
+            names = [_DEVICE_WORDS[name] for name in self._devices_on]
+        return " and ".join(names)
 
     def offers_ok(self) -> bool:
         """Whether a remark may offer things (not right after he said no to one)."""
@@ -312,7 +446,7 @@ class Remarks:
             p = self._pending
             return (p is not None and self._mode() == "banter" and not self._on_break
                     and not self._busy(self._clock()) and self._quiet_from < p[2]
-                    and (p[0] == "break" or self._place == p[1]))
+                    and (p[0] in ("break",) + PROACTIVE or self._place == p[1]))
 
     def take_break(self, on: bool) -> None:
         """He said he's taking a break, or that he's back. Back: a fresh hour, and where he is

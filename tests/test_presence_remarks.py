@@ -511,6 +511,247 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class OpenersInRemarksTests(RemarksBase):
+    """Appy 4.4 PR 3: openers, event lines and the back-off, as new kinds of due line behind the
+    same gates as remarks (docs/superpowers/specs/2026-12-12-proactivity-design.md)."""
+
+    def setUp(self):
+        self.hour = 15
+        super().setUp()
+
+    def make(self, timings=LIVELY):
+        from presence.openers import OpenerClock
+        self.clock = OpenerClock(clock=lambda: self.t, rng=random.Random(4),
+                                 first=getattr(self, "first", (300.0, 300.0)), grow=(2.0, 2.0))
+
+        def on_due(kind, place, minutes, *rest):
+            self.due.append((kind, place, minutes, *rest))
+            if self.answer is not None:
+                self.r.result(self.answer)
+        return Remarks(on_due, lambda: self.mode, timings, clock=lambda: self.t,
+                       log=lambda line: None, openers=self.clock, hour=lambda: self.hour)
+
+    def kinds(self, kind):
+        return [d for d in self.due if d[0] == kind]
+
+    def no_openers(self):
+        """A clock whose openers never come due: for the event lines on their own."""
+        self.first = (1e9, 1e9)
+        self.r = self.make()
+
+    def test_opener_comes_after_the_quiet_gap(self):
+        self.stay("desk", 290)
+        self.assertEqual(self.due, [])
+        self.stay("desk", 20)
+        self.assertEqual(self.due, [("opener", "desk", 0)])
+        self.stay("desk", 580)                          # the next gap is twice as long
+        self.assertEqual(len(self.kinds("opener")), 1)
+        self.stay("desk", 30)
+        self.assertEqual(len(self.kinds("opener")), 2)
+
+    def test_no_opener_without_the_clock(self):
+        self.r = RemarksBase.make(self, LIVELY)
+        self.stay("desk", 3000)
+        self.assertEqual(self.due, [])
+
+    def test_no_opener_in_focus_and_nothing_consumed(self):
+        self.mode = "focus"
+        self.stay("desk", 1000)
+        self.assertEqual(self.due, [])
+        self.assertTrue(self.clock.opener_due())        # still due: nothing was used up
+        self.mode = "banter"
+        self.stay("desk", 1)
+        self.assertEqual(self.due, [("opener", "desk", 0)])
+
+    def test_opener_waits_behind_a_pending_remark(self):
+        self.answer = None                              # main.py hasn't reported back yet
+        self.stay("desk", 280)
+        self.stay("workbench", 21)                      # a remark at the bench comes due
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+        self.stay("workbench", 25)                      # the opener is due too, but waits
+        self.assertEqual(self.due, [("remark", "workbench", 0)])
+        self.r.result(True)
+        self.stay("workbench", 1)
+        self.assertEqual(self.due[-1], ("opener", "workbench", 0))
+        self.assertEqual(len(self.due), 2)
+
+    def test_opener_needs_him_settled(self):
+        self.stay("desk", 290)
+        for _ in range(5):                              # walking about, never settling
+            self.stay("workbench", 10)
+            self.stay("doorway", 5)
+        self.assertEqual(self.kinds("opener"), [])
+
+    def test_an_opener_is_wanted_anywhere(self):
+        self.answer = None
+        self.stay("desk", 301)
+        self.assertEqual(self.due, [("opener", "desk", 0)])
+        self.t += 1
+        self.r.tick("workbench")
+        self.assertTrue(self.r.still_wanted())
+
+    def test_said_opener_doesnt_stand_in_for_the_places_remark(self):
+        self.stay("desk", 301)
+        self.stay("workbench", 21)
+        self.assertEqual(self.kinds("remark"), [("remark", "workbench", 0)])
+
+    def test_music_stopped_event_after_10_min(self):
+        self.no_openers()
+        self.r.music(True)
+        self.stay("desk", 100)
+        self.r.music(False)                             # stopped at 1100
+        self.stay("desk", 150)
+        self.r.music(False)                             # still off: the same stop
+        self.stay("desk", 440)
+        self.assertEqual(self.kinds("event"), [])
+        self.stay("desk", 15)
+        self.assertEqual(self.kinds("event"), [("event", "desk", 0, "music_stopped")])
+        self.r.his_turn()
+        self.stay("desk", 1000)
+        self.assertEqual(len(self.kinds("event")), 1)  # once per stop
+        self.r.music(True)
+        self.r.music(False)
+        self.stay("desk", 601)
+        self.assertEqual(len(self.kinds("event")), 2)
+
+    def test_no_music_event_without_music_first(self):
+        self.no_openers()
+        self.r.music(False)
+        self.stay("desk", 2000)
+        self.assertEqual(self.kinds("event"), [])
+
+    def test_late_event_once_after_21_and_once_after_midnight(self):
+        self.no_openers()
+        self.hour = 20
+        self.stay("desk", 100)
+        self.assertEqual(self.kinds("event"), [])
+        self.hour = 21
+        self.stay("desk", 2)
+        self.assertEqual(self.kinds("event"), [("event", "desk", 0, "late")])
+        self.r.his_turn()
+        self.stay("desk", 200)
+        self.hour = 23
+        self.stay("desk", 50)
+        self.assertEqual(len(self.kinds("event")), 1)
+        self.hour = 0
+        self.r.his_turn()
+        self.stay("desk", 50)
+        self.assertEqual(len(self.kinds("event")), 2)
+        self.hour = 2
+        self.r.his_turn()
+        self.stay("desk", 50)
+        self.assertEqual(len(self.kinds("event")), 2)
+        self.hour = 10                                  # a new day: the next night counts again
+        self.stay("desk", 5)
+        self.hour = 21
+        self.r.his_turn()
+        self.stay("desk", 50)
+        self.assertEqual(len(self.kinds("event")), 3)
+
+    def test_after_midnight_the_evening_one_isnt_said_late(self):
+        self.no_openers()
+        self.mode = "focus"
+        self.hour = 22
+        self.stay("desk", 100)                          # focus all evening
+        self.hour = 0
+        self.mode = "banter"
+        self.stay("desk", 2)
+        self.assertEqual(self.kinds("event"), [("event", "desk", 0, "late")])
+        self.r.his_turn()
+        self.stay("desk", 100)
+        self.assertEqual(len(self.kinds("event")), 1)
+
+    def test_backoff_after_two_ignored_then_quiet_for_an_hour(self):
+        self.stay("desk", 301)                          # opener 1 at ~300
+        self.stay("desk", 600)                          # opener 2 at ~900
+        self.assertEqual(len(self.kinds("opener")), 2)
+        self.assertEqual(self.kinds("backoff"), [])
+        self.stay("desk", 181)                          # opener 2 ignored too
+        self.assertEqual(self.kinds("backoff"), [("backoff", "desk", 0)])
+        self.assertEqual(len(self.kinds("opener")), 2)
+        self.hour = 21                                  # an event would be due: still quiet
+        self.stay("desk", 3500)
+        self.assertEqual(len(self.kinds("opener")), 2)
+        self.assertEqual(self.kinds("event"), [])
+        self.stay("desk", 3000)                         # after the hour, lines come again
+        self.assertEqual(self.kinds("event"), [("event", "desk", 0, "late")])
+
+    def test_speaking_first_lifts_the_backoff(self):
+        self.stay("desk", 1082)
+        self.assertEqual(len(self.kinds("backoff")), 1)
+        self.stay("desk", 600)
+        self.r.replied("hey appy, what's the weather")  # his turn: back to normal
+        self.stay("desk", 301)
+        self.assertEqual(len(self.kinds("opener")), 3)
+
+    def test_existing_lines_ignore_the_backoff(self):
+        self.stay("desk", 1082)
+        self.assertEqual(len(self.kinds("backoff")), 1)
+        self.stay("workbench", 21)                      # a remark is still said
+        self.assertEqual(self.kinds("remark"), [("remark", "workbench", 0)])
+        self.stay("workbench", 3600)                    # and the break nudge
+        self.assertEqual(len(self.breaks()), 1)
+
+    def test_lyrics_do_not_stop_openers(self):
+        end = self.t + 3600
+        while self.t < end:
+            self.stay("desk", 10)
+            self.r.heard_speech(True)                   # the ear hears the song
+        self.assertGreaterEqual(len(self.kinds("opener")), 2)
+
+    def test_voices_without_music_do(self):
+        end = self.t + 3600
+        while self.t < end:
+            self.stay("desk", 10)
+            self.r.heard_speech(False)                  # a call, a visitor
+        self.assertEqual(self.kinds("opener"), [])
+
+    def test_room_offers_count_once_said(self):
+        self.answer = None
+        self.stay("desk", 301)
+        self.r.offering(["music"])
+        self.r.result(True, "Quiet in here. Want some music?")
+        self.t += 10
+        self.assertEqual(self.r.replied("sure"), (["music"], "Quiet in here. Want some music?"))
+
+    def test_an_opener_with_nothing_to_say_waits_the_grown_gap(self):
+        self.answer = None
+        self.stay("desk", 301)
+        self.r.skip_opener()
+        self.stay("desk", 590)
+        self.assertEqual(len(self.kinds("opener")), 1)
+        self.stay("desk", 20)
+        self.assertEqual(len(self.kinds("opener")), 2)
+        self.r.result(True)
+        self.stay("desk", 2000)
+        self.assertEqual(self.kinds("backoff"), [])     # the skipped one wasn't ignored
+
+    def test_idle_devices_after_an_hour_away_from_the_bench(self):
+        self.no_openers()
+        self.r.devices(["usb"])                         # on from 1000
+        self.stay("workbench", 1200)                    # at the bench till 2200: not idle
+        self.stay("desk", 3590)
+        self.assertEqual(self.kinds("event"), [])
+        self.stay("desk", 15)                           # an hour since he left the bench
+        self.assertEqual(self.kinds("event"), [("event", "desk", 0, "devices_idle")])
+        self.assertEqual(self.r.idle_words(), "the USB ports")
+        self.r.his_turn()
+        self.stay("desk", 3700)
+        self.assertEqual(len(self.kinds("event")), 1)  # once while they stay on
+        self.r.devices([])
+        self.r.devices(["dummy", "usb"])
+        self.assertEqual(self.r.idle_words(), "Dummy and the USB ports")
+        self.stay("desk", 3601)
+        self.assertEqual(len(self.kinds("event")), 2)  # on again: a new stretch
+
+    def test_unknown_devices_change_nothing(self):
+        self.no_openers()
+        self.r.devices(["usb"])
+        self.r.devices(None)                            # the strip didn't answer
+        self.stay("desk", 3700)
+        self.assertEqual(self.kinds("event"), [("event", "desk", 0, "devices_idle")])
+
+
 class YesToAnOfferTests(unittest.TestCase):
     """QA 2026-12-09 (report 4): a remark offered several things ("power up Dummy and the USB ports,
     or the soldering iron?") and his "sure" got "Which one?" (1/10 called a tool). Tudor: several

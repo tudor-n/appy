@@ -160,3 +160,53 @@ class KindsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SimulatedAfternoonTests(unittest.TestCase):
+    """Review focus 2: 4 h at the desk with no speech but his answers to the first two lines.
+    Every due line is reported said. Openers stay rare and spaced, and he's left alone after two
+    ignored ones (spec, "Checking it": lines per hour, repeated kinds, back-offs)."""
+
+    def run_afternoon(self, seed):
+        from presence.remarks import LIVELY, Remarks
+        t = [0.0]
+        lines: list[tuple[float, str]] = []
+        answers = {"left": 2, "at": []}
+        clock = OpenerClock(clock=lambda: t[0], rng=random.Random(seed))
+
+        def on_due(kind, place, minutes, *rest):
+            lines.append((t[0], kind))
+            r.turn_started()
+            r.result(True)
+            r.turn_done()
+            if kind in ("opener", "event") and answers["left"]:
+                answers["left"] -= 1
+                answers["at"].append(t[0] + 40)
+
+        r = Remarks(on_due, lambda: "banter", LIVELY, clock=lambda: t[0], log=lambda line: None,
+                    openers=clock, hour=lambda: 15)
+        while t[0] < 4 * 3600:
+            t[0] += 1
+            if answers["at"] and t[0] >= answers["at"][0]:
+                answers["at"].pop(0)
+                r.turn_started()
+                r.replied("yeah, it's holding up fine")
+                r.turn_done()
+            r.tick("desk")
+        return lines
+
+    def test_simulated_afternoon(self):
+        for seed in range(20):
+            lines = self.run_afternoon(seed)
+            openers = [at for at, kind in lines if kind == "opener"]
+            self.assertLessEqual(len(openers), 8, (seed, lines))
+            self.assertGreaterEqual(len(openers), 3, (seed, lines))
+            for a, b in zip(openers, openers[1:]):
+                self.assertGreaterEqual(b - a, 240, (seed, lines))
+            kinds = [kind for _, kind in lines]
+            self.assertIn("backoff", kinds, (seed, lines))
+            first = kinds.index("backoff")
+            self.assertEqual(kinds[:first].count("opener"), 4, (seed, lines))  # 2 answered, 2 not
+            backoffs = [at for at, kind in lines if kind == "backoff"]
+            after = [at for at in openers if at > backoffs[0]]
+            self.assertTrue(not after or after[0] - backoffs[0] >= 3600, (seed, lines))

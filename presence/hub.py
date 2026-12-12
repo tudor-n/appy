@@ -93,6 +93,27 @@ class Hub:
         if p := self._live():
             p.heard()
 
+    # openers (4.4 PR 3): what the opener clock and the event lines hear about
+
+    def heard_speech(self, music: bool) -> None:
+        """The ear heard speech; `music`: music was playing (then it's most likely lyrics)."""
+        if self.remarks is not None:
+            self.remarks.heard_speech(music)
+
+    def music(self, playing: bool) -> None:
+        if self.remarks is not None:
+            self.remarks.music(playing)
+
+    def devices(self, on: list[str] | None) -> None:
+        """Which of Dummy and the USB ports are on (None: the strip couldn't be read)."""
+        if self.remarks is not None:
+            self.remarks.devices(on)
+
+    def set_topics(self, topics) -> None:
+        """What openers talk about (presence.topics.OpenerTopics)."""
+        if self.remarks is not None:
+            self.remarks.topics = topics
+
     def place_line(self) -> str | None:
         p = self._live()
         return None if p is None else p.place_line()
