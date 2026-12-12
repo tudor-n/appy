@@ -18,16 +18,21 @@ CONF = {"laptop": 0.45, "bench": 0.20}
 CPU_FPS = 2.0       # without CUDA, both cameras at this rate
 HOUSEKEEPING_S = 0.5
 JOIN_S = 1.0        # how long stop() waits for each thread
-LEARN_IN = ("workbench", "out")  # he's surely not at the desk: what the laptop sees is furniture
+# Where he surely isn't in front of the camera, so what it sees is furniture. The bench camera
+# has a chair too (live 2026-12-12: the empty one scored 0.39-0.58 against its 0.20 bar, so he
+# was "at the workbench" whenever the laptop lost him at the whiteboard corner)
+LEARN_IN = {"laptop": ("workbench", "out"), "bench": ("desk", "out")}
 
 
 class Watcher:
     def __init__(self, cameras: dict, detector, faces, places, hub,
                  fps: dict[str, float] | None = None, clock: Callable[[], float] = time.monotonic,
-                 door: Box | None = None, furniture: Furniture | None = None, debug: bool = False):
+                 door: Box | None = None, furniture: Furniture | None = None,
+                 bench_furniture: Furniture | None = None, debug: bool = False):
         self._debug, self._debug_at = debug, 0.0
         self._cams, self._detector, self._faces = cameras, detector, faces
-        self._door, self._furniture = door, furniture
+        self._door = door
+        self._furniture = {"laptop": furniture, "bench": bench_furniture}
         self._held_back: int | None = None  # the track last held back (printed once)
         self._places, self._hub, self._clock = places, hub, clock
         self._fps = fps or FPS
@@ -54,16 +59,16 @@ class Watcher:
             return
         now = self._clock()
         tracker = self._trackers[camera]
-        learning = (camera == "laptop" and self._furniture is not None
-                    and self._places.place() in LEARN_IN)
+        furniture = self._furniture.get(camera)
+        learning = furniture is not None and self._places.place() in LEARN_IN.get(camera, ())
         try:
             with self._model_lock:
                 found = merge_nested(self._detector.detect(frame, CONF.get(camera, 0.45)))
                 if camera == "laptop":
                     found = [b for b in found if not past_the_door(b, self._door)]
                 boxes = found
-                if camera == "laptop" and self._furniture is not None:
-                    boxes = [b for b in found if not self._furniture.matches(b)]
+                if furniture is not None:
+                    boxes = [b for b in found if not furniture.matches(b)]
                 faces = []
                 if camera != "bench" and ((learning and found) or (boxes and (
                         tracker.needs_faces(now) or len(boxes) > tracker.visible(now)))):
@@ -74,10 +79,10 @@ class Watcher:
                 print(f"[presence] {camera} frame skipped: {type(exc).__name__}: {exc}")
             return
         if learning:  # a box with a face in it is never furniture
-            self._furniture.learn([b for b in boxes
-                                   if not any(inside(f, b) >= 0.5 for f, _ in faces)], now)
-        elif camera == "laptop" and self._furniture is not None:
-            self._furniture.stop_learning()
+            furniture.learn([b for b in boxes
+                             if not any(inside(f, b) >= 0.5 for f, _ in faces)], now)
+        elif furniture is not None:
+            furniture.stop_learning()
         seen = tracker.update(attach_faces(boxes, faces), now)
         tudor = tracker.tudor()
         box = tudor.box if tudor and tudor.last_seen == now else None
