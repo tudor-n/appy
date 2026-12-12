@@ -160,3 +160,22 @@ class Whiteboard:
 **Files:** Modify `README.md` ("Whiteboard" section: what to say, `APPY_WHITEBOARD`, Dummy's `full=1` and the preview fallback, own capture, files, the Mac deploy step, the reminder), `CLAUDE.md` (one line), `docs/whats-new-4.5.md` (PR 4 heading). No protocol change (no new UI message).
 
 - [ ] Write; run both suites; commit `docs(whiteboard): README, what's new`.
+
+## As built (notes for review)
+
+- **Diagram boxes are asked in thousandths (0-1000)**, not percent: Gemma answered in its own
+  0-1000 scale even when asked for percent (live, 12 Dec). `read._box` turns them into percent.
+- **To-dos:** for lines the model transcribed, only the code rules decide (it called a plain
+  "- ask Mia ..." bullet a to-do); its own picks count only for text on no line.
+- **Live fixes from `dev/check_whiteboard.py`:** the checkbox came back as U+001A (now asked as
+  ASCII `[ ]`, and a leading control character is read as a box: the model then wrote `□`);
+  box labels repeated as lines are dropped.
+- **The synthetic board** uses URW's Z003 (Zapf Chancery) through OpenCV 5's `FontFace`: OpenCV
+  5 draws its Hershey "script" font as a plain sans.
+- **The board check** needs the bright region to be solid (≥ 0.8 of its hull): Dummy's real
+  bench (white table, black mat; live preview frame) passed the size test but scores ~0.5.
+- **Tool schema:** 378 characters of JSON (~100 tokens).
+- `Diagrams.draw_src` was added to PR 1's `tablet/mermaid.py` (the desk gets the fixed source).
+- Not verified live: a real board (T1, needs Tudor), Appy's own 1080p grab of the bench camera
+  (Dummy's server was running; not to be stopped), the desk filing against the Mac (dry run only;
+  the body needs `appy_memory` deployed), the tablet showing the group, Klipper.

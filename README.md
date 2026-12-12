@@ -402,6 +402,50 @@ keyboard.
 
    and `ln -s "$PWD/bin/appy-request" ~/.local/bin/appy-request` for the new name.
 
+## Whiteboard
+
+Turn Dummy's workbench camera to the whiteboard by hand and say "grab the whiteboard" (or "read
+the whiteboard for Fifi"). Appy says "on it" and reads it in the background (`whiteboard/`,
+design in `docs/superpowers/specs/2026-12-12-vision-design.md`, piece 4); 10-30 s later he says
+one line: "Got it: two to-dos and a diagram, filed under Fifi. It's on the tablet."
+
+- **What it does:** three frames over a second, keeps the sharpest; checks it's a board (a large,
+  bright, colourless, solid region: Dummy's white bench with its black mat isn't one); finds the
+  board's corners and flattens it (the whole frame if it can't); cleans it (divides by a blurred
+  copy, so glare goes and the board turns white). Gemma reads the cleaned photo in one side call
+  (reasoning off, JSON, ~10-15 s): the text copied exactly, unreadable parts listed, never
+  guessed, and each diagram as Mermaid. To-dos are lines the board marks (a box, `TODO`, `to do:`,
+  items under a "To do" heading). Diagrams are drawn with the tablet's Mermaid renderer (one fix
+  by the model); one that won't draw shows as the cropped photo of that area, "couldn't turn this
+  into a diagram".
+- **Where it goes:** a desk note "Whiteboard, 12 Dec: <title>" in the project named (General when
+  none is named or the desk doesn't know it), with the Markdown and the Mermaid as fenced blocks
+  under it, and each to-do as a task there. The photo and the Markdown stay on the laptop:
+  `~/.local/share/appy/whiteboard/<date>-<hash>.jpg` and `.md`. The tablet gets the cleaned photo,
+  the text and each diagram (`show_on_tablet("last_whiteboard")` brings them back). "Copy that"
+  (within 15 minutes) copies the Markdown, ready to paste into Claude.
+- **One at a time:** asking again while it reads gets "still reading the last one". The result is
+  said even in focus mode and is never dropped as stale; it waits until you've finished talking.
+- **The camera:** with Dummy's server running, Appy asks it for its plain full-size frame
+  (`/frame.jpg?raw=1&full=1`, 1920×1080). An older Dummy server ignores `full=1` and sends its
+  640-wide preview: then Appy says "Dummy's camera only gives me a small preview; Dummy's server
+  needs updating" instead of taking the camera from it (update RobotArmControl to the branch with
+  `full=1`). Only when Dummy's server isn't running does Appy open the camera himself, at
+  1920×1080 MJPG, borrowing it from presence for ~3 s (presence reopens it at 640×480 after).
+- **Turning it back:** 15 minutes after a capture, if the camera still shows the same board, Appy
+  says once "Camera's still on the whiteboard, by the way" (only while you're in the room and not
+  in focus mode; he keeps looking every minute for up to 2 hours). It's judged from the frames
+  alone: Dummy only pushes its marker-pose health to its own UI's live feed, so that isn't used.
+- **Switch:** `APPY_WHITEBOARD=0` turns it off (no tool, no route). `APPY_DUMMY_URL` (as for the
+  tablet) is where Dummy's server is.
+- **Check (test T1):** `.venv/bin/python dev/check_whiteboard.py photo.jpg` (or `--dummy` for the
+  camera, `--synthetic` for a drawn test board) runs the whole read against the Mac with nothing
+  filed or shown, prints the JSON, the to-dos and the timings, and saves every step's image and
+  the Markdown to a temp dir.
+- **Needs on the Mac:** the desk's multi-line note body is new. Until `appy_memory` is deployed
+  (`appy_memory/deploy/deploy.sh`), the desk keeps only the note's title line and Appy says the
+  full text is in the `.md` on the laptop.
+
 ## Long-term memory
 
 Durable facts live on the Mac mini, in a git repo at `~/appy-data` (`memory/core.md` plus one

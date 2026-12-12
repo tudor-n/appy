@@ -11,3 +11,13 @@
 - Claude Code sessions can ask you for measurements on the tablet with `appy-request`; I'll tell
   you when one comes in, and with `--wait` your answers go straight back to the session.
 - If I'm off, the tablet still opens and the Dummy tile still works.
+
+## PR 4: whiteboard capture (jv4.5.3)
+
+- Turn Dummy's camera to the whiteboard and say "grab the whiteboard" (or "for Fifi"). I read it
+  in the background and tell you when it's done.
+- The text goes on the desk as a note, word for word, the to-dos become tasks, and diagrams come
+  out as proper Mermaid. Anything I can't read, I say so; I don't guess.
+- It's on the tablet too: the cleaned-up photo, the text and the diagrams. "Copy that" puts it on
+  your clipboard, ready for Claude.
+- If you forget to turn the camera back, I'll remind you once after a quarter of an hour.
