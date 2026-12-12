@@ -4,6 +4,7 @@ import io
 import json
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -119,6 +120,7 @@ class AgentTurnTests(unittest.TestCase):
             text_chunk(" you?"),
         ]])
         run_quietly(agent, "hi")
+        self.assertTrue(agent.last_turn_ok)
 
         self.assertEqual(speaker.spoken, ["Hello there, my good friend.", "How are you?"])
         self.assertIn(("response", "Hello there, my good friend. How are you?", "happy"), ui.events)
@@ -182,6 +184,7 @@ class AgentTurnTests(unittest.TestCase):
     def test_llm_error_rolls_back_and_reports(self):
         agent, _, _, ui = make_agent([ConnectionError("server down")])
         run_quietly(agent, "hi")  # must not raise
+        self.assertFalse(agent.last_turn_ok)  # 4.4 PR 3 review: main.py doesn't count it said
 
         self.assertEqual([m["role"] for m in agent.messages], ["system"])
         responses = [e for e in ui.events if e[0] == "response"]
@@ -1070,16 +1073,18 @@ class ContextSizeTests(unittest.TestCase):
 
         def estimate_during_preheat(obj):
             # the preheat's first estimate: the whole turn runs right here
-            if threading.current_thread() is not threading.main_thread() and not turned:
+            # only the preheat's own thread: a thread left over from an earlier test (or the
+            # turn's own) calling estimate_tokens first made this flake in full-suite runs
+            if threading.current_thread() is preheater and not turned:
                 turned.append(True)
                 runner = threading.Thread(target=run_quietly, args=(agent, "hi"))
                 runner.start()
                 runner.join(timeout=0.3)
             return real_estimate(obj)
 
+        preheater = threading.Thread(target=agent.preheat)
         agent_mod.estimate_tokens = estimate_during_preheat
         try:
-            preheater = threading.Thread(target=agent.preheat)
             preheater.start()
             preheater.join(timeout=5)
         finally:
@@ -1630,9 +1635,11 @@ class CacheFriendlyRequestTests(unittest.TestCase):
     def test_main_runs_presence_remark_printer_and_tablet_turns_talk_only(self):
         import main
 
-        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "tablet"})
+        # 4.4 PR 2 review (and PR 3's openers, "proactive"): an alarm is talk-only too; "don't call tools" in its prompt stayed in
+        # the history and could stop his "push it to 4" on the next turn
+        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "startup", "alarm",
+                                                "proactive", "tablet"})
         self.assertTrue(set(main.TALK_ONLY) <= set(main.SELF_STARTED))
-        self.assertNotIn("alarm", main.TALK_ONLY)  # an alarm turn may act, as before
         # main() is one long loop with no seam to drive a turn through, so its wiring is
         # checked in the source
         self.assertIn("act=source not in TALK_ONLY", inspect.getsource(main.main))
@@ -1650,3 +1657,49 @@ class LastReplyTests(unittest.TestCase):
         self.assertEqual(a.last_reply(), "Want the lamp on?")
         a.messages.append({"role": "user", "content": "sure"})
         self.assertEqual(a.last_reply(), "")
+
+
+def reasoning_chunk(content: str):
+    """LM Studio's `reasoning_content` delta (what it parses as Gemma's thinking)."""
+    delta = SimpleNamespace(content=None, tool_calls=None, reasoning_content=content)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+
+class MisfiledAnswerTests(unittest.TestCase):
+    """Live, 12 Dec (4.5 mock main, "what apps have I got open?", 4 of 6): after a tool result
+    Gemma opened with a broken channel marker ("ekthought", "ekle") and LM Studio filed the whole
+    answer as reasoning_content: content came back empty and Appy said "lost my train of thought"
+    instead of the answer. With reasoning off, that text is the answer."""
+
+    def run_round(self, chunks, effort="none"):
+        agent, _, speaker, _ = make_agent([chunks])
+        run_quietly(agent, "what apps have I got open?", effort=effort)
+        return agent, speaker
+
+    def test_the_answer_filed_as_reasoning_is_said(self):
+        agent, speaker = self.run_round([reasoning_chunk(p) for p in
+                                         ("\n", "ek", "th", "ought", "\n", "[happy]", " You've got",
+                                          " Firefox and Konsole open.")] + [finish_chunk("stop")])
+        self.assertEqual(agent.last_reply(), "You've got Firefox and Konsole open.")
+        self.assertEqual(" ".join(speaker.spoken).strip(), "You've got Firefox and Konsole open.")
+        self.assertNotIn(agent_mod.EMPTY_REPLY_FALLBACK, " ".join(speaker.spoken))
+
+    def test_other_broken_markers(self):
+        for parts in (("\n", "ek", "le", "[neutral]", " Hi there."), ("ekthought", "\n", "Hi there."),
+                      ("Hi there.",), ("ek<tool_call|>", "[neutral] Hi there."),  # both live
+                      ("ekosystem: ", "[neutral] Hi there.")):
+            agent, _ = self.run_round([reasoning_chunk(p) for p in parts] + [finish_chunk("stop")])
+            self.assertEqual(agent.last_reply(), "Hi there.", parts)
+
+    def test_content_wins(self):
+        agent, speaker = self.run_round([reasoning_chunk("ekthought\n"), text_chunk("[neutral] Real answer."),
+                                         finish_chunk("stop")])
+        self.assertEqual(agent.last_reply(), "Real answer.")
+        self.assertNotIn("ekthought", " ".join(speaker.spoken))
+
+    def test_real_reasoning_is_never_said(self):
+        # with reasoning on, reasoning_content is real thinking: never spoken, even with no answer
+        agent, speaker = self.run_round([reasoning_chunk("Tudor wants the apps. I should list them."),
+                                         finish_chunk("stop")], effort="low")
+        self.assertNotIn("I should list them", " ".join(speaker.spoken))
+        self.assertNotIn("I should list them", agent.last_reply())

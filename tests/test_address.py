@@ -7,12 +7,13 @@ import address
 
 
 class AddressTests(unittest.TestCase):
-    def test_about_one_reply_in_four_or_five_never_two_in_a_row(self):
+    def test_about_one_reply_in_three_never_two_in_a_row(self):
+        # Tudor (12 Dec): "less name calling, more sir/boss"; it was about 1 in 5
         a = address.Address(rng=random.Random(7))
         picks = [a.pick("banter") for _ in range(2000)]
         rate = sum(bool(p) for p in picks) / len(picks)
-        self.assertGreater(rate, 0.15)
-        self.assertLess(rate, 0.27)
+        self.assertGreater(rate, 0.28)
+        self.assertLess(rate, 0.38)
         self.assertFalse(any(x and y for x, y in zip(picks, picks[1:])))
 
     def test_mostly_sir_sometimes_boss(self):
@@ -33,6 +34,19 @@ class AddressTests(unittest.TestCase):
         self.assertTrue(a.pick("banter"))
         self.assertEqual(a.pick("banter"), "")  # never two in a row
         self.assertTrue(a.pick("banter"))
+
+    def test_a_greeting_always_gets_one(self):
+        a = address.Address(rate=0.0, rng=random.Random(1))
+        self.assertTrue(all(a.pick("banter", greeting=True) for _ in range(20)))  # even in a row
+
+    def test_a_greeting_in_focus_gets_none(self):
+        a = address.Address(rng=random.Random(1))
+        self.assertEqual(a.pick("focus", greeting=True), "")
+
+    def test_the_turn_after_a_greeting_has_none(self):
+        a = address.Address(rate=1.0, rng=random.Random(1))
+        a.pick("banter", greeting=True)
+        self.assertEqual(a.pick("banter"), "")
 
     def test_the_note_is_a_bracketed_paragraph_the_model_reads(self):
         a = address.Address(rate=1.0, rng=random.Random(1))

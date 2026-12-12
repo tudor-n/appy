@@ -35,44 +35,41 @@ def _where(place: str) -> str:
     return PLACE_WORDS.get(place, "in the room")
 
 
-def hello_turn(away_s: float | None, first_today: bool, place: str, mode: str,
+def hello_turn(away_s: float | None, place: str, mode: str,
                hour: int, printer: str | None = None) -> str | None:
-    """What Appy is told when Tudor comes into the room, or None to say nothing: banter mode
-    only, the first time today or whenever he comes back in (not after a restart: he never
-    left)."""
-    if mode != "banter":
-        return None
-    back = away_s is not None
-    if not (first_today or back):
+    """What Appy is told when Tudor comes back into the room, or None to say nothing: banter
+    mode only, whenever he comes back in. The first sighting after a start (`away_s` None) gets
+    nothing: every start greets him on its own (startup.py, 4.4; Tudor: the camera's first
+    hello of the day always came at the coding desk, right at the start)."""
+    if mode != "banter" or away_s is None:
         return None
     when = _part_of_day(hour)
-    if back and away_s < QUICK_TRIP_S:
+    if away_s < QUICK_TRIP_S:
         what = (f"Tudor just came back into the room from a quick trip out; he's "
                 f"{_where(place)}, and it's {when}.")
-    elif back:
+    else:
         what = (f"Tudor just came back into the room after {_duration(away_s)} out; he's "
                 f"{_where(place)}, and it's {when}.")
-    else:
-        what = f"You're seeing Tudor for the first time today; he's {_where(place)}, and it's {when}."
     if printer:  # the printer news kept while he was out (printer_news.py)
         what += f" Also tell him: {printer}."
     # One real thing of his, picked by code (greeting_seeds.py): asked for "something specific"
     # with nothing given, the model said the same hello (QA 2026-12-09: 4 distinct of 10). Its
     # own paragraph, split off by main.py so the attachers don't match on it
     import greeting_seeds
-    seed = "" if back and away_s < QUICK_TRIP_S else greeting_seeds.hello_note()
+    seed = "" if away_s < QUICK_TRIP_S else greeting_seeds.hello_note()
     return (f"[presence] {what} Greet him in one short line, casual: something specific (what "
             f"you two were on, or the time of day), not a stock line. No question unless "
-            f"something is due soon." + (f"\n\n{seed}" if seed else ""))
+            f"something is due soon. Don't call him by name."
+            + (f"\n\n{seed}" if seed else ""))
 
 
-def hello_with_news(away_s: float | None, first_today: bool, place: str, mode: str, hour: int,
+def hello_with_news(away_s: float | None, place: str, mode: str, hour: int,
                     kept_news: Callable[[], str | None] | None) -> str | None:
     """The hello, also telling him the printer news kept while he was out. The news is taken
     only when there is a hello: otherwise it stays kept, and printer_news says it on its own."""
-    if kept_news is None or hello_turn(away_s, first_today, place, mode, hour) is None:
-        return hello_turn(away_s, first_today, place, mode, hour)
-    return hello_turn(away_s, first_today, place, mode, hour, printer=kept_news())
+    if kept_news is None or hello_turn(away_s, place, mode, hour) is None:
+        return hello_turn(away_s, place, mode, hour)
+    return hello_turn(away_s, place, mode, hour, printer=kept_news())
 
 
 def bye_turn(mode: str) -> str | None:
@@ -80,8 +77,8 @@ def bye_turn(mode: str) -> str | None:
     he leaves, even right after a turn (Tudor, 2026-12-04)."""
     if mode != "banter":
         return None
-    return ("[presence] Tudor just walked out of the room. Say one short, casual bye (a few "
-            "words), no question.")
+    return ("[presence] He just walked out of the room. Say one short, casual bye (a few "
+            f"words), no question. {NO_NAME}")
 
 
 # What each place may offer, from Tudor's examples (live test 2026-12-04: the LED strip "has no
@@ -100,12 +97,15 @@ OFFERS = {
     "corner": (("lamp", "the lamp"), ("music", "music"),
                ("printer_light", "lighting up the printer")),  # its own light (Tudor, 2026-12-05)
 }
-# How a remark's line names each offer (OFFERS keys), for a yes to it: only what the line said
+# How a remark's line names each offer (OFFERS keys), for a yes to it: only what the line said.
+# The USB ports' things (set_usb_things) count too: "want me to charge the tablet?"
+_USB_THINGS = r"|\btablet\b|\bmagnif\w*"
 _SAID = {"led": r"\bLED\b|\bstrip\b|\blights\b",
          "music": r"\bmusic\b|\bsongs?\b|\btunes\b|\bplaylist|\bplay\b",
          "tasks": r"\btasks?\b|\bto-?dos?\b|\bdue\b",
          "projects": r"\bprojects?\b",
-         "power": r"\bDummy\b|\bUSB\b",
+         "power": r"\bDummy\b|\bUSB\b" + _USB_THINGS,
+         "usb": r"\bUSB\b" + _USB_THINGS,
          "soldering_iron": r"\bsoldering\b|\biron\b",
          "lamp": r"\blamp\b",
          "printer_light": r"\bprinter'?s light\b|\blight(?:ing)? up the printer\b|\bprinter light\b"
@@ -134,6 +134,35 @@ def yes_note(keys) -> str:
 READS = {"desk": ("led", "music", "tasks", "projects", "printer"),
          "workbench": ("music", "dummy", "usb", "soldering_iron"),
          "corner": ("lamp", "music", "printer")}
+
+# What's plugged into the USB ports (Appy 4.4 PR 3): the strip knows "usb" only as one switch, so
+# Tudor writes the things into its outlet's location in ~/nedis-strip/config.toml, after a ":"
+# ("all USB ports (one switch): Dummy's tablet charger and the magnifying glass light"). With
+# them, the workbench's power offer names them, and the desk can offer the USB ports too.
+_POWER_WORDS = dict(OFFERS["workbench"])["power"]
+_DESK_OFFERS, _DESK_READS = OFFERS["desk"], READS["desk"]
+
+
+def usb_things(location: str | None) -> str | None:
+    """What's plugged into the USB ports, from the strip's "usb" outlet location: the part after
+    a ":" that follows "(one switch)", or None."""
+    _, sep, rest = str(location or "").partition("(one switch)")
+    rest = rest.strip()
+    if not sep or not rest.startswith(":"):
+        return None
+    return rest[1:].strip() or None
+
+
+def set_usb_things(text: str | None) -> None:
+    """main.py, once the power strip is known (None: back to the plain words). OFFERS and READS
+    are changed in place: yes_note and main.py's room_state read them as they are now."""
+    words = f"{_POWER_WORDS} ({text})" if text else _POWER_WORDS
+    OFFERS["workbench"] = tuple((k, words if k == "power" else w) for k, w in OFFERS["workbench"])
+    if text:
+        OFFERS["desk"] = _DESK_OFFERS + (("usb", f"turning on the USB ports ({text})"),)
+        READS["desk"] = _DESK_READS + ("usb",)
+    else:
+        OFFERS["desk"], READS["desk"] = _DESK_OFFERS, _DESK_READS
 CORNER_WORDS = "probably at the 3D printer (out of the cameras' view)"
 WHITEBOARD_WORDS = "probably at the whiteboard (out of the cameras' view)"
 
@@ -272,6 +301,35 @@ def offer_keys(place: str, state: dict, skip=frozenset()) -> list[str]:
     return [key for key, _ in _offers(place, state) if key not in skip]
 
 
+def _room_facts(place: str, state: dict) -> list[str]:
+    """What's on or off at this place right now, in words (`state` is already this place's)."""
+    return [f for f in (
+        _on_off(state, "lamp", "the lamp is on", "the lamp is off"),
+        _on_off(state, "led", "the LED strip is on", "the LED strip is off"),
+        _on_off(state, "music", "music is playing", "no music is playing"),
+        _on_off(state, "dummy", "Dummy is on", "Dummy is off"),
+        _on_off(state, "usb", "the USB ports are on", "the USB ports are off"),
+        _on_off(state, "soldering_iron", "the soldering iron's power supply is on",
+                "the soldering iron's power supply is off"),
+    ) if f]
+
+
+def _offering(place: str, state: dict, offer: bool, skip=frozenset(), extra: str = "") -> str:
+    """The offer rules for a line at this place (`state` is already this place's): what it may
+    offer, or no offer (and no question, unless `extra` already asks one)."""
+    offers = [words for key, words in _offers(place, state) if key not in skip] if offer else []
+    # Tudor (live test 2026-12-04): "it can ask for more than 1 thing"
+    if offers:
+        # Tudor (9 Dec): several stay, and his yes means all of them: one question, not a choice
+        return (f"You can offer one or more things, only of: {', '.join(offers)}; more than "
+                f"one as a single yes/no question for all of them (not a choice between "
+                f"them); no other question.")
+    if extra:  # the print's own question or offer stands
+        return "Make no other offer."
+    # QA 2026-12-09: 71/85 stress-day lines asked something, mostly offers
+    return "Make no offer, and ask no question."
+
+
 def remark_turn(place: str, hour: int, state: dict,
                 back: tuple[str, int] | None = None, offer: bool = True,
                 angles: Angles | None = None, skip=frozenset()) -> str:
@@ -281,15 +339,7 @@ def remark_turn(place: str, hour: int, state: dict,
     `offer`: whether this remark may offer things, and `skip` what not to offer again
     (presence.remarks.Offers decides both). `angles`: what picks the line's angle (ANGLES)."""
     state = {k: v for k, v in state.items() if k in READS.get(place, ())}  # this place's things
-    facts = [f for f in (
-        _on_off(state, "lamp", "the lamp is on", "the lamp is off"),
-        _on_off(state, "led", "the LED strip is on", "the LED strip is off"),
-        _on_off(state, "music", "music is playing", "no music is playing"),
-        _on_off(state, "dummy", "Dummy is on", "Dummy is off"),
-        _on_off(state, "usb", "the USB ports are on", "the USB ports are off"),
-        _on_off(state, "soldering_iron", "the soldering iron's power supply is on",
-                "the soldering iron's power supply is off"),
-    ) if f]
+    facts = _room_facts(place, state)
     things_on = bool(facts)  # something to react to (not just the tasks)
     if place == "desk" and "tasks" in state:
         tasks = state["tasks"]
@@ -312,33 +362,116 @@ def remark_turn(place: str, hour: int, state: dict,
         gone = corner_words(busy) if spot == "corner" else _where(spot)
         away = _duration(minutes * 60) if minutes else "under a minute"  # fast mode
         where = f"back {where} after {away} {gone}"
-    what = (f"Tudor just settled {where}; it's {_part_of_day(hour)}."
+    what = (f"He just settled {where}; it's {_part_of_day(hour)}."
             + (f" Right now: {', '.join(facts)}." if facts else ""))
-    offers = [words for key, words in _offers(place, state) if key not in skip] if offer else []
-    # Tudor (live test 2026-12-04): "it can ask for more than 1 thing"
-    if offers:
-        # Tudor (9 Dec): several stay, and his yes means all of them: one question, not a choice
-        offering = (f"You can offer one or more things, only of: {', '.join(offers)}; more than "
-                    f"one as a single yes/no question for all of them (not a choice between "
-                    f"them); no other question.")
-    elif extra:  # the print's own question or offer stands
-        offering = "Make no other offer."
-    else:  # QA 2026-12-09: 71/85 stress-day lines asked something, mostly offers
-        offering = "Make no offer, and ask no question."
+    offering = _offering(place, state, offer, skip, extra)
     if place == "corner" and busy:  # the print is the news: no angle to talk past it
         angle = "tell him how it's going, in your own words"
     else:
         angle = (angles or ANGLES).pick(hour, tasks=bool(state.get("tasks")), facts=things_on,
                                         back=bool(back))
-    return f"[presence] {what} Say one short, spoken line: {angle}.{extra} {offering}"
+    # mock-main QA 12 Dec: "Afternoon, Tudor." in 8 of 76 remark and break lines, the ones
+    # without it (Tudor: "less name calling, more sir/boss")
+    return f"[presence] {what} Say one short, spoken line: {angle}.{extra} {offering} {NO_NAME}"
+
+
+# -- openers (Appy 4.4 PR 3, docs/superpowers/specs/2026-12-12-proactivity-design.md) -------
+# Lines Appy starts in a quiet moment, each about one real thing code picked (presence/topics.py)
+# or the room. Every one says "Don't call him by name." (Tudor, 12 Dec: "less name calling, more
+# sir/boss"); main.py adds the sir/boss hint as for any other turn.
+NO_NAME = "Don't call him by name."
+
+# What each opener kind does with its thing, from Tudor's examples in the spec
+_OPENER_ANGLES = {
+    # live check 12 Dec: "Remember when...?" then a second question, 3 of 3
+    "moment": "bring it back up as a shared memory, in your own words (a 'remember when...'), "
+              "and ask nothing else",
+    "follow_up": "ask how it's holding up or how it turned out",
+    "idea": "share an idea or opinion of your own about it, then ask what he thinks",
+    "memory": "bring it up casually, to get a chat going",
+    # 4.4 PR 4 (Tudor, 12 Dec: "that way it won't sound annoying... acting like a secretary")
+    # live check 12 Dec: told "if a later line says...", 1 of 1 asked a vague "those sensor
+    # issues"; the thing is named, and the later line is said back
+    "loose_end": "ask about it in one short, natural question that could close it, naming it "
+                 "plainly in its own words; you're his partner checking in, not a secretary "
+                 "reading a list. If a later line says it's partly or mostly done, mention that "
+                 "and ask whether the rest is sorted too",
+}
+
+
+def _quiet(place: str, hour: int, where: str | None = None) -> str:
+    return (f"It's been quiet for a while; he's {where or _where(place)}, and it's "
+            f"{_part_of_day(hour)}.")
+
+
+def opener_turn(kind: str, topic: str, place: str, hour: int) -> str:
+    """An opener about one thing (presence/topics.py): a journal moment, a follow-up on a change,
+    an idea on a note or spec line, or something from memory."""
+    angle = _OPENER_ANGLES.get(kind, _OPENER_ANGLES["memory"])
+    topic = topic.strip().rstrip(".")
+    return (f"[presence] {_quiet(place, hour)} Start a conversation in one short, spoken line: "
+            f"{angle}. The thing: {topic}. At most one question. Don't read it out like a note. "
+            f"{NO_NAME}")
+
+
+def room_turn(place: str, hour: int, state: dict, offer: bool, skip=frozenset()) -> str:
+    """An opener about the room: what's on or off where he is, and what it could do (the same
+    offers as a remark; presence.remarks.Offers decides `offer` and `skip`)."""
+    state = {k: v for k, v in state.items() if k in READS.get(place, ())}
+    facts = _room_facts(place, state)
+    busy = printer_busy(state.get("printer"))
+    if place == "corner" and busy and (fact := _printer_fact(state["printer"])):
+        facts.append(fact)
+    where = corner_words(busy) if place == "corner" else None
+    return (f"[presence] {_quiet(place, hour, where)}"
+            + (f" Right now: {', '.join(facts)}." if facts else "")
+            + " Say one short, spoken line reacting to what's on right now, in your own words. "
+            + f"{_offering(place, state, offer, skip)} {NO_NAME}")
+
+
+def event_turn(event: str, place: str, hour: int, offer_music: bool, clock_text: str = "",
+               devices: str = "") -> str:
+    """A line about something that just changed: "music_stopped" (off for 10 min after playing),
+    "late" (the first quiet moment after 21:00 and after midnight; `clock_text` "23:40") or
+    "devices_idle" (`devices`, e.g. "Dummy and the USB ports", on for an hour while he stayed
+    away from the workbench)."""
+    where = _where(place)
+    if event == "music_stopped":
+        offer = ("You can offer music, as one yes/no question; no other question."
+                 if offer_music else "Make no offer, and ask no question.")
+        return (f"[presence] The music stopped a while ago and it's been quiet since; he's "
+                f"{where}, and it's {_part_of_day(hour)}. Say one short, spoken line about the "
+                f"quiet, in your own words. {offer} {NO_NAME}")
+    if event == "late":
+        when = f"It's {clock_text} and" if clock_text else "It's"
+        return (f"[presence] {when} getting late; he's still {where}. One short, dry line "
+                f"about the hour, in your own words. No offer. {NO_NAME}")
+    if event == "devices_idle":
+        # live check 12 Dec: told "he hasn't been at the workbench", 2 of 3 replies talked
+        # about him ("He's definitely abandoned the workbench"): the facts leave him out
+        # QA 12 Dec: told "Dummy and the USB ports on the workbench's power strip", 6 of 6
+        # replies said "Dummy and the power strip": the strip isn't named, the things are
+        on = devices or "Dummy and the USB ports"
+        return (f"[presence] Switched on at the workbench for over an hour, with nobody at the "
+                f"workbench since: {on}. He's {where}. Say one short, spoken line to him about "
+                f"it, in your own words, naming exactly those ({on}); you may ask whether to "
+                f"switch them off, as one yes/no question. No other offer. {NO_NAME}")
+    raise ValueError(f"unknown event: {event}")
+
+
+def backoff_turn() -> str:
+    """Two of Appy's lines in a row went unanswered: one dry line, then he leaves him to it."""
+    return ("[presence] He didn't answer your last two lines. Say one short, dry line that you'll "
+            "leave him to it (e.g. that he's in no mood for conversation), in your own words. No "
+            f"question, no offer. {NO_NAME}")
 
 
 def break_turn(place: str, minutes: int, hour: int) -> str:
     """What Appy is told after an hour in the room without a break."""
-    return (f"[presence] Tudor has been at it for {_duration(minutes * 60)} without a break; he's "
+    return (f"[presence] He has been at it for {_duration(minutes * 60)} without a break; he's "
             f"{_where(place)}, and it's {_part_of_day(hour)}. Tell him to take a break, outright "
             f"(saying how long he's been at it isn't enough), in one short, spoken line of your "
-            f"own. No offer.")
+            f"own. No offer. {NO_NAME}")
 
 
 # The 3D printer (docs/superpowers/specs/2026-12-05-printer-design.md): what Appy says on its own

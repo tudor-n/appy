@@ -184,8 +184,8 @@ class PresenceLeftOutTests(unittest.TestCase):
         )
         event = SimpleNamespace(kind="finished", file="bracket.3mf", reason="", minutes_left=0)
         prompts = [
-            hello_turn(None, True, "desk", "banter", 9),
-            hello_with_news(600, False, "desk", "banter", 15, lambda: "the print is at 60%"),
+            hello_turn(600, "desk", "banter", 9),
+            hello_with_news(600, "desk", "banter", 15, lambda: "the print is at 60%"),
             bye_turn("banter"),
             remark_turn("desk", 10, {"led": False}),
             remark_turn("desk", 10, {}, back=("workbench", 20)),
