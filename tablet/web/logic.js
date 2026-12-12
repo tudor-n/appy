@@ -82,6 +82,12 @@
     return shown.length;
   }
 
+  // A SHOWN item's key for "something new": its id and when it was put on top (shown_seq, which
+  // changes when it's shown again; "when" can't be used: it changes format at midnight).
+  function shownKey(item) {
+    return item ? item.id + '#' + item.shown_seq : null;
+  }
+
   // Something new arrived while the page is open on HOME or APPY: go to SHOWN. Not on the first
   // state after a load (Tudor coming back from Dummy's UI sees "N new" on the tile instead).
   function shouldJump(prevNewestId, newestId, screen) {
@@ -126,8 +132,8 @@
   Zoom.prototype.zoomed = function () { return this.scale > 1.01; };
 
   var api = { ConfirmTap: ConfirmTap, Backoff: Backoff, Store: Store, SendQueue: SendQueue,
-              dummyUrl: dummyUrl, newCount: newCount, shouldJump: shouldJump, appyLine: appyLine,
-              Zoom: Zoom };
+              dummyUrl: dummyUrl, newCount: newCount, shouldJump: shouldJump, shownKey: shownKey,
+              appyLine: appyLine, Zoom: Zoom };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AppyLogic = api;
 })(this);

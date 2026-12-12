@@ -51,7 +51,8 @@ def _file_url(name: str) -> str:
 def item_view(item: dict, now: datetime) -> dict:
     out = {"id": item["id"], "kind": item["kind"], "type": item["type"],
            "caption": item.get("caption") or "", "label": KIND_LABEL.get(item["kind"], item["kind"]),
-           "when": when(item.get("shown_at") or item.get("created"), now)}
+           "when": when(item.get("shown_at") or item.get("created"), now),
+           "shown_seq": item.get("shown_seq")}  # the page's stable "newest" key, not "when"
     if item["type"] == "image":
         out.update(url=_file_url(item["file"]), w=item.get("w"), h=item.get("h"))
     else:

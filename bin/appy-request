@@ -2,10 +2,14 @@
 """appy-request: a Claude Code session asks Tudor for workbench measurements.
 
     appy-request [--wait] "<title>" "<item>" ["<item>" ...]
+    appy-request --wait-for <id>
 
 The request shows up on the workbench tablet's NOTES tab as a checklist (and Appy says so, if
 Tudor's in the room). His answers become a tablet note; with --wait this command also blocks
-(up to 9 minutes) and prints them. Standard library only: it runs from any venv or none.
+(up to 9 minutes) and prints them, and --wait-for <id> goes back to waiting on a request
+already sent (its id is printed when it's sent). Claude Code's Bash tool stops a command after
+2 minutes unless it's given a longer timeout: run it with 600000 ms. Standard library only: it
+runs from any venv or none.
 Replaces ATLAS's atlas-request (README, "Tablet")."""
 import http.client
 import json
@@ -18,9 +22,12 @@ TIMEOUT_S = 5.0
 POLL_S = 50  # each long poll; the server holds it up to 60 s
 WAIT_S = 9 * 60  # Claude Code's Bash tool gives up at 10 minutes
 USAGE = ('usage: appy-request [--wait] "<title>" "<item>" ["<item>" ...]\n'
+         '       appy-request --wait-for <id>\n'
          'Asks Tudor, at his workbench tablet, for measurements (one per item, e.g. '
          '"ArUco ID 3 to arm base"). With --wait, waits up to 9 minutes and prints his answers; '
-         'without it they arrive as a tablet note, not here.')
+         'without it they arrive as a tablet note, not here. --wait-for <id> waits again on a '
+         'request already sent (the id is printed when it is sent). From Claude Code, give the '
+         'Bash tool a 600000 ms timeout: its default 2 minutes cuts the wait short.')
 
 
 def call(port: int, method: str, path: str, body: dict | None = None, timeout: float = TIMEOUT_S):
@@ -47,7 +54,8 @@ def wait_for(port: int, req_id: str) -> int:
         left = deadline - time.monotonic()
         if left <= 0:
             print("No answer within 9 minutes. It's still on the tablet; his answer will arrive "
-                  "as a tablet note.", file=sys.stderr)
+                  f"as a tablet note (or wait again: appy-request --wait-for {req_id}).",
+                  file=sys.stderr)
             return 3
         poll = max(0.0, min(POLL_S, left))
         try:
@@ -57,7 +65,7 @@ def wait_for(port: int, req_id: str) -> int:
             return 1
         req = data.get("request") if status == 200 else None
         if not isinstance(req, dict):
-            print(f"Lost the request while waiting ({status}).", file=sys.stderr)
+            print(f"Lost request {req_id} while waiting ({status}).", file=sys.stderr)
             return 1
         if req.get("status") == "answered":
             print(req.get("answer") or "")
@@ -67,17 +75,40 @@ def wait_for(port: int, req_id: str) -> int:
             return 4
 
 
+def is_request_id(text: str) -> bool:
+    return bool(text) and text.isascii() and all(c.isalnum() or c in "-_" for c in text)
+
+
 def main(argv: list[str]) -> int:
-    args, port, wait = list(argv), PORT, False
-    while args[:1] and args[0] in ("--port", "--wait"):
+    args, port, wait, wait_for_id = list(argv), PORT, False, None
+    while args[:1] and args[0] in ("--port", "--wait", "--wait-for"):
         if args[0] == "--wait":
             wait, args = True, args[1:]
+            continue
+        if args[0] == "--wait-for":
+            if len(args) < 2 or not is_request_id(args[1]):
+                print(USAGE, file=sys.stderr)
+                return 2
+            wait_for_id, args = args[1], args[2:]
             continue
         try:
             port, args = int(args[1]), args[2:]
         except (IndexError, ValueError):
             print(USAGE, file=sys.stderr)
             return 2
+    if wait_for_id is not None:  # back to waiting on a request already sent
+        if args:
+            print(USAGE, file=sys.stderr)
+            return 2
+        try:
+            status, _ = call(port, "GET", "/api/requests/" + wait_for_id)
+        except OSError:
+            print("Appy isn't running; can't wait for its answer.", file=sys.stderr)
+            return 1
+        if status == 404:
+            print(f"Appy has no request {wait_for_id}.", file=sys.stderr)
+            return 1
+        return wait_for(port, wait_for_id)
     if len(args) < 2 or args[0] in ("-h", "--help"):
         print(USAGE, file=sys.stderr)
         return 2
@@ -97,10 +128,11 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 2 if status == 400 else 1
     if not wait:
-        print(f"Sent to the workbench tablet ({req.get('id')}). Tudor's answers arrive as a tablet "
-              "note, not here.")
+        print(f"Sent to the workbench tablet (request {req.get('id')}). Tudor's answers arrive as "
+              "a tablet note, not here.")
         return 0
-    print(f"Sent to the workbench tablet ({req.get('id')}); waiting for Tudor's answers...", flush=True)
+    print(f"Sent to the workbench tablet (request {req.get('id')}); waiting for Tudor's answers "
+          f"(to wait again later: appy-request --wait-for {req.get('id')})...", flush=True)
     return wait_for(port, req["id"])
 
 
