@@ -2,11 +2,17 @@
 background (a good run is ~15-30 s, a bad one over a minute), one at a time, and ends with one
 self-started turn (source "whiteboard") whatever happened.
 
-The steps: frames (whiteboard/frames.py) -> the sharpest -> is it a board? -> straighten and
-clean (board.py) -> Gemma reads it (read.py) -> to-dos -> diagrams drawn (tablet.mermaid,
-one fix each, one time budget for all; a failure shows the cropped photo) -> the photo and Markdown kept on the laptop ->
-a desk note and tasks (by code) -> the tablet -> "copy that". Then, 15 minutes on, if the camera
-still shows the board, one reminder.
+The steps: frames (whiteboard/frames.py) -> the sharpest -> where's the board? -> straighten (or
+cut out) and clean (board.py) -> Gemma reads it (read.py) -> to-dos -> diagrams drawn
+(tablet.mermaid, one fix each, one time budget for all; a failure shows the cropped photo) ->
+the photo and Markdown kept on the laptop -> a desk note and tasks (by code) -> the tablet ->
+"copy that". Then, 15 minutes on, if the camera still shows the board, one reminder.
+
+Where's the board (T1, 12 Dec: a board a third of the frame wide on a light wall): found
+locally first (board.find_board: a bright region, else its frame's outline); else the model is
+asked where it is on the whole frame (a small side call, ~2-4 s), and the padded box is read,
+straightened when the frame shows inside it. Only the model says there's no board. The read
+gets the board alone, so the model sees it at the most detail it can.
 """
 from __future__ import annotations
 
@@ -27,12 +33,14 @@ from taste.llm import LLMError
 from whiteboard import board
 from whiteboard.frames import CaptureError
 from whiteboard.lines import NOT_A_BOARD, REMINDER_TURN, problem_turn, result_turn
-from whiteboard.read import COULDNT, markdown, note_title, read_board, sort_todos
+from whiteboard.read import COULDNT, locate_board, markdown, note_title, read_board, sort_todos
 
 SOURCE = "whiteboard"
 SAID = "(whiteboard capture)"     # what the desk's log records as said
 MAX_TASKS = 20
 READ_WIDTH = 1920                 # the cleaned photo sent to the model, at most this wide
+LOCATE_WIDTH = 1280               # the whole frame, for "where's the board?" (T1: 1280 and 960
+                                  # gave the same box)
 REMIND_AFTER_S = 15 * 60
 REMIND_EVERY_S = 60.0
 REMIND_FOR_S = 2 * 3600           # stop looking after this
@@ -57,7 +65,7 @@ class ReadFailed(Exception):
 class Capture:
     frame: np.ndarray            # the sharpest frame, as the camera saw it
     scores: list[float]
-    quad: np.ndarray | None
+    found: board.Found           # where the board is in it, and which way found it
     straight: np.ndarray
     clean: np.ndarray
     reading: dict
@@ -159,24 +167,23 @@ class Whiteboard:
                                 f"{_home(photo)}.")
         return self.deliver(cap, project)
 
-    def process(self, frames: list[np.ndarray]) -> Capture:
+    def process(self, frames: list[np.ndarray], crop_from_model: bool = False) -> Capture:
         """Frames -> the read board, its to-dos and drawn diagrams. Raises NotABoard,
-        ReadFailed. No filing, no tablet: dev/check_whiteboard.py runs just this."""
-        timings = {}
+        ReadFailed. No filing, no tablet: dev/check_whiteboard.py runs just this
+        (`crop_from_model`: ask the model where the board is even when it's found locally)."""
+        timings: dict[str, float] = {}
         t = time.monotonic()
         frame, scores = board.sharpest(frames)
-        if not board.looks_like_board(frame):
-            raise NotABoard()
-        quad = board.board_region(frame)
-        straight = board.straighten(frame, quad)
-        clean = board.clean(straight)
-        timings["image"] = time.monotonic() - t
-        t = time.monotonic()
-        try:
-            reading = read_board(self.llm, board.to_jpeg(_fit(clean, READ_WIDTH), 90))
-        except LLMError as exc:
-            raise ReadFailed(str(exc) or "the model didn't answer", frame) from exc
-        timings["read"] = time.monotonic() - t
+        found = None if crop_from_model else board.find_board(frame)
+        timings["find"] = time.monotonic() - t
+        asked = found is None
+        if found is None:
+            found = self._locate(frame, timings)
+        straight, clean, reading = self._read(frame, found, timings)
+        if not reading["is_whiteboard"] and not asked:
+            # found locally but it isn't one (a window, a sheet of paper): ask where the board is
+            found = self._locate(frame, timings)
+            straight, clean, reading = self._read(frame, found, timings)
         if not reading["is_whiteboard"]:
             raise NotABoard()
         todos = sort_todos(reading["lines"], reading["todos"])
@@ -190,7 +197,39 @@ class Whiteboard:
             diagrams.append({"caption": d["caption"], "mermaid": src, "drawn": png is not None,
                              "png": png, "crop": None if png else board.crop(clean, d["box"])})
         timings["diagrams"] = time.monotonic() - t
-        return Capture(frame, scores, quad, straight, clean, reading, todos, diagrams, timings)
+        return Capture(frame, scores, found, straight, clean, reading, todos, diagrams, timings)
+
+    def _locate(self, frame: np.ndarray, timings: dict) -> board.Found:
+        """Asks the model where the board is. Raises NotABoard when it says there's none; the
+        whole frame when it can't say (it failed, or no usable box)."""
+        t = time.monotonic()
+        try:
+            where = locate_board(self.llm, board.to_jpeg(_fit(frame, LOCATE_WIDTH), 85))
+        except LLMError as exc:
+            print(f"[whiteboard] couldn't ask where the board is: {exc}")
+            where = {"is_whiteboard": True, "box": None}
+        finally:
+            timings["locate"] = timings.get("locate", 0.0) + time.monotonic() - t
+        if not where["is_whiteboard"]:
+            raise NotABoard()
+        h, w = frame.shape[:2]
+        if where["box"] is None:
+            return board.Found(None, (0, 0, w, h), "whole frame")
+        return board.in_box(frame, where["box"])
+
+    def _read(self, frame: np.ndarray, found: board.Found, timings: dict):
+        t = time.monotonic()
+        straight = board.board_image(frame, found)
+        clean = board.clean(straight)
+        timings["image"] = timings.get("image", 0.0) + time.monotonic() - t
+        t = time.monotonic()
+        try:
+            reading = read_board(self.llm, board.to_jpeg(_fit(clean, READ_WIDTH), 90))
+        except LLMError as exc:
+            raise ReadFailed(str(exc) or "the model didn't answer", frame) from exc
+        finally:
+            timings["read"] = timings.get("read", 0.0) + time.monotonic() - t
+        return straight, clean, reading
 
     def _keep(self, frame: np.ndarray) -> Path:
         """The photo on the laptop, outside every repo: <date>-<hash>.jpg (its Markdown goes
@@ -302,8 +341,8 @@ class Whiteboard:
             return
         frame = self.camera.preview()
         if frame is not None:
-            still = (board.looks_like_board(frame)
-                     and board.same_view(frame, watch["frame"]) >= SAME_VIEW)
+            # the view alone: a board only the model found (T1) isn't found in a preview
+            still = board.same_view(frame, watch["frame"]) >= SAME_VIEW
             if not still:  # turned back to the bench
                 print("[whiteboard] the camera is off the board")
                 self._end_watch(watch)

@@ -36,6 +36,10 @@ MIN_FILL = 0.85        # the outline fills its hull, and the four corners fill t
 MAX_ASPECT = 3.0       # its long side over its short side
 MIN_PLAIN = 0.6        # this much of its inside is within PLAIN_TONE of its usual tone
 PLAIN_TONE = 30
+# the model's box (when neither way finds the board): padded, as its boxes are rough, then the
+# edges way looks for the frame inside, to straighten it
+BOX_PAD = 0.08         # of each side, added around the box
+MIN_IN_BOX = 0.3       # an outline in the box is the board only when it covers this much of it
 CROP_PAD = 3.0         # percent of the side added around a diagram's area
 
 
@@ -218,6 +222,29 @@ def find_board(img: np.ndarray, ways=WAYS) -> Found | None:
         if quad is not None:
             return Found(quad, _box_of(quad), way)
     return None
+
+
+def in_box(img: np.ndarray, box) -> Found:
+    """The board in the model's `box` ([left, top, right, bottom] in percent): its corners when
+    its frame shows inside the padded box, else just the padded box."""
+    h, w = img.shape[:2]
+    left, top, right, bottom = (float(v) / 100 for v in box)
+    pad_x, pad_y = (right - left) * BOX_PAD, (bottom - top) * BOX_PAD
+    x0, y0 = max(0, round((left - pad_x) * w)), max(0, round((top - pad_y) * h))
+    x1, y1 = min(w, round((right + pad_x) * w)), min(h, round((bottom + pad_y) * h))
+    quad = _edge_quad(img[y0:y1, x0:x1]) if x1 - x0 >= 50 and y1 - y0 >= 50 else None
+    if quad is not None and cv2.contourArea(quad) >= MIN_IN_BOX * (right - left) * w * (bottom - top) * h:
+        quad = quad + np.float32([x0, y0])
+        return Found(quad, _box_of(quad), "model")
+    return Found(None, (x0, y0, x1, y1), "model")
+
+
+def board_image(img: np.ndarray, found: Found) -> np.ndarray:
+    """The board alone: straightened when its corners are known, else cut out by its box."""
+    if found.quad is not None:
+        return straighten(img, found.quad)
+    x0, y0, x1, y1 = found.box
+    return img[y0:y1, x0:x1].copy()
 
 
 def straighten(img: np.ndarray, quad: np.ndarray | None) -> np.ndarray:

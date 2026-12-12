@@ -73,6 +73,34 @@ class ReadBoardTests(unittest.TestCase):
         self.assertFalse(schema["additionalProperties"])
 
 
+class LocateTests(unittest.TestCase):
+    def test_where_the_board_is_with_named_edges(self):
+        """Live, T1: asked for [left, top, right, bottom], Gemma answered [top, left, bottom,
+        right]; named edges came back right."""
+        llm = FakeLLM({"is_whiteboard": True,
+                       "box": {"top": 140, "left": 413, "bottom": 582, "right": 720}})
+        got = read.locate_board(llm, b"jpeg")
+        self.assertEqual(got, {"is_whiteboard": True, "box": [41.3, 14.0, 72.0, 58.2]})
+        call = llm.calls[0]
+        self.assertEqual(call["images"], [b"jpeg"])
+        self.assertEqual(call["schema"], read.LOCATE_SCHEMA)
+        self.assertEqual(call["timeout"], read.LOCATE_TIMEOUT_S)
+        self.assertIn("whiteboard", call["prompt"])
+
+    def test_no_board_or_a_bad_box(self):
+        self.assertEqual(read.locate_board(FakeLLM({"is_whiteboard": False, "box": {
+            "top": 0, "left": 0, "bottom": 0, "right": 0}}), b"j"),
+            {"is_whiteboard": False, "box": None})
+        for box in ({"top": 500, "left": 10, "bottom": 400, "right": 90}, {"top": 1}, [1, 2, 3, 4],
+                    {"top": 10, "left": 10, "bottom": 2000, "right": 90}):
+            self.assertEqual(read.locate_board(FakeLLM({"is_whiteboard": True, "box": box}), b"j"),
+                             {"is_whiteboard": True, "box": None}, box)
+
+    def test_the_model_failing_raises(self):
+        with self.assertRaises(LLMError):
+            read.locate_board(FakeLLM(error=LLMError("down")), b"j")
+
+
 class TodoTests(unittest.TestCase):
     def test_code_rules_and_the_model_merge(self):
         lines = ["- [ ] order PLA", "[x] done thing", "TODO: fix wrist", "To do:", "- buy tape",

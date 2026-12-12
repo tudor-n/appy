@@ -144,6 +144,41 @@ class BoardTests(unittest.TestCase):
         cv2.fillConvexPoly(img, LIGHT_CORNERS.astype(np.int32), (20, 20, 20))   # a screen
         self.assertIsNone(board.find_board(img))
 
+    def test_in_the_models_box_the_frame_gives_the_corners(self):
+        box = [400 / W * 100, 80 / H * 100, 690 / W * 100, 318 / H * 100]  # percent
+        found = board.in_box(light_wall(), box)
+        self.assertEqual(found.how, "model")
+        for want in LIGHT_CORNERS:
+            d = np.min(np.linalg.norm(found.quad - want, axis=1))
+            self.assertLess(d, 0.02 * W, f"corner {want} not found: {found.quad}")
+
+    def test_in_the_models_box_without_a_frame_the_padded_box(self):
+        found = board.in_box(clutter(), [25, 20, 75, 80])
+        self.assertIsNone(found.quad)
+        self.assertEqual(found.how, "model")
+        pad_x, pad_y = 0.5 * W * board.BOX_PAD, 0.6 * H * board.BOX_PAD
+        np.testing.assert_allclose(found.box, (0.25 * W - pad_x, 0.2 * H - pad_y,
+                                               0.75 * W + pad_x, 0.8 * H + pad_y), atol=1)
+        self.assertEqual(found.size, (found.box[2] - found.box[0], found.box[3] - found.box[1]))
+        # clipped to the frame
+        self.assertEqual(board.in_box(clutter(), [0, 0, 100, 100]).box, (0, 0, W, H))
+
+    def test_a_small_outline_in_the_box_isnt_the_board(self):
+        img = clutter()
+        cv2.rectangle(img, (420, 230), (540, 310), (200, 200, 200), -1)  # a sticker
+        self.assertIsNone(board.in_box(img, [25, 20, 75, 80]).quad)
+
+    def test_the_board_cut_out(self):
+        img = light_wall()
+        found = board.in_box(img, [25, 20, 75, 80])
+        part = board.board_image(img, found)
+        self.assertEqual(part.shape[:2], (found.box[3] - found.box[1], found.box[2] - found.box[0]))
+        found = board.find_board(img)
+        flat = board.board_image(img, found)
+        self.assertEqual(flat.shape[1::-1], found.size)
+        whole = board.Found(None, (0, 0, W, H), "whole frame")
+        self.assertEqual(board.board_image(img, whole).shape, img.shape)
+
     def test_straighten_makes_an_upright_rectangle(self):
         img = scene()
         flat = board.straighten(img, board.board_region(img))

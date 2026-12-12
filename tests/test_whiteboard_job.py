@@ -13,8 +13,9 @@ from tablet.clipboard import Copyable
 from tablet.mermaid import SHOW_BUDGET_S, Diagrams, MermaidUnavailable
 from tablet.store import ShownStore
 from tests.fakes import capture_stdout
-from tests.test_whiteboard_board import clutter, scene
+from tests.test_whiteboard_board import LIGHT_CORNERS, clutter, light_wall, scene
 from whiteboard import job as job_mod
+from whiteboard import read as read_mod
 from whiteboard.frames import CaptureError
 from whiteboard.job import Whiteboard
 from whiteboard.lines import NOT_A_BOARD, REMINDER_TURN
@@ -44,15 +45,37 @@ class FakeCamera:
         return self.previews.pop(0) if self.previews else None
 
 
+NO_BOARD = {"is_whiteboard": False, "box": {"top": 0, "left": 0, "bottom": 0, "right": 0}}
+
+
+def where(left, top, right, bottom):
+    """The locate call's answer, in thousandths."""
+    return {"is_whiteboard": True, "box": {"top": top, "left": left, "bottom": bottom,
+                                           "right": right}}
+
+
 class FakeLLM:
-    def __init__(self, answer=READING, error=None):
-        self.answer, self.error, self.calls = answer, error, 0
+    """The read answers `answer` (or each of `answers` in turn); "where's the board?" answers
+    `where` (or raises `where_error`). `asked` lists ("read" | "locate", the image's size)."""
+    def __init__(self, answer=READING, error=None, where=NO_BOARD, where_error=None, answers=None):
+        self.answers = list(answers) if answers else None
+        self.answer, self.error, self.where, self.where_error = answer, error, where, where_error
+        self.calls, self.asked = 0, []
 
     def complete_json(self, prompt, schema, timeout=None, images=None):
+        import cv2
         self.calls += 1
+        kind = "locate" if schema is read_mod.LOCATE_SCHEMA else "read"
+        img = cv2.imdecode(np.frombuffer(images[0], np.uint8), cv2.IMREAD_COLOR)
+        self.asked.append((kind, img.shape[1::-1]))
+        if kind == "locate":
+            if self.where_error:
+                raise self.where_error
+            return json.loads(json.dumps(self.where))
         if self.error:
             raise self.error
-        return json.loads(json.dumps(self.answer))
+        answer = self.answers.pop(0) if self.answers else self.answer
+        return json.loads(json.dumps(answer))
 
 
 class FakeDiagrams:
@@ -188,9 +211,68 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.desk.notes, [])
         no = dict(READING, is_whiteboard=False)
         self.queued.clear()
-        self.make(llm=FakeLLM(no)).start()
+        llm = FakeLLM(no)
+        self.make(llm=llm).start()
         self.assertIn(NOT_A_BOARD, self.queued[0][1])
+        self.assertEqual([k for k, _ in llm.asked], ["read", "locate"])
         self.assertEqual(self.desk.notes, [])
+
+    # -- finding the board (T1: a board on a light wall) ----------------------------------
+    def test_a_board_on_a_light_wall_is_read_from_its_frame(self):
+        llm = FakeLLM()
+        cap = self.make(llm=llm).process([light_wall()])
+        self.assertEqual(cap.found.how, "edges")
+        self.assertEqual([k for k, _ in llm.asked], ["read"])  # no "where is it?" call
+        self.assertEqual(llm.asked[0][1], cap.found.size)       # the straightened board alone
+        self.assertEqual(cap.straight.shape[1::-1], cap.found.size)
+
+    def test_no_board_found_locally_asks_the_model_where_it_is(self):
+        llm = FakeLLM(where=where(250, 200, 750, 800))
+        self.make(camera=FakeCamera(frames=[clutter()]), llm=llm).start("fifi")
+        self.assertEqual([k for k, _ in llm.asked], ["locate", "read"])
+        self.assertEqual(llm.asked[0][1][0], job_mod.LOCATE_WIDTH if clutter().shape[1] >
+                         job_mod.LOCATE_WIDTH else clutter().shape[1])  # the whole frame
+        h, w = clutter().shape[:2]
+        read_w, read_h = llm.asked[1][1]                        # the padded box, cut out
+        self.assertAlmostEqual(read_w, 0.5 * w * (1 + 2 * job_mod.board.BOX_PAD), delta=2)
+        self.assertAlmostEqual(read_h, 0.6 * h * (1 + 2 * job_mod.board.BOX_PAD), delta=2)
+        self.assertEqual(len(self.desk.notes), 1)
+        self.assertIn("filed under Fifi", self.queued[0][1])
+
+    def test_in_the_models_box_the_board_is_straightened(self):
+        llm = FakeLLM(where=where(400 / 0.96, 80 / 0.54, 690 / 0.96, 318 / 0.54))
+        cap = self.make(llm=llm).process([light_wall()], crop_from_model=True)
+        self.assertEqual([k for k, _ in llm.asked], ["locate", "read"])
+        self.assertEqual(cap.found.how, "model")
+        self.assertIsNotNone(cap.found.quad)
+        for want in LIGHT_CORNERS:
+            self.assertLess(np.min(np.linalg.norm(cap.found.quad - want, axis=1)), 20)
+
+    def test_only_the_model_saying_no_board_is_not_a_board(self):
+        llm = FakeLLM(where=NO_BOARD)
+        self.make(camera=FakeCamera(frames=[clutter()]), llm=llm).start()
+        self.assertEqual([k for k, _ in llm.asked], ["locate"])
+        self.assertIn(NOT_A_BOARD, self.queued[0][1])
+
+    def test_the_locate_call_failing_reads_the_whole_frame(self):
+        llm = FakeLLM(where_error=LLMError("timed out"))
+        cap = self.make(llm=llm).process([clutter()])
+        self.assertEqual([k for k, _ in llm.asked], ["locate", "read"])
+        self.assertEqual(cap.found.how, "whole frame")
+        self.assertEqual(llm.asked[1][1], clutter().shape[1::-1])
+
+    def test_a_local_find_the_read_calls_no_board_asks_the_model(self):
+        """A window or a sheet of paper found locally: the read says no, so ask where it is."""
+        llm = FakeLLM(answers=[dict(READING, is_whiteboard=False), READING],
+                      where=where(250, 200, 750, 800))
+        cap = self.make(llm=llm).process([scene()])
+        self.assertEqual([k for k, _ in llm.asked], ["read", "locate", "read"])
+        self.assertEqual(cap.found.how, "model")
+        self.assertTrue(cap.reading["is_whiteboard"])
+
+    def test_timings_name_each_step(self):
+        cap = self.make(llm=FakeLLM(where=where(250, 200, 750, 800))).process([clutter()])
+        self.assertTrue({"find", "locate", "image", "read", "diagrams"} <= set(cap.timings))
 
     def test_a_capture_error_is_said(self):
         self.make(camera=FakeCamera(error="Dummy's camera only gives me a small preview")).start()
@@ -315,8 +397,17 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.queued, [("whiteboard", REMINDER_TURN)])
         self.assertEqual(self.timers.pending, [])  # once
 
+    def test_a_board_only_the_model_found_still_gets_the_reminder(self):
+        """The view decides: the local finders needn't see the board in the preview."""
+        wb = self.make(camera=FakeCamera(frames=[clutter()], preview=[clutter()]),
+                       llm=FakeLLM(where=where(250, 200, 750, 800)))
+        wb.start()
+        self.queued.clear()
+        self.timers.fire()
+        self.assertEqual(self.queued, [("whiteboard", REMINDER_TURN)])
+
     def test_turned_back_says_nothing(self):
-        wb = self.make(camera=FakeCamera(preview=[clutter()]))
+        wb = self.make(camera=FakeCamera(preview=[light_wall()]))
         wb.start()
         self.queued.clear()
         self.timers.fire()

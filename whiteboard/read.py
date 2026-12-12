@@ -129,6 +129,41 @@ def read_board(llm, jpeg: bytes, timeout: float = READ_TIMEOUT_S) -> dict:
     return normalise(llm.complete_json(READ_PROMPT, READ_SCHEMA, timeout=timeout, images=[jpeg]))
 
 
+# -- where the board is (when finding it locally failed) -----------------------------------------
+# A small side call on the whole frame (~2-4 s on the Mac, T1). The box's edges are named: asked
+# for [left, top, right, bottom], Gemma answered in its own detection order [top, left, bottom,
+# right] (live, T1); named edges came back right.
+LOCATE_TIMEOUT_S = 20.0
+LOCATE_PROMPT = """Is there a whiteboard in this photo? Answer with JSON: "is_whiteboard": true \
+or false; "box": where the whiteboard is, its frame included: its top, left, bottom and right \
+edges, each from 0 to 1000 (thousandths of the photo's height for top and bottom, of its width \
+for left and right); all 0 when there's none."""
+_EDGES = ("top", "left", "bottom", "right")
+LOCATE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "is_whiteboard": {"type": "boolean"},
+        "box": {"type": "object", "properties": {k: {"type": "number"} for k in _EDGES},
+                "required": list(_EDGES), "additionalProperties": False},
+    },
+    "required": ["is_whiteboard", "box"],
+    "additionalProperties": False,
+}
+
+
+def locate_board(llm, jpeg: bytes, timeout: float = LOCATE_TIMEOUT_S) -> dict:
+    """{is_whiteboard, box: [left, top, right, bottom] in percent, or None}. Raises LLMError."""
+    data = llm.complete_json(LOCATE_PROMPT, LOCATE_SCHEMA, timeout=timeout, images=[jpeg])
+    box = data.get("box")
+    named = None
+    if isinstance(box, dict):
+        try:
+            named = _box([box["left"], box["top"], box["right"], box["bottom"]])
+        except KeyError:
+            named = None
+    return {"is_whiteboard": bool(data.get("is_whiteboard")), "box": named}
+
+
 # -- to-dos ------------------------------------------------------------------------------------
 _BULLET = r"(?:[-*•·]\s*|\d+[.)]\s*)?"
 _OPEN_BOX = re.compile(r"^\s*" + _BULLET + r"(?:\[\s?\]|☐|□|◻|❏)\s*(?P<t>.+)$")
