@@ -304,6 +304,20 @@ voice).
 .venv/bin/python dev/check_desk.py 3            # live check that the model picks the right desk tool
 ```
 
+**Loose ends** (4.4). Beside the consolidator, the Mac reads each project's notes and journal and
+asks the model which lines are still open (a bug, "need to look into…", an idea not built yet,
+with nothing later saying it was sorted), and, as a second question, which open tasks a later
+line says are done. It keeps only lines that really are on the desk, plus every open task, in
+`MEMORY_DIR/threads.json` (not in the desk repo, so Undo never meets a commit Tudor didn't make).
+A pass runs when the desk changed, or every 3 hours, only while the laptop is idle.
+`GET /desk/threads` lists them; `POST /desk/threads/{id}` with `{"action": "asked"}` or
+`"dismiss"` marks one. `APPY_THREADS=0` in the Mac's `.env` turns it off.
+
+```sh
+git clone macmini:appy-desk /tmp/desk-copy
+.venv/bin/python dev/check_threads.py /tmp/desk-copy 3   # live: what the pass finds
+```
+
 ## Presence
 
 Appy knows where Tudor is in the room (`presence/`, design in

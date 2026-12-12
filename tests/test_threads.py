@@ -80,12 +80,45 @@ class ThreadsTests(unittest.TestCase):
         t.run_once()
         self.assertIn(DRIFT, self.by_line(t))
 
+    def test_parse_takes_bare_lines_bullets_and_dates(self):
+        # live 12 Dec: Gemma sometimes drops the "OPEN |" and answers the bare lines
+        llm = FakeLLM({"fifi": f"{DRIFT}\n- 2026-12-08 · {FELL}\nNONE\n"})
+        t = self.threads(llm)
+        t.run_once()
+        lines = self.by_line(t)
+        self.assertIn(DRIFT, lines)
+        self.assertIn(FELL, lines)
+
     def test_open_tasks_are_always_threads(self):
         t = self.threads(FakeLLM({}))
         t.run_once()
         task = self.by_line(t)[GLARE_TASK]
         self.assertEqual(task["source"], f"task:{self.task}")
         self.assertEqual(task["status"], "open")
+
+    def test_done_is_its_own_question_only_with_open_tasks(self):
+        # live 12 Dec: asked together with OPEN, Gemma answered NONE for Dummy's glare task;
+        # asked on its own, it found the "mostly resolved" line 2 of 2
+        t = self.threads()
+        t.run_once()
+        prompts = [(m[0]["content"], m[-1]["content"]) for m in self.llm.calls]
+        dummy = [p for p, u in prompts if "Project: dummy\n" in u]
+        fifi = [p for p, u in prompts if "Project: fifi\n" in u]
+        self.assertEqual(sorted(dummy), sorted([th.PROMPT, th.DONE_PROMPT]))
+        self.assertEqual(fifi, [th.PROMPT])  # no open tasks: no done question
+
+    def test_bare_lines_open_only_from_the_open_answer(self):
+        lines = {th._norm(TABLET): (TABLET, "note", "2026-12-04")}
+        found = th.parse_answer("dummy", "NONE", lines, {}, done=TABLET)
+        self.assertEqual(found, [])
+        found = th.parse_answer("dummy", TABLET, lines, {}, done="")
+        self.assertEqual([x["line"] for x in found], [TABLET])
+
+    def test_done_answer_without_prefix(self):
+        llm = FakeLLM({"dummy": f"{self.task} | {GLARE_FIX}\n"})
+        t = self.threads(llm)
+        t.run_once()
+        self.assertEqual(self.by_line(t)[GLARE_TASK]["status"], "maybe_done")
 
     def test_done_needs_a_real_evidence_line(self):
         t = self.threads()

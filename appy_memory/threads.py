@@ -2,8 +2,8 @@
 
 Nothing on the desk marks a journal or note line as open or resolved; that's in how it reads
 ("need to look into a software fix", then nothing later about it). So Gemma reads each project's
-open tasks, notes and journal and lists the lines still open, and the open tasks a later line
-suggests are done. Everything it answers is checked against the real lines: a line it changed
+notes and journal and lists the lines still open; a second question finds the open tasks a later
+line says are done. Everything it answers is checked against the real lines: a line it changed
 or made up is dropped. Open tasks are always threads. The laptop asks about them in quiet
 moments (presence/topics.py, loose_ends.py), one at a time, as a question that can close them.
 
@@ -35,25 +35,35 @@ PROMPT = """\
 You help Appy, the lab assistant of a maker named Tudor, keep track of loose ends in one of \
 Tudor's projects.
 
-Read the project below: its open tasks, its notes, and its journal (oldest day first, so later \
-entries are further down). List what is still open, one per line, in exactly one of these forms:
+Read the project below: its notes, and its journal (oldest day first, so later entries are \
+further down). List the note and journal lines that are still open, one per line, exactly:
 
-OPEN | <a note or journal line, copied exactly>
-DONE? | <an open task's id> | <a later note or journal line that suggests it's done, copied exactly>
+OPEN | <the line, copied exactly, without its date>
 
 A line is OPEN when it describes something not finished and nothing later says it was resolved:
 - a bug, fault or problem ("tends to drive to the side", "the bracket broke")
 - something he needs to look into, test, fix, reprint or try ("need to look into a software fix")
 - an idea or plan not built yet ("V2: self-charging dock")
 Not OPEN: wins, plain facts, specs and measurements, and anything a later entry says was fixed, \
-done or replaced.
-
-Use DONE? only for an open task that a later line says is done or mostly done.
-Copy lines exactly as written. Answer only with these lines, or with NONE if nothing is open.
+done or replaced. The open tasks are tracked already: never list them.
+Answer only with these lines, or with NONE if nothing is open.
 """
 
-_OPEN = re.compile(r"^\s*OPEN\s*\|\s*(.+?)\s*$", re.I)
-_DONE = re.compile(r"^\s*DONE\?\s*\|\s*(\S+)\s*\|\s*(.+?)\s*$", re.I)
+# Its own question (live 12 Dec): asked together with OPEN, Gemma answered NONE for Dummy's
+# "hearing and glare" task beside "Glare issues are mostly resolved"; on its own it found it.
+DONE_PROMPT = """\
+Below are a maker's open tasks for one project, then his notes and journal for it.
+
+For each task, check whether any note or journal line says the task, or a part of it, is \
+done, fixed, resolved or mostly resolved. Answer one line per such task, exactly:
+<task id> | <that line, copied exactly, without its date>
+Answer NONE if no line says any task is done. Only lines that clearly report progress on that \
+very task count; a line on another topic doesn't.
+"""
+
+# "OPEN | line"; live 12 Dec, Gemma sometimes answered the bare line, or with its bullet and date
+_OPEN = re.compile(r"^\s*(?:OPEN\s*\|\s*)?(?:[-*]\s+)?(?:\d{4}-\d\d-\d\d\s*·\s*)?(.+?)\s*$", re.I)
+_DONE = re.compile(r"^\s*(?:DONE\?\s*\|\s*)?([a-z]-[0-9a-f]+)\s*\|\s*(.+?)\s*$", re.I)
 
 
 def _norm(line: str) -> str:
@@ -91,23 +101,24 @@ def _lines(notes_text: str, journal_text: str) -> Dict[str, Tuple[str, str, str]
 
 
 def parse_answer(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]],
-                 tasks: Dict[str, str]) -> List[dict]:
-    """The threads in the model's answer that hold up: real lines and task ids only. Every open
-    task is a thread, whatever the answer says."""
+                 tasks: Dict[str, str], done: str = "") -> List[dict]:
+    """The threads in the model's answers (`answer` to PROMPT, `done` to DONE_PROMPT) that hold
+    up: real lines and task ids only. Every open task is a thread, whatever they say."""
     threads: Dict[str, dict] = {}
     for task_id, text in tasks.items():
         source = f"task:{task_id}"
         threads[source] = {"id": _id(slug, source, text), "project": slug, "source": source,
                            "line": text, "date": None, "status": "open", "evidence": None}
-    for raw in (answer or "").splitlines():
-        done = _DONE.match(raw)
-        if done:
-            task_id, evidence = done.group(1).strip(), _norm(done.group(2))
+    for raw, is_open in [(r, True) for r in (answer or "").splitlines()] + \
+            [(r, False) for r in (done or "").splitlines()]:
+        said_done = _DONE.match(raw)
+        if said_done:
+            task_id, evidence = said_done.group(1).strip(), _norm(said_done.group(2))
             source = f"task:{task_id}"
             if source in threads and evidence in lines:
                 threads[source].update(status="maybe_done", evidence=lines[evidence][0])
             continue
-        opened = _OPEN.match(raw)
+        opened = _OPEN.match(raw) if is_open else None
         if opened and _norm(opened.group(1)) in lines:
             line, kind, day = lines[_norm(opened.group(1))]
             threads.setdefault(f"{kind}:{_norm(line)}", {
@@ -178,14 +189,15 @@ class Threads:
         tasks = {it.id: it.text for it, _ in self.desk._open_items(slug)}
         notes, journal = self.desk._file(slug, "notes"), self.desk._file(slug, "journal")
         lines = _lines(notes, journal)
-        answer = ""
-        if self.llm is not None and (lines or tasks):
+        answers = ["", ""]
+        if self.llm is not None and lines:
             tasks_text = "\n".join(f"- {i}: {t}" for i, t in tasks.items())
-            answer, _ = self.llm.chat(
-                [{"role": "system", "content": PROMPT},
-                 {"role": "user", "content": project_input(slug, tasks_text, notes, journal)}],
-                temperature=0.2, max_tokens=MAX_TOKENS)
-        return parse_answer(slug, answer, lines, tasks)
+            text = project_input(slug, tasks_text, notes, journal)
+            for i, prompt in enumerate((PROMPT, DONE_PROMPT) if tasks else (PROMPT,)):
+                answers[i], _ = self.llm.chat(
+                    [{"role": "system", "content": prompt}, {"role": "user", "content": text}],
+                    temperature=0.2, max_tokens=MAX_TOKENS)
+        return parse_answer(slug, answers[0], lines, tasks, done=answers[1])
 
     # -- what the laptop asks ---------------------------------------------------------------
 
