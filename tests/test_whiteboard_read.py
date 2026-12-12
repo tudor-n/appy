@@ -117,7 +117,8 @@ class UnreadableTests(unittest.TestCase):
     def test_a_diagram_of_question_marks_is_unreadable(self):
         for src in ('flowchart TD\nA["???"] --> B["???"]\nB --> C["???"]',
                     'flowchart LR\nA["[?]"] --> B[""]', 'graph TD\nA[???] --> B(???)',
-                    'flowchart LR\nA["unreadable"] --> B["box"]\nB --> C["unreadable"]\nC --> D["unreadable"]'):
+                    'flowchart LR\nA["unreadable"] --> B["box"]\nB --> C["unreadable"]\nC --> D["unreadable"]',
+                    'flowchart TD\nA["box"]\nB["text"]\nC["text"]\nA --> B\nB --> C'):
             self.assertTrue(read.diagram_unreadable(src), src)
         for src in ('flowchart LR\nA["Camera"] --> B["Edge IR"]', "graph TD\nA-->B",
                     'flowchart LR\nA["Camera"] --> B["???"] --> C(Pi 5)'):

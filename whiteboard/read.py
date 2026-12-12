@@ -108,7 +108,8 @@ def labels(mermaid: str) -> set[str]:
 # -- unreadable boards (T1: the real board, too far away to read) ---------------------------------
 # Where a word couldn't be read the model wrote "[?]" as asked, but also "???", "[-]",
 # "[unreadable]", "[box]" (live, T1). A line is unreadable when at least half its words are such
-# placeholders; a diagram when at least half its labels are (or are empty).
+# placeholders; a diagram when at least half its labels are (or are empty, or only name the
+# shape: "box", "text").
 LINE_UNREADABLE = 0.5
 DIAGRAM_UNREADABLE = 0.5
 # The board is "mostly unreadable" (no note on the desk, no tasks: see job.deliver) when this
@@ -146,6 +147,8 @@ def line_unreadable(line: str) -> bool:
     return share is None or share >= LINE_UNREADABLE
 
 
+# a label that only names the shape (live, T1: A["box"] --> B["text"])
+_GENERIC_LABEL = re.compile(r"^\s*(?:box|text|label|node|words?)\s*$", re.IGNORECASE)
 _NODE_LABEL = re.compile(r'[\[\(\{>]+\s*"([^"]*)"\s*[\]\)\}]+|[\[\(\{>]+([^"\[\]\(\)\{\}]*)[\]\)\}]+')
 
 
@@ -155,7 +158,8 @@ def diagram_unreadable(mermaid: str) -> bool:
              for m in _NODE_LABEL.finditer(mermaid)]
     if not found:
         return False
-    bad = sum(1 for label in found if (s := _placeholder_share(label)) is None or s >= 0.5)
+    bad = sum(1 for label in found if _GENERIC_LABEL.match(label)
+              or (s := _placeholder_share(label)) is None or s >= 0.5)
     return bad / len(found) >= DIAGRAM_UNREADABLE
 
 
