@@ -145,3 +145,36 @@ def mention_count(count: int | None, rng) -> bool:
     if count is None or count < 3:
         return False
     return rng.random() < min(1 / 3 + 0.1 * (count - 3), 0.75)
+
+
+_ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+             "ninth", "tenth")
+
+
+def _ordinal(n: int) -> str:
+    if 1 <= n <= len(_ORDINALS):
+        return _ORDINALS[n - 1]
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def startup_turn(hour: int, count: int | None, mention: bool, news: str | None,
+                 version: str | None) -> str:
+    """What Appy is told when he starts: greet Tudor (he just started him), with one real
+    thing of his (greeting_seeds), sometimes today's start count (`mention`), and what's new
+    since the last version told (`news`), in that order so the two can meet ("third start
+    today... ah, that explains it")."""
+    from presence.turns import _part_of_day
+    import greeting_seeds
+    lines = "two or three short lines" if news else "one short line"
+    text = (f"[presence] You just started up; Tudor is here, and it's {_part_of_day(hour)}. "
+            f"Greet him in {lines}, casual: something specific (what you two were on, or the "
+            f"time of day), not a stock line. No question unless something is due soon.")
+    if mention and count:
+        text += (f" This is the {_ordinal(count)} time he's started you today; you may tease "
+                 f"him about it.")
+    if news:
+        text += (f" You were just updated to {version}. Tell him what's new, briefly, in your "
+                 f"own words, as your own news (not a list):\n{news}")
+    seed = greeting_seeds.hello_note()
+    return text + (f"\n\n{seed}" if seed else "")

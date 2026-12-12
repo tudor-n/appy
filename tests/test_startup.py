@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
+import greeting_seeds
 import startup
 
 
@@ -126,8 +127,10 @@ class StartsTests(unittest.TestCase):
     def test_unwritable_file_still_counts(self):
         (self.tmp / "file").write_text("", encoding="utf-8")
         s = startup.Starts(self.tmp / "file" / "starts.json", today=lambda: self.day)
-        self.assertEqual(s.record(), 1)
-        s.mark_announced("jv4.4.0")  # no exception either
+        with mock.patch("builtins.print") as said:
+            self.assertEqual(s.record(), 1)
+            s.mark_announced("jv4.4.0")  # no exception either
+        self.assertIn("couldn't save", said.call_args[0][0])
 
     def test_env_overrides_the_state_file(self):
         other = self.tmp / "other.json"
@@ -155,6 +158,52 @@ class StartsTests(unittest.TestCase):
         self.assertFalse(startup.mention_count(3, _Draw(0.34)))
         self.assertTrue(startup.mention_count(5, _Draw(0.50)))  # 1/3 + 0.2
         self.assertFalse(startup.mention_count(20, _Draw(0.76)))  # capped at 0.75
+
+
+class StartupTurnTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(greeting_seeds, "hello_note", return_value="")
+        self.note = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_plain_greeting(self):
+        t = startup.startup_turn(15, 1, False, None, "jv4.4.0")
+        self.assertTrue(t.startswith(
+            "[presence] You just started up; Tudor is here, and it's afternoon."))
+        self.assertIn("one short line", t)
+        self.assertNotIn("started you today", t)
+        self.assertNotIn("updated", t)
+
+    def test_count_line(self):
+        t = startup.startup_turn(20, 3, True, None, "jv4.4.0")
+        self.assertIn("This is the third time he's started you today", t)
+        self.assertIn("11th time", startup.startup_turn(20, 11, True, None, "jv4.4.0"))
+        self.assertNotIn("started you today", startup.startup_turn(20, 3, False, None, "jv4.4.0"))
+
+    def test_news(self):
+        t = startup.startup_turn(9, 1, False, "jv4.4.0:\n- a", "jv4.4.0")
+        self.assertIn("two or three short lines", t)
+        self.assertNotIn("one short line", t)
+        self.assertIn("You were just updated to jv4.4.0.", t)
+        self.assertTrue(t.rstrip().endswith("jv4.4.0:\n- a"))
+
+    def test_count_before_news(self):
+        t = startup.startup_turn(20, 4, True, "jv4.4.0:\n- a", "jv4.4.0")
+        self.assertLess(t.index("fourth time"), t.index("just updated"))
+
+    def test_seed_is_its_own_paragraph(self):
+        self.note.return_value = greeting_seeds.note("Fifi passed her health check")
+        t = startup.startup_turn(9, 1, False, None, "jv4.4.0")
+        body, note = greeting_seeds.split_note(t)
+        self.assertIn("Fifi passed", note)
+        self.assertNotIn("Fifi passed", body)
+
+    def test_seed_comes_after_the_news(self):
+        self.note.return_value = greeting_seeds.note("Fifi passed her health check")
+        body, note = greeting_seeds.split_note(
+            startup.startup_turn(9, 1, False, "jv4.4.0:\n- a", "jv4.4.0"))
+        self.assertIn("- a", body)
+        self.assertIn("Fifi passed", note)
 
 
 if __name__ == "__main__":
