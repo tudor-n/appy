@@ -253,3 +253,30 @@ and expression), `.card_closed()`, `.stop()`; `badge_text(n) -> str | None` ("1 
 - [ ] **Step 5:** README "Claude Code" section (what, env vars `APPY_CLAUDE_WATCH`,
   `APPY_CLAUDE_PORT`, data file, the exact settings JSON, the backup step), PROTOCOL.md rows,
   CLAUDE.md line, what's new under "PR 3". **Commit** `feat(claude): wired into the brain; docs`.
+
+## As built (notes for review)
+
+- Interface changes from the blocks above: `claude_usage.route(text, card_open)` (no store);
+  `claude_watch.build(env, *, ui, tablet, presence, activity, mode, queue, usage_path, port,
+  claude_root)` returns a `ClaudeWatch` with `sessions`, `usage`, `news`, `server`, `port`,
+  `route(text, expression)`, `show_hot_card()`, `stop()` (no `card_closed()`: the bridge itself
+  forgets the card on `usage_card_closed`); `claude_watch.looking_at(activity, presence)`.
+  `UiBridge` gained `usage_card`, `usage_card_close`, `usage_card_open()` (an announced card
+  counts as up for 14 s) and `on_usage_card_closed`, `clock`.
+- The startup tool schemas measured 10,914 characters (~3.4k tokens) before the printer and
+  strips, so no `usage_card` tool: the route is code with a ready-made line, run right after
+  the tablet's route.
+- The self-started turn prompt starts `[claude]`; lines name the project (and a non-main
+  branch). Live on 12 Dec against the Mac's Gemma (reasoning off, prompt.txt): 0.8–1.4 s each,
+  e.g. "Claude on appy-44 in the feat/proactivity branch is waiting for your permission.",
+  "RobotArmControl finished its turn after fourteen minutes and appy-vision-claude wrapped up in
+  six.", "While you were out, Claude finished its turn on RobotArmControl and is waiting for
+  permission on appy-44."
+- `dev/check_claude_hooks.py` ran end to end (real `appy-hook` subprocesses into a test
+  endpoint): badge, needs-you, finished, hot card, show / put away, SessionEnd.
+- Not verified: the overlay's usage card on screen (no display test allowed while Tudor's away;
+  it builds and its helpers are unit-tested), the real hooks (settings.json is Tudor's to
+  switch), and whether Claude Code writes the transcript while a permission prompt waits (the
+  "answered" check assumes it doesn't; a write there would only cost a repeat line).
+- `tests.test_agent.ContextSizeTests.test_preheat_racing_a_turn_keeps_the_turns_ratio` fails
+  now and then on the base branch too (a timing race, not touched here).
