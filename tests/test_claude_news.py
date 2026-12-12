@@ -343,6 +343,38 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(len(self.queued), 2)
         self.assertIn("last", self.queued[1][1])
 
+    def test_hot_said_once_when_a_reading_comes_while_its_line_is_queued(self):
+        # review (dup.py): the status line posts again while the hot line is in flight
+        self._hot(81)
+        self.advance(4)
+        self.assertEqual(len(self.queued), 1)
+        self.news.turn_started()
+        self._hot(82)
+        self.advance(6)
+        self.news.result(True)
+        self.news.turn_done()
+        self.advance(30)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_hot_said_once_when_the_hello_took_it(self):
+        self.present = False
+        self._hot(82)
+        self.advance(5)
+        self.present = True
+        self.advance(1)
+        self.assertIn("82%", self.news.take_kept())
+        self._hot(83)  # a new reading while the hello is being said
+        self.advance(2)
+        self.news.hello_result(True)
+        self.advance(claude_news.HELLO_WAIT_S + 10)
+        self.assertEqual(self.queued, [])
+
+    def test_an_already_warned_window_isnt_said(self):
+        self._hot(82)
+        self.usage.warned("five_hour", 80, RESET)  # warned meanwhile (the hello, a restart)
+        self.advance(5)
+        self.assertEqual(self.queued, [])
+
     def test_hot_in_focus_and_back_when_dropped(self):
         self.mode = "focus"
         self._hot(82)

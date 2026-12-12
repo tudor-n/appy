@@ -175,8 +175,12 @@ class ClaudeNews:
         for window, threshold, pct, resets_at in self._usage.hot():
             key = f"usage:{window}"
             with self._lock:
-                held = self._pending.get(key) or self._kept.get(key)
-                if held and held.threshold >= threshold and held.resets_at == resets_at:
+                # held anywhere: due, kept, queued, or in the hello being said
+                held = [i for i in (self._pending.get(key), self._kept.get(key),
+                                    *(self._in_flight[0] if self._in_flight else ()),
+                                    *self._hello)
+                        if i is not None and i.key == key]
+                if any(i.threshold >= threshold and i.resets_at == resets_at for i in held):
                     continue
                 self._kept.pop(key, None)
                 self._pending[key] = Item("hot", key, now, now, window=window, threshold=threshold,
@@ -242,8 +246,9 @@ class ClaudeNews:
 
     def _relevant(self, item: Item) -> bool:
         if item.kind == "hot":
-            return self._usage is not None and self._usage.still_hot(item.window, item.threshold,
-                                                                     item.resets_at)
+            return (self._usage is not None
+                    and not self._usage.is_warned(item.window, item.threshold, item.resets_at)
+                    and self._usage.still_hot(item.window, item.threshold, item.resets_at))
         row = self._sessions.get(item.key)
         if row is None or row.state != item.state or row.since != item.since:
             return False

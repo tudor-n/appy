@@ -113,6 +113,14 @@ class StoreTests(unittest.TestCase):
         again.update(limits(81, five_reset=later))
         self.assertEqual(again.hot(), [("five_hour", 80, 81.0, later)])
 
+    def test_is_warned_is_public(self):
+        store = self.store
+        self.assertFalse(store.is_warned("five_hour", 80, FIVE_RESET))
+        store.warned("five_hour", 95, FIVE_RESET)
+        self.assertTrue(store.is_warned("five_hour", 80, FIVE_RESET))
+        self.assertTrue(store.is_warned("five_hour", 95, FIVE_RESET))
+        self.assertFalse(store.is_warned("seven_day", 80, FIVE_RESET))
+
     def test_still_hot(self):
         self.store.update(limits(85))
         self.assertTrue(self.store.still_hot("five_hour", 80, FIVE_RESET))

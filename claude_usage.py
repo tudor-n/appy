@@ -132,11 +132,12 @@ class UsageStore:
             if cur is None or cur["pct"] is None:
                 continue
             crossed = [t for t in HOT if cur["pct"] >= t]
-            if crossed and not self._is_warned(w, crossed[-1], cur["resets_at"]):
+            if crossed and not self.is_warned(w, crossed[-1], cur["resets_at"]):
                 out.append((w, crossed[-1], cur["pct"], cur["resets_at"]))
         return out
 
-    def _is_warned(self, window: str, threshold: int, resets_at: int) -> bool:
+    def is_warned(self, window: str, threshold: int, resets_at: int) -> bool:
+        """Whether that threshold of that window was said already."""
         with self._lock:
             return f"{window}:{resets_at}:{threshold}" in self._warned
 
