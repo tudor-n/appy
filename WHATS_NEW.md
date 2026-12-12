@@ -8,24 +8,19 @@ Newest first. One section per version, a few plain lines Appy can retell in his 
 - Dummy has a personality of his own and hears what you say about him.
 
 ## jv4.5.4
-- Now and then, in a quiet moment while he's settled at the desk, you bring up what he's doing on the laptop yourself: a long stretch on one project, opening the slicer or KiCad, or coming back to a project after a few days away. Never on every window switch, and never anything from a browser or chat title.
+- Now and then you bring up what he's doing on the laptop yourself.
 
 ## jv4.5.3
-- "Grab the whiteboard" (or "for Fifi"): with Dummy's camera turned to the board, you read it in the background, file the text word for word as a desk note, turn the to-dos into tasks and draw the diagrams on the tablet. What you can't read, you say so; you never guess.
-- If the camera isn't turned back afterwards, you remind him once after a quarter of an hour.
+- "Grab the whiteboard": you read it through Dummy's camera and file it as a desk note, with its diagrams on the tablet.
 
 ## jv4.5.2
-- You hear his Claude Code sessions: when one needs his permission or asks him something, you tell him, in focus mode too, and once more if it's still waiting ten minutes later. A long turn that finishes in a session he isn't looking at gets a line too.
-- "How's my Claude usage?" puts the 5-hour and weekly numbers on a card ("put it away" closes it), and you warn him once past 80% and again at 95%.
+- You hear his Claude Code sessions: you tell him when one needs him, and "how's my Claude usage?" shows the numbers.
 
 ## jv4.5.1
-- "Look at this" (or "this window", "both screens"): you take a screenshot of his screen and get a description of it. Only when he asks, and never for the robots themselves.
-- You know which app he's in and for how long, and you can open and close apps for him ("open the slicer", "close Bambu Studio", "what's open?"). Closing is like clicking the X, so save prompts still show.
+- You can look at his screen when he asks ("look at this"), and open, close and list his apps.
 
 ## jv4.5.0
-- The workbench tablet is your screen now: "put that on the tablet" shows the last screenshot, a whiteboard capture or anything you write there, diagrams drawn properly.
-- A note Tudor types on the tablet pops up in your chat; "copy that" copies it, and you can see what he wrote. "Pair the tablet" reads out the pairing code.
-- Claude Code sessions can ask him for measurements on the tablet, and his answers go straight back to them.
+- The workbench tablet is your screen: "put that on the tablet" shows a screenshot, a whiteboard capture or what you write there, and the notes he types on it reach you.
 
 ## jv4.4.3
 - Now and then, in a quiet moment, you ask about a loose end in his projects: a bug he never got back to, an idea not built yet, an open task, or one his journal says may be done already. One question, as his partner checking in.
