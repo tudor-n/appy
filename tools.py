@@ -855,8 +855,21 @@ def set_apps(apps_) -> None:
     _apps = apps_
 
 
+# Live, 12 Dec (mock main): "check out this song, it's sick" made Gemma call look, 2 of 2. A turn
+# about the music that doesn't name the screen gets no screenshot (the router never forces those)
+_LOOK_MUSIC = re.compile(r"\b(?:songs?|tracks?|tunes?|music|album|playlist|beat|banger|listen\w*)\b",
+                         re.IGNORECASE)
+_LOOK_SCREEN_WORDS = re.compile(r"\b(?:screens?|monitor|window|look(?:ing)?|see)\b", re.IGNORECASE)
+
+
 def look(at: str = "screen") -> str:
-    return _look.look(at) if _look else json.dumps({"error": "Looking at the screen is off."})
+    if not _look:
+        return json.dumps({"error": "Looking at the screen is off."})
+    said = _turn["text"]
+    if _LOOK_MUSIC.search(said) and not _LOOK_SCREEN_WORDS.search(said):
+        return json.dumps({"error": "He's talking about the music, not his screen: answer without "
+                                    "looking."})
+    return _look.look(at)
 
 
 def apps(action: str = "", name: str = "") -> str:
@@ -2364,10 +2377,13 @@ _APP_OPEN = re.compile(_SCREEN_LEAD + r"(?:open(?:\s+up)?|launch|fire\s+up|start
                        r"(?P<name>.+?)" + _SCREEN_END, re.IGNORECASE)
 _APP_CLOSE = re.compile(_SCREEN_LEAD + r"(?:close|quit|exit|shut(?:\s+down)?|kill)\s+(?P<name>.+?)"
                         + _SCREEN_END, re.IGNORECASE)
+_ON_LAPTOP = r"(?:\s+on\s+(?:my|the)\s+(?:laptop|screens?|computer|desktop))?"
 _APP_LIST = re.compile(
-    _SCREEN_LEAD + r"(?:what(?:'s|\s+is)\s+(?:open|running)(?:\s+on\s+(?:my|the)\s+(?:laptop|screens?|computer|desktop))?"
-    r"|what\s+(?:apps|windows|programs)\s+(?:are|do\s+i\s+have)\s+(?:open|running)(?:\s+(?:right\s+)?now)?"
-    r"|(?:list|show\s+me)\s+(?:my\s+|the\s+)?open\s+(?:apps|windows))" + _SCREEN_END, re.IGNORECASE)
+    _SCREEN_LEAD + r"(?:what(?:'s|\s+is)\s+(?:open|running)" + _ON_LAPTOP
+    + r"|(?:what|which)\s+(?:apps|windows|programs)\s+(?:are|do\s+i\s+have|have\s+i(?:\s+got)?"
+    r"|i(?:'ve|\s+have)\s+got)\s+(?:open|running)(?:\s+(?:right\s+)?now)?" + _ON_LAPTOP
+    + r"|what(?:'ve|\s+have)\s+i\s+got\s+(?:open|running)" + _ON_LAPTOP
+    + r"|(?:list|show\s+me)\s+(?:my\s+|the\s+)?open\s+(?:apps|windows))" + _SCREEN_END, re.IGNORECASE)
 
 
 def apps_call(text: str) -> ForcedCall | None:
