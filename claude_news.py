@@ -8,6 +8,7 @@ Like printer_news.py, it queues self-started "claude" turns and main.py reports 
   one more line, never a third. Dropped because he spoke, it comes again once he's quiet: it's
   never lost to the stale rule. Answered at any point (pending, kept for the hello, queued), the
   line is withdrawn: `changed` drops it, and main asks `recheck()` just before saying a queued one.
+  A session whose claude process is gone isn't announced or repeated.
   Not caught: a tool he approves within SETTLE_S that then runs longer than that (a long Bash
   command): its PostToolUse comes only when it's done, so that wait is still announced once.
 - **Finished:** only a turn that ran FINISH_MIN_S or more, of a session he isn't looking at
@@ -251,6 +252,8 @@ class ClaudeNews:
                     and self._usage.still_hot(item.window, item.threshold, item.resets_at))
         row = self._sessions.get(item.key)
         if row is None or row.state != item.state or row.since != item.since:
+            return False
+        if not self._sessions.is_alive(item.key):  # its claude crashed or was closed
             return False
         if item.kind == "finished":
             return item.away or not self._is_looking(row)

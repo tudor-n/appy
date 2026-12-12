@@ -68,12 +68,12 @@ class WatchTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def build(self, env=None):
+    def build(self, env=None, **kw):
         watch = claude_watch.build(
             env=env or {}, ui=self.ui, tablet=self.tablet, presence=FakePresence("desk"),
             activity=None, mode=lambda: "banter",
             queue=lambda source, text: self.queued.append((source, text)),
-            usage_path=Path(self.tmp.name) / "u.json", port=0)
+            usage_path=Path(self.tmp.name) / "u.json", port=0, **kw)
         self.addCleanup(watch.stop)
         return watch
 
@@ -100,6 +100,20 @@ class WatchTests(unittest.TestCase):
         self.post(watch, "/api/claude/event", {**ev, "hook_event_name": "Stop"})
         self.assertEqual(self.tablet.badges["claude"], (None, True))
         self.assertIsNotNone(watch.news)
+
+    def test_prune_refreshes_the_badge(self):
+        alive = {4242}
+        watch = self.build(pid_alive=lambda pid: pid in alive)
+        ev = {"session_id": "s1", "cwd": "/tmp/appy-44", "claude_pid": 4242}
+        self.post(watch, "/api/claude/event", {**ev, "hook_event_name": "UserPromptSubmit"})
+        self.post(watch, "/api/claude/event", {**ev, "hook_event_name": "Notification",
+                                               "notification_type": "permission_prompt"})
+        self.assertEqual(self.tablet.badges["claude"], ("1 Claude waiting", True))
+        alive.clear()  # the terminal was closed: no SessionEnd
+        watch.prune()
+        self.assertEqual(self.tablet.badges["claude"], (None, True))
+        self.assertEqual(watch.sessions.all(), [])
+        self.assertEqual(claude_watch.PRUNE_S, 60)
 
     def test_usage_post_and_the_route(self):
         watch = self.build()

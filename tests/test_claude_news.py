@@ -28,7 +28,8 @@ class NewsTests(unittest.TestCase):
         self.mode = "banter"
         self.present = True
         self.looking = set()
-        self.sessions = Sessions(clock=self.wall)
+        self.alive = {4242}
+        self.sessions = Sessions(clock=self.wall, pid_alive=lambda pid: pid in self.alive)
         self.tmp = tempfile.TemporaryDirectory()
         self.usage = UsageStore(Path(self.tmp.name) / "u.json", now=self.wall)
         self.news = ClaudeNews(lambda source, text: self.queued.append((source, text)),
@@ -217,6 +218,23 @@ class NewsTests(unittest.TestCase):
         self.advance(40, step=1)
         self.assertEqual(len(self.queued), 3)
         self.assertIn("still", self.queued[2][1])
+
+    def test_a_dead_session_isnt_announced(self):
+        self.ev("UserPromptSubmit", claude_pid=4242)
+        self.wait()
+        self.advance(2)
+        self.alive.clear()  # claude crashed; no SessionEnd
+        self.advance(10)
+        self.assertEqual(self.queued, [])
+
+    def test_a_dead_session_gets_no_repeat(self):
+        self.ev("UserPromptSubmit", claude_pid=4242)
+        self.wait()
+        self.advance(8)
+        self.news.result(True)
+        self.alive.clear()
+        self.advance(claude_news.REPEAT_S + 30, step=5)
+        self.assertEqual(len(self.queued), 1)
 
     # -- finished ---------------------------------------------------------------------------------
     def test_a_long_turn_finishing_is_said(self):

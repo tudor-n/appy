@@ -462,7 +462,9 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
 - **Sessions** (`claude_sessions.py`): one per session, `running` after a prompt, `waiting` on a
   permission prompt, a question or input, `finished` at Stop, `failed` at StopFailure, gone at
   SessionEnd; the project is the worktree's folder ("appy-44") and its branch. Only those names
-  and the state ever reach Appy's prompt.
+  and the state ever reach Appy's prompt. A session whose `claude` process is gone (it crashed,
+  or its terminal was closed: no SessionEnd) is never announced and is dropped within a minute,
+  badge included.
 - **What he says** (`claude_news.py`, a self-started turn like the printer news):
   - "Claude on appy-44 needs your permission": always, in focus mode too, about 5 s after it
     asks (one you answer straight away isn't announced). Still waiting 10 minutes later: once

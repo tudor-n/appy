@@ -180,6 +180,43 @@ class StateTests(unittest.TestCase):
         self.assertIsNone(self.s.get("s1"))
 
 
+class DeadSessionTests(unittest.TestCase):
+    """A claude process that crashed or was closed without SessionEnd (review)."""
+    def setUp(self):
+        self.clock = Clock()
+        self.alive = {100, 200}
+        self.changes = []
+        self.s = Sessions(on_change=lambda row, before: self.changes.append((row.id, row.state, before)),
+                          clock=self.clock, pid_alive=lambda pid: pid in self.alive)
+        for sid, pid in (("a", 100), ("b", 200), ("c", None)):
+            self.s.event(ev("UserPromptSubmit", sid=sid, cwd="/tmp",
+                            **({"claude_pid": pid} if pid else {})))
+            self.s.event(ev("Notification", sid=sid, notification_type="permission_prompt"))
+
+    def test_needing_skips_a_dead_claude(self):
+        self.assertEqual({r.id for r in self.s.needing()}, {"a", "b", "c"})
+        self.alive.discard(100)
+        self.assertEqual({r.id for r in self.s.needing()}, {"b", "c"})  # no pid: can't tell
+        self.assertFalse(self.s.is_alive("a"))
+        self.assertTrue(self.s.is_alive("b"))
+        self.assertTrue(self.s.is_alive("c"))
+        self.assertFalse(self.s.is_alive("nope"))
+
+    def test_prune_drops_dead_ones_and_says_gone(self):
+        self.alive.discard(100)
+        self.changes.clear()
+        self.assertEqual(self.s.prune(), 1)
+        self.assertIsNone(self.s.get("a"))
+        self.assertEqual(self.changes, [("a", "gone", "waiting")])
+        self.assertEqual(self.s.prune(), 0)
+
+    def test_the_real_check(self):
+        import os
+        self.assertFalse(claude_sessions.pid_alive(2 ** 31 - 1))
+        # alive, but not a claude: a reused pid doesn't count
+        self.assertFalse(claude_sessions.pid_alive(os.getpid()))
+
+
 class AnsweredTests(unittest.TestCase):
     """A wait is answered by the session's next PostToolUse (the tool ran), prompt or stop.
     No transcript is read (review: its mtime was unreliable both ways)."""

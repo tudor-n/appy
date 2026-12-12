@@ -13,12 +13,15 @@ One row per `session_id`: its folder, project (the worktree's top folder, "appy-
 `idle` is a session that started and has had no prompt yet. PostToolUse fires on every tool call:
 it never reads the disk and only touches a waiting row. Sessions run by the Agent SDK (an
 `entrypoint` of `sdk-…`) are ignored, as ATLAS did.
+A session whose claude process is gone (crashed, or its terminal closed: no SessionEnd) doesn't
+count as needing him (`needing`, `is_alive`), and `prune` (on a timer, claude_watch) drops it.
 
 The payload comes from outside: cwd and the rest are only used to find the repo on disk, and
 only the cleaned project, repo and branch names (clean_name) ever reach a prompt.
 """
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -29,7 +32,8 @@ from typing import Callable
 WAIT_NOTIFICATIONS = ("permission_prompt", "elicitation_dialog", "agent_needs_input")
 KEEP_STATE_SOURCES = ("resume", "clear", "compact", "fork")
 NAME_MAX = 40
-STALE_S = 12 * 3600  # a row with no event for this long is forgotten (a crashed session)
+STALE_S = 12 * 3600  # a row with no event for this long is forgotten
+CLAUDE_COMMS = ("claude", "node")  # what appy-hook takes for a claude process
 _NOT_NAME = re.compile(r"[^\w.\-/ ]+")
 _HEX40 = re.compile(r"^[0-9a-fA-F]{40}$")
 
@@ -111,6 +115,18 @@ class Session:
     last_event: float = 0.0
 
 
+def pid_alive(pid: int) -> bool:
+    """Whether that claude process still runs: the pid is there and is still a claude (not a
+    reused pid). Without /proc (not Linux) it can't tell, so yes."""
+    if not os.path.isdir("/proc"):
+        return True
+    try:
+        with open(f"/proc/{int(pid)}/comm", encoding="utf-8", errors="replace") as f:
+            return f.read().strip() in CLAUDE_COMMS
+    except (OSError, ValueError):
+        return False
+
+
 def _s(v) -> str | None:
     return v if isinstance(v, str) and v else None
 
@@ -123,9 +139,11 @@ def _agent(payload: dict) -> str | None:
 
 class Sessions:
     def __init__(self, on_change: Callable[[Session, str | None], None] | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 pid_alive: Callable[[int], bool] = pid_alive):
         self.on_change = on_change
         self._clock = clock
+        self._pid_alive = pid_alive
         self._rows: dict[str, Session] = {}
         self._lock = threading.Lock()
 
@@ -228,11 +246,35 @@ class Sessions:
             return [replace(r) for r in self._rows.values()]
 
     def needing(self) -> list[Session]:
-        """The sessions waiting on him: a prompt or question, or a failure."""
-        return [r for r in self.all() if r.state in ("waiting", "failed")]
+        """The sessions waiting on him: a prompt or question, or a failure (a dead one isn't)."""
+        return [r for r in self.all() if r.state in ("waiting", "failed") and self._alive(r)]
 
-    def prune(self, max_age_s: float = STALE_S) -> None:
+    def _alive(self, row: Session) -> bool:
+        if row.pid is None:  # can't tell: the stale rule forgets it in the end
+            return True
+        try:
+            return bool(self._pid_alive(row.pid))
+        except Exception:
+            return True
+
+    def is_alive(self, sid: str) -> bool:
+        """The session is known and its claude process still runs (or it can't be told)."""
+        row = self.get(sid)
+        return row is not None and self._alive(row)
+
+    def prune(self, max_age_s: float = STALE_S) -> int:
+        """Drops the rows with no event for max_age_s and those whose claude is gone; on_change
+        hears each as "gone". How many went."""
         now = self._clock()
         with self._lock:
-            for sid in [s for s, r in self._rows.items() if now - r.last_event > max_age_s]:
-                del self._rows[sid]
+            rows = list(self._rows.values())
+        dead = {r.id for r in rows if now - r.last_event > max_age_s or not self._alive(r)}
+        gone = []
+        with self._lock:
+            for sid in dead:
+                row = self._rows.pop(sid, None)
+                if row is not None:
+                    gone.append((replace(row, state="gone", since=now), row.state))
+        for row, before in gone:
+            self._tell(row, before)
+        return len(gone)

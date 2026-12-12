@@ -8,6 +8,7 @@ plan usage, what Appy says about them, the tablet badge and the "show my usage" 
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -17,6 +18,7 @@ from claude_sessions import Sessions
 from claude_usage import DATA, UsageStore, card, route as usage_route, usage_line
 
 BADGE = "claude"
+PRUNE_S = 60  # how often sessions whose claude is gone (or stale) are dropped
 
 
 def badge_text(n: int) -> str | None:
@@ -48,14 +50,25 @@ class ClaudeWatch:
         self.sessions, self.usage, self.news, self.ui, self.tablet = sessions, usage, news, ui, tablet
         self.server = None
         self.port: int | None = None
-        self._events = 0
+        self._stop = threading.Event()
 
     # -- from the endpoint ------------------------------------------------------------------------
     def on_event(self, payload: dict) -> None:
         self.sessions.event(payload)
-        self._events += 1
-        if self._events % 200 == 0:
-            self.sessions.prune()
+
+    def prune(self) -> None:
+        """Drops the sessions whose claude is gone (crashed, terminal closed) or that went
+        stale; each is "gone" to changed(), which forgets its lines and redoes the badge."""
+        self.sessions.prune()
+
+    def start_pruning(self) -> None:
+        def loop():
+            while not self._stop.wait(PRUNE_S):
+                try:
+                    self.prune()
+                except Exception as exc:
+                    print(f"[claude] prune: {type(exc).__name__}: {exc}")
+        threading.Thread(target=loop, daemon=True, name="claude-prune").start()
 
     def on_usage(self, payload: dict) -> None:
         self.usage.update(payload)
@@ -89,6 +102,7 @@ class ClaudeWatch:
         self.ui.usage_card(card(self.usage, sticky=False))
 
     def stop(self) -> None:
+        self._stop.set()
         if self.news is not None:
             self.news.stop()
         if self.server is not None:
@@ -98,10 +112,10 @@ class ClaudeWatch:
 
 def build(env=os.environ, *, ui, tablet, presence, activity, mode: Callable[[], str],
           queue: Callable[[str, str], None], usage_path: Path = DATA,
-          port: int | None = None) -> ClaudeWatch:
+          port: int | None = None, pid_alive=None) -> ClaudeWatch:
     """Made and started (the endpoint and the news loop); a taken port (a second Appy) leaves
     it without an endpoint, printed, and Appy runs on."""
-    sessions = Sessions()
+    sessions = Sessions() if pid_alive is None else Sessions(pid_alive=pid_alive)
     usage = UsageStore(usage_path)
     news = None
     if env.get("APPY_CLAUDE_WATCH", "1").strip() != "0":
@@ -118,4 +132,5 @@ def build(env=os.environ, *, ui, tablet, presence, activity, mode: Callable[[], 
         print(f"[claude] no endpoint on 127.0.0.1:{port} ({exc}); Claude Code hooks won't reach me")
     if news is not None:
         news.start()
+    watch.start_pruning()
     return watch
