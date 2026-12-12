@@ -8,7 +8,8 @@ from typing import Callable
 
 KLIPPER = ("org.kde.klipper", "/klipper", "org.kde.klipper.klipper")
 TIMEOUT_S = 2.0
-RECENT_S = 15 * 60  # "copy that" means something that arrived in the last 15 minutes
+RECENT_S = 15 * 60  # "copy it to the clipboard": something from the last 15 minutes
+# (a bare "copy that" only counts for 2 minutes: tablet/voice.py BARE_COPY_S)
 
 
 class Klipper:

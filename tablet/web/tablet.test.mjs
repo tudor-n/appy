@@ -5,8 +5,8 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { Keyboard, withUnit } = require('./kb.js');
-const { ConfirmTap, Backoff, Store, SendQueue, dummyUrl, newCount, shouldJump, appyLine, Zoom } =
-  require('./logic.js');
+const { ConfirmTap, Backoff, Store, SendQueue, dummyUrl, newCount, shouldJump, shownKey, appyLine,
+  Zoom } = require('./logic.js');
 
 const UNITS = ['mm', 'cm', 'm', '°', 'mA', 'A', 'Ω'];
 
@@ -108,6 +108,18 @@ test('jump to SHOWN only for something new seen live on HOME or APPY', () => {
   assert.equal(shouldJump('a', 'a', 'home'), false);
   assert.equal(shouldJump('a', 'b', 'pair'), false);
   assert.equal(shouldJump('a', null, 'home'), false);
+});
+
+test('the newest key survives midnight and changes when an item is shown again', () => {
+  const before = { id: 's-1', when: '23:59', shown_seq: 7 };
+  const after = { id: 's-1', when: '12-12 23:59', shown_seq: 7 };   // the same, past midnight
+  assert.equal(shownKey(before), shownKey(after));
+  assert.equal(shouldJump(shownKey(before), shownKey(after), 'home'), false);
+  const again = { id: 's-1', when: '00:05', shown_seq: 9 };          // shown again
+  assert.notEqual(shownKey(again), shownKey(before));
+  assert.equal(shouldJump(shownKey(before), shownKey(again), 'home'), true);
+  assert.equal(shownKey(null), null);
+  assert.equal(shownKey(undefined), null);
 });
 
 test("the APPY tile's line", () => {

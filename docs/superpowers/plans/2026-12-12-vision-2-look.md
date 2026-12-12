@@ -189,3 +189,46 @@ class Activity:
   doesn't exist (`found: 0`, nothing closed), every script unloaded afterwards; a real
   screenshot → Gemma round trip (`dev/check_look.py`). Not verified live: opening or closing a
   real app (not allowed while Tudor's away), `kstart --application` launching.
+
+### Review fixes
+
+Merged `feat/vision-tablet` (its 9 review-fix commits) first, cleanly. Then, one commit each:
+
+1. **Close by app, not by title.** `Apps._close` matches the app's identity first (`_window_score`:
+   the friendly name, an alias, the desktop id or WM class; windows known only by WM class, like
+   `bambu-studio`, now find their `.desktop` entry). A caption only narrows among that app's
+   windows, or picks a window from the last `which` answer (kept in `Apps._which` until the next
+   close), or is a window's whole title. So "close dummy" doesn't close the terminal titled
+   "dummy : claude", "close code" doesn't close Dolphin in ~/code, "close slicer" doesn't close
+   Kate on "slicer notes.md", and refuse-self no longer refuses when Dummy's own window is open.
+2. **Only a whole name is acted on.** In strong mode (`AppIndex.confident`, the forced route) a
+   word of a name (subset/prefix) no longer counts; in normal mode it scores `PART` (0.8), under
+   `CONFIDENT`. Desktop ids and id tails that are plain words (`app`, `desktop`, `info`, …:
+   `GENERIC_TAILS`) don't count either. The forced close needs `is_open(name, strong=True)`.
+   The tool itself answers `{"did_you_mean": ...}` without opening or closing for a match under
+   `CONFIDENT` (a part of a name, a generic name or a keyword), so the model asks first.
+   Checked on the real index: no single common word (`words.py` list) is forced any more except
+   real names and aliases (files, settings, browser, terminal, console, discover, calculator);
+   "open code" is no longer forced ("open vs code" is).
+3. **"look at it later" takes no screenshot.** `_LOOK_ASK` ends with `_SCREEN_END`, or a new
+   clause after punctuation ("look at this, the build failed again"); a thing after this/that is
+   allowed ("look at this error"). `_LOOK_LATER` rejects time/deferral words and the weather
+   outside (snow, rain, outside, the sky). "can you see this/that?" is now forced too (it wasn't).
+4. **Look follow-ups only right after a look.** `tools.run_tool` records the tools each turn
+   calls (`_turn["tools"]`), `new_turn` moves them to `_turn["tools_before"]`; a follow-up needs
+   the turn before to have ended with `look`, and the bare ones ("again", "try again", "now",
+   "and now?") need that turn to have been only the look. `look_call`'s `recent_tools` argument
+   is kept (signature) but no longer used for this.
+5. **The look's side call doesn't retry:** `client.with_options(max_retries=0,
+   timeout=TIMEOUT_S)`; tested against a local socket that never answers (one connection,
+   back in ~TIMEOUT_S).
+6. **A closed or left window stops being current.** `removed` of the current window,
+   `activated(null)` and an activation of the bare desktop (the KWin script now sends
+   `desktop: !!w.desktopWindow`) count its time and clear it; the overlay, panels and popups are
+   still ignored. Back within `STRETCH_GRACE_S` the stretch goes on, and the switch across a
+   moment of nothing still counts (`Activity._gone`).
+7. **The KWin script can't outlive Appy.** `activity.start()` runs inside the main loop's `try`;
+   `activity.stop()` is second in its `finally` (after `ducker.close()`, before the player's
+   up-to-3 s stop; guarded); `start()` unloads the script when `run()` fails after `load()`.
+   `tests/test_misc.py`'s shutdown-order test now checks the player stops before the slow parts
+   instead of being exactly the second line.

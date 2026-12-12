@@ -22,6 +22,18 @@ class MainWiringTests(unittest.TestCase):
         self_started = src[src.index("if source in SELF_STARTED:"):src.index("HEARING-WORKAROUND(respeaker): while music")]
         self.assertNotIn("activity.hint()", self_started)
 
+    # Review finding 7: the KWin script mustn't outlive Appy
+    def test_the_watcher_is_started_and_stopped_where_the_script_cant_be_left_loaded(self):
+        import main
+        src = inspect.getsource(main.main)
+        loop = src.index("while True:\n            source, user_input")
+        guard = src.rindex("    try:\n", 0, loop)
+        start = src.index("activity.start()")
+        self.assertLess(guard, start)  # started inside the try its finally stops it in
+        self.assertLess(start, loop)
+        cleanup = src[src.index("    finally:\n        ducker.close()"):]
+        self.assertLess(cleanup.index("activity.stop()"), cleanup.index("background.stop()"))
+
 
 if __name__ == "__main__":
     unittest.main()

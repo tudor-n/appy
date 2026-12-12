@@ -132,7 +132,7 @@ class Tablet:
         if what == "text":
             if not isinstance(text, str) or not text.strip():
                 return json.dumps({"error": NO_TEXT})
-            item = self.store.add_text("text", text, caption=_caption(text), draw=self.diagrams.draw)
+            item = self.store.add_text("text", text, caption=_caption(text), draw=self.diagrams.drawer())
             drawn = sum(1 for b in item["blocks"] if b["t"] == "img")
             undrawn = sum(1 for b in item["blocks"] if b["t"] == "note")
             result = {"shown": "text", "diagrams": drawn, "undrawn": undrawn,

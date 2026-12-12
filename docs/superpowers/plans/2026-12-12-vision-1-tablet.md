@@ -246,3 +246,26 @@ class Copyable:                                               # what "copy that"
 - Not verified on the real tablet (Tudor's away and the tablet isn't to be touched): Android 4.2
   WebKit, AppCache offline start, pinch-zoom memory with 2048 px images. Klipper isn't called by
   any test or check that ran (`dev/check_clipboard.py` is there for Tudor).
+
+### Review fixes
+
+- `server.py`: `Content-Length` must be plain digits (a negative one read until the peer hung
+  up); the handler has a 30 s socket `timeout`. The long-polls wait on a Condition, not the
+  socket, so they're unaffected (tested with a 0.5 s timeout).
+- `say_ready` ("pair the tablet", "copy that") begins a status turn
+  (`queued=source == "text"`) and sets the phase back to idle in its `finally`, like `run_turn`.
+- `compaction.render`: on a self-started turn only the prompt (last paragraph) becomes the
+  marker; a tablet note or memory line in front of it is kept. `SELF_STARTED_TAGS` adds
+  `"[tablet] "` (the request turn keeps its tag; memory already drops it by log source).
+- `mermaid.py`: `MermaidUnavailable` (not installed, OSError, timeout) skips the model fix; one
+  `show()` gets 45 s for all its diagrams (`Diagrams.drawer`; a fix only with 20 s left); on a
+  timeout mmdc gets SIGTERM, then SIGKILL after 5 s (checked live: no Chrome left behind).
+  `draw_src` has the shape `feat/vision-whiteboard` gives it, so that merge can take this side.
+- `appy-request --wait-for <id>` waits again without posting; USAGE and the README say to run
+  it with a 600000 ms Bash timeout.
+- The page keys "something new" on `id + shown_seq` (`logic.js` `shownKey`); `when` changes
+  format at midnight.
+- A bare "copy that" counts within 2 min of the copyable arriving; "copy it to the clipboard"
+  and "copy the whiteboard" keep 15 min.
+- Known flaky, also on main: `test_agent` `test_preheat_racing_a_turn_keeps_the_turns_ratio`
+  (a 0.3 s thread join) fails about one full run in three under load; passes alone.

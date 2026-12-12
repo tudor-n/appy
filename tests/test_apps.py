@@ -192,7 +192,7 @@ class AppsTests(unittest.TestCase):
 
     def test_close_nothing_open(self):
         result = self.run_(self.make([win("{f}", "firefox", 60, "", app="Firefox")]), "close", "bambu studio")
-        self.assertIn("error", result)
+        self.assertIn("Nothing called", result["error"])
         self.assertEqual(self.kwin.ran, [])
 
     def test_close_gone_meanwhile(self):
@@ -217,10 +217,134 @@ class AppsTests(unittest.TestCase):
         self.assertIn("error", self.run_(self.make(), "explode", "x"))
         self.assertIn("error", self.run_(self.make(), "open", ""))
 
+    # Review finding 1: the app's identity first, captions only among the app's windows or for a
+    # title picked from a "which" answer
+    def test_close_dummy_isnt_the_terminal_on_dummy(self):
+        a = self.make([win("{k1}", "org.kde.konsole", 100, "appy : python — Konsole", app="the terminal"),
+                       win("{k2}", "org.kde.konsole", 101, "dummy : claude — Konsole", app="the terminal",
+                           active=True),
+                       win("{d}", "dev.dummy.desktop", 300, "DUMMY", app="Dummy's app")], own=[100])
+        self.assertEqual(self.run_(a, "close", "dummy")["closing"], "Dummy's app")
+        self.assertIn('["{d}"]', self.kwin.ran[0][1])
+
+    def test_close_code_isnt_the_file_manager_in_code(self):
+        a = self.make([win("{f}", "org.kde.dolphin", 200, "code — Dolphin", app="the file manager", active=True),
+                       win("{v}", "code", 400, "apps.py - appy - Visual Studio Code", app="VS Code")])
+        self.assertEqual(self.run_(a, "close", "code")["closing"], "VS Code")
+        self.assertIn('["{v}"]', self.kwin.ran[0][1])
+
+    def test_close_slicer_isnt_kate_on_slicer_notes(self):
+        kate = win("{k}", "org.kde.kate", 100, "slicer notes.md — Kate", app="Kate", active=True)
+        bambu = win("{b}", "bambu-studio", 300, "Bambu Studio", app="Bambu Studio", df="com.bambulab.BambuStudio")
+        for said in ("slicer", "the slicer"):
+            self.kwin.ran.clear()
+            self.assertEqual(self.run_(self.make([kate, bambu]), "close", said)["closing"], "Bambu Studio", said)
+            self.assertIn('["{b}"]', self.kwin.ran[0][1])
+            self.kwin.ran.clear()
+            self.assertIn("Nothing called", self.run_(self.make([kate]), "close", said)["error"], said)
+            self.assertEqual(self.kwin.ran, [], said)
+
+    def test_a_window_known_by_its_wm_class_only(self):
+        a = self.make([win("{b}", "bambu-studio", 300, "Bambu Studio", app="Bambu Studio")])
+        self.assertTrue(a.is_open("the slicer"))
+        self.assertEqual(self.run_(a, "close", "the slicer")["closing"], "Bambu Studio")
+
+    def test_own_window_named_like_the_app_doesnt_stop_the_app_closing(self):
+        a = self.make([win("{k2}", "org.kde.konsole", 101, "dummy : claude — Konsole", app="the terminal",
+                           active=True),
+                       win("{d}", "dev.dummy.desktop", 300, "Arm control", app="Dummy's app")], own=[101])
+        self.assertEqual(self.run_(a, "close", "dummy")["closing"], "Dummy's app")
+
+    def test_a_title_closes_only_after_asking_which(self):
+        konsoles = [win("{k1}", "org.kde.konsole", 10, "appy : claude", app="the terminal"),
+                    win("{k2}", "org.kde.konsole", 20, "fifi : bash", app="the terminal"),
+                    win("{f}", "firefox", 60, "", app="Firefox", active=True)]
+        self.assertIn("error", self.run_(self.make(konsoles), "close", "fifi"))
+        self.assertEqual(self.kwin.ran, [])
+        a = self.make(konsoles)
+        self.assertIn("which", self.run_(a, "close", "the terminal"))
+        self.assertEqual(self.run_(a, "close", "fifi")["closing"], "the terminal")
+        self.assertIn('["{k2}"]', self.kwin.ran[0][1])
+
+    def test_a_whole_title_closes_that_window(self):
+        a = self.make([win("{k1}", "org.kde.konsole", 10, "appy : claude", app="the terminal"),
+                       win("{k2}", "org.kde.konsole", 20, "fifi : bash", app="the terminal")])
+        self.run_(a, "close", "fifi : bash")
+        self.assertIn('["{k2}"]', self.kwin.ran[0][1])
+
     def test_is_open(self):
         a = self.make([win("{b}", "bambu-studio", 50, "", app="Bambu Studio", df="com.bambulab.BambuStudio")])
         self.assertTrue(a.is_open("the slicer"))
         self.assertFalse(a.is_open("firefox"))
+
+
+# Review finding 2: a word that's only part of an app's name ("open the spec": Spectacle) isn't
+# that app. Names from the real index on Tudor's laptop
+MORE_ENTRIES = {
+    "org.kde.spectacle": "Spectacle", "org.kde.bluedevilsendfile": "Bluetooth File Transfer",
+    "org.kde.kdeconnect.app": "KDE Connect", "org.kde.kmenuedit": "Menu Editor",
+    "apport-kde": "Report a problem...", "org.kde.drkonqi.coredump.gui": "Crashed Processes Viewer",
+    "org.kde.partitionmanager": "KDE Partition Manager", "org.kubuntu.driver-manager": "Driver Manager",
+    "org.kde.bluedevilwizard": "Add Bluetooth Device", "systemsettings": "System Settings",
+    "org.kde.plasma-systemmonitor": "System Monitor", "org.kde.dolphin": "Dolphin", "info": "TeXInfo",
+}
+VAGUE = ("the info", "the spec", "the file", "the app", "the editor", "the menu", "the report", "the viewer",
+         "the manager", "the drive", "the device", "the studio", "the system")
+
+
+class VagueNameTests(unittest.TestCase):
+    def setUp(self):
+        capture_stdout(self)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        for app_id, text in ENTRIES.items():
+            (folder / f"{app_id}.desktop").write_text(text)
+        for app_id, name in MORE_ENTRIES.items():
+            (folder / f"{app_id}.desktop").write_text(f"[Desktop Entry]\nType=Application\nName={name}\n")
+        (folder / "com.microsoft.VSCode.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Visual Studio Code\nGenericName=Text Editor\n"
+            "Keywords=vscode;\nStartupWMClass=com.microsoft.VSCode\n")
+        self.index = apps.AppIndex(dirs=[folder])
+        self.launched, self.kwin = [], FakeKWin()
+        self.windows = [win("{s}", "systemsettings", 600, "Display Configuration — System Settings",
+                            app="System Settings"),
+                        win("{f}", "firefox", 300, "", app="Firefox", active=True)]
+        self.apps = apps.Apps(self.index, activity=FakeActivity(self.windows), kwin=self.kwin,
+                              launch=lambda i: self.launched.append(i) or True, own_pids=set)
+        import tools
+        self.tools = tools
+        tools.set_apps(self.apps)
+        self.addCleanup(tools.set_apps, None)
+
+    def test_a_part_of_a_name_isnt_confident(self):
+        for said in VAGUE:
+            self.assertFalse(self.index.confident(said), said)
+        for said in ("bambu studio", "the slicer", "firefox", "vs code", "konsole", "a terminal",
+                     "spectacle", "visual studio code", "dolphin", "system settings"):
+            self.assertTrue(self.index.confident(said), said)
+
+    def test_the_route_leaves_them_to_the_model(self):
+        for said in VAGUE:
+            self.assertIsNone(self.tools.apps_call(f"open {said}"), said)
+        for said in ("shut down the system", "kill the system", "close the system", "quit the manager"):
+            self.assertIsNone(self.tools.apps_call(said), said)
+        for said, name in (("open bambu studio", "bambu studio"), ("open the slicer", "the slicer"),
+                           ("open firefox", "firefox"), ("open vs code", "vs code"),
+                           ("open konsole", "konsole"), ("open a terminal", "a terminal")):
+            self.assertEqual(self.tools.apps_call(said).fallback_args, {"action": "open", "name": name}, said)
+        self.assertEqual(self.tools.apps_call("close firefox").fallback_args, {"action": "close", "name": "firefox"})
+        self.assertEqual(self.tools.apps_call("close system settings").fallback_args["action"], "close")
+
+    def test_the_tool_asks_did_you_mean(self):
+        result = json.loads(self.apps.run("open", "the spec"))
+        self.assertEqual(result["did_you_mean"], "Spectacle")
+        self.assertEqual(self.launched, [])
+        result = json.loads(self.apps.run("close", "the system"))
+        self.assertEqual(result["did_you_mean"], "System Settings")
+        self.assertEqual(self.kwin.ran, [])
+        self.assertIn("opening", json.loads(self.apps.run("open", "spectacle")))
+        self.assertEqual(self.launched, ["org.kde.spectacle"])
 
 
 if __name__ == "__main__":

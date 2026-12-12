@@ -2,7 +2,10 @@
 and a fake model; never a real screenshot or the Mac."""
 import base64
 import json
+import socket
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,8 +41,12 @@ class FakeClient:
     def __init__(self, reply="A terminal running the test suite. It says 'all green'.", error=None,
                  finish="stop"):
         self.reply, self.error, self.finish = reply, error, finish
-        self.calls = []
+        self.calls, self.options = [], None
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def with_options(self, **options):
+        self.options = options
+        return self
 
     def _create(self, **kwargs):
         self.calls.append(kwargs)
@@ -95,6 +102,38 @@ class CropTests(unittest.TestCase):
 
 
 class CutTests(unittest.TestCase):
+    # Review finding 5: the side call mustn't retry (3 x 20 s, the image posted 3 times)
+    def test_the_side_call_doesnt_retry(self):
+        client = FakeClient()
+        look.describe(client, "gemma", b"jpeg", "the screen", None)
+        self.assertEqual(client.options, {"max_retries": 0, "timeout": look.TIMEOUT_S})
+
+    def test_a_model_that_never_answers_is_asked_once(self):
+        import openai
+        server = socket.socket()
+        self.addCleanup(server.close)
+        server.bind(("127.0.0.1", 0))
+        server.listen(8)
+        conns = []
+
+        def accept():
+            try:
+                while True:
+                    conns.append(server.accept()[0])
+            except OSError:
+                pass
+        threading.Thread(target=accept, daemon=True).start()
+        self.addCleanup(lambda: [c.close() for c in conns])
+        client = openai.OpenAI(base_url=f"http://127.0.0.1:{server.getsockname()[1]}/v1", api_key="x")
+        self.addCleanup(client.close)
+        old, look.TIMEOUT_S = look.TIMEOUT_S, 0.5
+        self.addCleanup(setattr, look, "TIMEOUT_S", old)
+        began = time.monotonic()
+        with self.assertRaises(look.LookError):
+            look.describe(client, "gemma", b"jpeg", "the screen", None)
+        self.assertLess(time.monotonic() - began, 1.5)
+        self.assertEqual(len(conns), 1)
+
     def test_short_stays(self):
         self.assertEqual(look.cut_words("One. Two.", 120), "One. Two.")
 
@@ -141,7 +180,7 @@ class LookTests(unittest.TestCase):
         self.assertIn("all green", result["description"])
         call = self.client.calls[0]
         self.assertEqual(call["max_tokens"], 250)
-        self.assertEqual(call["timeout"], 20)
+        self.assertEqual(self.client.options["timeout"], 20)
         self.assertEqual(call["reasoning_effort"], "none")
         parts = call["messages"][0]["content"]
         prompt = next(p["text"] for p in parts if p["type"] == "text")

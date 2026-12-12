@@ -522,8 +522,7 @@ def main():
     # this" (APPY_LOOK=0), and opening and closing apps
     app_index = AppIndex()
     activity = activity_pkg.build(entries=app_index.name_for, counting=presence.is_present)
-    if activity is not None and activity.start():
-        print("[activity] watching the active window")
+    # started in the main loop's try, so its finally always unloads the KWin script
     looker = look_pkg.build(client, model, activity=activity, store=tablet.store if tablet else None)
     tools.set_look(looker)
     tools.set_apps(Apps(app_index, activity=activity, kwin=KWinScripts()))
@@ -604,6 +603,9 @@ def main():
         tools.new_turn(user_text)
         log.user(text=user_text, source=source)
         ear.pause()
+        # a status turn like any other: takes back a typed message's queue_turn, and a spoken
+        # one's "listening"; "idle" at the end, as run_turn's finally does
+        status.begin_turn(queued=source == "text")
         try:
             print(f"Appy [{expression}]: {line}\n", flush=True)
             speaker.speak(line)
@@ -614,6 +616,7 @@ def main():
                                                      presence.place_words()))
             speaker.wait()
         finally:
+            status.set_phase("idle")
             ear.resume(grace=ECHO_GRACE_S)
             ducker.release("user")
             turn_done()
@@ -632,6 +635,8 @@ def main():
     # that counted on its own ("ok"), on time.monotonic
     replied_at: float | None = None
     try:
+        if activity is not None and activity.start():  # the KWin script; stopped in finally
+            print("[activity] watching the active window")
         while True:
             source, user_input, *heard_meta = turn_queue.get()
             if source == "compact":  # the UI's compact button; runs between turns
@@ -798,6 +803,11 @@ def main():
         raise
     finally:
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
+        if activity is not None:  # second, quick: a KWin script left loaded would outlive Appy
+            try:
+                activity.stop()
+            except Exception as exc:
+                print(f"[activity] couldn't stop: {type(exc).__name__}: {exc}")
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
         log.end(reason=reason)
         presence.stop()  # after the log: stopping waits on the camera threads
@@ -811,8 +821,6 @@ def main():
             desk_view.stop()
         if tablet:
             tablet.stop()
-        if activity is not None:  # unloads the KWin script
-            activity.stop()
         claude.stop()
         if memory:
             uploaded = memory.upload_log(log.path)

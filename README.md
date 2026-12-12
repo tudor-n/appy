@@ -360,8 +360,9 @@ keyboard.
   doesn't parse, else shown as text with "couldn't draw this diagram"). A screenshot is never
   sent unless asked. Files: `~/.local/share/appy/shown/` (images at most 2048 px wide).
 - **NOTES:** type a note on the tablet, SEND. It shows in the overlay as a "from the tablet"
-  bubble; click it to copy it. "Copy that" (within 15 minutes) or "copy my last note" puts it on
-  the clipboard by voice (through Klipper). Appy sees the note on your next turn, so "what did I
+  bubble; click it to copy it. "Copy that" (within 2 minutes: it's also a plain "understood"),
+  "copy it to the clipboard" (within 15 minutes) or "copy my last note" puts it on the clipboard
+  by voice (through Klipper). Appy sees the note on your next turn, so "what did I
   just write?" works; he doesn't answer every note out loud. Notes:
   `~/.local/share/appy/tablet-notes.jsonl`.
 - **Pairing:** on the laptop the page needs no pairing. For the tablet, say "pair the tablet":
@@ -374,7 +375,10 @@ keyboard.
   base"`). The checklist shows at the top of NOTES; fill in what you have and SEND, or SKIP.
   Appy says one line about it if you're in the room and not in focus mode. The answers become a
   tablet note (a copyable bubble). With `--wait` the command waits up to 9 minutes and prints
-  the answers, so the session gets them directly. It exits non-zero when Appy isn't running.
+  the answers, so the session gets them directly; Claude Code must run it with a 600000 ms Bash
+  timeout (its default 2 minutes cuts the wait short). `--wait-for <id>` waits again on a
+  request already sent, without sending it twice (the id is printed when it's sent). It exits
+  non-zero when Appy isn't running.
 - **Switches:** `APPY_TABLET=0` turns it all off (no server, no tool). `APPY_TABLET_HOST`
   (default `0.0.0.0`) is the address it listens on; `127.0.0.1` keeps it to the laptop.
   `APPY_DUMMY_URL` (default `http://127.0.0.1:8080`) is where Dummy's server is checked.
@@ -432,8 +436,10 @@ apps.
   Bambu Studio, "the arm" is Dummy's app); the app starts with `kstart --application` in its own
   scope (so stopping Appy doesn't stop it), or comes to the front if it's already open. Closing is
   KWin's `closeWindow()`, the same as clicking the X, so "save changes?" still shows; nothing is
-  ever killed. With several windows of an app he closes the active one or asks which. He won't
-  close the terminal he runs in or his overlay.
+  ever killed. The app is found by its name, never by a window title ("close dummy" isn't the
+  terminal titled "dummy : claude"). With several windows of an app he closes the active one or
+  asks which. A word that's only part of a name ("open the spec", "kill the system") isn't acted
+  on: he asks "did you mean Spectacle?". He won't close the terminal he runs in or his overlay.
 - **Checks:** `dev/check_look.py [--at screen|screens|window]` takes a real screenshot and asks
   the Mac (timings and the description). `dev/check_activity.py [seconds]` loads the watcher for
   a while and prints what Appy would know. Both unload the KWin script when done.

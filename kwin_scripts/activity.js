@@ -17,6 +17,7 @@ function info(w) {
         pid: w.pid || 0,
         output: w.output ? String(w.output.name) : "",
         normal: !!w.normalWindow && !w.skipTaskbar,
+        desktop: !!w.desktopWindow,
         closeable: !!w.closeable
     };
 }
