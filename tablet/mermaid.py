@@ -132,27 +132,32 @@ class Diagrams:
     def draw(self, src: str, deadline: float | None = None) -> bytes | None:
         """PNG bytes, or None when it can't be drawn. `deadline` (on self.clock) is a
         drawer()'s budget."""
+        return self.draw_src(src, deadline)[0]
+
+    def draw_src(self, src: str, deadline: float | None = None) -> tuple[bytes | None, str]:
+        """(PNG, the source that drew it): the model's fix when the first try failed.
+        (None, src) when it couldn't be drawn. (Shaped like feat/vision-whiteboard's.)"""
         try:
-            return self._render(src, deadline)
+            return self._render(src, deadline), src
         except MermaidError as exc:
             error, unavailable = str(exc), isinstance(exc, MermaidUnavailable)
         print(f"[tablet] diagram didn't draw: {error.splitlines()[0] if error else '?'}")
         if self.fix is None or unavailable:
-            return None
+            return None, src
         if self._left(deadline) < FIX_TIMEOUT_S:  # no time for a fix and a second render
-            return None
+            return None, src
         try:
             fixed = self.fix(src, error)
         except Exception as exc:  # the model being down must not break showing the rest
             print(f"[tablet] couldn't ask for a fix: {type(exc).__name__}: {exc}")
-            return None
+            return None, src
         if not fixed or not fixed.strip():
-            return None
+            return None, src
         try:
-            return self._render(fixed, deadline)
+            return self._render(fixed, deadline), fixed
         except MermaidError as exc:
             print(f"[tablet] the fixed diagram didn't draw either: {str(exc).splitlines()[0]}")
-            return None
+            return None, src
 
 
 FIX_PROMPT = """This Mermaid diagram fails to render. Fix only what's needed to make it valid \

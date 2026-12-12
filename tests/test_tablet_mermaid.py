@@ -99,6 +99,17 @@ class DiagramsTests(unittest.TestCase):
         self.assertEqual(seen, ["bad", "good"])
         self.assertEqual(fixes, [("bad", "Parse error on line 1")])
 
+    def test_draw_src_names_the_source_that_drew(self):
+        def render(src):
+            if src == "bad":
+                raise MermaidError("Parse error")
+            return b"PNG"
+        d = Diagrams(fix=lambda s, e: "good", render=render)
+        self.assertEqual(d.draw_src("bad"), (b"PNG", "good"))
+        self.assertEqual(d.draw_src("fine"), (b"PNG", "fine"))
+        self.assertEqual(Diagrams(fix=lambda s, e: "bad", render=render).draw_src("bad"),
+                         (None, "bad"))
+
     def test_still_broken_gives_none(self):
         def render(src):
             raise MermaidError("nope")
