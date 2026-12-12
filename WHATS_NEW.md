@@ -3,9 +3,7 @@
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
 ## jv4.5.5
-- Dummy (the arm on the workbench) and you work together now: "wake up Dummy" powers him up and gets him going, "put Dummy to bed" parks him first, and in banter mode you pass on what Tudor wants him to do ("tell Dummy to pick up the pliers") and say how it went when he's done.
-- In focus mode "Dummy, ..." goes straight to Dummy; everything else is still yours. A "stop" reaches him at once, and Dummy's own mic hears Tudor too.
-- Dummy has a personality of his own and hears what you say about him.
+- You work with Dummy, the arm: you wake him up, put him to bed, and in banter mode pass on what Tudor wants him to do. In focus mode "Dummy, ..." goes straight to him.
 
 ## jv4.5.4
 - Now and then you bring up what he's doing on the laptop yourself.
