@@ -22,6 +22,9 @@ class FakeDummy:
     def state(self):
         return self.st
 
+    def wait_idle(self, seconds=0):
+        return self.st
+
     def can_drive(self, st=None):
         st = self.st if st is None else st
         if "error" in st:

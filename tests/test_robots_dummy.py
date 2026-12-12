@@ -128,6 +128,19 @@ class WakeTests(unittest.TestCase):
         self.assertIn("isn't running", d.can_drive(DOWN))
 
 
+class IdleTests(unittest.TestCase):
+    def test_wait_idle_waits_for_the_move_to_end(self):
+        busy = {**AWAKE, "busy": True}
+        d, link, _, clock = make([busy, {**AWAKE, "moving": True}, AWAKE])
+        self.assertEqual(d.wait_idle(), AWAKE)
+        self.assertLess(clock.t, 1)
+
+    def test_wait_idle_gives_up(self):
+        d, _, _, clock = make([{**AWAKE, "busy": True}])
+        self.assertTrue(d.wait_idle(5)["busy"])
+        self.assertGreaterEqual(clock.t, 5)
+
+
 class SleepTests(unittest.TestCase):
     def test_sleep_parks_then_cuts_power(self):
         d, link, log, _ = make([AWAKE, {**AWAKE, "live": True, "limp": True, "awake": False}, DOWN])

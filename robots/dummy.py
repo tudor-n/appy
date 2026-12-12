@@ -24,6 +24,7 @@ from robots.link import RobotLink
 ARM_WAIT_S = 20.0  # the ESP32 boots and shows up on USB or Wi-Fi
 APP_WAIT_S = 90.0  # the app may update and rebuild itself first (~10 s), then start the server
 GONE_WAIT_S = 10.0  # the app closing its server
+IDLE_WAIT_S = 20.0  # a request waits this long for the one before it to finish
 DEFAULT_APP_CMD = "/usr/bin/python3 -I -S ~/.local/share/dummy/app/desktop/launcher.py"
 DEFAULT_CLOSE_CMD = "pkill -TERM -x dummy-desktop"  # the window quits like a close: it stops its server
 OUTLETS_ON = ("usb", "dummy")
@@ -106,6 +107,19 @@ class Dummy:
 
     def say(self, text: str, need_wake: bool = False) -> dict:
         return self.link.say(text, need_wake=need_wake)
+
+    def wait_idle(self, seconds: float = IDLE_WAIT_S) -> dict:
+        """Wait (up to `seconds`) for what he's doing to finish, so a request chained after another
+        ("up 2 cm, then wave") starts from where the first ended instead of cutting it off. His
+        state at the end."""
+        box: dict = {}
+
+        def idle() -> bool:
+            box["st"] = self.state()
+            st = box["st"]
+            return "error" in st or not (st.get("busy") or st.get("moving"))
+        self._wait(idle, seconds, step=0.2)
+        return box["st"]
 
     def stop(self) -> dict:
         return self.link.stop()

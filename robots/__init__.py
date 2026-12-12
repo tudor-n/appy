@@ -258,7 +258,7 @@ class Robots:
         say = str(say or "").strip()
         if not say:
             return _json({"error": "Say what Dummy should do, like 'pick up the pliers' or 'up 3 cm'."})
-        if why := self.dummy.can_drive():
+        if why := self.dummy.can_drive(self.dummy.wait_idle()):
             return _json({"error": why})
         r = self.dummy.say(say)
         if "error" in r:
