@@ -88,15 +88,17 @@ class Router:
         self.clock = clock
         self.recent: list[tuple[str, str, float]] = []  # (normalized text, source, when)
         self.replied_at: float | None = None  # focus: when Appy last finished a reply
-        self.talking = False  # Appy is in a turn (speaking)
-        self.quiet_from = 0.0  # Dummy's ear may still be hearing Appy until then
+        # Appy's last turn: from talk_from to quiet_from (its end + ECHO_S), Dummy's ear may be
+        # hearing Appy himself
+        self.talk_from = float("inf")
+        self.quiet_from = float("-inf")
 
     # ---------- what main tells it ----------
     def turn_started(self) -> None:
-        self.talking = True
+        self.talk_from = self.clock()
+        self.quiet_from = float("inf")
 
     def turn_done(self, replied: bool = True) -> None:
-        self.talking = False
         now = self.clock()
         self.quiet_from = now + ECHO_S
         if replied:
@@ -113,10 +115,12 @@ class Router:
         self.recent.append((norm, source, now))
         return False
 
-    def route(self, text: str, source: str) -> Route:
-        """source: "voice" (Appy's mic), "text" (typed), "dummy_ear" (Dummy's mic, forwarded)."""
+    def route(self, text: str, source: str, at: float | None = None) -> Route:
+        """source: "voice" (Appy's mic), "text" (typed), "dummy_ear" (Dummy's mic, forwarded).
+        `at`: when the line came in (on the router's clock), if it waited in a queue."""
         now = self.clock()
-        if source == "dummy_ear" and (self.talking or now < self.quiet_from):
+        at = now if at is None else at
+        if source == "dummy_ear" and self.talk_from <= at < self.quiet_from:
             return Route("drop", note="Dummy's mic heard Appy talking")
         if source in ("voice", "dummy_ear") and self._duplicate(text, source, now):
             return Route("drop", note="the other mic already brought this")

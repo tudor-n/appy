@@ -125,6 +125,15 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(self.r.route("up", "voice").action, "turn")
         self.assertEqual(self.r.route("up", "voice").action, "turn")
 
+    def test_a_queued_line_from_before_appy_spoke_isnt_echo(self):
+        heard_at = self.clock.t
+        self.clock.t += 1
+        self.r.turn_started()
+        self.clock.t += 5
+        self.r.turn_done()
+        self.assertEqual(self.r.route("Dummy, wave", "dummy_ear", at=heard_at).action, "turn")
+        self.assertEqual(self.r.route("get on it", "dummy_ear", at=heard_at + 2).action, "drop")
+
     def test_dummy_ear_echo_dropped(self):
         self.r.turn_started()
         self.assertEqual(self.r.route("On it sir. Dummy, boss wants the pliers", "dummy_ear").action, "drop")

@@ -103,9 +103,9 @@ class Robots:
             self.pump.stop()
 
     # ---------- what's heard ----------
-    def route(self, text: str, source: str) -> Route:
+    def route(self, text: str, source: str, at: float | None = None) -> Route:
         """Route a line (see router.py); stops go out at once, before anything else."""
-        r = self.router.route(text, source)
+        r = self.router.route(text, source, at)
         if r.stop:
             self.stop(r.stop)
         return r
