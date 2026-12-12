@@ -654,7 +654,7 @@ def main():
                 # logged as "presence": the memory side leaves those prompts out (it's Appy's own
                 # prompt, not something Tudor said)
                 log.user(text=user_input,
-                         source="presence" if source in ("remark", "printer") else source)
+                         source="presence" if source in ("remark", "printer", "tablet") else source)
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
