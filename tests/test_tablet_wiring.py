@@ -303,6 +303,30 @@ class FreshLookTests(unittest.TestCase):
         self.send("look at Dummy's app on my screen and send it to the tablet")
         self.assertEqual(len(self.looker.calls), 1)
 
+    def test_a_kept_screenshot_of_a_robot_can_be_sent(self):
+        # QA 13 Dec: the robot guard is for a NEW look at him; it refused sending the kept one too
+        kept = self.keep_old_look(minutes=1)
+        for said in ("send the last screenshot of Dummy to the tablet",
+                     "put the screenshot of the arm on the tablet",
+                     "put the screenshot of the arm on the tablet so I can look at it"):
+            result = self.send(said)
+            self.assertNotIn("error", result, said)
+            self.assertEqual(self.on_top(), kept["id"], said)
+        self.assertEqual(self.looker.calls, [])
+
+    def test_so_i_can_look_at_it_sends_the_kept_one(self):
+        # QA 13 Dec: Tudor looking at it on the tablet took a new screenshot in place of the kept one
+        kept = self.keep_old_look(minutes=1)
+        for said in ("put the screenshot on the tablet so I can look at it",
+                     "send the screenshot to the tablet, I want to look at it there",
+                     "send it to the tablet please, I'll check it out there",
+                     "let me have a look at it on the tablet"):
+            self.send(said)
+            self.assertEqual(self.on_top(), kept["id"], said)
+        self.assertEqual(self.looker.calls, [])
+        self.send("I want to look at my screen on the tablet")  # his screen as it is now
+        self.assertEqual(len(self.looker.calls), 1)
+
     def test_an_old_one_asked_for_is_sent_with_its_age(self):
         for said in ("send the last screenshot to the tablet", "send it over again",
                      "show the screenshot from earlier on the tablet", "send it to the tablet"):

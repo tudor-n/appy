@@ -2596,6 +2596,17 @@ _TABLET_EARLIER = re.compile(
     r"|you\s+(?:took|sent|had)|the\s+one\s+from)\b", re.IGNORECASE)
 _TABLET_AGAIN = re.compile(r"\b(?:again|re-?send|once\s+more)\b", re.IGNORECASE)
 _LOOKISH = re.compile(r"\b(?:look|peek|glance|check\s+out|screenshot|picture|photo|see)\b", re.IGNORECASE)
+# QA 13 Dec: "put the screenshot on the tablet so I can look at it" took a new screenshot in place of
+# the one he meant. Tudor looking at it there isn't an ask for a look: the verb is dropped, what he
+# looks at stays ("so I can look at my screen there" still means now)
+_TUDOR_LOOKS = re.compile(
+    r"\b(?:(?:i|we)(?:'ll|'d(?:\s+like\s+to)?|'m\s+(?:going\s+to|gonna)|\s+(?:can|could|will|may|might|wanna"
+    r"|want\s+to|need\s+to|would(?:\s+like\s+to)?|am\s+(?:going\s+to|gonna)))|let\s+(?:me|us)|for\s+(?:me|us)\s+to)\s+"
+    r"(?:(?:have|take|get)\s+a\s+(?:quick\s+|good\s+|proper\s+|closer\s+)?)?(?:look|peek|glance|check)\b",
+    re.IGNORECASE)
+# The screenshot he names ("put the screenshot of the arm on the tablet") is the kept one
+_TABLET_KEPT = re.compile(r"\b(?:the|that)\s+(?:screenshot|screen\s?shot|picture|image|snapshot)\b",
+                          re.IGNORECASE)
 
 
 def tablet_look_wanted(text: str, stale: bool) -> str | None:
@@ -2606,8 +2617,10 @@ def tablet_look_wanted(text: str, stale: bool) -> str | None:
     text = text.replace("\u2019", "'")
     if _LOOK_MUSIC.search(text) and not _LOOK_SCREEN_WORDS.search(text):
         return None
-    if about_a_robot(text):
-        return "robot" if _LOOKISH.search(text) else None
+    text = _TUDOR_LOOKS.sub(" ", text)
+    if about_a_robot(text):  # a new look at him can't show him; the screenshot he names can go
+        kept = _TABLET_EARLIER.search(text) or _TABLET_KEPT.search(text)
+        return "robot" if _LOOKISH.search(text) and not kept else None
     if _TABLET_EARLIER.search(text) or _LOOK_LATER.search(text):
         return None
     if _TABLET_LOOK_ASK.search(text):
