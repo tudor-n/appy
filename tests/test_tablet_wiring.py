@@ -320,7 +320,11 @@ class FreshLookTests(unittest.TestCase):
         for said in ("put the screenshot on the tablet so I can look at it",
                      "send the screenshot to the tablet, I want to look at it there",
                      "send it to the tablet please, I'll check it out there",
-                     "let me have a look at it on the tablet"):
+                     "let me have a look at it on the tablet",
+                     "can I look at it on the tablet",  # verify 13 Dec: the question form
+                     "can I take a look at the screenshot on the tablet",
+                     "could I have a look at it on the tablet", "may I look at it on the tablet",
+                     "should I check it out on the tablet"):
             self.send(said)
             self.assertEqual(self.on_top(), kept["id"], said)
         self.assertEqual(self.looker.calls, [])

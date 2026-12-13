@@ -2605,10 +2605,11 @@ _TABLET_AGAIN = re.compile(r"\b(?:again|re-?send|once\s+more)\b", re.IGNORECASE)
 _LOOKISH = re.compile(r"\b(?:look|peek|glance|check\s+out|screenshot|picture|photo|see)\b", re.IGNORECASE)
 # QA 13 Dec: "put the screenshot on the tablet so I can look at it" took a new screenshot in place of
 # the one he meant. Tudor looking at it there isn't an ask for a look: the verb is dropped, what he
-# looks at stays ("so I can look at my screen there" still means now)
+# looks at stays ("so I can look at my screen there" still means now). Asked too: "can I look at it"
 _TUDOR_LOOKS = re.compile(
     r"\b(?:(?:i|we)(?:'ll|'d(?:\s+like\s+to)?|'m\s+(?:going\s+to|gonna)|\s+(?:can|could|will|may|might|wanna"
-    r"|want\s+to|need\s+to|would(?:\s+like\s+to)?|am\s+(?:going\s+to|gonna)))|let\s+(?:me|us)|for\s+(?:me|us)\s+to)\s+"
+    r"|want\s+to|need\s+to|would(?:\s+like\s+to)?|am\s+(?:going\s+to|gonna)))|let\s+(?:me|us)|for\s+(?:me|us)\s+to"
+    r"|(?:can|could|may|should)\s+(?:i|we))\s+"
     r"(?:(?:have|take|get)\s+a\s+(?:quick\s+|good\s+|proper\s+|closer\s+)?)?(?:look|peek|glance|check)\b",
     re.IGNORECASE)
 # The screenshot he names ("put the screenshot of the arm on the tablet") is the kept one
