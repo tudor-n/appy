@@ -12,9 +12,13 @@ from dotenv import load_dotenv
 
 load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
+import activity as activity_pkg
 import address
 import greeting_seeds
 import startup
+import look as look_pkg
+from apps import AppIndex, Apps
+from kwin import KWinScripts
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 from presence.byes import Byes
@@ -557,6 +561,15 @@ def main():
                                                 max_tokens=1200))))
     tools.set_tablet(tablet)
 
+    # Screen sight (4.5 piece 2): the KWin window watcher (APPY_ACTIVITY=0 turns it off), "look at
+    # this" (APPY_LOOK=0), and opening and closing apps
+    app_index = AppIndex()
+    activity = activity_pkg.build(entries=app_index.name_for, counting=presence.is_present)
+    # started in the main loop's try, so its finally always unloads the KWin script
+    looker = look_pkg.build(client, model, activity=activity, store=tablet.store if tablet else None)
+    tools.set_look(looker)
+    tools.set_apps(Apps(app_index, activity=activity, kwin=KWinScripts()))
+
     agent = Agent(
         client,
         model=model,
@@ -568,7 +581,8 @@ def main():
                + (power_strip.schemas() if power_strip else [])
                + (led_strip.schemas() if led_strip else [])
                + (printer.schemas() if printer else [])
-               + (tools.TABLET_TOOL_SCHEMAS if tablet else [])),
+               + (tools.TABLET_TOOL_SCHEMAS if tablet else [])
+               + (tools.LOOK_TOOL_SCHEMAS if looker else []) + tools.APPS_TOOL_SCHEMAS),
         speaker=speaker,
         ui=ui,
         status=status,
@@ -583,6 +597,7 @@ def main():
         compaction_dump=log.path.with_suffix("") if os.getenv("APPY_DUMP_COMPACTION") else None,
         note_attacher=combine(attacher, spec_attacher),
         pinned_expression=tools.pinned_expression,
+        keep_latest_tools=frozenset({"look"}),  # "what was the error again?" a few turns on
     )
     if printer:
         printer.start()  # its events can queue printer news from now on
@@ -691,6 +706,8 @@ def main():
     # that counted on its own ("ok"), on time.monotonic
     replied_at: float | None = None
     try:
+        if activity is not None and activity.start():  # the KWin script; stopped in finally
+            print("[activity] watching the active window")
         while True:
             source, user_input, *heard_meta = turn_queue.get()
             if source == "compact":  # the UI's compact button; runs between turns
@@ -836,6 +853,7 @@ def main():
                                       titles.pick(tools.current_mode(),  # sometimes a "sir"
                                                   greeting_seeds.is_greeting(user_input)),
                                       yes_to_remark,
+                                      activity.hint() if activity else "",  # what's in front
                                       # his answer to a loose-end question: what it could close
                                       loose.replied(user_input) if loose else ""),
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
@@ -862,6 +880,11 @@ def main():
         raise
     finally:
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
+        if activity is not None:  # second, quick: a KWin script left loaded would outlive Appy
+            try:
+                activity.stop()
+            except Exception as exc:
+                print(f"[activity] couldn't stop: {type(exc).__name__}: {exc}")
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
         if alarms:
             alarms.stop()

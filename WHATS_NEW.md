@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.1
+- You can look at his screen when he asks ("look at this"), and open, close and list his apps.
+
 ## jv4.5.0
 - The workbench tablet is your screen: "put that on the tablet" shows a screenshot, a whiteboard capture or what you write there, and the notes he types on it reach you.
 

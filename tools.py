@@ -500,6 +500,48 @@ TABLET_TOOL_SCHEMAS = [
     },
 ]
 
+# Sent to the model only while looking is on (main.py, APPY_LOOK): look.py
+LOOK_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "look",
+            "description": (
+                "Look at Tudor's screen, only when he asks (\"look at this\"): screen is the "
+                "monitor he's working on, screens both, window the one in front. You get a "
+                "description back."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"at": {"type": "string", "enum": ["screen", "screens", "window"]}},
+            },
+        },
+    },
+]
+
+# Sent to the model always (opening works without the activity watcher): apps.py
+APPS_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "apps",
+            "description": (
+                "Open or close an app on the laptop when Tudor asks, or list what's open. "
+                "Closing is like clicking its X: save prompts still show. To restart one: close, "
+                "then open."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["open", "close", "list"]},
+                    "name": {"type": "string"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+]
+
 # Sent to the model only when MEMORY_URL is set (see MEMORY_TOOL_SCHEMAS).
 DESK_TOOL_SCHEMAS = [
     {
@@ -800,6 +842,55 @@ def show_on_tablet(what: str = "", text: str | None = None) -> str:
     return _tablet.show(what, text) if _tablet else _NO_TABLET
 
 
+_look = None  # look.Look, set by main() unless APPY_LOOK=0
+_apps = None  # apps.Apps, set by main()
+
+
+def set_look(looker) -> None:
+    global _look
+    _look = looker
+
+
+def set_apps(apps_) -> None:
+    global _apps
+    _apps = apps_
+
+
+# Live, 12 Dec (mock main): "check out this song, it's sick" made Gemma call look, 2 of 2. A turn
+# about the music that doesn't name the screen gets no screenshot (the router never forces those)
+_LOOK_MUSIC = re.compile(r"\b(?:songs?|tracks?|tunes?|music|album|playlist|beat|banger|listen\w*)\b",
+                         re.IGNORECASE)
+_LOOK_SCREEN_WORDS = re.compile(r"\b(?:screens?|monitor|window|look(?:ing)?|see)\b", re.IGNORECASE)
+# QA 12 Dec: "look at Dummy" and "take a look at the arm" made Gemma take a screenshot (6 of 6),
+# then describe the robot from it. A turn about a robot that doesn't name the screen gets none
+_LOOK_ROBOT = re.compile(r"\b(?:dummy|dummie|dumby|fifi|robots?|(?:the|robot|robotic)\s+arm)\b",
+                         re.IGNORECASE)
+_LOOK_ON_SCREEN = re.compile(r"\b(?:screens?|monitor|window|display|app|tab|laptop)\b", re.IGNORECASE)
+LOOK_ROBOT_ERROR = ("He means the robot itself, on the workbench, not his screen: a screenshot "
+                    "can't show it. Answer without looking, and don't describe what you can't see.")
+
+
+def about_a_robot(text: str) -> bool:
+    """The turn is about Dummy or fifi themselves, not something on the screen."""
+    return bool(_LOOK_ROBOT.search(text)) and not _LOOK_ON_SCREEN.search(text)
+
+
+def look(at: str = "screen") -> str:
+    if not _look:
+        return json.dumps({"error": "Looking at the screen is off."})
+    said = _turn["text"]
+    if _LOOK_MUSIC.search(said) and not _LOOK_SCREEN_WORDS.search(said):
+        return json.dumps({"error": "He's talking about the music, not his screen: answer without "
+                                    "looking."})
+    if about_a_robot(said):
+        return json.dumps({"error": LOOK_ROBOT_ERROR})
+    return _look.look(at)
+
+
+def apps(action: str = "", name: str = "") -> str:
+    return _apps.run(action, name) if _apps else json.dumps({"error": "Apps aren't set up."})
+
+
 _presence = None  # the presence hub (presence.Hub), set by main()
 
 
@@ -890,6 +981,8 @@ TOOL_MAP = {
     "printer_status": printer_status,
     "printer_light": printer_light,
     "show_on_tablet": show_on_tablet,
+    "look": look,
+    "apps": apps,
 }
 
 # Words that make a message about the weather. "cold"/"hot"/"warm" only about outside ("is it
@@ -2161,6 +2254,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     if _printer is not None and (_PRINT_QUESTION.search(text) or (
             "printer_status" in recent_tools and _PRINT_FOLLOW_UP.match(text))):
         return ForcedCall("printer_status", {})
+    if (looking := look_call(text, recent_tools)) or (looking := apps_call(text)):
+        return looking
     if weather := weather_call(text, recent_tools, now):
         return weather
     return desk_spec_call(text)
@@ -2216,6 +2311,108 @@ def _remember_args(fact: str) -> dict:
     return {"text": fact}
 
 
+# "look at this": Gemma skips tools for follow-ups and asides (12 Dec measurements in agent.py),
+# so the obvious phrasings are forced like the weather. Only asks, at the start of a clause he's
+# saying to Appy: "I'm looking at this bug" or "don't look" take no screenshot (anti-goal: none
+# nobody asked for)
+_SCREEN_LEAD = (r"^\W*(?:(?:ok(?:ay)?|so|hey|yo|oh|well|alright|appy|bro|dude|buddy|bud|man|quick)\W+)*"
+                r"(?:(?:can|could|would|will)\s+(?:you|ya|u)\s+|please\s+|pls\s+|go\s+(?:ahead\s+(?:and\s+)?)?"
+                r"|come\s+(?:and\s+|n\s+)?)*")
+_SCREEN_END = r"[\s,.!?]*(?:(?:appy|bud|buddy|man|dude|bro|please|pls|for\s+me|real\s+quick)[\s,.!?]*)*$"
+_THIS_ONE = r"(?:this|that|it|here|these)"
+_THIS_THING = (r"(?:\s+(?:one|page|code|design|layout|ui|error|bug|diagram|output|thing|graph|chart|picture"
+               r"|photo|image|message|email|video|website|site))?")
+_A_SCREEN = (r"(?:(?:my|the|this|your|both|all(?:\s+my)?)\s+)?(?:screens?|monitors?|displays?|desktop"
+             r"|laptop(?:\s+screen)?|window)")
+# The ask is the whole sentence, or a clause of its own followed by more after a comma ("look at
+# this, the build failed again"); "look at it later", "take a look at it tomorrow" and "look at
+# that, it's snowing" aren't now, or aren't the screen
+_LOOK_ASK = re.compile(
+    _SCREEN_LEAD + r"(?:(?:take|have|get|grab)\s+a\s+(?:quick\s+|little\s+)?(?:look|peek|glance|gander)"
+    r"(?:\s+at\s+(?:" + _THIS_ONE + "|" + _A_SCREEN + r"))?"
+    r"|(?:look|peek|glance)\s+(?:at\s+)?(?:" + _THIS_ONE + _THIS_THING + "|" + _A_SCREEN + r")"
+    r"|check\s+" + _THIS_ONE + r"\s+out|check\s+out\s+(?:" + _THIS_ONE + _THIS_THING + "|" + _A_SCREEN + r"))"
+    r"(?:" + _SCREEN_END + r"|\s*[,;:!?.]+\s*\S.*$)", re.IGNORECASE)
+_LOOK_LATER = re.compile(
+    r"\b(?:later|tomorrow|tonight|sometime|someday|eventually|in\s+a\s+(?:bit|sec|second|minute|min|while)"
+    r"|next\s+(?:week|time)|(?:this|in\s+the)\s+(?:morning|afternoon|evening)|after\s+(?:work|lunch|dinner)"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend)\b"
+    r"|\b(?:snow\w*|rain\w*|outside|the\s+sky|sunset|sunrise)\b", re.IGNORECASE)
+_LOOK_SCREEN_QUESTION = re.compile(
+    _SCREEN_LEAD + r"(?:what(?:'s|\s+is)\s+on\s+(?:my|the)\s+(?:screens?|monitors?)"
+    r"|(?:can|do)\s+you\s+see\s+(?:(?:my|the)\s+(?:screens?|monitors?)|this|that)"
+    r"|what\s+am\s+i\s+looking\s+at)" + _SCREEN_END, re.IGNORECASE)
+# The same words can be about the song playing: only forced while no music plays
+_LOOK_THIS_QUESTION = re.compile(
+    _SCREEN_LEAD + r"(?:what\s+(?:do|d)\s+(?:you|ya|u)\s+think\s+(?:of|about)\s+" + _THIS_ONE
+    + r"(?:\s+(?:one|screen|page|window|code|design|layout|ui|error|diagram|output))?"
+    r"|thoughts\s+on\s+(?:this|that)|how\s+does\s+(?:this|that|it)\s+look)" + _SCREEN_END,
+    re.IGNORECASE)
+_LOOK_NOT = re.compile(r"\b(?:songs?|tracks?|tunes?|music|album|playlist|weather|forecast)\b", re.IGNORECASE)
+# A follow-up to a look, only on the turn right after it (the last tool called was the look);
+# the bare ones ("try again", "now") only when the look was all that turn did
+_LOOK_AGAIN = re.compile(
+    _SCREEN_LEAD + r"(?:look\s+again|another\s+look|try\s+again|again|(?:and\s+|what\s+about\s+|how\s+about\s+)?now"
+    r"|(?:what|how)\s+about\s+(?:this|now)(?:\s+one)?)" + _SCREEN_END, re.IGNORECASE)
+_LOOK_AGAIN_BARE = re.compile(
+    _SCREEN_LEAD + r"(?:try\s+again|again|(?:and\s+|what\s+about\s+|how\s+about\s+)?now)" + _SCREEN_END,
+    re.IGNORECASE)
+_BOTH_SCREENS = re.compile(r"\b(?:both|all)\b.*\b(?:screens|monitors|displays)\b|\b(?:screens|monitors|displays)\b",
+                           re.IGNORECASE)
+_A_WINDOW = re.compile(r"\bwindow\b", re.IGNORECASE)
+
+
+def look_call(text: str, recent_tools: frozenset[str]) -> ForcedCall | None:
+    """look for a clear ask to look at the screen (only while looking is on). A follow-up
+    ("look again", "and now?") goes by the turn before's tools (_turn), not `recent_tools`."""
+    if _look is None:
+        return None
+    before = _turn["tools_before"]
+    if before and before[-1] == "look" and _LOOK_AGAIN.match(text) and (
+            set(before) == {"look"} or not _LOOK_AGAIN_BARE.match(text)):
+        return ForcedCall("look", {"at": getattr(_look, "last_at", "screen")})
+    asked = bool(_LOOK_ASK.match(text) or _LOOK_SCREEN_QUESTION.match(text))
+    if not asked and _LOOK_THIS_QUESTION.match(text):
+        riff = getattr(_dj, "riff_state", None)
+        try:
+            asked = riff is None or riff() != "playing"
+        except Exception:
+            asked = True
+    if not asked or _LOOK_NOT.search(text) or _LOOK_LATER.search(text) or about_a_robot(text):
+        return None
+    at = "screens" if _BOTH_SCREENS.search(text) else "window" if _A_WINDOW.search(text) else "screen"
+    return ForcedCall("look", {"at": at})
+
+
+# "open the slicer", "close bambu studio", "what's open?": forced only for a name that surely is
+# an app (apps.AppIndex.confident: whole names, aliases, desktop ids, WM classes; never keywords
+# or a word of a name: "start a timer" isn't KTimer, "open the spec" isn't Spectacle), or for
+# closing, an app that's open and named as surely. The desk's "open dummy" comes first (desk_call)
+_APP_OPEN = re.compile(_SCREEN_LEAD + r"(?:open(?:\s+up)?|launch|fire\s+up|start\s+up|boot\s+up)\s+"
+                       r"(?P<name>.+?)" + _SCREEN_END, re.IGNORECASE)
+_APP_CLOSE = re.compile(_SCREEN_LEAD + r"(?:close|quit|exit|shut(?:\s+down)?|kill)\s+(?P<name>.+?)"
+                        + _SCREEN_END, re.IGNORECASE)
+_ON_LAPTOP = r"(?:\s+on\s+(?:my|the)\s+(?:laptop|screens?|computer|desktop))?"
+_APP_LIST = re.compile(
+    _SCREEN_LEAD + r"(?:what(?:'s|\s+is)\s+(?:open|running)" + _ON_LAPTOP
+    + r"|(?:what|which)\s+(?:apps|windows|programs)\s+(?:are|do\s+i\s+have|have\s+i(?:\s+got)?"
+    r"|i(?:'ve|\s+have)\s+got)\s+(?:open|running)(?:\s+(?:right\s+)?now)?" + _ON_LAPTOP
+    + r"|what(?:'ve|\s+have)\s+i\s+got\s+(?:open|running)" + _ON_LAPTOP
+    + r"|(?:list|show\s+me)\s+(?:my\s+|the\s+)?open\s+(?:apps|windows))" + _SCREEN_END, re.IGNORECASE)
+
+
+def apps_call(text: str) -> ForcedCall | None:
+    if _apps is None:
+        return None
+    if _APP_LIST.match(text):
+        return ForcedCall("apps", {"action": "list"}) if getattr(_apps, "watching", False) else None
+    if (opened := _APP_OPEN.match(text)) and _apps.index.confident(opened["name"]):
+        return ForcedCall("apps", {"action": "open", "name": opened["name"]})
+    if (closed := _APP_CLOSE.match(text)) and _apps.is_open(closed["name"], strong=True):
+        return ForcedCall("apps", {"action": "close", "name": closed["name"]})
+    return None
+
+
 def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime) -> ForcedCall | None:
     """get_weather for a weather question or request, or a time follow-up ("and saturday?")
     after a weather answer that isn't about the music. After midnight a "tomorrow" pins the
@@ -2242,8 +2439,10 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 
 
 # Tudor's words for the current turn, when it began, his message before ("remind me in a
-# minute" ... "yes please"), and what desk_add filed this turn with its remind time dropped
-_turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {}}
+# minute" ... "yes please"), what desk_add filed this turn with its remind time dropped, and
+# the tools called this turn and the turn before, in order (a look follow-up: look_call)
+_turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
+         "tools": [], "tools_before": ()}
 
 
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
@@ -2253,6 +2452,7 @@ def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
         _turn["before"], _turn["before_at"] = _turn["text"], _turn["at"]
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
     _turn["no_time"] = {}
+    _turn["tools_before"], _turn["tools"] = tuple(_turn["tools"]), []
     if new := getattr(_dj, "new_turn", None):
         new()
 
@@ -2269,6 +2469,7 @@ def turn_time() -> datetime.datetime | None:
 
 def run_tool(name: str, arguments: str) -> str:
     """Run a tool by name. Errors come back as JSON for the model, never as exceptions."""
+    _turn["tools"].append(name)
     fn = TOOL_MAP.get(name)
     if not fn:
         return json.dumps({"error": f"Unknown tool: {name}"})

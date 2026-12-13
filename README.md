@@ -481,6 +481,44 @@ keyboard.
 
    and `ln -s "$PWD/bin/appy-request" ~/.local/bin/appy-request` for the new name.
 
+## Screen sight
+
+Appy can look at the laptop screen when asked, knows which app Tudor is in, and opens and closes
+apps.
+
+- **"Look at this"** (`look.py`, the `look` tool): "look at this", "check this out", "what's on my
+  screen?", "look at this window", "look at both screens". Spectacle takes the screenshot in the
+  background (no prompt, no notification); "the screen" is the monitor the active window is on.
+  The Mac's Gemma describes it in a side call (reasoning off, 250 tokens, 20 s), and only the
+  description (≤ 120 words) goes into the chat; the image never does. The last 20 screenshots are
+  kept in `~/.local/share/appy/looks/`, and "put it on the tablet" sends the last one there.
+  Appy never takes a screenshot nobody asked for. `APPY_LOOK=0` turns it off.
+- **What he's in** (`activity.py`, `kwin.py`, `kwin_scripts/activity.js`): at startup Appy loads a
+  KWin script (`appy-activity`, through `org.kde.kwin.Scripting`; unloaded when he quits) that tells
+  his D-Bus service `org.appy.Activity` which window is active, which are open, and where the
+  screens are. Window information only, never pixels. He keeps the app in front (Claude Code and
+  its project come from the process tree: a `claude` process under the window, its working
+  folder), today's time per app and project in `~/.local/share/appy/activity/<date>.json` (time
+  counts only while presence has Tudor in the room), and each of Tudor's turns gets a one-line
+  hint such as `On his screen now: Claude Code on appy, 40 min`. It's a hint, not part of the
+  system prompt. `APPY_ACTIVITY=0` turns the watcher off (then `apps` can only open).
+- **Privacy:** browsers, messengers and mail are known by app name only (their window titles are
+  dropped as they arrive); password managers and private/incognito windows are dropped entirely,
+  as is anything in `APPY_ACTIVITY_PRIVATE` (comma-separated window classes or app names, e.g.
+  `APPY_ACTIVITY_PRIVATE=discord,signal`). Window titles never reach the disk or the hint.
+- **Apps** (`apps.py`, the `apps` tool): "open the slicer", "close Bambu Studio", "what's open?".
+  Names are matched against the installed `.desktop` entries (plus a few aliases: "the slicer" is
+  Bambu Studio, "the arm" is Dummy's app); the app starts with `kstart --application` in its own
+  scope (so stopping Appy doesn't stop it), or comes to the front if it's already open. Closing is
+  KWin's `closeWindow()`, the same as clicking the X, so "save changes?" still shows; nothing is
+  ever killed. The app is found by its name, never by a window title ("close dummy" isn't the
+  terminal titled "dummy : claude"). With several windows of an app he closes the active one or
+  asks which. A word that's only part of a name ("open the spec", "kill the system") isn't acted
+  on: he asks "did you mean Spectacle?". He won't close the terminal he runs in or his overlay.
+- **Checks:** `dev/check_look.py [--at screen|screens|window]` takes a real screenshot and asks
+  the Mac (timings and the description). `dev/check_activity.py [seconds]` loads the watcher for
+  a while and prints what Appy would know. Both unload the KWin script when done.
+
 ## Long-term memory
 
 Durable facts live on the Mac mini, in a git repo at `~/appy-data` (`memory/core.md` plus one

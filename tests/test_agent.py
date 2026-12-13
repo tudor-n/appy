@@ -1333,6 +1333,19 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(msgs[0]["content"], "[pruned]")
         self.assertEqual(msgs[-1]["content"], "new")
 
+    def test_the_newest_look_is_kept(self):
+        def call(cid, name):
+            return [{"role": "assistant", "content": None,
+                     "tool_calls": [{"id": cid, "type": "function",
+                                     "function": {"name": name, "arguments": "{}"}}]},
+                    {"role": "tool", "tool_call_id": cid, "content": f"{name} {cid}"}]
+        msgs = call("a", "look") + call("b", "look") + call("c", "get_weather")
+        msgs += [{"role": "user", "content": "x"}] * 6
+        prune_old_tool_outputs(msgs, keep_recent=6, keep_latest=frozenset({"look"}))
+        self.assertEqual(msgs[1]["content"], "[pruned]")  # an older look
+        self.assertEqual(msgs[3]["content"], "look b")  # the newest look
+        self.assertEqual(msgs[5]["content"], "[pruned]")
+
 
 def model_timeout():
     return openai.APITimeoutError(request=httpx.Request("POST", "http://model/v1/chat/completions"))
