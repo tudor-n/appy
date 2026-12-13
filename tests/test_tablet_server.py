@@ -230,6 +230,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(resp.getheader("Content-Type"), "text/html; charset=utf-8")
         self.assertEqual(self.call("GET", "/tablet/logic.js")[0], 200)
         self.assertEqual(self.call("GET", "/tablet/nope.js")[0], 404)
+        status, body, resp = self.call("GET", "/tablet/icon.png")
+        self.assertEqual(status, 200)
+        self.assertEqual(resp.getheader("Content-Type"), "image/png")
         status, body, resp = self.call("GET", "/tablet/appy.appcache")
         self.assertEqual(resp.getheader("Content-Type"), "text/cache-manifest; charset=utf-8")
         self.assertTrue(body.startswith(b"CACHE MANIFEST\n# "))
@@ -238,7 +241,7 @@ class ServerTests(unittest.TestCase):
     def test_the_manifest_changes_with_an_asset(self):
         web = Path(self.tmp.name) / "web"
         web.mkdir()
-        for name in ("index.html", "tablet.css", "kb.js", "logic.js", "tablet.js"):
+        for name in ("index.html", "tablet.css", "kb.js", "logic.js", "tablet.js", "icon.png"):
             (web / name).write_text(name)
         with mock.patch.object(server_mod, "WEB", web):
             first = server_mod.manifest()

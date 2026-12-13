@@ -30,7 +30,8 @@ from tablet.pairing import COOKIE, COOKIE_MAX_AGE, PairingError
 
 WEB = Path(__file__).resolve().parent / "web"
 ASSETS = {"tablet.css": "text/css", "kb.js": "application/javascript",
-          "logic.js": "application/javascript", "tablet.js": "application/javascript"}
+          "logic.js": "application/javascript", "tablet.js": "application/javascript",
+          "icon.png": "image/png"}
 MANIFEST = "appy.appcache"
 WAIT_S = 25.0
 REQUEST_WAIT_MAX_S = 60.0
@@ -89,7 +90,7 @@ def manifest() -> str:
     digest = hashlib.sha256()
     for name in ["index.html", *sorted(ASSETS)]:
         digest.update((WEB / name).read_bytes())
-    files = "\n".join(f"/tablet/{name}" for name in ("tablet.css", "kb.js", "logic.js", "tablet.js"))
+    files = "\n".join(f"/tablet/{name}" for name in ("tablet.css", "kb.js", "logic.js", "tablet.js", "icon.png"))
     return f"CACHE MANIFEST\n# {digest.hexdigest()[:16]}\n{files}\n\nNETWORK:\n*\n"
 
 
@@ -239,7 +240,9 @@ class _Handler(BaseHTTPRequestHandler):
     def _asset(self, name: str, ctype: str) -> None:
         body = (WEB / name).read_bytes()
         # always revalidate; the charset is explicit, or the old WebKit reads UTF-8 as Latin-1
-        self._send(200, body, f"{ctype}; charset=utf-8", {"Cache-Control": "no-cache"})
+        if not ctype.startswith("image/"):
+            ctype += "; charset=utf-8"
+        self._send(200, body, ctype, {"Cache-Control": "no-cache"})
 
     def _pair(self, body: dict) -> None:
         try:
