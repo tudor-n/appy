@@ -8,9 +8,18 @@ goes as Dummy's own phrase for it):
   gesture (wave, nod, bow, shake, dance), never a pick, a carry or a move: Appy doesn't decide on
   its own to send the arm at something with Tudor's hands near it. Never for what Tudor asked
   (that went as "tudor_asked"). At most one per OWN_GAP_S.
-- "appy_tease": a dig at Dummy (a puppy, a golden retriever). At most one per TEASE_GAP_S, and none
-  within NO_TEASE_AFTER_REPORT_S of a Dummy "report" (no bickering loop).
-- "appy_praise": a rare, grudging compliment. At most one per PRAISE_GAP_S.
+- "appy_tease": a dig at Dummy (a puppy, a golden retriever). Every one he says goes (Tudor, 13 Dec:
+  Dummy reacts to what Appy says about him, digs most of all), but none within
+  NO_TEASE_AFTER_REPORT_S of a Dummy "report" (no bickering loop). TEASE_GAP_S only decides whether
+  the hint invites a dig; Dummy keeps his own brake (one comeback a minute).
+- "appy_praise": a grudging compliment. Every one goes (PRAISE_GAP_S is kept for the chatty values).
+- "appy_about": anything else Appy says about him. Dummy only tilts his head at it, and only DUMMY
+  builds that know the intent take it as talk: never send it to an older one (it would act on a
+  command phrase in it).
+A line is about him when it names him, or (on Tudor's own turn about Dummy) says "he". On a robot
+turn (a job's result) plain talk isn't sent: a head tilt at every finished job is noise. A line
+holding an order is never plain talk (Tudor's own request said back, or an order of Appy's too
+soon): it goes as an order, a dig or praise, or not at all.
 
 Found in code (Gemma doesn't tag its own lines). The wording is the model's; `hint()` is the
 framing it gets on turns that are about Dummy.
@@ -93,24 +102,28 @@ class Banter:
         return HINT + (" A light dig at him is fine." if self.tease_ok() else
                        " Don't tease him this time.")
 
-    def tag(self, reply: str, tudor_asked: bool = False) -> tuple[str, str] | None:
-        """(intent, text) for Dummy, or None: what Appy's line `reply` is to him, within the limits.
-        `tudor_asked`: this turn passed on a request of Tudor's (no appy_own on top of it)."""
+    def tag(self, reply: str, tudor_asked: bool = False, about_turn: bool = False,
+            robot_turn: bool = False) -> tuple[str, str] | None:
+        """(intent, text) for Dummy, or None: what Appy's line `reply` is to him.
+        `tudor_asked`: this turn passed on a request of Tudor's (no appy_own on top of it).
+        `about_turn`: Tudor's line was about Dummy, so "he" in the reply is him.
+        `robot_turn`: the turn answers a robot job's result (plain talk isn't sent)."""
         reply = (reply or "").strip()
-        if not reply or not _DUMMY.search(reply):
+        if not reply or not (_DUMMY.search(reply) or about_turn):
             return None
         now = self.clock()
-        about = reply  # the whole line: "Dummy? Still an overeager puppy." is about him throughout
         if (not tudor_asked and (order := gesture_order(reply))
                 and now - self.last["appy_own"] >= self.own_gap):
             self.last["appy_own"] = now
             return "appy_own", order
-        if _TEASE.search(about):
-            if self.tease_ok():
-                self.last["appy_tease"] = now
-                return "appy_tease", reply
-            return None  # a dig too soon: not a compliment either
-        if _PRAISE.search(about) and now - self.last["appy_praise"] >= self.praise_gap:
+        if _TEASE.search(reply):
+            if now - self.last_report < self.after_report:
+                return None  # a dig in reply to his report: no bickering loop
+            self.last["appy_tease"] = now
+            return "appy_tease", reply
+        if _PRAISE.search(reply):
             self.last["appy_praise"] = now
             return "appy_praise", reply
-        return None
+        if robot_turn or any(robot_request(x) for x in _sentences(reply)):
+            return None  # a job's result, or an order (Tudor's, or one of Appy's too soon): never plain talk
+        return "appy_about", reply

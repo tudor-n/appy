@@ -226,6 +226,24 @@ class BanterWiringTests(unittest.TestCase):
         r.turn_done("Dummy? Still an overeager puppy, sir.")
         self.assertEqual(dummy.link.said, [("Dummy? Still an overeager puppy, sir.", "appy_tease")])
 
+    def test_a_dig_that_says_he_in_a_turn_about_dummy_goes_too(self):
+        # live 13 Dec: "Dummy, you're a good boy" got "He's definitely more of a high-maintenance pet
+        # ... an overeager puppy" and Dummy never heard it (no name in it)
+        r, dummy, _, _ = make_with_link()
+        r.turn_started("Dummy, you're a good boy.", "voice")
+        line = "He's definitely more of a high-maintenance pet, sir. An overeager puppy."
+        r.turn_done(line)
+        self.assertEqual(dummy.link.said, [(line, "appy_tease")])
+        r.turn_started("what's the weather", "voice")
+        r.turn_done("Sunny, sir. Unlike that overeager puppy's mood.")  # not a turn about him, no name
+        self.assertEqual(len(dummy.link.said), 1)
+
+    def test_a_job_report_turn_sends_no_plain_talk(self):
+        r, dummy, _, _ = make_with_link()
+        r.turn_started("[robot] Dummy finished what Tudor asked (put it down): done.", "robot")
+        r.turn_done("Dummy put it down, sir.")
+        self.assertEqual(dummy.link.said, [])
+
     def test_never_in_focus_and_never_answering_a_report(self):
         r, dummy, turns, box = make_with_link("focus")
         r.turn_started("how's dummy", "voice")

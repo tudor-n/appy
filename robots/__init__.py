@@ -183,13 +183,16 @@ class Robots:
         return self.banter.hint()
 
     def _after_reply(self, reply: str) -> None:
-        """What Appy just said, if it's a dig, a compliment or an order of his own, goes to Dummy with
-        its intent (never in focus, never answering a report, never for Tudor's own request's sake)."""
+        """What Appy just said about Dummy (a dig, a compliment, an order of his own, or plain talk)
+        goes to him with its intent (never in focus, never answering a report, never for Tudor's
+        own request's sake)."""
         text, source = self._turn
         if (not reply or self.mode() != "banter" or self.dummy is None or self.pump is None
                 or not self.pump.up or (source == "robot" and text in self.report_turns)):
             return
-        if not (tag := self.banter.tag(reply, tudor_asked=self._tudor_asked)):
+        about = source in ("voice", "text") and names_robot(text or "") == "dummy"
+        if not (tag := self.banter.tag(reply, tudor_asked=self._tudor_asked, about_turn=about,
+                                       robot_turn=source == "robot")):
             return
         intent, line = tag
         print(f"[robots] Dummy <- {intent}: {line!r}")

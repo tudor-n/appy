@@ -29,20 +29,23 @@ class TagTests(unittest.TestCase):
         self.c = Clock()
         self.b = Banter(self.c)
 
-    def test_a_dig_is_a_tease_once_per_window(self):
+    def test_every_dig_goes_to_him_the_window_only_shapes_the_hint(self):
+        # live 13 Dec (Tudor): Dummy should react to what Appy says about him, digs most of all. The
+        # window used to drop every dig in it; now it only says whether Appy is invited to tease
         line = "Done, sir. The golden retriever got there eventually."
-        self.assertIsNone(self.b.tag(line))  # no Dummy named: not about him
+        self.assertIsNone(self.b.tag(line))  # no Dummy named, and not a turn about him
+        self.assertEqual(self.b.tag(line, about_turn=True), ("appy_tease", line))  # "he", in a turn about him
         line = "Done, sir. Dummy got there eventually, the golden retriever."
+        self.c.t += 1
         self.assertEqual(self.b.tag(line), ("appy_tease", line))
-        self.c.t += TEASE_GAP_S - 1
-        self.assertIsNone(self.b.tag(line))
-        self.c.t += 2
-        self.assertEqual(self.b.tag(line)[0], "appy_tease")
+        self.assertIn("Don't tease", self.b.hint())
+        self.c.t += TEASE_GAP_S + 1
+        self.assertIn("A light dig", self.b.hint())
 
     def test_no_tease_soon_after_a_report(self):
         self.b.report_came()
         self.c.t += NO_TEASE_AFTER_REPORT_S - 1
-        self.assertIsNone(self.b.tag("Dummy, you overeager puppy."))
+        self.assertIsNone(self.b.tag("Dummy, you overeager puppy."))  # no bickering loop
         self.assertIn("Don't tease", self.b.hint())
         self.c.t += 2
         self.assertEqual(self.b.tag("Dummy, you overeager puppy.")[0], "appy_tease")
@@ -60,17 +63,29 @@ class TagTests(unittest.TestCase):
         self.c.t += 2
         self.assertEqual(b.tag("Dummy, take a bow."), ("appy_own", "Dummy, take a bow"))
 
-    def test_praise_is_rare(self):
+    def test_praise_always_goes(self):
         line = "Not bad, Dummy. I'll give him that."
         self.assertEqual(self.b.tag(line), ("appy_praise", line))
-        self.c.t += PRAISE_GAP_S - 1
-        self.assertIsNone(self.b.tag(line))
-        self.c.t += 2
-        self.assertEqual(self.b.tag(line)[0], "appy_praise")
+        self.c.t += 1
+        self.assertEqual(self.b.tag(line), ("appy_praise", line))
 
-    def test_plain_talk_about_him_is_nothing(self):
-        for line in ["Dummy is at the start pose, sir.", "Dummy's app isn't running.", ""]:
+    def test_plain_talk_about_him_is_appy_about(self):
+        line = "Dummy is at the start pose, sir."
+        self.assertEqual(self.b.tag(line), ("appy_about", line))
+        self.assertEqual(self.b.tag("He's at the start pose, sir.", about_turn=True)[0], "appy_about")
+        for line in ["It's sunny out, sir.", ""]:
             self.assertIsNone(self.b.tag(line), line)
+
+    def test_an_order_is_never_plain_talk(self):
+        self.assertEqual(self.b.tag("Dummy, take a bow.")[0], "appy_own")
+        self.assertIsNone(self.b.tag("Dummy, take a bow."))  # too soon: not sent at all
+        self.assertIsNone(self.b.tag("On it, sir. Dummy, wave.", tudor_asked=True))  # his own request said back
+
+    def test_a_robot_turn_sends_digs_and_praise_but_not_plain_talk(self):
+        # "[robot] Dummy finished ..." gets "Dummy put it down, sir.": not worth a head tilt every job
+        self.assertIsNone(self.b.tag("Dummy put it down, sir.", robot_turn=True))
+        self.assertEqual(self.b.tag("Dummy put it down, the overeager puppy.", robot_turn=True)[0], "appy_tease")
+        self.assertEqual(self.b.tag("Not bad, Dummy.", robot_turn=True)[0], "appy_praise")
 
 
 if __name__ == "__main__":
