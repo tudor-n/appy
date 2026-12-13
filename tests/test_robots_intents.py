@@ -104,8 +104,33 @@ class RobotRequestTests(unittest.TestCase):
         }
         for text, what in cases.items():
             self.assertEqual(robot_request(text), ("dummy", {"say": what}), text)
-        for text in ["thanks, dummy variable fixed it", "thank you dummy, that's all"]:
+        for text in ["thanks, dummy variable fixed it"]:
             self.assertIsNone(robot_request(text), text)
+
+    def test_a_cheer_for_something_then_an_order_keeps_the_order(self):
+        # verify 13 Dec (e2e): the "for ..." tail took the rest of the line, and the order with it
+        # ("thank you dummy for the help, now wave" only bowed)
+        cases = {
+            "thank you dummy for the help, now wave": "wave",
+            "thanks dummy for the pliers, now put them back": "put them back",
+            "dummy thanks for that, now go home": "go home",
+            "dummy, thank you for that. now put it down": "put it down",
+            "tell dummy thank you for picking up the pliers, and put them back": "put them back",
+            "tell dummy thanks for the pliers and to put them back": "put them back",
+            "good boy dummy for bringing it, now wave": "wave",
+        }
+        for text, what in cases.items():
+            self.assertEqual(robot_request(text), ("dummy", {"say": what}), text)
+        # an order he may not know after a break: not a cheer either (the model's, with both)
+        self.assertIsNone(robot_request("thank you dummy for the help, now fetch my mug"))
+
+    def test_talk_after_a_thanks_is_never_an_order(self):
+        # verify 13 Dec: "thanks dummy, no need" went as dummy("no need"), the thanks lost
+        for text in ["thanks dummy, no need", "thanks dummy, let me think", "thank you dummy, let's see",
+                     "thank you dummy, that's all", "thanks dummy, never mind"]:
+            self.assertEqual(robot_request(text), ("dummy", {"say": "thanks" if text.startswith("thanks ")
+                                                             else "thank you"}), text)
+        self.assertEqual(robot_request("thanks dummy, let go"), ("dummy", {"say": "let go"}))
 
     def test_a_cheer_for_something_is_still_a_cheer(self):
         # QA 13 Dec: "tell dummy thank you for the pliers" went out whole: unknown to him, the thanks lost
@@ -149,6 +174,7 @@ class RobotRequestTests(unittest.TestCase):
         self.assertEqual(said_to_dummy("up 3 cm"), "up 3 cm")
         self.assertEqual(said_to_dummy("retrieve the pliers"), "retrieve the pliers")
         self.assertEqual(said_to_dummy("say thank you"), "say thank you")
+        self.assertEqual(said_to_dummy("thank you for the pliers, now put them back"), "put them back")
         for say in ["good boy", "Thanks!", "thank you", "you're stupid", "are you useless", "shame on you"]:
             self.assertTrue(is_cheer(said_to_dummy(say)), say)
         for say in ["pick up the pliers", "wave", "say thank you", "stop", "bow"]:

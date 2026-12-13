@@ -145,7 +145,8 @@ class ReviewFixTests(unittest.TestCase):
         # QA 13 Dec (e2e): dummy("stop, bad boy") waited for the dance to finish, then was unknown
         r, dummy, _, _, _ = make()
         dummy.wait_idle = lambda seconds=0: self.fail("a stop waited for him")
-        for say in ["stop, bad boy", "stop thanks", "stop, good boy"]:
+        for say in ["stop, bad boy", "stop thanks", "stop, good boy", "stop, you idiot", "stop you stupid robot",
+                    "stop, well done"]:
             self.assertEqual(json.loads(r.tool_dummy(say)), {"ok": True, "done": "stopped"}, say)
         self.assertEqual(dummy.said, [])
         self.assertTrue(r.heard_now("dummy stop, bad boy", "voice"))
