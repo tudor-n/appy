@@ -108,7 +108,7 @@ class EventPump:
             self.breaks += self.up
             self.up = False
             return False
-        self.up = True
+        was_up, self.up = self.up, True
         events = got.get("events", [])
         if not self.synced:
             self.synced, self.boot = True, got.get("boot")
@@ -118,11 +118,11 @@ class EventPump:
             # restarted, maybe already past our since (its events 1..since would be skipped):
             # read the new run from its start on the next poll
             self.boot, self.since = got["boot"], 0
-            self._restarted()
+            self._restarted(was_up)
             return True
         elif got.get("seq", 0) < self.since:  # restarted (no boot id): its count starts over
             self.since = 0
-            self._restarted()
+            self._restarted(was_up)
         self.boot = got.get("boot") or self.boot
         for ev in events:
             self.since = max(self.since, ev.get("seq", 0))
@@ -132,7 +132,10 @@ class EventPump:
                 print(f"[{self.link.name}] event handler failed: {type(e).__name__}: {e}")
         return True
 
-    def _restarted(self) -> None:
+    def _restarted(self, was_up: bool) -> None:
+        # closing his window answers the poll in flight before the new run starts: no poll failed,
+        # yet it was a break all the same (after a failed one, it's already counted)
+        self.breaks += was_up
         print(f"[{self.link.name}] restarted: reading the new event feed from its start")
         if self.on_restart:
             try:

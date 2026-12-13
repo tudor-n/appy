@@ -57,6 +57,9 @@ class FakeDummy:
         return False
 
 
+DOWN_STATE = {"error": "Dummy isn't answering"}
+
+
 def make(mode="banter"):
     box = {"mode": mode}
     turns: list[str] = []
@@ -517,6 +520,62 @@ class DummyRestartTests(unittest.TestCase):
                 r.pump.poll_once()
                 self.assertEqual(turns, [])  # the new run's job 1 isn't the old pick
                 self.assertIn(1, r.unclaimed)
+
+    def with_real_dummy(self):
+        """Robots with a real Dummy (FakeLink: sleep() is job 9) whose pump polls a FakeRobot."""
+        from tests.test_robots_dummy import AWAKE, make as make_dummy
+        from robots.link import RobotLink
+        from tests.test_robots_link import FakeRobot
+        robot = FakeRobot()
+        self.addCleanup(robot.close)
+        d, _, log, _ = make_dummy([AWAKE, {**AWAKE, "limp": True, "awake": False}, DOWN_STATE])
+        turns: list[str] = []
+        r = Robots(d, Fifi(None), lambda: "banter", turns.append, run=lambda fn: fn())
+        r.pump.link, r.pump.wait = RobotLink("Dummy", robot.url), 0
+        return r, robot, d, log, turns
+
+    def test_a_quick_close_and_reopen_forgets_the_old_runs_jobs(self):
+        # closing his window is a SIGTERM: the old run still answers the poll in flight, so no
+        # poll fails before the new run answers (reverify 14 Dec: a later "Dummy, relax" in the
+        # new run, job 9 too, finished the old bedtime and cut his power)
+        for boot in (False, True):
+            with self.subTest(boot=boot):
+                r, robot, d, log, turns = self.with_real_dummy()
+                old = {"boot": "a"} if boot else {}
+                robot.answers["/appy/events"] = {"seq": 2, "events": [], **old}
+                r.pump.poll_once()
+                robot.answers["/appy/events"] = (500, {"ok": False})
+                r.pump.poll_once()  # an earlier outage (last night's bedtime): breaks 1
+                robot.answers["/appy/events"] = {"seq": 2, "events": [], **old}
+                r.pump.poll_once()
+                r._register(4, "do", "pick up the pliers")  # the old run's job 4
+                r.tool_dummy_power(False)  # the old run's bedtime, job 9
+                self.assertEqual(d.bed_job, 9)
+                new = {"boot": "b"} if boot else {}
+                robot.answers["/appy/events"] = {"seq": 0, "events": [], **new}
+                with unittest.mock.patch("builtins.print"):
+                    self.assertTrue(r.pump.poll_once())  # the new run, no failed poll between
+                self.assertEqual(r.jobs, {})
+                self.assertIsNone(d.bed_job)
+                self.assertEqual(len(turns), 1)
+                self.assertIn("power stays on", turns[0])
+                d.on_event({"kind": "done", "id": 9, "cmd": "relax", "ok": True})  # "Dummy, relax"
+                self.assertEqual(log, [])
+
+    def test_a_bedtime_is_stamped_with_the_pumps_breaks(self):
+        r, robot, d, log, turns = self.with_real_dummy()
+        r.pump.breaks = 3
+        r.tool_dummy_power(False)
+        self.assertEqual(d.bed_break, 3)
+
+    def test_the_restart_log_says_what_was_kept_and_forgotten(self):
+        r, dummy, turns, _, _ = make()
+        r.tool_dummy("pick up the pliers")
+        with unittest.mock.patch("builtins.print") as said:
+            r.dummy_restarted()
+        line = " ".join(str(a) for c in said.call_args_list for a in c.args)
+        self.assertIn("1 old job forgotten", line)
+        self.assertIn("0 kept", line)
 
     def test_the_pump_tells_robots_when_dummys_app_restarted(self):
         from tests.test_robots_dummy import AWAKE, make as make_dummy

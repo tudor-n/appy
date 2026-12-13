@@ -261,6 +261,23 @@ class EventPumpTests(unittest.TestCase):
         self.pump.poll_once()
         self.assertEqual(self.pump.breaks, 2)
 
+    def test_a_restart_seen_while_up_is_a_break_too(self):
+        # his window closed: the old run answered its last poll, the next answer is the new run's
+        self.feed(self.BACKLOG, boot="a")
+        self.pump.poll_once()
+        self.feed([], boot="b")
+        with unittest.mock.patch("builtins.print"):
+            self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 1)
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.pump.poll_once()  # gone for a while: one break
+        self.robot.answers["/appy/events"] = {"seq": 0, "events": []}  # back, seq below since
+        self.pump.since = 3
+        with unittest.mock.patch("builtins.print"):
+            self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 2)  # the failed poll was the break: not counted twice
+        self.assertEqual(len(self.restarts), 2)
+
     def test_unreachable_marks_down(self):
         pump = EventPump(RobotLink("Dummy", f"http://127.0.0.1:{free_port()}", timeout=0.3),
                          lambda: "banter", self.got.append, wait=0)

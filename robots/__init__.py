@@ -300,14 +300,20 @@ class Robots:
     def dummy_restarted(self) -> None:
         """His app restarted (the pump saw it): his job ids start over at 1, so the old ones would
         claim the new run's jobs, and a waited-for bedtime would cut his power on someone else's.
-        Any restart breaks the long poll: a job sent since the last break went to the new run (a
-        wake-up after his app was closed) and stays; with no break at all, every job is old."""
+        Every restart is a break for the pump (a failed poll, or the restart itself): a job sent
+        since the last failed poll went to the new run (a wake-up after his app was closed) and
+        stays; one sent while the old run still answered is old."""
         breaks = self.pump.breaks
         with self.lock:
+            old = len(self.jobs)
             self.jobs = {k: v for k, v in self.jobs.items() if breaks and v[3] == breaks}
             self.unclaimed = {}
-        print("[robots] Dummy's app restarted: his old jobs are forgotten")
-        if self.dummy.forget_jobs(breaks):
+            kept = len(self.jobs)
+        bed = self.dummy.forget_jobs(breaks)
+        print(f"[robots] Dummy's app restarted: {old - kept} old job{'' if old - kept == 1 else 's'} "
+              f"forgotten{' (a bedtime: his power stays on)' if bed else ''}, {kept} kept (sent "
+              f"since contact was lost, so the new run's)")
+        if bed:
             self._bedtime(False, "his app restarted before he was parked, so his power stays on")
 
     def _register(self, job_id, kind: str, what: str) -> None:
