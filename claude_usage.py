@@ -311,10 +311,13 @@ _SHOW = re.compile(
     r")" + _END,
     re.IGNORECASE)
 # ...and so do the window follow-ups ("and the weekly one?", "when does it reset?"): the last
-# answer's numbers are gone from the history (STALE_TOOLS), so they need the tool again
+# answer's numbers are gone from the history (STALE_TOOLS), so they need the tool again. A window
+# word needs a usage word after it or the "and the weekly?" shape: "how's my week" and "how's the
+# session" aren't the usage (verify, 13 Dec)
 _SHOW_IN_CONTEXT = re.compile(
     _LEAD + r"(?:(?:" + _SHOWING + r"|" + _ASK + r")?(?:the\s+)?usage(?:\s+(?:at|now|right\s+now))?"
-    r"|(?:" + _ASK + r")?(?:the|my)\s+" + _WINDOW + r"(?:\s+(?:one|window|limit|usage))?"
+    r"|(?:" + _ASK + r")?(?:the|my)\s+" + _WINDOW + r"\s+(?:one|window|limit|usage|numbers?)"
+    r"|(?:and|(?:what|how)\s+about)\s+(?:the|my)\s+(?:weekly|week|five[\s-]?hour|5[\s-]?hour)"
     r"|when\s+(?:does|do|will)\s+(?:it|they|that|(?:the|my)\s+" + _WINDOW +
     r"(?:\s+(?:one|window|limit|usage))?)\s+reset)" + _END,
     re.IGNORECASE)

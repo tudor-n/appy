@@ -352,7 +352,10 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(route(text, card_open=True, recent=False), "show", text)
             self.assertEqual(route(text, card_open=False, recent=True), "show", text)
         for text in ("and the weekend?", "when does the shop reset", "what about the week after",
-                     "and the weekly meeting?", "when does it open"):
+                     "and the weekly meeting?", "when does it open",
+                     # verify 13 Dec: a window word alone isn't the usage
+                     "how's my week", "how's the session", "how's my week going", "what's the week like",
+                     "and how's my week", "how's the session going", "and the session?"):
             self.assertIsNone(route(text, card_open=True, recent=True), text)
 
     def test_not_ours(self):
