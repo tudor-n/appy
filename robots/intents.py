@@ -45,9 +45,103 @@ _ON_SCREEN = re.compile(r"\b(?:screens?|monitor|window|display|app|tab|laptop|vi
                         re.IGNORECASE)
 
 
-def robot_request(text: str) -> tuple[str, dict] | None:
-    """(tool, args) for a clear request about Dummy, or None."""
+# Praise, thanks and scolding meant for him (live 13 Dec: "tell dummy i said thank you" and "Dummy,
+# you're a good boy" got "I'll tell him" from the model and no call). Not a command word, so _TELL
+# and _ADDRESS don't take them; these forms do, and pass on the phrase as his hearing.py knows it.
+# Talk about him to Appy ("dummy's a good boy", "is dummy a good boy?") stays talk.
+_KIND = (r"(?P<kind>who'?s\s+(?:a|the)\s+good\s+boy|good\s+(?:boy|job|robot)|well\s+done|(?:great|nice)\s+(?:job|work)"
+         r"|thank\s+you|thanks(?:\s+a\s+lot)?|bad\s+(?:boy|robot)|naughty|shame\s+on\s+you)")
+_FILL = (r"(?:(?:that|i\s+said|i\s+say|we\s+said)\s+)*"
+         r"(?:(?:he'?s|he\s+is|you'?re|you\s+are|he\s+did|you\s+did)\s+)?(?:(?:a|such\s+a|really|very|so)\s+)*")
+_MINE = r"(?:\s+(?:from|for)\s+me)?"
+_FOR = r"(?:\W+for\s+(?!me\b)\w.*?)?"  # "thank you for the pliers", "thanks for bringing it": still a cheer
+# "he did great", "you're stupid" (QA 13 Dec): his hearing knows no such words, so they go as his
+# own (praise "good job"; his "no" reaction's insults: a head shake)
+_ADV = r"(?:(?:so|really|very|just|totally|such\s+a|a|an)\s+)*"
+_WORDS = (rf"(?:(?:he|you)\s+(?:did|was|were)\s+{_ADV}(?P<great>great|amazing|brilliant|awesome|fantastic)"
+          rf"|(?:he'?s|he\s+is|you'?re|you\s+are)\s+{_ADV}(?P<rude>stupid|dumb|useless|idiot)|you\s+(?P<rude2>idiot|stupid|dumb))")
+_RUDE = {"stupid": "you're stupid", "dumb": "you're dumb", "idiot": "you idiot", "useless": "are you useless"}
+_CHEER = [
+    re.compile(_LEAD + rf"(?:tell|let)\s+{_DUMMY}(?:\s+know)?\s+{_FILL}{_KIND}{_MINE}{_FOR}" + _TAIL, re.IGNORECASE),
+    re.compile(_LEAD + rf"say\s+{_KIND}\s+to\s+{_DUMMY}{_MINE}{_FOR}" + _TAIL, re.IGNORECASE),
+    re.compile(_LEAD + rf"{_DUMMY}\W+{_FILL}{_KIND}{_FOR}" + _TAIL, re.IGNORECASE),
+    re.compile(_LEAD + rf"{_KIND}\W+{_DUMMY}{_FOR}" + _TAIL, re.IGNORECASE),
+    re.compile(_LEAD + rf"(?:tell|let)\s+{_DUMMY}(?:\s+know)?\s+(?:(?:that|i\s+said)\s+)*{_WORDS}{_MINE}" + _TAIL,
+               re.IGNORECASE),
+    re.compile(_LEAD + rf"{_DUMMY}\W+{_WORDS}" + _TAIL, re.IGNORECASE),
+    re.compile(_LEAD + rf"{_WORDS}\W+{_DUMMY}" + _TAIL, re.IGNORECASE),
+]
+_THANK = re.compile(_LEAD + rf"thank\s+{_DUMMY}{_MINE}{_FOR}" + _TAIL, re.IGNORECASE)
+# "tell him 'Dummy, who's a good boy'": only when the quote itself is for Dummy ("him" could be anyone)
+_QUOTED = re.compile(_LEAD + r"tell\s+(?:him|it)\s+[\"'](?P<quote>.+)[\"']\W*$", re.IGNORECASE)
+# What goes out for a cheer (his hearing.py praise, thanks, scold and "no" lists): his reaction, not a
+# job of Tudor's (robots.Robots.tool_dummy)
+CHEERS = {"who's a good boy", "good boy", "good job", "good robot", "well done", "thank you", "thanks",
+          "thanks a lot", "bad boy", "bad robot", "naughty", "shame on you", *_RUDE.values()}
+
+# A cheer said with an order (QA 13 Dec: "dummy wave, good boy" went out whole, unknown to him;
+# "dummy pick up the pliers, thanks" picked "pliers thanks"): the order goes alone
+_CHEER_AFTER = re.compile(rf"^(?P<order>.*?\w)(?P<sep>\W*)\s+(?:(?:and|now)\s+)?{_FILL}{_KIND}(?:\W+{_DUMMY})?{_FOR}"
+                          + _TAIL, re.IGNORECASE)
+_ANY_KIND = _KIND.replace("?P<kind>", "?:")
+_CHEER_BEFORE = re.compile(_LEAD + rf"(?:{_DUMMY}\W+{_FILL}{_ANY_KIND}|{_ANY_KIND}\W+{_DUMMY})\W+"
+                           rf"(?:(?:and|now|then|so)\W+)*(?P<order>\w.*)$", re.IGNORECASE)
+# ...but not one the order is about ("dummy, say thank you", "dummy, do a good job"), unless a comma
+# or a full stop parts them
+_TAKES_IT = {"say", "said", "do", "show", "a", "an", "the", "such", "so", "very", "really", "being", "be",
+             "is", "are", "was", "he's", "you're", "how", "what", "tell"}
+
+
+def _cheer(said: str) -> str | None:
+    """The phrase Dummy knows for praise, thanks or scolding meant for him, or None."""
+    if _THANK.match(said):
+        return "thank you"
+    for form in _CHEER:
+        if m := form.match(said):
+            if words := m.groupdict():
+                if words.get("great"):
+                    return "good job"
+                if rude := (words.get("rude") or words.get("rude2")):
+                    return _RUDE[rude.lower()]
+            kind = " ".join(m["kind"].lower().split())
+            if kind.startswith("who"):
+                return "who's a good boy"
+            return "good job" if kind in ("great job", "nice job", "great work", "nice work") else kind
+    return None
+
+
+def _without_cheer(said: str) -> tuple[str, dict] | None:
+    """The order in a line that also cheers him ("dummy wave, good boy"), or None."""
+    if (m := _CHEER_AFTER.match(said)) and (m["sep"].strip() or m["order"].lower().split()[-1] not in _TAKES_IT):
+        if req := robot_request(m["order"], cheers=False):
+            return req
+    if m := _CHEER_BEFORE.match(said):
+        return robot_request(f"Dummy, {m['order']}", cheers=False)
+    return None
+
+
+def is_cheer(say: str) -> bool:
+    """Whether `say` (what goes to Dummy) is a cheer of Tudor's: his reaction, never a job."""
+    return " ".join(say.replace("’", "'").lower().strip(" ,.!?").split()) in CHEERS
+
+
+def said_to_dummy(say: str) -> str:
+    """What the dummy tool passes on, as his hearing knows it: the model's "you did great" is "good
+    job", its "pick up the pliers, thanks" the order alone. Anything else as it is."""
+    req = robot_request(f"Dummy, {say}")
+    return req[1]["say"] if req and req[0] == "dummy" else say
+
+
+def robot_request(text: str, cheers: bool = True) -> tuple[str, dict] | None:
+    """(tool, args) for a clear request about Dummy, or None. cheers=False: orders only (no praise,
+    thanks or scolding)."""
     said = text.replace("’", "'").strip()
+    if m := _QUOTED.match(said):
+        return robot_request(m["quote"], cheers)
+    if cheers and (req := _without_cheer(said)):
+        return req
+    if cheers and (cheer := _cheer(said)):
+        return "dummy", {"say": cheer}
     if (m := _LOOK_AT.match(said)) and not _ON_SCREEN.search(m["rest"]):
         return "robot_status", {"robot": "dummy"}
     if _SLEEP.match(said):
