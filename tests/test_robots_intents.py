@@ -42,8 +42,44 @@ class RobotRequestTests(unittest.TestCase):
                      # the review: none of these wakes him, or takes over the turn
                      "fire dummy", "get dummy", "turn dummy", "so get dummy", "turn dummy around",
                      "have Dummy and fifi met?", "Dummy, I am going to lunch",
-                     "Dummy, you're a good boy"]:
+                     # talk about him (to Appy) stays talk: only words for him are passed on
+                     "dummy's a good boy", "is dummy a good boy?", "I said thank you to dummy",
+                     "tell dummy he's slow"]:
             self.assertIsNone(robot_request(text), text)
+
+    def test_praise_thanks_and_scolding_go_to_him(self):
+        # live 13 Dec: "tell dummy i said thank you", "Dummy, you're a good boy", "tell him 'dummy
+        # who's a good boy'" got "I'll tell him" from the model and no call, so Dummy never heard it.
+        # What goes out is the phrase as Dummy knows it (his hearing.py lists)
+        cases = {
+            "tell dummy i said thank you": "thank you",
+            "tell dummy thank you": "thank you",
+            "Tell Dummy thanks from me.": "thanks",
+            "let dummy know he's a good boy": "good boy",
+            "tell dummy that he's a good boy": "good boy",
+            "tell dummy he did a good job": "good job",
+            "tell dummy well done": "well done",
+            "tell dummy he's a bad boy": "bad boy",
+            "thank dummy for me": "thank you",
+            "say thank you to dummy": "thank you",
+            "Dummy, you're a good boy.": "good boy",
+            "Dummy who's a good boy": "who's a good boy",
+            "Dummy, who's a good boy?": "who's a good boy",
+            "dummy you are such a good boy": "good boy",
+            "Dummy, thank you.": "thank you",
+            "dummy, bad robot": "bad robot",
+            "thanks dummy": "thanks",
+            "Thank you, Dummy!": "thank you",
+            "good boy dummy": "good boy",
+            "good job, Dummy": "good job",
+            "well done dummy": "well done",
+            "tell him 'dummy who's a good boy'": "who's a good boy",
+            'tell him "Dummy, thank you"': "thank you",
+        }
+        for text, what in cases.items():
+            self.assertEqual(robot_request(text), ("dummy", {"say": what}), text)
+        # "tell him '...'" only when the quote names Dummy: "him" could be anyone
+        self.assertIsNone(robot_request("tell him 'good boy'"))
 
     def test_looking_at_him_is_his_status_not_a_screenshot(self):
         # QA 12 Dec (real Gemma): "look at Dummy" / "take a look at the arm" took a screenshot,

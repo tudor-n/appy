@@ -45,9 +45,46 @@ _ON_SCREEN = re.compile(r"\b(?:screens?|monitor|window|display|app|tab|laptop|vi
                         re.IGNORECASE)
 
 
+# Praise, thanks and scolding meant for him (live 13 Dec: "tell dummy i said thank you" and "Dummy,
+# you're a good boy" got "I'll tell him" from the model and no call). Not a command word, so _TELL
+# and _ADDRESS don't take them; these forms do, and pass on the phrase as his hearing.py knows it.
+# Talk about him to Appy ("dummy's a good boy", "is dummy a good boy?") stays talk.
+_KIND = (r"(?P<kind>who'?s\s+(?:a|the)\s+good\s+boy|good\s+(?:boy|job|robot)|well\s+done|(?:great|nice)\s+(?:job|work)"
+         r"|thank\s+you|thanks(?:\s+a\s+lot)?|bad\s+(?:boy|robot)|naughty|shame\s+on\s+you)")
+_FILL = (r"(?:(?:that|i\s+said|i\s+say|we\s+said)\s+)*"
+         r"(?:(?:he'?s|he\s+is|you'?re|you\s+are|he\s+did|you\s+did)\s+)?(?:(?:a|such\s+a|really|very|so)\s+)*")
+_MINE = r"(?:\s+(?:from|for)\s+me)?"
+_CHEER = [
+    re.compile(_LEAD + rf"(?:tell|let)\s+{_DUMMY}(?:\s+know)?\s+{_FILL}{_KIND}{_MINE}" + _TAIL, re.IGNORECASE),
+    re.compile(_LEAD + rf"say\s+{_KIND}\s+to\s+{_DUMMY}{_MINE}" + _TAIL, re.IGNORECASE),
+    re.compile(_LEAD + rf"{_DUMMY}\W+{_FILL}{_KIND}" + _TAIL, re.IGNORECASE),
+    re.compile(_LEAD + rf"{_KIND}\W+{_DUMMY}" + _TAIL, re.IGNORECASE),
+]
+_THANK = re.compile(_LEAD + rf"thank\s+{_DUMMY}{_MINE}" + _TAIL, re.IGNORECASE)
+# "tell him 'Dummy, who's a good boy'": only when the quote itself is for Dummy ("him" could be anyone)
+_QUOTED = re.compile(_LEAD + r"tell\s+(?:him|it)\s+[\"'](?P<quote>.+)[\"']\W*$", re.IGNORECASE)
+
+
+def _cheer(said: str) -> str | None:
+    """The phrase Dummy knows for praise, thanks or scolding meant for him, or None."""
+    if _THANK.match(said):
+        return "thank you"
+    for form in _CHEER:
+        if m := form.match(said):
+            kind = " ".join(m["kind"].lower().split())
+            if kind.startswith("who"):
+                return "who's a good boy"
+            return "good job" if kind in ("great job", "nice job", "great work", "nice work") else kind
+    return None
+
+
 def robot_request(text: str) -> tuple[str, dict] | None:
     """(tool, args) for a clear request about Dummy, or None."""
     said = text.replace("’", "'").strip()
+    if m := _QUOTED.match(said):
+        return robot_request(m["quote"])
+    if cheer := _cheer(said):
+        return "dummy", {"say": cheer}
     if (m := _LOOK_AT.match(said)) and not _ON_SCREEN.search(m["rest"]):
         return "robot_status", {"robot": "dummy"}
     if _SLEEP.match(said):
