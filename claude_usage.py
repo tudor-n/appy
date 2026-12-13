@@ -252,43 +252,63 @@ def usage_result(store: UsageStore, now: float | None = None) -> str:
 # limit?", "how's my usage of the printer", "the data usage on my phone" or "the CPU usage" aren't
 # his. "The usage" alone ("how's the usage", "and the usage?") only while the card is up or was
 # just talked about (in_context); "the usage" with "like" / "looking" is a meter check, his any time
-_LEAD = (r"^\W*(?:(?:ok(?:ay)?|so|hey|yo|oh|well|alright|appy|bro|dude|buddy|bud|man|quick|and)\W+)*"
-         r"(?:(?:can|could|would|will)\s+(?:you|ya|u)\s+|please\s+|pls\s+)*")
-_END = r"[\s,.!?]*(?:(?:appy|bud|buddy|man|dude|bro|please|pls|for\s+me|real\s+quick|(?:right\s+)?now)[\s,.!?]*)*$"
-_CLAUDE = r"claude(?:\s+code)?(?:'s)?"
-_NOUN = (r"(?:(?:(?:my|the)\s+)?" + _CLAUDE + r"\s+(?:plan\s+)?(?:usage(?:\s+limits?)?|limits?|rate\s+limits?)"
+# (Whisper keeps the "Um," and he says "thanks, close it": QA 13 Dec)
+_LEAD = (r"^\W*(?:(?:ok(?:ay)?|so|hey|yo|oh|well|alright|appy|bro|dude|buddy|bud|man|quick|and"
+         r"|um+|uh+|hmm+|thanks|thank\s+you|cheers|got\s+it|cool|great|nice)\W+)*"
+         r"(?:(?:can|could|would|will)\s+(?:you|ya|u)\s+|you\s+can\s+|please\s+|pls\s+)*")
+_END = (r"[\s,.!?]*(?:(?:appy|bud|buddy|man|dude|bro|please|pls|thanks|thank\s+you|cheers|for\s+me"
+        r"|real\s+quick|(?:right\s+)?now)[\s,.!?]*)*$")
+# Whisper writes "Claude" as "clawed" or "claw" (17 of 24 spoken asks in QA, 13 Dec), "claud",
+# "clod" or "cloud": always before "usage" / "limit", so "is it cloudy" stays the weather's
+_CLAUDE_WORD = r"(?:claude|clawed|claw|claud|clod|cloud)"
+_CLAUDE = _CLAUDE_WORD + r"(?:\s+code)?(?:'s)?"
+_WINDOW = r"(?:weekly|week|five[\s-]?hour|5[\s-]?hour|session)"
+_NOUN = (r"(?:(?:(?:my|the)\s+)?(?:" + _WINDOW + r"\s+)?" + _CLAUDE +
+         r"\s+(?:plan\s+)?(?:usage(?:\s+limits?)?|limits?|rate\s+limits?)"
          r"|my\s+(?:plan\s+)?usage(?:\s+limits?)?|the\s+plan\s+usage|(?:my|the)\s+usage\s+(?:card|limits?))"
          r"(?:\s+card)?")
 _HOW = r"(?:\s+(?:like|looking(?:\s+like)?|at|right\s+now|today|so\s+far|these\s+days|this\s+week))?"
 _ASK = (r"(?:how'?s|how\s+is|how\s+are|how're|what'?s|what\s+is|what\s+are|what're|where'?s|where\s+is"
         r"|where\s+are|where're|check|tell\s+me|how\s+about|what\s+about)\s+(?:on\s+)?")
 _SHOWING = r"(?:show|bring\s+up|pull\s+up|open|put\s+up|display|give)\s+(?:me\s+)?"
-_LIMIT = r"(?:claude(?:\s+code)?\s+(?:usage\s+|rate\s+|plan\s+)?|(?:usage|rate|plan)\s+)limits?"
+_LIMIT = r"(?:" + _CLAUDE_WORD + r"(?:\s+code)?\s+(?:usage\s+|rate\s+|plan\s+)?|(?:usage|rate|plan)\s+)limits?"
 _SHOW = re.compile(
     _LEAD + r"(?:"
     r"(?:" + _SHOWING + r"|" + _ASK + r")?" + _NOUN + _HOW +
     r"|" + _ASK + r"(?:the\s+)?usage\s+(?:looking(?:\s+like)?|like)"
     r"|" + _ASK + r"my\s+limits?\s+(?:at|looking(?:\s+like)?)"
-    r"|(?:" + _SHOWING + r")?(?:claude(?:\s+code)?\s+)?usage\s+limits?"
-    r"|how\s+much\s+(?:of\s+(?:my|the)\s+)?(?:claude(?:\s+code)?(?:\s+usage)?|usage|(?:claude\s+)?(?:usage\s+)?limits?)"
+    r"|(?:" + _SHOWING + r")?(?:" + _CLAUDE_WORD + r"(?:\s+code)?\s+)?usage\s+limits?"
+    r"|how\s+much\s+(?:of\s+(?:my|the)\s+)?(?:" + _CLAUDE_WORD + r"(?:\s+code)?(?:\s+usage)?|usage"
+    r"|(?:" + _CLAUDE_WORD + r"\s+)?(?:usage\s+)?limits?)"
     r"\s+(?:is|do\s+i\s+have|have\s+i(?:\s+got)?|did\s+i|i've(?:\s+got)?|i\s+have(?:\s+got)?)\s+(?:left|used|use)"
+    r"(?:\s+(?:this\s+week|today|so\s+far))?"
     r"|(?:am\s+i\s+(?:close\s+to|near|nearly\s+at|over|at|hitting|about\s+to\s+hit)|how\s+(?:close|near)\s+am\s+i\s+to"
     r"|(?:have|did)\s+i\s+hit)\s+(?:my|the)\s+" + _LIMIT +
     r"|(?:am\s+i\s+(?:close\s+to|near|nearly\s+at)|how\s+(?:close|near)\s+am\s+i\s+to)\s+(?:my|the)\s+limits?"
     r")" + _END,
     re.IGNORECASE)
+# ...and so do the window follow-ups ("and the weekly one?", "when does it reset?"): the last
+# answer's numbers are gone from the history (STALE_TOOLS), so they need the tool again
 _SHOW_IN_CONTEXT = re.compile(
-    _LEAD + r"(?:" + _SHOWING + r"|" + _ASK + r")?(?:the\s+)?usage(?:\s+(?:at|now|right\s+now))?" + _END,
+    _LEAD + r"(?:(?:" + _SHOWING + r"|" + _ASK + r")?(?:the\s+)?usage(?:\s+(?:at|now|right\s+now))?"
+    r"|(?:" + _ASK + r")?(?:the|my)\s+" + _WINDOW + r"(?:\s+(?:one|window|limit|usage))?"
+    r"|when\s+(?:does|do|will)\s+(?:it|they|that|(?:the|my)\s+" + _WINDOW +
+    r"(?:\s+(?:one|window|limit|usage))?)\s+reset)" + _END,
     re.IGNORECASE)
 # Naming the card: any time it's up. "Put it away" and the like: only just after it came up or
 # was talked about (RECENT_S in claude_watch), else it may well mean another card
-_THE_CARD = r"(?:the|my)\s+(?:claude\s+)?usage(?:\s+card)?"
+_THE_CARD = r"(?:the|my)\s+(?:" + _CLAUDE_WORD + r"\s+)?usage(?:\s+card)?"
 _CLOSE_NAMED = re.compile(
     _LEAD + r"(?:(?:close|hide|dismiss)\s+" + _THE_CARD +
     r"|put\s+(?:away\s+" + _THE_CARD + r"|" + _THE_CARD + r"\s+away))" + _END, re.IGNORECASE)
 _CLOSE_BARE = re.compile(
     _LEAD + r"(?:(?:close|hide|dismiss)\s+(?:it|this|that|the\s+card)"
     r"|put\s+(?:it|that|this|the\s+card)\s+away)" + _END, re.IGNORECASE)
+
+# The Claude usage named, matched or not: never a weather follow-up ("how's my claude usage for
+# tomorrow" after the weather forced get_weather)
+MENTIONS = re.compile(r"\b" + _CLAUDE + r"\s+(?:plan\s+)?(?:usage|limits?|rate\s+limits?)\b",
+                      re.IGNORECASE)
 
 
 def route(text: str, card_open: bool, recent: bool = False) -> str | None:

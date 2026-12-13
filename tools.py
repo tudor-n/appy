@@ -9,6 +9,7 @@ from typing import Callable
 import time
 import httpx
 
+from claude_usage import MENTIONS as claude_usage_named
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
 from taste import note as music_note
 from taste.playlists import _plain as plain_playlist_name
@@ -2611,7 +2612,7 @@ def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime
     after a weather answer that isn't about the music. After midnight a "tomorrow" pins the
     day: the model would count it from the calendar date."""
     said = normalise_days(text)
-    if _BENCH_HEAT.search(said):
+    if _BENCH_HEAT.search(said) or claude_usage_named.search(said):  # "my cloud usage"
         return None
     asked = bool(_WEATHER_ASK.search(said) or _WEATHER_TERSE.match(said))
     follow_up = ("get_weather" in recent_tools and _TIME_FOLLOW_UP.search(said)

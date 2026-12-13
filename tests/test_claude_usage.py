@@ -248,7 +248,20 @@ class RouteTests(unittest.TestCase):
             "have I hit my claude limit", "am I near the limit", "how are my limits looking",
             "and my claude usage?", "what's the claude code usage looking like",
             "how's claude usage", "show me claude usage", "how much of my claude usage is left",
-            "how’s the usage looking appy")
+            "how’s the usage looking appy",
+            # QA 13 Dec: Whisper writes "Claude" as "clawed" / "claw" (17 of 24 spoken asks), or
+            # "cloud", which took the turn to the weather
+            "How's my clawed usage?", "Check my clawed usage.", "Am I close to my clawed limit?",
+            "What's my claw usage like?", "Show me my clawed limits.", "how's my cloud usage",
+            "what's my cloud usage", "how's my cloud code usage looking", "how's my claud usage",
+            "how's my clod usage",
+            # "this week" after "used", and the window named
+            "how much claude have i used this week", "How much Claude have I used this week?",
+            "how much claude have i used today", "how much claude have i used so far",
+            "what's my weekly claude usage", "how's my five hour claude usage",
+            # filler and thanks around the ask (Whisper keeps the "Um,")
+            "Um, how's my Claude usage?", "uh so how's my claude usage", "thanks, how's my claude usage",
+            "how's my claude usage, thanks")
     # review: these don't name Claude (or "my usage"), so they're the model's, not the card's
     NOT_SHOW = ("what's the limit?", "what are the limits?", "what's the rate limit",
                 "check the limits", "what is my limit now",
@@ -259,7 +272,11 @@ class RouteTests(unittest.TestCase):
                 "what's the data usage like", "how's the cpu usage looking", "am I over the limit",
                 "what's the usage of this function", "how's the memory usage", "is the usage high",
                 "what's the limit like", "have I hit the limit", "how close am I to the speed limit",
-                "how's my usage of the printer looking")
+                "how's my usage of the printer looking",
+                # the weather's clouds stay the weather's
+                "is it cloudy", "how cloudy will it be", "any clouds today", "cloud cover tomorrow",
+                "is it cloudy this week", "how much cloud is there today", "what's the cloud cover like",
+                "is the cloud limit high", "show me the cloud", "how's my cloud storage")
     # no Claude in it: the card's only while it's up or was just talked about
     SHOW_IN_CONTEXT = ("how's the usage", "what's the usage", "and the usage?", "usage?",
                        "check the usage", "how's the usage now")
@@ -267,7 +284,17 @@ class RouteTests(unittest.TestCase):
                       "close my usage card", "dismiss the usage card", "put away the usage card",
                       "close the claude usage")
     CLOSE_JUST_AFTER = ("put it away", "Close it.", "put that away please", "close that",
-                        "hide this", "close the card")
+                        "hide this", "close the card",
+                        # QA 13 Dec: the model said "I've closed the usage card" and it stayed
+                        "thanks, close it", "you can close it now", "got it, put it away",
+                        "um close it", "close it, thanks", "thank you, put it away")
+    # the window follow-ups after an answer ("and the weekly one?"): the exchange is dropped from
+    # the history (STALE_TOOLS), so they need the tool again, else Gemma makes the number up
+    FOLLOW_UPS = ("and the weekly one?", "and the weekly?", "what about the weekly",
+                  "and the week?", "what about the five hour one", "and the 5 hour window?",
+                  "how about the weekly limit", "when does it reset?", "and when does it reset",
+                  "when does the five hour one reset", "when does the weekly reset",
+                  "what about the session one")
 
     def test_show(self):
         for text in self.SHOW:
@@ -296,6 +323,15 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(route(text, card_open=True, recent=True), "close", text)
             self.assertIsNone(route(text, card_open=True, recent=False), text)
             self.assertIsNone(route(text, card_open=False, recent=True), text)
+
+    def test_window_follow_ups_only_with_the_card_up_or_just_after(self):
+        for text in self.FOLLOW_UPS:
+            self.assertIsNone(route(text, card_open=False, recent=False), text)
+            self.assertEqual(route(text, card_open=True, recent=False), "show", text)
+            self.assertEqual(route(text, card_open=False, recent=True), "show", text)
+        for text in ("and the weekend?", "when does the shop reset", "what about the week after",
+                     "and the weekly meeting?", "when does it open"):
+            self.assertIsNone(route(text, card_open=True, recent=True), text)
 
     def test_not_ours(self):
         for text in ("put it away in the drawer", "close the window", "close it later",

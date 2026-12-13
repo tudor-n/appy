@@ -617,8 +617,10 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
   (said as a ready-made "Put away."); a bare "put it away" / "close it" counts only within 2 minutes
   of the card coming up or being talked about. Only asks that name Claude, "my usage", the usage
   limits, the plan usage or the card bring it up ("what's the limit?", "the CPU usage" or "my usage
-  of the printer" are left to the model); a bare "how's the usage" only while the card is up or
-  within those 2 minutes. When a window crosses 80% Appy says so once and the
+  of the printer" are left to the model); a bare "how's the usage", or a follow-up on one window
+  ("and the weekly one?", "when does it reset?"), only while the card is up or within those 2
+  minutes. Whisper's "clawed", "claw" or "cloud" usage counts as Claude's ("is it cloudy" stays
+  the weather's), and so does an "um" or "thanks" around the ask or the close. When a window crosses 80% Appy says so once and the
   card comes up for ~14 s; at 95% a last warning. Not while you're out (said when you're back if
   it still holds); in focus mode too. Numbers and warnings: `~/.local/share/appy/claude-usage.json`.
 - **Switches:** `APPY_CLAUDE_WATCH=0` silences everything he'd say on his own about Claude

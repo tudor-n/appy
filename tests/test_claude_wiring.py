@@ -323,6 +323,35 @@ class UsageToolTests(unittest.TestCase):
         self.tools.set_claude(None)  # not set up: never forced
         self.assertIsNone(self.tools.forced_call("show my usage", frozenset()))
 
+    def test_misheard_claude_is_the_usage_and_clouds_stay_the_weather(self):
+        """QA 13 Dec: "how's my cloud usage" forced get_weather (its card, and no numbers), and
+        after a weather turn so did "how much claude have i used this week" (its "this week")."""
+        from tools import ForcedCall
+        weather = frozenset({"get_weather"})
+        for text in ("how's my cloud usage", "what's my cloud usage", "How's my clawed usage?",
+                     "how's my cloud code usage looking"):
+            for recent in (frozenset(), weather):
+                self.assertEqual(self.tools.forced_call(text, recent), ForcedCall("claude_usage", {}),
+                                 text)
+        self.assertEqual(self.tools.forced_call("how much claude have i used this week", weather),
+                         ForcedCall("claude_usage", {}))
+        # missed by the matcher, it's still no weather follow-up
+        for text in ("how's my claude usage for tomorrow", "is my cloud usage high this week"):
+            call = self.tools.forced_call(text, weather)
+            self.assertNotEqual(getattr(call, "name", None), "get_weather", text)
+        for text in ("is it cloudy", "how cloudy will it be", "any clouds today",
+                     "cloud cover tomorrow?", "how's the cloud cover looking"):
+            self.assertEqual(getattr(self.tools.forced_call(text, frozenset()), "name", None),
+                             "get_weather", text)
+
+    def test_window_follow_ups_forced_around_the_card(self):
+        """"and the weekly one?" after an answer: the exchange is gone from the history
+        (STALE_TOOLS), so it needs the numbers again."""
+        self.assertIsNone(self.tools.forced_call("and the weekly one?", frozenset()))
+        self.watch.tool_card()
+        for text in ("and the weekly one?", "when does it reset?", "what about the five hour one"):
+            self.assertEqual(self.tools.forced_call(text, frozenset()).name, "claude_usage", text)
+
     def test_bare_usage_forced_only_around_the_card(self):
         self.assertIsNone(self.tools.forced_call("how's the usage", frozenset()))
         self.watch.tool_card()
