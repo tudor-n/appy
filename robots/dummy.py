@@ -53,8 +53,12 @@ def arm_present() -> bool:
 
 
 def run_detached(command: str) -> Callable[[], None]:
+    # Each word expanded on its own: expanduser only touches a leading ~, so the default command's
+    # "~/.local/..." (after /usr/bin/python3) stayed literal and the launcher never ran (13 Dec)
+    argv = [os.path.expanduser(word) for word in shlex.split(command)]
+
     def go():
-        subprocess.Popen(shlex.split(os.path.expanduser(command)), start_new_session=True,
+        subprocess.Popen(argv, start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
     return go
