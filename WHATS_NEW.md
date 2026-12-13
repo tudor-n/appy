@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.2
+- You hear his Claude Code sessions: you tell him when one needs him, and "how's my Claude usage?" shows the numbers.
+
 ## jv4.5.1
 - You can look at his screen when he asks ("look at this"), and open, close and list his apps.
 

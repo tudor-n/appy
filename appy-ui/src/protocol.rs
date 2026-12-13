@@ -193,6 +193,8 @@ pub enum BackendEvent {
     },
     /// The desk card was asked to close.
     DeskCardClose,
+    /// The Claude usage card was asked to close ("put it away").
+    UsageCardClose,
     /// A desk action failed: shown in the chat.
     DeskError {
         text: String,
@@ -271,6 +273,35 @@ pub enum Widget {
     Weather(WeatherReport),
     Music(MusicReport),
     Desk(DeskCard),
+    /// Claude's plan usage (claude_usage.py).
+    Usage(UsageCard),
+}
+
+/// The Claude usage card: two windows, each with how much is used and when it resets.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UsageCard {
+    /// The 5-hour window; null when nothing's known about it.
+    #[serde(default)]
+    pub five_hour: Option<UsageWindow>,
+    /// The weekly window.
+    #[serde(default)]
+    pub seven_day: Option<UsageWindow>,
+    /// When the numbers came in (Unix seconds); the card says how old they are past 10 min.
+    #[serde(default)]
+    pub updated_at: Option<i64>,
+    /// Asked for: it stays until closed. Announced: it flies back like the weather card.
+    #[serde(default)]
+    pub sticky: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UsageWindow {
+    /// Percent used; null once the window has reset since the last reading.
+    #[serde(default)]
+    pub pct: Option<f64>,
+    /// When the window resets (Unix seconds).
+    #[serde(default)]
+    pub resets_at: Option<i64>,
 }
 
 /// Which screen the desk card shows.
@@ -487,6 +518,8 @@ pub enum ClientEvent {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         commits: Vec<String>,
     },
+    /// The Claude usage card was clicked away, so the backend knows it's no longer up.
+    UsageCardClosed,
 }
 
 /// Snapshot served to the panel pill at `GET /state`.
@@ -947,6 +980,34 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json, r#"{"type":"desk_undo","commits":["c2","c1"]}"#);
+    }
+
+    #[test]
+    fn parses_usage_card() {
+        let json = r#"{"type":"widget","widget":"usage","five_hour":{"pct":81.0,"resets_at":1765550400},
+            "seven_day":null,"updated_at":1765540000,"sticky":true}"#;
+        let BackendEvent::Widget(Widget::Usage(card)) = serde_json::from_str(json).unwrap() else {
+            panic!("not a usage card");
+        };
+        assert_eq!(
+            card,
+            UsageCard {
+                five_hour: Some(UsageWindow { pct: Some(81.0), resets_at: Some(1765550400) }),
+                seven_day: None,
+                updated_at: Some(1765540000),
+                sticky: true,
+            }
+        );
+        let json = r#"{"type":"widget","widget":"usage","five_hour":{"pct":null,"resets_at":5}}"#;
+        let BackendEvent::Widget(Widget::Usage(card)) = serde_json::from_str(json).unwrap() else {
+            panic!("not a usage card");
+        };
+        assert_eq!(card.five_hour.unwrap().pct, None);
+        assert!(!card.sticky);
+        let ev: BackendEvent = serde_json::from_str(r#"{"type":"usage_card_close"}"#).unwrap();
+        assert!(matches!(ev, BackendEvent::UsageCardClose));
+        let json = serde_json::to_string(&ClientEvent::UsageCardClosed).unwrap();
+        assert_eq!(json, r#"{"type":"usage_card_closed"}"#);
     }
 
     #[test]

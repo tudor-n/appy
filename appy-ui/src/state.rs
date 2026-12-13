@@ -49,7 +49,7 @@ pub struct SharedState {
     pub blink: Blink,
     /// The pop-out cards while they're on screen, by `CardKind::index` (weather, music,
     /// desk).
-    pub cards: [Option<Card>; 3],
+    pub cards: [Option<Card>; 4],
     /// The memory service's auto-approve setting; None until the brain says.
     pub auto_approve: Option<bool>,
     /// Whether the memory panel sits above or below the chat.
@@ -118,7 +118,7 @@ impl SharedState {
             placement: Placement::default(),
             wobble: Wobble::default(),
             blink: Blink::new(now),
-            cards: [None, None, None],
+            cards: [None, None, None, None],
             auto_approve: None,
             memory_side: VSide::default(),
             memory_pos: None,
@@ -329,6 +329,8 @@ pub struct Card {
     /// Set when the card starts flying back into Appy.
     pub leaving_since: Option<Instant>,
     pub hovered: bool,
+    /// Stays until clicked or closed by the backend (a usage card asked for).
+    pub sticky: bool,
 }
 
 impl Card {
@@ -338,6 +340,7 @@ impl Card {
             dismiss_at: now + CARD_LIFETIME,
             leaving_since: None,
             hovered: false,
+            sticky: false,
         }
     }
 
@@ -353,6 +356,9 @@ impl Card {
 
     /// Start leaving once its time is up, unless the pointer is resting on it.
     pub fn expire(&mut self, now: Instant) {
+        if self.sticky {
+            return;
+        }
         if self.hovered {
             self.dismiss_at = self.dismiss_at.max(now + Duration::from_secs(2));
         } else if now >= self.dismiss_at {

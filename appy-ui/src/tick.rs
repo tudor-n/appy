@@ -175,6 +175,34 @@ impl App {
         match kind {
             CardKind::Music => music_slot,
             CardKind::Weather => weather_slot,
+            CardKind::Usage => {
+                // Clear of the weather/music column, the desk card and the open chat
+                let mut keep_clear: Vec<Rect> = (music || weather)
+                    .then_some(Rect {
+                        x: column.0,
+                        y: column.1,
+                        w: column_size.0,
+                        h: column_size.1,
+                    })
+                    .into_iter()
+                    .collect();
+                if let Some(desk) = s.cards[CardKind::Desk.index()].as_ref() {
+                    let (w, h) = self.ui.card_size(CardKind::Desk);
+                    keep_clear.push(Rect { x: desk.pos.0, y: desk.pos.1, w, h });
+                }
+                if s.chat_open && !s.locked {
+                    keep_clear.extend(self.ui.chat_bounds());
+                }
+                layout::desk_slot(
+                    body,
+                    clear_of,
+                    &keep_clear,
+                    self.ui.card_size(kind),
+                    self.ui.window_size(),
+                    s.placement.side,
+                    self.ui.memory_bounds(),
+                )
+            }
             CardKind::Desk => {
                 // Clear of the weather/music column, and of the open chat (in glass mode
                 // `clear_of` already is the whole panel)

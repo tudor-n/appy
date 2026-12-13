@@ -14,6 +14,7 @@ load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
 import activity as activity_pkg
 import address
+import claude_watch
 import greeting_seeds
 import startup
 import look as look_pkg
@@ -76,19 +77,20 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
-SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup", "tablet")
+SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup", "tablet",
+                "claude")
 # The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
 # An alarm too (4.4 PR 2 review): its prompt can't say "no tools" (that stays in the history and
 # stopped his "push it to 4"), so the code holds it
-TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm", "proactive", "tablet")
+TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm", "proactive", "tablet", "claude")
 # Reported back to presence's remark rules, said or dropped: remarks, and the openers, event
 # lines and back-off of 4.4 PR 3 ("proactive")
 REMARK_LIKE = ("remark", "proactive")
 # How often the power strip is read for the idle-devices line (Dummy, the USB ports: 4.4 PR 3)
 DEVICES_EVERY_S = 300.0
 # Appy's own prompts, logged as "presence": the memory side leaves those out (not Tudor's words)
-LOGGED_AS_PRESENCE = ("remark", "printer", "startup", "proactive", "tablet")
+LOGGED_AS_PRESENCE = ("remark", "printer", "startup", "proactive", "tablet", "claude")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 
@@ -278,16 +280,22 @@ def main():
     printer = Printer.from_env()
     tools.set_printer(printer)
     news: PrinterNews | None = None  # when printer news is said (printer_news.py), made below
+    # Claude Code sessions and usage (claude_watch.py), made once the tablet and activity are
+    claude_box: dict = {"news": None}
 
-    def turn_started():  # no remark, and no printer news, over a turn
+    def turn_started():  # no remark, no printer news and no Claude news over a turn
         presence.turn_started()
         if news:
             news.turn_started()
+        if claude_box["news"]:
+            claude_box["news"].turn_started()
 
     def turn_done():
         presence.turn_done()
         if news:
             news.turn_done()
+        if claude_box["news"]:
+            claude_box["news"].turn_done()
 
     def on_track_change(player, now: dict):
         """A new song on a player (the watcher thread): Appy's own songs go into the
@@ -391,7 +399,9 @@ def main():
     # APPY_PRESENCE=0 turns it off; without the cameras he's always "in the room"
     presence = presence_pkg.build(
         queue_self_started, tools.current_mode, state=room_state,
-        kept_news=lambda: news.take_kept() if news else None,
+        kept_news=lambda: "; ".join(filter(None, (
+            news.take_kept() if news else None,  # the printer's news kept while he was out
+            claude_box["news"].take_kept() if claude_box["news"] else None))) or None,
         on_printer_said=lambda job, kind: news.told(job, kind) if news else None)
     tools.set_presence(presence)
     music_now["hub"] = presence
@@ -569,6 +579,12 @@ def main():
     looker = look_pkg.build(client, model, activity=activity, store=tablet.store if tablet else None)
     tools.set_look(looker)
     tools.set_apps(Apps(app_index, activity=activity, kwin=KWinScripts()))
+
+    # Claude Code (4.5 piece 3): appy-hook posts to 127.0.0.1:8004; "needs you" / "finished"
+    # lines (APPY_CLAUDE_WATCH=0 silences them), the tablet badge and the usage card
+    claude = claude_watch.build(ui=ui, tablet=tablet, presence=presence, activity=activity,
+                                mode=tools.current_mode, queue=queue_self_started)
+    claude_news = claude_box["news"] = claude.news
 
     agent = Agent(
         client,
@@ -749,6 +765,10 @@ def main():
                         news.result(False)  # comes again once it's quiet
                     elif source == "presence" and news:
                         news.hello_result(False)  # the printer news it took is kept again
+                    if source == "claude" and claude_news:
+                        claude_news.result(False)  # needs-you comes again; finished is gone
+                    elif source == "presence" and claude_news:
+                        claude_news.hello_result(False)
                     continue
                 if source == "alarm" and alarms and not presence.is_present():
                     print("[alarm] held: he left the room; it comes again when he's back")
@@ -759,6 +779,12 @@ def main():
                     print(f"[{source}] dropped: no longer fits")
                     presence.remark_result(False)
                     continue
+                if source == "claude" and claude_news:
+                    # answered or moved on since it was queued: that line is withdrawn
+                    user_input = claude_news.recheck()
+                    if not user_input:
+                        print("[claude] dropped: answered meanwhile")
+                        continue
                 turn_started()
                 tools.new_turn("")
                 user_input = greeting_seeds.fill_later(user_input)  # a hello from before the seeds
@@ -771,6 +797,8 @@ def main():
                 ear.pause()
                 status.begin_turn(queued=False)
                 said = False
+                if source == "claude" and claude_news and claude_news.in_flight_hot():
+                    claude.show_hot_card()  # running hot: the card comes up with the line, and fades
                 try:
                     now = datetime.now()
                     text, hint = greeting_seeds.split_note(user_input)  # the hello's seed
@@ -802,6 +830,10 @@ def main():
                     elif source == "startup" and starts \
                             and startup.should_mark(said, agent.last_reply(), start_news):
                         starts.mark_announced(version)  # told: old news from now on
+                    if source == "claude" and claude_news:
+                        claude_news.result(said)
+                    elif source == "presence" and claude_news:
+                        claude_news.hello_result(said)
                 agent.maybe_compact()
                 continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
@@ -826,8 +858,10 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
-            # "pair the tablet", "copy that": done in code, said as a ready-made line
-            if tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard)):
+            # "pair the tablet", "copy that", "show my usage", "put it away" (the usage card):
+            # done in code, said as a ready-made line
+            if (tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
+                    ready := claude.route(user_input, tools.pinned_expression() or "neutral")):
                 turn_times["user"] = time.monotonic()
                 say_ready(user_input, *ready, source=source)
                 continue
@@ -903,6 +937,7 @@ def main():
             desk_view.stop()
         if tablet:
             tablet.stop()
+        claude.stop()
         if memory:
             uploaded = memory.upload_log(log.path)
             print(f"[memory] log {'uploaded' if uploaded else 'kept locally'}")

@@ -519,6 +519,201 @@ apps.
   the Mac (timings and the description). `dev/check_activity.py [seconds]` loads the watcher for
   a while and prints what Appy would know. Both unload the KWin script when done.
 
+## Claude Code
+
+Appy hears Claude Code's hooks and status line (design: piece 3 of
+`docs/superpowers/specs/2026-12-12-vision-design.md`), as ATLAS did.
+
+- **The hook:** `bin/appy-hook` (standard library only, run as `python3 -I -S`). `appy-hook event`
+  posts a hook's few fields (event, session, folder, notification type, subagent id; never
+  the prompt, messages or tool input), its entrypoint (Agent SDK sessions, `sdk-…`, are
+  ignored) and the pid of the `claude` process above it to
+  `http://127.0.0.1:8004/api/claude/event`. `appy-hook statusline` posts the status line's
+  `rate_limits` to `/api/claude/usage` and prints the status line,
+  `appy-44 · Opus · 5h 42% ↻16:40 · 7d 13%`. It never slows Claude down: ~1 s at most, always
+  exit 0, and silent when Appy is off (the status line still prints).
+- **The endpoint** (`claude_server.py`) is loopback-only: other machines, odd `Host`s, anything
+  with an `Origin` (a browser), non-JSON bodies and bodies without a sane `Content-Length` are
+  refused, and a connection that stalls is dropped after 5 s. It runs with the tablet off too.
+- **Sessions** (`claude_sessions.py`): one per session, `running` after a prompt, `waiting` on a
+  permission prompt, a question or input, `finished` at Stop, `failed` at StopFailure, gone at
+  SessionEnd; the project is the worktree's folder ("appy-44") and its branch. Only those names
+  and the state ever reach Appy's prompt. A session whose `claude` process is gone (it crashed,
+  or its terminal was closed: no SessionEnd) is never announced and is dropped within a minute,
+  badge included.
+- **What he says** (`claude_news.py`, a self-started turn like the printer news):
+  - "Claude on appy-44 needs your permission": always, in focus mode too, about 5 s after it
+    asks (one you answer straight away isn't announced). Still waiting 10 minutes later: once
+    more, never a third time. Answered means the session moved on: the tool ran (PostToolUse, of
+    the same thread: a background subagent's tools don't count), or a new prompt or a stop; a
+    line still due or queued for it is then dropped. A second prompt in the same turn is a new
+    wait with its own line. One case still slips through: a tool you approve within those 5 s
+    that then runs longer (a long Bash command) is announced once, since its PostToolUse only
+    comes when it's done.
+  - "Finished": only for a turn that ran over a minute, and only when you're not looking at that
+    session (its terminal or editor in front, from the window watcher, and presence has you at the
+    desk). In focus mode it waits for banter.
+  - Lines a few seconds apart become one ("appy-44 and Dummy both finished"). While you're out of
+    the room they wait, and come as one "while you were out" when you're back (in the hello).
+  - The tablet's APPY tile shows "1 Claude waiting".
+- **Usage** (`claude_usage.py`): "show my usage" / "how's my Claude usage?" brings up a card with
+  the 5-hour and weekly windows (bar, percentage, reset time; "updated N min ago" when the numbers
+  are over 10 minutes old: they only refresh while a session runs) and says them in one line.
+  It stays until "close the usage card" or a click; a bare "put it away" / "close it" counts only
+  within 2 minutes of the card coming up or being talked about. Only asks that name Claude, "my
+  usage", the plan usage or the card bring it up ("what's the limit?" or "how's the usage" are
+  left to the model). When a window crosses 80% Appy says so once and the
+  card comes up for ~14 s; at 95% a last warning. Not while you're out (said when you're back if
+  it still holds); in focus mode too. Numbers and warnings: `~/.local/share/appy/claude-usage.json`.
+- **Switches:** `APPY_CLAUDE_WATCH=0` silences everything he'd say on his own about Claude
+  (sessions and running hot) and the tablet badge; the card still works. `APPY_CLAUDE_PORT`
+  (default 8004) moves the endpoint (`appy-hook` reads the same variable, or `--port`).
+- **Checks:** `dev/check_claude_hooks.py` replays a session (start, prompt, permission, stop,
+  a hot status line, end) through the real `appy-hook` into a test endpoint on a free port and
+  prints what Appy would do. `dev/claude_settings.py` prints the change below as a diff against
+  your current `~/.claude/settings.json` (`--json` for the whole file); it never writes.
+
+**Switching the hooks from ATLAS to Appy (once, by hand, when you're happy with it).** Back the
+file up first (`cp ~/.claude/settings.json ~/.claude/settings.json.bak-atlas`), then replace the
+`hooks` and `statusLine` keys with these, leaving every other key as it is. `PostToolUse` stays
+(async, so it never holds Claude up): it's how Appy knows a waiting session was answered. The
+paths assume Appy runs from `~/dev/appy-main`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3",
+            "args": [
+              "-I",
+              "-S",
+              "/home/tudor/dev/appy-main/bin/appy-hook",
+              "event"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "/usr/bin/python3 -I -S /home/tudor/dev/appy-main/bin/appy-hook statusline"
+  }
+}
+```
+
+To go back, restore the backup. ATLAS itself is untouched.
+
 ## Long-term memory
 
 Durable facts live on the Mac mini, in a git repo at `~/appy-data` (`memory/core.md` plus one

@@ -21,3 +21,13 @@
 - I can open and close apps: "open the slicer", "close Bambu Studio", "what's open?". Closing is
   like clicking the X, so you still get asked to save. I won't close the terminal I'm running in.
 - Ask me to put the last screenshot on the tablet and it goes there.
+
+## PR 3: Claude Code sessions and usage (jv4.5.2)
+
+- I hear your Claude Code sessions now. When one needs your permission or asks you something, I
+  say so, in focus mode too, and once more if it's still waiting ten minutes later.
+- When a long turn finishes in a session you're not looking at, I tell you. Several at once come
+  as one line, and if you were out of the room you get them when you're back.
+- The tablet's Appy tile shows how many Claudes are waiting on you.
+- Ask "how's my Claude usage?" and I'll put the 5-hour and weekly numbers on a card; "put it
+  away" closes it. If either goes past 80% I'll warn you, and once more at 95%.

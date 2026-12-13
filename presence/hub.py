@@ -89,6 +89,12 @@ class Hub:
         keys, line = got
         return yes_note(offered_in(line, keys))
 
+    def place(self) -> str | None:
+        """Where he is ("desk", "workbench", "corner", "doorway", "out"), or None while the
+        camera can't see (or there are no cameras)."""
+        p = self._live()
+        return None if p is None else p.place()
+
     def heard(self) -> None:
         if p := self._live():
             p.heard()
