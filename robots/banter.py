@@ -52,13 +52,15 @@ _HE = re.compile(r"\b(?:he|him|his|himself)\b", re.IGNORECASE)
 # the pliers", "stay on his perch", "the stick of glue", "the dim corner" went as digs, and took his
 # grudge from 0.2 to 1.0 in four plain lines)
 _TEASE = re.compile(
-    r"\b(?:pupp(?:y|ies)|pup|retriever|dog(?:gy|go)|good\s+boy|bad\s+(?:boy|robot)|naughty|shame\s+on\s+(?:you|him)|"
+    r"\b(?:pupp(?:y|ies)|pup|retriever|dog(?:gy|go)|good\s+(?:boy|dog|doggy|pup)|bad\s+(?:boy|robot)|naughty|shame\s+on\s+(?:you|him)|"
     r"woof|leash|squirrel|walkies|over-?eager|clumsy|goofball|dimwit|dim\s+bulb|toaster|tin\s+can|"
-    r"bucket\s+of\s+bolts|scrap\s*(?:heap|yard|metal)|bless\s+him|roll\s+over|play\s+fetch|"
+    r"bucket\s+of\s+bolts|scrap\s*(?:heap|yard|metal)|(?:pile|bag|lump|heap)\s+of\s+scrap|bless\s+him|roll\s+over|play\s+fetch|"
     r"(?:a\s+bit|bit|so|rather|pretty|quite|a\s+little)\s+dim|"
-    r"(?:wag|chas)(?:e|es|s|ing)?\s+(?:his|your|its)\s+(?:own\s+)?tail|"
+    r"(?:wag(?:s|ged|ging)?|chas(?:e|es|ed|ing))\s+(?:his|your|its)\s+(?:own\s+)?tail|"
     r"(?:expect|want|earn|deserve|get)\w*\s+(?:a\s+|some\s+|his\s+|more\s+)?treats?|"
+    r"give\s+(?:him|you|dummy)\s+(?:a\s+|some\s+|his\s+)?treats?|"
     r"(?:throw|fetch|chase)\w*\s+(?:(?:him|you|dummy)\s+)?(?:a|the|his|new)\s+(?:new\s+)?stick|"
+    r"stick\s+to\s+(?:chase|fetch)|"
     r"(?:like|such|what)\s+an?\s+(?:\w+\s+)?(?:dog|mutt|pet)|"
     rf"{_NAME}\W+(?:sit|stay|fetch|heel|speak)(?=\W*(?:$|[.!?]))|(?:sit|stay|fetch|heel)\W+{_NAME})\b",
     re.IGNORECASE | re.MULTILINE)

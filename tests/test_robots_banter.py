@@ -126,7 +126,10 @@ class TagTests(unittest.TestCase):
         for line in ["Dummy, sit.", "Stay, Dummy!", "Dummy's a bit dim, sir.", "Dummy, you dim bulb.",
                      "Dummy would chase his own tail if he had one.", "Dummy wants a treat for that.",
                      "Dummy's like a dog with a new stick.", "Dummy, fetch!", "Dummy, you tin can.",
-                     "Dummy's one bolt short of a scrap heap.", "Throw Dummy a stick, sir."]:
+                     "Dummy's one bolt short of a scrap heap.", "Throw Dummy a stick, sir.",
+                     # verify 13 Dec: real digs the narrowing lost
+                     "Good dog, Dummy.", "Dummy's a good dog, sir.", "Dummy's wagging his tail again.",
+                     "Dummy's a pile of scrap.", "Shall I give Dummy a treat?", "Dummy deserves a stick to chase."]:
             self.assertEqual((self.b.tag(line) or ("",))[0], "appy_tease", line)
             self.c.t += 1
 
