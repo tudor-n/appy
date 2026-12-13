@@ -874,3 +874,115 @@ class YesToAnOfferTests(unittest.TestCase):
         self.o.said(["music"], "Some music?")
         self.assertEqual(self.o.replied("no thanks"), ([], ""))
         self.assertFalse(self.o.ok())
+
+
+class ScreenInRemarksTests(RemarksBase):
+    """Appy 4.5 PR 5: screen events are 4.4 event lines, only while he's settled at the desk."""
+
+    def make(self, timings=LIVELY):
+        from datetime import date
+
+        from presence.openers import OpenerClock
+        from presence.screen import ScreenWatch
+        from tests.fakes import FakeActivity
+        self.clock = OpenerClock(clock=lambda: self.t, rng=random.Random(4),
+                                 first=(1e9, 1e9))  # no openers: the events on their own
+        self.activity = FakeActivity(lambda: self.t)
+
+        def on_due(kind, place, minutes, *rest):
+            self.due.append((kind, place, minutes, *rest))
+            if self.answer is not None:
+                self.r.result(self.answer)
+        r = Remarks(on_due, lambda: self.mode, timings, clock=lambda: self.t,
+                    log=self.logged.append, openers=self.clock, hour=lambda: 15)
+        r.screen = ScreenWatch(self.activity, today=lambda: date(2026, 12, 12))
+        return r
+
+    def setUp(self):
+        self.logged = []
+        super().setUp()
+
+    def screen(self):
+        return [d for d in self.due if d[0] == "event" and d[3] == "screen"]
+
+    def test_screen_event_comes_due_at_the_desk_as_an_event(self):
+        self.activity.show("the terminal", "appy")
+        self.stay("desk", 89 * 60)
+        self.assertEqual(self.screen(), [])
+        self.stay("desk", 120)
+        self.assertEqual(self.screen(), [("event", "desk", 0, "screen")])
+        self.stay("desk", 3600)
+        self.assertEqual(len(self.screen()), 1)        # said: told, once per stretch
+
+    def test_screen_events_only_settled_at_the_desk(self):
+        self.activity.show("the terminal", "appy")
+        self.stay("workbench", 2 * 3600)                # the laptop says appy; he's not there
+        self.assertEqual(self.screen(), [])
+        self.activity.show("KiCad", opened=True)
+        self.stay("desk", 10)                           # not settled yet
+        self.assertEqual(self.screen(), [])
+        self.stay("desk", 60)
+        self.assertEqual(len(self.screen()), 1)
+
+    def test_time_at_the_workbench_isnt_a_stretch(self):
+        # review (4.5 PR 5): 30 min at the desk, an hour at the workbench with appy still on
+        # the laptop, back: the stretch starts over (it was "1 h 30 min straight")
+        self.activity.show("the terminal", "appy")
+        self.stay("desk", 30 * 60)
+        self.stay("workbench", 3600)
+        self.stay("desk", 85 * 60)
+        self.assertEqual(self.screen(), [])
+        self.stay("desk", 6 * 60)
+        self.assertEqual(len(self.screen()), 1)
+
+    def test_a_screen_line_isnt_wanted_away_from_the_desk(self):
+        self.answer = None                              # queued, not run yet
+        self.activity.show("KiCad", opened=True)
+        self.stay("desk", 40)                           # due at 31; not yet given up on
+        self.assertEqual(len(self.screen()), 1)
+        self.assertEqual(self.r.screen_event().kind, "opened")
+        self.assertTrue(self.r.still_wanted())
+        self.r.tick("workbench")
+        self.assertFalse(self.r.still_wanted())
+        self.r.result(False)
+        self.assertIsNone(self.r.screen_event())
+
+    def test_dropped_is_still_due_and_said_is_told(self):
+        self.answer = False
+        self.activity.show("KiCad", opened=True)
+        self.stay("desk", 60)
+        self.assertGreater(len(self.screen()), 1)       # dropped: due again
+        self.answer = True
+        self.due.clear()
+        self.stay("desk", 60)
+        self.assertEqual(len(self.screen()), 1)
+        self.stay("desk", 300)
+        self.assertEqual(len(self.screen()), 1)         # told: not again
+
+    def test_no_screen_event_in_focus_or_backed_off(self):
+        self.activity.show("KiCad", opened=True)
+        self.mode = "focus"
+        self.stay("desk", 120)
+        self.assertEqual(self.screen(), [])
+        self.mode = "banter"
+        self.clock.said("backoff")
+        self.stay("desk", 120)
+        self.assertEqual(self.screen(), [])
+        self.stay("desk", 3500)                         # the hour's over
+        self.assertEqual(self.screen(), [])
+        self.activity.opened.append((self.t, "KiCad"))  # opened again: still fresh today
+        self.stay("desk", 60)
+        self.assertEqual(len(self.screen()), 1)
+
+    def test_a_broken_activity_says_nothing(self):
+        self.activity.show("the terminal", "appy")
+        self.activity.broken = True
+        self.stay("desk", 2 * 3600)
+        self.assertEqual(self.screen(), [])
+        self.assertEqual(len([l for l in self.logged if "screen" in l]), 1)  # logged once
+
+    def test_without_a_screen_watch_nothing(self):
+        self.r.screen = None
+        self.activity.show("KiCad", opened=True)
+        self.stay("desk", 120)
+        self.assertEqual(self.screen(), [])

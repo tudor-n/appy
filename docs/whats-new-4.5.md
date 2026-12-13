@@ -46,3 +46,10 @@
 - If I can see the board but can't read most of it, I say so and why (usually: it's too small in
   the picture, move the camera closer), show you the photo, and file nothing. A diagram I can't
   read shows as its photo, not as boxes of question marks.
+
+## PR 5: screen remarks (jv4.5.4)
+
+- Now and then I'll bring up what you're doing on the laptop myself: a long stretch on one
+  project, opening the slicer or KiCad, or coming back to a project after a few days away.
+- Only when you're at the desk, never on every window switch, and never anything from a browser
+  or chat title. Ignore me twice and I'll leave you alone, like my other openers.

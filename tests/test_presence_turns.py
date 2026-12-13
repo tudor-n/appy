@@ -220,3 +220,46 @@ class NoNameTests(unittest.TestCase):
         for text in lines:
             self.assertIn("Don't call him by name.", text)
             self.assertNotIn("Tudor", text)
+
+
+class ScreenPromptTests(unittest.TestCase):
+    """Appy 4.5 PR 5: screen event lines and the screen opener."""
+
+    def test_screen_turns(self):
+        from presence.turns import NO_NAME, screen_turn
+        facts = {"stretch": "he's been in Claude Code on appy for 1 h 35 min straight",
+                 "opened": "he just opened KiCad on the laptop",
+                 "back": "he's back on fifi in Claude Code, after 5 days away from it"}
+        texts = {kind: screen_turn(kind, fact, "desk", 15) for kind, fact in facts.items()}
+        for kind, text in texts.items():
+            self.assertTrue(text.startswith("[presence] "), text)
+            self.assertIn(facts[kind], text)
+            self.assertIn(NO_NAME, text)
+            self.assertNotIn("Tudor", text)
+            self.assertIn("don't guess", text)
+            self.assertIn("no offer", text.lower())
+        self.assertEqual(len(set(texts.values())), 3)
+        bambu = screen_turn("opened", "he just opened Bambu Studio on the laptop", "desk", 15,
+                            also="the 3D printer is idle")
+        self.assertIn("Also true right now: the 3D printer is idle.", bambu)
+
+    def test_screen_opener_angle(self):
+        from presence.turns import opener_turn
+        text = opener_turn("screen", "Claude Code on appy, for the last 40 min", "desk", 15)
+        self.assertIn("The thing: Claude Code on appy, for the last 40 min.", text)
+        self.assertIn("don't guess", text)
+
+    def test_printer_now(self):
+        from presence.turns import printer_now
+        self.assertIsNone(printer_now(None))
+        self.assertEqual(printer_now({"state": "idle"}), "the 3D printer is idle")
+        self.assertEqual(printer_now({"state": "off"}), "the 3D printer is off")
+        printing = printer_now({"state": "printing", "file": "bracket", "percent": 40,
+                                "minutes_left": 30})
+        self.assertIn("printing bracket: 40%", printing)
+        # review (4.5 PR 5): told already, or cancelled, a print may still be on the bed: not
+        # "idle", only that it isn't printing; a state it doesn't know says nothing
+        for state in ("finished", "failed", "cancelled"):
+            self.assertEqual(printer_now({"state": state, "file": "bracket", "news": False}),
+                             "the 3D printer isn't printing", state)
+        self.assertIsNone(printer_now({"state": "warming"}))

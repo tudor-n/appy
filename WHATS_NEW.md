@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.4
+- Now and then you bring up what he's doing on the laptop yourself.
+
 ## jv4.5.3
 - "Grab the whiteboard": you read it through Dummy's camera and file it as a desk note, with its diagrams on the tablet.
 

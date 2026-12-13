@@ -396,6 +396,11 @@ _OPENER_ANGLES = {
                  "plainly in its own words; you're his partner checking in, not a secretary "
                  "reading a list. If a later line says it's partly or mostly done, mention that "
                  "and ask whether the rest is sorted too",
+    # 4.5 PR 5: what he's on, on the laptop (presence/screen.py), never more than that
+    # live check 12 Dec: told only "Claude Code on appy, for the last 40 min", 4 of 6 talked
+    # about the quiet instead
+    "screen": "make one light remark about what he's on, naming it (not about the quiet), "
+              "from only this fact; don't guess what he's doing in it",
 }
 
 
@@ -457,6 +462,40 @@ def event_turn(event: str, place: str, hour: int, offer_music: bool, clock_text:
                 f"it, in your own words, naming exactly those ({on}); you may ask whether to "
                 f"switch them off, as one yes/no question. No other offer. {NO_NAME}")
     raise ValueError(f"unknown event: {event}")
+
+
+# Screen events (Appy 4.5 PR 5, presence/screen.py): what each one asks for
+_SCREEN_ANGLES = {
+    # live check 12 Dec: "Welcome back to the terminal" (3 of 3) never said which project
+    "stretch": "react to how long he's been on it, naming it, in your own words",
+    "opened": "react to him opening it, naming it, in your own words",
+    "back": "welcome him back to it, naming the project, in your own words",
+}
+
+
+def screen_turn(kind: str, fact: str, place: str, hour: int, also: str = "") -> str:
+    """A line about what he's doing on the laptop: a long stretch, a notable app just opened, or
+    back on a project after days away (`fact`, one real thing from presence/screen.py). `also`:
+    one more thing that's true and may tie in (the printer, for the slicer)."""
+    angle = _SCREEN_ANGLES.get(kind, _SCREEN_ANGLES["opened"])
+    extra = f" Also true right now: {also.strip().rstrip('.')}." if also else ""
+    return (f"[presence] On the laptop: {fact.strip().rstrip('.')}. He's {_where(place)}, and "
+            f"it's {_part_of_day(hour)}.{extra} Say one short, spoken line: {angle}. Only what's "
+            f"given: don't guess what he's working on or what's in it. At most one question, "
+            f"only at the end; no offer, no list. {NO_NAME}")
+
+
+def printer_now(p: dict | None) -> str | None:
+    """The printer's state in words, for a line about the slicer (None: no printer known, or a
+    state it has no words for)."""
+    if not p:
+        return None
+    if fact := _printer_fact({"file": "", "error": None, "percent": 0, "minutes_left": 0, **p}):
+        return fact
+    # told already, or cancelled: a print may still sit on the bed, so not "idle" (review)
+    return {"off": "the 3D printer is off", "idle": "the 3D printer is idle",
+            "finished": "the 3D printer isn't printing", "failed": "the 3D printer isn't printing",
+            "cancelled": "the 3D printer isn't printing"}.get(p.get("state"))
 
 
 def backoff_turn() -> str:

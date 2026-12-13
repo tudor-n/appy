@@ -41,6 +41,10 @@ FRIENDLY = {
     "org.kde.dolphin": "the file manager", "dolphin": "the file manager",
     "dev.dummy.desktop": "Dummy's app", "dev.atlas.desktop": "ATLAS",
     "kicad": "KiCad", "org.kicad.kicad": "KiCad",
+    # its editors and tools, opened from the project window or on their own: still KiCad
+    **{name: "KiCad" for tool in ("pcbnew", "eeschema", "gerbview", "pcb_calculator",
+                                  "pcbcalculator", "pl_editor", "pleditor", "bitmap2component")
+       for name in (tool, f"org.kicad.{tool}")},
     "systemsettings": "System Settings", "org.kde.kate": "Kate",
     "discord": "Discord", "com.discordapp.discord": "Discord",
     "com.rtosta.zapzap": "WhatsApp", "zapzap": "WhatsApp",
@@ -153,6 +157,7 @@ class Activity:
         self._stretch: tuple[str, float] | None = None  # (place, start)
         self._left: dict[str, tuple[float, float]] = {}  # place -> (its stretch's start, left at)
         self._gone: tuple[str | None, float] | None = None  # (place, when) nothing came to the front
+        self._away_since: float | None = None  # first tick that found him away (counting False)
         self._switches: deque = deque(maxlen=SWITCHES_KEPT)
         self._opened: deque = deque(maxlen=SWITCHES_KEPT)
         self._listeners: list[Callable[[str, dict], None]] = []
@@ -378,8 +383,17 @@ class Activity:
         return False
 
     # -- time -------------------------------------------------------------------------------------
+    def _restart_stretch(self, now: float) -> None:
+        """He wasn't at the laptop for longer than STRETCH_GRACE_S (away, or it slept): what's
+        in front now starts a fresh stretch, and no detour carries an old one on (4.5 PR 5
+        review: "1 h 30 min straight" after an hour out of the room, "10 h" after a night)."""
+        self._left, self._gone = {}, None
+        self._stretch = (self.place(), now) if self._current is not None else None
+
     def _accrue(self, now: float) -> None:
         gap, self._last = now - self._last, now
+        if gap > STRETCH_GRACE_S:  # the laptop slept (no ticks)
+            self._restart_stretch(now)
         if gap <= 0 or gap > MAX_GAP_S:
             return
         day = effective_day(now)
@@ -394,7 +408,13 @@ class Activity:
         except Exception:
             counting = True
         if not counting:
+            if self._away_since is None:
+                self._away_since = now
             return
+        if self._away_since is not None:
+            if now - self._away_since > STRETCH_GRACE_S:
+                self._restart_stretch(now)
+            self._away_since = None
         apps = self._day["apps"]
         apps[cur["app"]] = round(apps.get(cur["app"], 0) + gap, 1)
         if cur["project"]:
@@ -403,10 +423,17 @@ class Activity:
         self._dirty = True
 
     def tick(self) -> None:
-        """Every TICK_S: count the time, and look for a Claude started since the switch."""
+        """Every TICK_S: count the time, and look for a Claude started (or another project, a
+        terminal tab switch) since the switch. The time so far is the old place's; a new place
+        moves the stretch, as a switch of window does (4.5 PR 5 review)."""
         with self._lock:
+            now = self._clock()
+            self._accrue(now)
+            before = self.place()
             self._scan_claude()
-            self._accrue(self._clock())
+            place = self.place()
+            if before is not None and place is not None and place != before:
+                self._move_stretch(before, place, now)
 
     def _load(self, day: date) -> dict:
         blank = {"date": day.isoformat(), "apps": {}, "projects": {}, "switches": 0, "opened": {}}
@@ -452,11 +479,33 @@ class Activity:
             return {**self._current, "window": dict(self._current["window"])}
 
     def stretch(self) -> tuple[str, float] | None:
-        """(place, seconds) in the same place, a detour shorter than STRETCH_GRACE_S kept."""
+        """(place, seconds) in the same place, a detour shorter than STRETCH_GRACE_S kept. Away
+        from the laptop (presence, `counting`) or asleep longer than that starts it over."""
         with self._lock:
             if self._current is None or self._stretch is None:
                 return None
             return self._stretch[0], self._clock() - self._stretch[1]
+
+    def on_screen(self) -> dict | None:
+        """What's in front, read at once (4.5 PR 5 review: the place, the stretch and the totals
+        read apart could be two different windows): {"place", "seconds" (its stretch),
+        "since" (when the stretch started: the same stretch, the same number), "current" (as current()), "total" (today's time for that place: the project's for
+        Claude Code on one, the app's otherwise, None for Claude Code on no one project)}."""
+        with self._lock:
+            got = self.stretch()
+            cur = self.current()
+            if got is None or cur is None:
+                return None
+            place = self.place()
+            same = got[0] == place
+            seconds = got[1] if same else 0.0
+            since = self._stretch[1] if same else self._clock()
+            if cur["claude"]:
+                total = self._day["projects"].get(cur["project"], 0) if cur["project"] else None
+            else:
+                total = self._day["apps"].get(cur["app"], 0)
+            return {"place": place, "seconds": seconds, "since": since, "current": cur,
+                    "total": total}
 
     def hint(self) -> str:
         """The line on Tudor's turns, or "" when nothing's known."""

@@ -22,7 +22,8 @@ from typing import Callable
 
 from presence.remarks import REPLY_S
 
-KINDS = ("room", "moment", "follow_up", "idea", "memory", "loose_end")  # loose_end: 4.4 PR 4
+# loose_end: 4.4 PR 4; "screen": what he's on, on the laptop (4.5 PR 5, presence/screen.py)
+KINDS = ("room", "moment", "follow_up", "idea", "memory", "loose_end", "screen")
 
 
 class OpenerClock:

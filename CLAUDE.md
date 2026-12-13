@@ -48,7 +48,7 @@ Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and w
 
 ## Screen sight
 
-`look.py` (the `look` tool: Spectacle screenshot, cropped to the active window's monitor, described by Gemma in a side call), `activity.py` (what Tudor is in, from a KWin script's window events: current app, Claude Code project, today's time, the `now` hint, `is_looking_at` for Claude sessions), `kwin.py` (KWin scripting and the `org.appy.Activity` D-Bus service), `kwin_scripts/` (the watcher, close and raise scripts), `apps.py` (the `apps` tool: open via .desktop matching, close via `closeWindow()`, list). Tests never touch the real bus, KWin, Spectacle or the Mac.
+`look.py` (the `look` tool: Spectacle screenshot, cropped to the active window's monitor, described by Gemma in a side call), `activity.py` (what Tudor is in, from a KWin script's window events: current app, Claude Code project, today's time, the `now` hint, `is_looking_at` for Claude sessions), `kwin.py` (KWin scripting and the `org.appy.Activity` D-Bus service), `kwin_scripts/` (the watcher, close and raise scripts), `apps.py` (the `apps` tool: open via .desktop matching, close via `closeWindow()`, list). `presence/screen.py` (screen remarks: the stretch, opened-app and back-to-a-project event lines and the `screen` opener kind, said through 4.4's opener machinery in `presence/remarks.py`). Tests never touch the real bus, KWin, Spectacle or the Mac.
 
 ## Claude Code
 

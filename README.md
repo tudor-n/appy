@@ -515,6 +515,21 @@ apps.
   terminal titled "dummy : claude"). With several windows of an app he closes the active one or
   asks which. A word that's only part of a name ("open the spec", "kill the system") isn't acted
   on: he asks "did you mean Spectacle?". He won't close the terminal he runs in or his overlay.
+- **Screen remarks** (`presence/screen.py`, 4.5 PR 5): now and then Appy brings up what Tudor is
+  doing, through the same openers, spacing and backing off as 4.4's (see "Openers" under
+  Presence). Three event lines: a long stretch in one app or project (90 min at the desk; a
+  detour under 2 min doesn't end it, time at the workbench or out of the room doesn't count), a
+  notable app just opened and in front (Bambu Studio, with how the printer is, KiCad and its
+  editors, Dummy's app; `APPY_SCREEN_APPS=KiCad,FreeCAD` sets the list, with the names Appy gives
+  the apps: its own friendly names in `activity.py`, else the app's menu name;
+  `APPY_SCREEN_APPS=none` turns these lines off), and coming
+  back to a Claude Code project after 3+ days away (once he's been on it 5 min). And a `screen`
+  opener that takes its turn with the other kinds: what he's on and for how long, or today's
+  total for it. Only while the cameras have him settled at the desk, banter only, each thing at
+  most once a day (remembered with the greeting seeds, so a restart doesn't repeat it), never on
+  a window switch, never a window title, nothing about messengers. Two of them unanswered and he
+  backs off as for any opener. `APPY_SCREEN_REMARKS=0` turns them off; so do `APPY_ACTIVITY=0`
+  and `APPY_OPENERS=0`. `dev/check_screen_remarks.py` checks what the model says.
 - **Checks:** `dev/check_look.py [--at screen|screens|window]` takes a real screenshot and asks
   the Mac (timings and the description). `dev/check_activity.py [seconds]` loads the watcher for
   a while and prints what Appy would know. Both unload the KWin script when done.

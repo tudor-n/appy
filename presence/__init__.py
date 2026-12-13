@@ -7,6 +7,7 @@ Appy treats him as in the room and says no hello or bye.
 
 import os
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -20,7 +21,7 @@ from presence.remarks import LIVELY, Remarks, Timings
 from presence.state import read_state
 from presence.turns import (READS, _room_facts, backoff_turn, break_turn, bye_turn, event_turn,
                             hello_turn, hello_with_news, offer_keys, opener_turn, printer_busy,
-                            remark_turn, room_turn)
+                            printer_now, remark_turn, room_turn, screen_turn)
 
 __all__ = ["Hub", "build", "hello_turn", "bye_turn", "remark_turn", "break_turn",
            "remarks_for"]
@@ -53,18 +54,22 @@ def build(queue: Callable[[str, str | None], None], mode: Callable[[], str],
 
 def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str],
                 state: Callable[[str], dict] | None, env,
-                on_printer_said: Callable[[str, str], None] | None = None) -> Remarks:
+                on_printer_said: Callable[[str, str], None] | None = None, *,
+                clock: Callable[[], float] = time.monotonic,
+                hour: Callable[[], int] | None = None, rng=None, sync: bool = False) -> Remarks:
     """The remark rules (PR 2b), wired to say what's due: what's on is read in a background
     thread (state(place) gives the readers, see presence/state.py), then the turn is queued as
     "remark" for main.py, which reports back whether it was said. Openers, event lines and the
-    back-off (4.4 PR 3) are queued as "proactive"; APPY_OPENERS=0 turns them off."""
+    back-off (4.4 PR 3), screen lines too (4.5 PR 5), are queued as "proactive"; APPY_OPENERS=0
+    turns them off. `clock`, `hour`, `rng` and `sync` (say in the ticking thread) are for the
+    simulated afternoon."""
     calm = env.get("APPY_PRESENCE_CALM", "").strip() == "1"
     if calm:
         print("[presence] calm timings (APPY_PRESENCE_CALM)")
-    openers = OpenerClock() if env.get("APPY_OPENERS", "1").strip() != "0" else None
+    openers = OpenerClock(clock=clock, rng=rng) if env.get("APPY_OPENERS", "1").strip() != "0" else None
     if openers is None:
         print("[presence] openers off (APPY_OPENERS=0)")
-    kinds = Kinds()  # the opener kinds take turns, across openers
+    kinds = Kinds(rng)  # the opener kinds take turns, across openers
 
     marks: list[tuple[str, str]] = []  # what the queued corner remark told about the printer
     asked: list[dict] = []  # the loose end the queued opener asks about (4.4 PR 4)
@@ -113,12 +118,20 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             if event == "late":
                 return event_turn(event, place, hour, False,
                                   clock_text=datetime.now().strftime("%H:%M"))
+            if event == "screen":
+                return screen_line(place, hour)
             return event_turn(event, place, hour, False, devices=remarks.idle_words())
         now = read_state(state(place) if state else {})
         mine = {k: v for k, v in now.items() if k in READS.get(place, ())}
         topics = remarks.topics
         room = bool(_room_facts(place, mine) or offer_keys(place, now))
-        kind = kinds.pick((["room"] if room else []) + (topics.kinds() if topics else []))
+        screen = screen_topic(place)
+        kind = kinds.pick((["room"] if room else []) + (topics.kinds() if topics else [])
+                          + (["screen"] if screen else []))
+        if kind == "screen":  # what he's on, on the laptop (4.5 PR 5)
+            remarks.opener_is("screen")  # held to the desk until it's said
+            remarks.screen.used(screen)
+            return opener_turn("screen", screen.text, place, hour)
         # at the workbench, Dummy's loose ends first (spec PR 4: place-aware)
         prefer = (lambda t: (t.data or {}).get("project") == "dummy") \
             if kind == "loose_end" and place == "workbench" else None
@@ -133,6 +146,30 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
         if kind == "loose_end" and topic.data:
             asked.append(topic.data)
         return opener_turn(kind, topics.render(topic), place, hour)
+
+    def screen_line(place: str, hour: int) -> str | None:
+        """A due screen event's line (4.5 PR 5); the slicer's also says how the printer is."""
+        ev = remarks.screen_event()
+        if ev is None:
+            remarks.result(False)
+            return None
+        also = ""
+        if ev.place == "Bambu Studio" and state:  # spec 2c: "can tie into printer status"
+            readers = state(place)
+            if "printer" in readers:
+                also = printer_now(read_state({"printer": readers["printer"]}).get("printer")) \
+                    or ""
+        return screen_turn(ev.kind, ev.fact, place, hour, also=also)
+
+    def screen_topic(place: str):
+        """The screen opener's fact, only at the desk (presence/screen.py), or None."""
+        if remarks.screen is None or place != "desk":
+            return None
+        try:
+            return remarks.screen.topic()
+        except Exception as exc:
+            print(f"[presence] screen: {type(exc).__name__}: {exc}")
+            return None
 
     def on_result(said: bool) -> None:  # a said corner remark told the printer's news
         done, marks[:] = list(marks), []
@@ -150,8 +187,15 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
                 except Exception as exc:
                     print(f"[presence] printer said: {type(exc).__name__}: {exc}")
 
-    remarks = Remarks(lambda *due: threading.Thread(target=say, args=due, daemon=True).start(),
-                      mode, Timings() if calm else LIVELY, on_result=on_result, openers=openers)
+    def spawn(*due):
+        if sync:
+            say(*due)
+        else:
+            threading.Thread(target=say, args=due, daemon=True).start()
+
+    remarks = Remarks(spawn, mode, Timings() if calm else LIVELY, clock=clock,
+                      on_result=on_result, openers=openers, rng=rng,
+                      **({"hour": hour} if hour is not None else {}))
     return remarks
 
 
