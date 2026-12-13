@@ -40,6 +40,13 @@ class UiBridgeTests(unittest.TestCase):
         bridge.mode("banter")
         self.assertEqual(sent, [{"type": "mode", "value": "banter"}])
 
+    def test_a_tablet_note_is_sent(self):
+        bridge = UiBridge()
+        sent = []
+        bridge.emit = sent.append
+        bridge.note("n-1", "M3 x 12\nfour", "14:02")
+        self.assertEqual(sent, [{"type": "note", "id": "n-1", "text": "M3 x 12\nfour", "at": "14:02"}])
+
     def test_replays_only_the_latest_status(self):
         bridge = UiBridge()
         bridge.status("booting")

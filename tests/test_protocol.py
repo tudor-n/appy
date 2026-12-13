@@ -103,6 +103,21 @@ class ProtocolDriftTests(unittest.TestCase):
     def test_status_states_are_known_to_ui(self):
         self.assertLessEqual(PYTHON_STATES, set(rust_enum("AppyState").values()))
 
+    def test_tablet_note_matches_rust_variant(self):
+        from ui_bridge import UiBridge
+
+        sent = []
+        bridge = UiBridge()
+        bridge.emit = sent.append
+        bridge.note("n-1", "text", "14:02")
+        (payload,) = sent
+        src = PROTOCOL_RS.read_text()
+        block = re.search(r"\n    Note \{(.*?)\n    \},", src, re.DOTALL)
+        self.assertIsNotNone(block, "BackendEvent::Note not found in protocol.rs")
+        fields = set(re.findall(r"^\s+(\w+): String,", block.group(1), re.MULTILINE))
+        self.assertEqual(fields | {"type"}, set(payload))
+        self.assertEqual(payload["type"], snake("Note"))
+
     def test_memory_kinds_and_decisions_match(self):
         kinds = set(rust_enum("MemoryKind").values()) - {"other"}
         self.assertEqual(kinds, set(MEMORY_KINDS))

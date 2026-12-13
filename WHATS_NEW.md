@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.0
+- The workbench tablet is your screen: "put that on the tablet" shows a screenshot, a whiteboard capture or what you write there, and the notes he types on it reach you.
+
 ## jv4.4.3
 - Now and then, in a quiet moment, you ask about a loose end in his projects: a bug he never got back to, an idea not built yet, an open task, or one his journal says may be done already. One question, as his partner checking in.
 - His answer closes it: done gets ticked off or noted in the journal, "drop it" drops it for good, and "not yet" just waits.

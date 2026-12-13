@@ -231,6 +231,9 @@ class Agent:
         # next user message instead.
         self._memory_notes: list[str] = []
         self._memory_lock = threading.Lock()
+        # Other things that happened since the last turn (a note typed on the tablet), each a
+        # bracketed line: they ride on the next message and stay in the history
+        self._next_notes: list[str] = []
         # note_attach.NoteAttacher: puts the memory notes a message names in front of it
         self.note_attacher = note_attacher
 
@@ -256,6 +259,13 @@ class Agent:
         """Tell Appy about a memory change on his next turn (any thread)."""
         with self._memory_lock:
             self._memory_notes.append(line)
+
+    def note_for_next_turn(self, line: str) -> None:
+        """A line for Appy's next turn (any thread), e.g. a note typed on the tablet. It goes in
+        front of that message and, unlike `hint`, stays in the history ("what did I just
+        write?" works later on)."""
+        with self._memory_lock:
+            self._next_notes.append(line)
 
     @property
     def recent_tools(self) -> frozenset[str]:
@@ -377,6 +387,7 @@ class Agent:
         checkpoint = len(self.messages)
         with self._memory_lock:
             notes, self._memory_notes = self._memory_notes, []
+            asides, self._next_notes = self._next_notes, []
         attached_block, attached = "", []
         if self.note_attacher is not None:
             try:
@@ -386,6 +397,7 @@ class Agent:
         parts = []
         if notes:
             parts.append(f"[Memory changed since your last reply: {' | '.join(notes)}]")
+        parts.extend(asides)
         if attached_block:
             parts.append(attached_block)
         content = "\n\n".join(parts + [user_text] + ([hint] if hint else []))
@@ -404,6 +416,7 @@ class Agent:
             del self.messages[checkpoint:]
             with self._memory_lock:  # Appy never saw them: keep them for the next turn
                 self._memory_notes[:0] = notes
+                self._next_notes[:0] = asides
             if attached:
                 self.note_attacher.release(attached)
             print(f"\n[llm error] {type(exc).__name__}: {exc}\n")

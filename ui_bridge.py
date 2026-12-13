@@ -242,6 +242,11 @@ class UiBridge:
         """A desk action failed: shown in the chat."""
         self.emit({"type": "desk_error", "text": text})
 
+    def note(self, note_id: str, text: str, at: str):
+        """A note typed on the tablet: a "from the tablet" bubble that copies on click.
+        `at` is its time, "14:02"."""
+        self.emit({"type": "note", "id": note_id, "text": text, "at": at})
+
     def widget(self, card: dict):
         """Show a card next to Appy; `card` carries its own "widget" kind (see PROTOCOL.md)."""
         self.emit({"type": "widget", **card})
