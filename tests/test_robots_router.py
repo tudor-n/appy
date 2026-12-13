@@ -29,7 +29,13 @@ class StopWordTests(unittest.TestCase):
                           ("dummy stop, bad boy", "dummy"), ("stop dummy, good boy", "dummy"),
                           ("no dummy stop bad boy", "dummy"), ("dummy stop thanks", "dummy"),
                           ("Dummy, stop! Thank you.", "dummy"), ("naughty dummy, stop", "dummy"),
-                          ("shame on you dummy, stop", "dummy")]:
+                          ("shame on you dummy, stop", "dummy"),
+                          # verify 13 Dec: #75's other cheers and its insults too ("dummy stop, you
+                          # idiot" waited 5.2 s for his dance to end)
+                          ("dummy stop, good job", "dummy"), ("dummy stop, well done", "dummy"),
+                          ("dummy stop, you idiot", "dummy"), ("dummy stop you stupid robot", "dummy"),
+                          ("stop dummy, nice work", "dummy"), ("dummy stop, you're useless", "dummy"),
+                          ("stop, great job dummy", "dummy")]:
             self.assertEqual(stop_target(text), who, text)
 
     def test_not_stops(self):
@@ -37,7 +43,8 @@ class StopWordTests(unittest.TestCase):
                      "can you stop playing this song", "stop reminding me", "unstoppable",
                      "no no no", "wait", "hold on", "I'll stay here", "that's all, stop the timer",
                      "Dummy, stop the music for me", "stop stop stop stop stop stop stop stop stop stop stop",
-                     "good boy", "thanks dummy", "stop being a bad boy, dummy"]:
+                     "good boy", "thanks dummy", "stop being a bad boy, dummy", "did dummy stop?",
+                     "are you stopping"]:
             self.assertIsNone(stop_target(text), text)
 
     def test_named(self):

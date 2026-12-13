@@ -54,13 +54,16 @@ _KIND = (r"(?P<kind>who'?s\s+(?:a|the)\s+good\s+boy|good\s+(?:boy|job|robot)|wel
 _FILL = (r"(?:(?:that|i\s+said|i\s+say|we\s+said)\s+)*"
          r"(?:(?:he'?s|he\s+is|you'?re|you\s+are|he\s+did|you\s+did)\s+)?(?:(?:a|such\s+a|really|very|so)\s+)*")
 _MINE = r"(?:\s+(?:from|for)\s+me)?"
-_FOR = r"(?:\W+for\s+(?!me\b)\w.*?)?"  # "thank you for the pliers", "thanks for bringing it": still a cheer
+# "thank you for the pliers", "thanks for bringing it": still a cheer. Never past a clause break or
+# an "and/now/then" + a command word: an order may follow ("thanks for the help, now wave": _without_cheer)
+_FOR = rf"(?:\W+for\s+(?!me\b)\w(?:(?!\s+(?:and|now|then)\s+(?:to\s+)?(?:{_VERBS})\b)[^,.;:!?])*)?"
 # "he did great", "you're stupid" (QA 13 Dec): his hearing knows no such words, so they go as his
 # own (praise "good job"; his "no" reaction's insults: a head shake)
 _ADV = r"(?:(?:so|really|very|just|totally|such\s+a|a|an)\s+)*"
 _WORDS = (rf"(?:(?:he|you)\s+(?:did|was|were)\s+{_ADV}(?P<great>great|amazing|brilliant|awesome|fantastic)"
           rf"|(?:he'?s|he\s+is|you'?re|you\s+are)\s+{_ADV}(?P<rude>stupid|dumb|useless|idiot)|you\s+(?P<rude2>idiot|stupid|dumb))")
 _RUDE = {"stupid": "you're stupid", "dumb": "you're dumb", "idiot": "you idiot", "useless": "are you useless"}
+_GREAT = ("great", "amazing", "brilliant", "awesome", "fantastic")
 _CHEER = [
     re.compile(_LEAD + rf"(?:tell|let)\s+{_DUMMY}(?:\s+know)?\s+{_FILL}{_KIND}{_MINE}{_FOR}" + _TAIL, re.IGNORECASE),
     re.compile(_LEAD + rf"say\s+{_KIND}\s+to\s+{_DUMMY}{_MINE}{_FOR}" + _TAIL, re.IGNORECASE),
@@ -78,6 +81,9 @@ _QUOTED = re.compile(_LEAD + r"tell\s+(?:him|it)\s+[\"'](?P<quote>.+)[\"']\W*$",
 # job of Tudor's (robots.Robots.tool_dummy)
 CHEERS = {"who's a good boy", "good boy", "good job", "good robot", "well done", "thank you", "thanks",
           "thanks a lot", "bad boy", "bad robot", "naughty", "shame on you", *_RUDE.values()}
+# Their words, which a stop may come with and still be one ("Dummy, stop, you idiot": robots.router)
+CHEER_WORDS = frozenset(w for p in (*CHEERS, "great nice job work such", *_GREAT)
+                        for w in re.findall(r"[a-z']+", p)) - {"are", "who's"}
 
 # A cheer said with an order (QA 13 Dec: "dummy wave, good boy" went out whole, unknown to him;
 # "dummy pick up the pliers, thanks" picked "pliers thanks"): the order goes alone
@@ -86,6 +92,13 @@ _CHEER_AFTER = re.compile(rf"^(?P<order>.*?\w)(?P<sep>\W*)\s+(?:(?:and|now)\s+)?
 _ANY_KIND = _KIND.replace("?P<kind>", "?:")
 _CHEER_BEFORE = re.compile(_LEAD + rf"(?:{_DUMMY}\W+{_FILL}{_ANY_KIND}|{_ANY_KIND}\W+{_DUMMY})\W+"
                            rf"(?:(?:and|now|then|so)\W+)*(?P<order>\w.*)$", re.IGNORECASE)
+# Where a cheer may end and an order start: a clause break, or "and/now/then" ("tell dummy thanks for
+# the pliers and to put them back")
+_BREAK = re.compile(r"[,.;:!?]+\s*|\s+(?=(?:and|now|then)\b)", re.IGNORECASE)
+_JOIN = re.compile(r"^(?:(?:and|now|then|so|also|to|please)\W+)*", re.IGNORECASE)
+# Talk after a thanks, not an order (verify 13 Dec: "thanks dummy, no need" went as dummy("no need"))
+_JUST_TALK = re.compile(r"^(?:no|nope|yes|yeah|ok(?:ay)?|let'?s|let\s+(?:me|us)|that'?s\s+(?:all|it|enough)"
+                        r"|never\s*mind|not\s+now)\b", re.IGNORECASE)
 # ...but not one the order is about ("dummy, say thank you", "dummy, do a good job"), unless a comma
 # or a full stop parts them
 _TAKES_IT = {"say", "said", "do", "show", "a", "an", "the", "such", "so", "very", "really", "being", "be",
@@ -111,11 +124,19 @@ def _cheer(said: str) -> str | None:
 
 
 def _without_cheer(said: str) -> tuple[str, dict] | None:
-    """The order in a line that also cheers him ("dummy wave, good boy"), or None."""
+    """The order in a line that also cheers him ("dummy wave, good boy"), or None. A cheer with
+    talk after it ("thanks dummy, no need") is the cheer alone."""
+    for b in _BREAK.finditer(said):  # "<cheer>, <order>": "thank you dummy for the help, now wave"
+        if not (cheer := _cheer(said[:b.start()])) or not (rest := _JOIN.sub("", said[b.end():]).strip()):
+            continue
+        if _JUST_TALK.match(rest):
+            return "dummy", {"say": cheer}
+        if req := robot_request(f"Dummy, {rest}", cheers=False):
+            return req
     if (m := _CHEER_AFTER.match(said)) and (m["sep"].strip() or m["order"].lower().split()[-1] not in _TAKES_IT):
         if req := robot_request(m["order"], cheers=False):
             return req
-    if m := _CHEER_BEFORE.match(said):
+    if (m := _CHEER_BEFORE.match(said)) and not _JUST_TALK.match(m["order"]):
         return robot_request(f"Dummy, {m['order']}", cheers=False)
     return None
 

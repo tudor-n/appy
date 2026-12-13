@@ -407,10 +407,11 @@ class Robots:
         say = str(say or "").strip()
         if not say:
             return _json({"error": "Say what Dummy should do, like 'pick up the pliers' or 'up 3 cm'."})
-        if stop_target(say):  # never behind the wait below: straight out
+        heard = said_to_dummy(say)  # as he knows it ("you did great" -> "good job"; an order without its thanks)
+        if stop_target(say) or stop_target(heard):  # never behind the wait below: straight out
             self.stop(["dummy"])
             return _json({"ok": True, "done": "stopped"})
-        say = said_to_dummy(say)  # as he knows it ("you did great" -> "good job"; an order without its thanks)
+        say = heard
         # praise, thanks or a scold is his reaction, not a job: it never waits for one or cuts one
         # off (his gesture waits out a pick; his mood hears it at once), and no "finished" turn
         cheer = is_cheer(say)
