@@ -88,6 +88,7 @@ class EventPump:
         self.synced = False  # the robot has answered once: `since` is where this Appy came in
         self.boot = None  # the robot's per-process id, if it sends one ("boot")
         self.up = False  # the robot answered the last poll
+        self.breaks = 0  # times it stopped answering after it had answered (any restart is one)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -104,6 +105,7 @@ class EventPump:
         # the backlog
         got = self.link.events(self.since, self.mode(), self.wait if self.synced else 0)
         if not isinstance(got, dict) or "error" in got:
+            self.breaks += self.up
             self.up = False
             return False
         self.up = True

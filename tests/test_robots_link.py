@@ -234,6 +234,33 @@ class EventPumpTests(unittest.TestCase):
             self.assertTrue(self.pump.poll_once())
         self.assertEqual(seen, [1, 2])
 
+    def test_a_failing_restart_handler_doesnt_stop_the_pump(self):
+        def boom():
+            raise RuntimeError("boom")
+        self.pump.on_restart = boom
+        self.pump.synced, self.pump.since = True, 40
+        self.robot.answers["/appy/events"] = {"seq": 1, "events": [{"seq": 1, "kind": "live"}]}
+        with unittest.mock.patch("builtins.print"):
+            self.assertTrue(self.pump.poll_once())
+        self.assertEqual([e["seq"] for e in self.got], [1])
+        self.assertEqual(self.pump.since, 1)
+
+    def test_breaks_count_each_time_contact_is_lost(self):
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 0)  # never had contact: nothing lost
+        self.feed(self.BACKLOG)
+        self.pump.poll_once()
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.pump.poll_once()
+        self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 1)  # one outage, however many polls fail in it
+        self.feed(self.BACKLOG)
+        self.pump.poll_once()
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 2)
+
     def test_unreachable_marks_down(self):
         pump = EventPump(RobotLink("Dummy", f"http://127.0.0.1:{free_port()}", timeout=0.3),
                          lambda: "banter", self.got.append, wait=0)

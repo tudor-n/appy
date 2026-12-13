@@ -110,7 +110,7 @@ class Robots:
         self.run = run or (lambda fn: threading.Thread(target=fn, daemon=True).start())
         self.router = Router(mode, clock)
         self._talk_q = None  # Appy talking on/off, for Dummy's ear (_talking)
-        self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked, when)
+        self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked, when, pump.breaks then)
         self.unclaimed: dict = {}  # job id -> (its "done" event, when it came)
         self.last_report = -REPORT_GAP_S
         self.lock = threading.Lock()
@@ -118,6 +118,7 @@ class Robots:
                      if dummy else None)
         if dummy is not None:
             dummy.on_bedtime = self._bedtime
+            dummy.breaks = lambda: self.pump.breaks
         self.banter = Banter(clock, chatty)  # Appy's own lines to Dummy (robots/banter.py)
         self._turn = ("", "")  # the running turn's (text, source)
         self._tudor_asked = False  # the running turn passed a request of Tudor's on to Dummy
@@ -298,11 +299,15 @@ class Robots:
 
     def dummy_restarted(self) -> None:
         """His app restarted (the pump saw it): his job ids start over at 1, so the old ones would
-        claim the new run's jobs, and a waited-for bedtime would cut his power on someone else's."""
+        claim the new run's jobs, and a waited-for bedtime would cut his power on someone else's.
+        Any restart breaks the long poll: a job sent since the last break went to the new run (a
+        wake-up after his app was closed) and stays; with no break at all, every job is old."""
+        breaks = self.pump.breaks
         with self.lock:
-            self.jobs, self.unclaimed = {}, {}
+            self.jobs = {k: v for k, v in self.jobs.items() if breaks and v[3] == breaks}
+            self.unclaimed = {}
         print("[robots] Dummy's app restarted: his old jobs are forgotten")
-        if self.dummy.forget_jobs():
+        if self.dummy.forget_jobs(breaks):
             self._bedtime(False, "his app restarted before he was parked, so his power stays on")
 
     def _register(self, job_id, kind: str, what: str) -> None:
@@ -316,7 +321,7 @@ class Robots:
             # over at 1 when the app restarts, and an old entry would claim a new job's "done"
             self.jobs = {k: v for k, v in self.jobs.items() if now - v[2] <= JOB_KEEP_S}
             if early is None:
-                self.jobs[job_id] = (kind, what, now)
+                self.jobs[job_id] = (kind, what, now, self.pump.breaks if self.pump else 0)
         if early is not None:
             self._job_done((kind, what), early[0])
 
