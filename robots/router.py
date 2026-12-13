@@ -40,7 +40,9 @@ _ANY_ROBOT = "|".join(_ROBOT_NAMES.values())
 _STOP_WORDS = {"stop", "freeze", "halt", "stay", "holdit"}
 _FILLER = {"hey", "ok", "okay", "please", "now", "rightnow", "appy", "and", "no", "nope", "wait",
            "whoa", "woah", "hold", "on", "it", "that", "moving", "tell", "make", "to", "you", "just",
-           "oh", "hang", "the", "robot", "arm", "both", "of"}
+           "oh", "hang", "the", "robot", "arm", "both", "of",
+           # a cheer or a scold with it is still a stop (QA 13 Dec: "dummy stop, bad boy" wasn't one)
+           "good", "bad", "boy", "thanks", "thank", "naughty", "shame"}
 _EVERYONE_WORDS = {"everyone", "everybody", "allofyou", "guys", "robots", "youtwo", "all"}
 _JOIN = [(re.compile(r"\bhold\s+it\b"), "holdit"), (re.compile(r"\bright\s+now\b"), "rightnow"),
          (re.compile(r"\ball\s+of\s+you\b"), "allofyou"), (re.compile(r"\byou\s+two\b"), "youtwo")]
