@@ -254,6 +254,42 @@ A plain "turn the LEDs on" gives pure white at full brightness (`default_white` 
 config.toml); a colour, tint or brightness on its own keeps the rest.
 `dev/check_led_strip_tools.py` checks live that the model picks the right settings.
 
+## Robots
+
+Dummy (the arm on the workbench, repo RobotArmControl) and, once her head is built, fifi (repo
+fifi), through their `/appy` API: plain HTTP on the same computer, never a page of theirs, so
+"a STOP button is on screen" stays true for them (Dummy: `docs/APPY.md`). Design:
+`docs/superpowers/specs/2026-12-12-robots-design.md`. Code: `robots/`.
+
+- **Waking up and bedtime.** "Wake up Dummy" switches on the strip's `usb` and `dummy` outlets,
+  waits for the arm, opens the DUMMY app, then Live on, the start pose and a stretch. "Put Dummy to
+  bed" parks him, waits until he's limp, closes the app and switches his outlet off; power is
+  never cut from an arm holding itself up (the power strip tool refuses it too).
+- **Live is the gate.** Appy drives Dummy only while Live is on; switching it off by hand locks
+  Appy out. Only the wake-up turns it on.
+- **Banter: Appy routes.** Everything said goes through Appy; he passes requests on with the
+  `dummy` tool (forced in code for clear ones: `robots/intents.py`), and says how it went when
+  Dummy's job finishes (a talk-only "robot" turn). Picks he asks for need no "yes".
+- **Focus: the robots answer to their own names.** "Dummy, ..." goes straight to Dummy's own
+  matcher, "fifi, ..." to fifi; everything else is Appy's, as without the robots, except a line
+  naming nobody within 8 s of one to a robot ("a bit more"); typed text is always his.
+- **Stop never waits for the model**: a named stop ("Dummy, stop") goes out at once and is
+  nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music).
+- **Two ears.** While Appy is there, Dummy's webcam mic forwards what it hears; a line both mics
+  brought counts once, and what it hears while Appy talks is Appy (`robots/router.py`).
+
+`.env`: `DUMMY_URL` (default `http://127.0.0.1:8080`; empty: off; the tablet and the whiteboard
+use it too), `DUMMY_APP_CMD`,
+`DUMMY_CLOSE_CMD`, `FIFI_URL` (empty: fifi isn't online yet).
+
+**Chatty test mode** (`APPY_ROBOTS_CHATTY=1`, off by default): to watch Appy and Dummy interact
+without waiting. Appy's digs come every 45 s at most (not 15 min), his own gesture orders and
+grudging praise every 60 s (not 30 and 60 min), no dig for 10 s after a Dummy report (not 2 min),
+Dummy's reports get a line every 10 s (not 1 min), and the strip is read every 30 s so Dummy's idle
+line comes after 90 s away from the bench (not an hour). Startup logs `[robots] chatty test mode on`,
+and Appy says so when asked. Only the gaps change: stops, gestures-only orders of his own, the power
+guard, Live and focus work exactly as without it (`tests/test_robots_chatty.py`).
+
 ## 3D printer
 
 The Bambu Lab A1 in the lab corner, over the local network only (MQTT over TLS on port 8883,

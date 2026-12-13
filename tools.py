@@ -810,7 +810,47 @@ def power_strip_status() -> str:
 
 
 def power_strip_switch(outlet: str = "", on: bool = True) -> str:
+    if _power_strip and _robots is not None and (why := _robots.outlet_guard(outlet, on)):
+        return json.dumps({"error": why})
     return _power_strip.switch(outlet, on) if _power_strip else _NO_POWER_STRIP
+
+
+_robots = None  # robots.Robots (Dummy, fifi), set by main()
+_NO_ROBOTS = json.dumps({"error": "The robots aren't set up."})
+
+
+def set_robots(robots) -> None:
+    global _robots
+    _robots = robots
+
+
+def dummy(say: str = "") -> str:
+    return _robots.tool_dummy(say) if _robots else _NO_ROBOTS
+
+
+def dummy_power(on=True) -> str:
+    return _robots.tool_dummy_power(on) if _robots else _NO_ROBOTS
+
+
+def robot_status(robot: str = "dummy") -> str:
+    return _robots.tool_robot_status(robot) if _robots else _NO_ROBOTS
+
+
+def fifi(say: str = "") -> str:
+    return _robots.tool_fifi(say) if _robots else _NO_ROBOTS
+
+
+def robot_call(text: str) -> "ForcedCall | None":
+    """The forced call for a clear request about Dummy (robots/intents.py): only in banter, and
+    only while Dummy is set up. In focus Tudor talks to Dummy himself. The command is pinned:
+    Dummy's own matcher reads it, so the model's rewording ("retrieve the pliers") can't lose it."""
+    if _robots is None or _robots.dummy is None or _mode["value"] != "banter":
+        return None
+    from robots.intents import robot_request
+    if not (req := robot_request(text)):
+        return None
+    name, args = req
+    return ForcedCall(name, args, pinned=tuple(args))
 
 
 _led_strip = None  # a led_strip.LedStrip, set by main() when the strip CLI has a [light]
@@ -903,11 +943,33 @@ def look(at: str = "screen") -> str:
         return json.dumps({"error": "He's talking about the music, not his screen: answer without "
                                     "looking."})
     if about_a_robot(said):
-        return json.dumps({"error": LOOK_ROBOT_ERROR})
+        return json.dumps({"error": LOOK_ROBOT_ERROR + (
+            " robot_status tells whether Dummy is on, awake, busy or holding something."
+            if _robots is not None and _robots.dummy is not None else "")})
     return _look.look(at)
 
 
+# Dummy's app is his: the robots open it at wake-up and close it at bedtime, in order (Live,
+# start pose, parking). QA 12 Dec: "Dummy's app froze, restart it" made Gemma close it with apps,
+# then say it was back up. Closing it by itself could drop an arm that's holding itself up
+_DUMMY_APP_NAMES = re.compile(r"\b(?:dumm(?:y|ie)|dumby|(?:robot(?:ic)?\s+)?arm)\b", re.IGNORECASE)
+DUMMY_APP_CLOSE_ERROR = (
+    "Nothing was closed: Dummy's app is the robots' to open and close. Use dummy_power (on=false "
+    "parks him and closes it, on=true opens it and wakes him). If it froze, Tudor restarts it "
+    "himself: say so, don't say it's back up.")
+
+
+def _dummy_app(name: str) -> bool:
+    if _DUMMY_APP_NAMES.search(name or ""):
+        return True
+    from apps import ALIASES, _norm
+    return ALIASES.get(_norm(name or "")) == "dev.dummy.desktop"
+
+
 def apps(action: str = "", name: str = "") -> str:
+    if (str(action or "").strip().lower() == "close" and _robots is not None
+            and _robots.dummy is not None and _dummy_app(str(name or ""))):
+        return json.dumps({"error": DUMMY_APP_CLOSE_ERROR})
     return _apps.run(action, name) if _apps else json.dumps({"error": "Apps aren't set up."})
 
 
@@ -1072,6 +1134,10 @@ TOOL_MAP = {
     "look": look,
     "apps": apps,
     "whiteboard": whiteboard,
+    "dummy": dummy,
+    "dummy_power": dummy_power,
+    "robot_status": robot_status,
+    "fifi": fifi,
 }
 
 # Words that make a message about the weather. "cold"/"hot"/"warm" only about outside ("is it
@@ -2335,6 +2401,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
             return other
         if target != _mode["value"]:
             return ForcedCall("set_mode", {"mode": target})
+    if robot := robot_call(text):
+        return robot
     if _dj is not None and (music := music_call(user_text, strict=strict_music,
                                                 riff_state=_dj.riff_state,
                                                 names_artist=getattr(_dj, "names_artist",
@@ -2499,7 +2567,8 @@ def apps_call(text: str) -> ForcedCall | None:
         return ForcedCall("apps", {"action": "list"}) if getattr(_apps, "watching", False) else None
     if (opened := _APP_OPEN.match(text)) and _apps.index.confident(opened["name"]):
         return ForcedCall("apps", {"action": "open", "name": opened["name"]})
-    if (closed := _APP_CLOSE.match(text)) and _apps.is_open(closed["name"], strong=True):
+    if (closed := _APP_CLOSE.match(text)) and _apps.is_open(closed["name"], strong=True) and not (
+            _robots is not None and _robots.dummy is not None and _dummy_app(closed["name"])):
         return ForcedCall("apps", {"action": "close", "name": closed["name"]})
     return None
 
@@ -2526,7 +2595,7 @@ def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime
 # so asking again calls the tool again (and shows its card) instead of reusing old data.
 # "what's playing" answers go stale as fast as the weather
 STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "led_strip_status",
-                         "printer_status"})
+                         "printer_status", "robot_status"})
 
 
 # Tudor's words for the current turn, when it began, his message before ("remind me in a

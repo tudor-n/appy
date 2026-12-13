@@ -41,7 +41,7 @@ from agent import Agent, model_client
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
 from player import BackgroundPlayer
-from hearing import Ear
+from hearing import Ear, Heard
 from memory_client import MemoryClient, system_prompt
 from memory_review import MemoryReview
 from desk_attach import SpecAttacher
@@ -53,6 +53,8 @@ from led_strip import LedStrip
 from power_strip import PowerStrip
 from printer import Printer
 from printer_news import PrinterNews
+import robots as robots_pkg
+from robots import Robots
 from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
 from spotify import Spotify
@@ -82,23 +84,26 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
 SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup", "tablet",
-                "claude", "whiteboard")
+                "claude", "whiteboard", "robot")
 # The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
 # An alarm too (4.4 PR 2 review): its prompt can't say "no tools" (that stays in the history and
 # stopped his "push it to 4"), so the code holds it
 TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm", "proactive", "tablet", "claude",
-             "whiteboard")
+             "whiteboard", "robot")
 # Reported back to presence's remark rules, said or dropped: remarks, and the openers, event
 # lines and back-off of 4.4 PR 3 ("proactive")
 REMARK_LIKE = ("remark", "proactive")
 # How often the power strip is read for the idle-devices line (Dummy, the USB ports: 4.4 PR 3)
 DEVICES_EVERY_S = 300.0
+CHATTY_DEVICES_EVERY_S = 30.0  # APPY_ROBOTS_CHATTY=1: Dummy's idle line comes within a minute or two
 # Appy's own prompts, logged as "presence": the memory side leaves those out (not Tudor's words)
 LOGGED_AS_PRESENCE = ("remark", "printer", "startup", "proactive", "tablet", "claude",
-                      "whiteboard")
+                      "whiteboard", "robot")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
+# A robot's result ("Dummy picked up the pliers") is still news after Tudor spoke meanwhile
+ROBOT_REPORT_FRESH_S = 120.0
 # ...except these: something he asked for (a whiteboard capture's result). Never dropped as
 # stale; they wait behind his turn instead (self_started_waits), and are said in focus mode too
 NEVER_STALE = ("whiteboard",)
@@ -115,6 +120,8 @@ def self_started_is_stale(source: str, queued_at: float, last_user_turn: float,
     dropped: it waits behind his turn (it's marked fired already)."""
     if source == "alarm":
         return False
+    if source == "robot":  # a robot's report is still news after he spoke (robots)
+        return now - queued_at > ROBOT_REPORT_FRESH_S
     return last_user_turn >= queued_at or now - queued_at > SELF_STARTED_FRESH_S
 
 
@@ -123,7 +130,7 @@ def self_started_waits(pending: list[str], talking_since: float | None, now: flo
     """Whether a never-stale turn should wait (it's put back on the queue): a turn of his is
     queued behind it, or he started talking and his turn isn't in yet (for at most
     TALKING_WAIT_MAX_S after it was queued)."""
-    if any(source in ("voice", "text") for source in pending):
+    if any(source in ("voice", "text", "dummy_ear") for source in pending):  # Dummy's mic: his too
         return True
     if queued_at is not None and now - queued_at > TALKING_WAIT_MAX_S:
         return False
@@ -434,6 +441,26 @@ def main():
         on_printer_said=lambda job, kind: news.told(job, kind) if news else None)
     tools.set_presence(presence)
     music_now["hub"] = presence
+    # Dummy (the arm) and fifi, through their /appy API (robots/); Dummy's mic forwards what it
+    # hears while Appy routes, and those lines join the queue like his own ear's
+    robots = Robots.build(
+        power_strip, tools.current_mode,
+        queue_turn=lambda text: queue_self_started("robot", text),
+        put_heard=lambda text: on_dummy_heard(text))
+
+    def on_dummy_heard(text: str):
+        """A line from Dummy's mic, the moment it's heard: a stop goes out now; if it isn't Appy's
+        own voice, Tudor's talking (the quiet before an opener is over, as for Appy's ear)."""
+        robots.heard_now(text, "dummy_ear")
+        if not robots.hears_appy():
+            presence.heard_speech(music_now["playing"])
+        turn_queue.put(("dummy_ear", text, time.monotonic()))
+
+    tools.set_robots(robots)
+    # where Tudor is goes to Dummy (his personality): every move and arrival, and every 60 s
+    robots.place = presence.place
+    presence.on_place(robots.place_changed)
+    robots.start()
     if printer:
         def desk_projects():
             return project_names(desk_box["client"].projects()) if desk_box["client"] else None
@@ -525,6 +552,8 @@ def main():
     version = startup.read_version()
     if startup.version_line(version):
         prompt += "\n\n" + startup.version_line(version)
+    if robots.chatty:  # testing the robots: he can say so when asked
+        prompt += "\n\n" + robots_pkg.CHATTY_PROMPT
     # The desk (tasks, reminders, project notes) lives on the Mac beside memory
     desk_client = DeskClient.from_memory(memory)
     desk_box["client"] = desk_client
@@ -646,7 +675,8 @@ def main():
                + (printer.schemas() if printer else [])
                + (tools.TABLET_TOOL_SCHEMAS if tablet else [])
                + (tools.LOOK_TOOL_SCHEMAS if looker else []) + tools.APPS_TOOL_SCHEMAS
-               + (tools.WHITEBOARD_TOOL_SCHEMAS if board_job else [])),
+               + (tools.WHITEBOARD_TOOL_SCHEMAS if board_job else [])
+               + robots.schemas()),
         speaker=speaker,
         ui=ui,
         status=status,
@@ -694,6 +724,10 @@ def main():
                 turn_queue.put(("quit", ""))
                 break
             if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
+                # a stop for the robots goes out now, not behind a turn or the music filter
+                robots.heard_now(spoken, "voice")
+                if isinstance(spoken, Heard):  # when it was heard, for the two-ear dedupe
+                    spoken.queued = time.monotonic()
                 turn_queue.put(("voice", spoken, getattr(spoken, "began", None),
                                 getattr(spoken, "utterance", None)))
 
@@ -704,6 +738,7 @@ def main():
         tools.new_turn(user_text)
         log.user(text=user_text, source=source)
         ear.pause()
+        robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
         # a status turn like any other: takes back a typed message's queue_turn, and a spoken
         # one's "listening"; "idle" at the end, as run_turn's finally does
         status.begin_turn(queued=source == "text")
@@ -719,6 +754,7 @@ def main():
         finally:
             status.set_phase("idle")
             ear.resume(grace=ECHO_GRACE_S)
+            robots.turn_done()
             ducker.release("user")
             turn_done()
 
@@ -754,7 +790,7 @@ def main():
     devices_stop = threading.Event()
     if power_strip and presence.remarks is not None and presence.remarks.openers is not None:
         def watch_devices():
-            while not devices_stop.wait(DEVICES_EVERY_S):
+            while not devices_stop.wait(CHATTY_DEVICES_EVERY_S if robots.chatty else DEVICES_EVERY_S):
                 try:
                     status_json = power_strip.status()
                     seen = {name: outlet_on(status_json, name) for name in ("dummy", "usb")}
@@ -787,6 +823,7 @@ def main():
                 samples = byes.audio(line)
                 log.user(text=user_input, source="presence")
                 ear.pause()
+                robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
                 try:
                     print(f"Appy [{expression}]: {line}\n", flush=True)
                     if samples is not None:
@@ -801,6 +838,7 @@ def main():
                     speaker.wait()
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
+                    robots.turn_done()
                     turn_done()
                 continue
             if source in SELF_STARTED:
@@ -854,6 +892,7 @@ def main():
                 if memory:
                     threading.Thread(target=memory.activity, daemon=True).start()
                 ear.pause()
+                robots.turn_started(user_input, source)  # Dummy's mic hears Appy now, not Tudor
                 status.begin_turn(queued=False)
                 said = False
                 if source == "claude" and claude_news and claude_news.in_flight_hot():
@@ -863,7 +902,8 @@ def main():
                     text, hint = greeting_seeds.split_note(user_input)  # the hello's seed
                     greeting = source in ("startup", "presence")  # a hello: always a title
                     agent.run_turn(text, hint=address.join(hint, titles.pick(tools.current_mode(),
-                                                                             greeting)),
+                                                                             greeting),
+                                                           robots.hint(text, source)),
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
@@ -877,6 +917,7 @@ def main():
                             replied_at = time.monotonic()  # his answer needs no "Appy"
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
+                    robots.turn_done(agent.last_reply() if said else "")
                     turn_done()  # the remark rules keep quiet for a minute after any turn
                     if source in REMARK_LIKE:  # with his line: a yes to it does what it offered
                         presence.remark_result(said, agent.last_reply() if said else "")
@@ -897,9 +938,12 @@ def main():
                 continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
             # Before the quit words, so a lyric can't quit Appy either.
+            heard_at = getattr(user_input, "queued", None)  # Appy's mic: when it was heard
+            if source == "dummy_ear":  # Dummy's mic: queued as (text, when it came in)
+                heard_at, heard_meta = (heard_meta[0] if heard_meta else None), []
             began, count = heard_meta if heard_meta else (None, None)
             verdict = hearing_workaround.judge(
-                source, music, user_input or "",
+                "voice" if source == "dummy_ear" else source, music, user_input or "",
                 None if replied_at is None or began is None else began - replied_at)
             if user_input and verdict == "drop":
                 print(f"[hearing] not for me (music playing, no \"Appy\"): {user_input!r}", flush=True)
@@ -907,11 +951,25 @@ def main():
                 if count is not None and count == ear.utterance:  # nobody has started talking since
                     on_speech_discarded()
                 continue
-            if source == "quit" or user_input.lower().strip(".!?") in QUIT_WORDS:
+            if source == "quit" or (source != "dummy_ear"  # Dummy's mic may be hearing Appy say it
+                                    and user_input.lower().strip(".!?") in QUIT_WORDS):
                 print("\nExiting...")
                 break
             if not user_input:
                 continue
+            # the robots: a stop goes out now; in focus, a line for Dummy or fifi goes to them, and
+            # one for nobody here is dropped; a line both mics heard counts once (robots/router.py)
+            route = robots.route(user_input, source, heard_at)
+            if route.action != "turn":
+                if route.action == "robot":
+                    robots.to_robot(route, user_input)
+                else:
+                    print(f"[robots] {route.note}: {user_input!r}", flush=True)
+                if source == "voice" and count is not None and count == ear.utterance:
+                    on_speech_discarded()
+                continue
+            if source == "dummy_ear":
+                source = "voice"  # from here on, a spoken line like his own ear's
 
             talking["since"] = None  # his turn is in
             if source == "voice":
@@ -940,6 +998,7 @@ def main():
             if memory:  # the Mac's consolidator yields to live chat
                 threading.Thread(target=memory.activity, daemon=True).start()
             ear.pause()  # don't let Appy hear itself
+            robots.turn_started(user_input, source)  # Dummy's mic hears Appy now, not Tudor
             status.begin_turn(queued=source == "text")
             try:
                 agent.run_turn(
@@ -950,7 +1009,8 @@ def main():
                                       yes_to_remark,
                                       activity.hint() if activity else "",  # what's in front
                                       # his answer to a loose-end question: what it could close
-                                      loose.replied(user_input) if loose else ""),
+                                      loose.replied(user_input) if loose else "",
+                                      robots.hint(user_input, source)),  # about Dummy: the framing
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(
@@ -963,6 +1023,7 @@ def main():
                     replied_at = time.monotonic()  # an answer to this needs no name
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
+                robots.turn_done(agent.last_reply())  # a dig at Dummy goes to him (robots/banter.py)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
                 turn_done()
             # Between turns, once Appy has finished speaking; anything said meanwhile is
@@ -987,6 +1048,7 @@ def main():
         if topics:
             topics.stop()
         log.end(reason=reason)
+        robots.close()
         presence.stop()  # after the log: stopping waits on the camera threads
         if news:
             news.stop()

@@ -57,3 +57,7 @@ Claude Code sessions and plan usage (`bin/appy-hook` posts hooks and the status 
 usage store, the `usage` card, "show my usage"), `claude_news.py` (when "needs you", "finished"
 and running hot are said), `claude_watch.py` (wires them, the tablet badge). Tests never touch
 the real `~/.claude`; `dev/claude_settings.py` only prints the proposed settings.
+
+## Robots
+
+Dummy (the arm, RobotArmControl's `/appy` API) and fifi (`robots/`): `link.py` (HTTP + event pump), `dummy.py` (wake-up, bedtime), `fifi.py` (offline until `FIFI_URL`), `router.py` (each heard line before the model: stop, focus names (a line naming nobody stays Appy's), two-ear dedupe, echo), `intents.py` (forced calls), `__init__.py` (`Robots`: tools, reports). Tests never reach a real robot, strip or app.

@@ -47,6 +47,11 @@ class Hub:
         else:
             self._places.pause()
 
+    def on_place(self, handler) -> None:
+        """handler(place, first_today, away_s) on every change of place and every arrival."""
+        if self._places is not None:
+            self._places.on_place = handler
+
     def _live(self) -> Places | None:
         return self._places if self._seeing else None
 

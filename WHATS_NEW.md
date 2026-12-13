@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.5
+- You work with Dummy, the arm: you wake him up, put him to bed, and in banter mode pass on what Tudor wants him to do. In focus mode "Dummy, ..." goes straight to him.
+
 ## jv4.5.4
 - Now and then you bring up what he's doing on the laptop yourself.
 
