@@ -1,5 +1,6 @@
 """Claude's plan usage (4.5 piece 3c): the status line's `rate_limits`, kept as ATLAS's usage.py
-kept them, the overlay's `usage` card, the line said with it, and the "show my usage" route.
+kept them, the overlay's `usage` card, the claude_usage tool's result (the model says the
+numbers, as it does the weather) and the "show my usage" / "put it away" route.
 
 Rules carried over from ATLAS:
 - Every session posts its own last response's numbers, so readings come out of order. Usage only
@@ -202,7 +203,8 @@ def pct_words(pct: float) -> str:
 
 
 def usage_line(store: UsageStore, now: float | None = None) -> str:
-    """The line said with the card when he asks: both windows, and how old the numbers are."""
+    """Both windows and how old the numbers are, in one line; with none yet, why (the tool's
+    `no_numbers_yet`)."""
     now = store.now() if now is None else now
     w = store.windows()
     if w["five_hour"] is None and w["seven_day"] is None:
@@ -223,24 +225,60 @@ def usage_line(store: UsageStore, now: float | None = None) -> str:
     return line
 
 
-# "show my usage", "how's my Claude usage?": the card comes up and stays. Asked of Appy, whole
-# messages only, and naming Claude, "my usage", the plan usage or the card: "what's the limit?",
-# "how's the usage", "how's my usage of the printer" or "the CPU usage" aren't his
-_LEAD = (r"^\W*(?:(?:ok(?:ay)?|so|hey|yo|oh|well|alright|appy|bro|dude|buddy|bud|man|quick)\W+)*"
+def usage_result(store: UsageStore, now: float | None = None) -> str:
+    """The claude_usage tool's result (JSON): the same facts as usage_line, for the model to say
+    in its own words. No numbers yet: why, in `no_numbers_yet`."""
+    now = store.now() if now is None else now
+    w = store.windows()
+    if w["five_hour"] is None and w["seven_day"] is None:
+        return json.dumps({"no_numbers_yet": usage_line(store, now), "card": "not shown: nothing to show"})
+    out: dict = {}
+    for key, name in (("five_hour", "five_hour_window"), ("seven_day", "weekly_window")):
+        cur = w[key]
+        if cur is None:
+            continue
+        out[name] = ({"reset_since": True} if cur["pct"] is None else
+                     {"used": pct_words(cur["pct"]), "resets": when_words(cur["resets_at"], now)})
+    if store.updated_at is not None and now - store.updated_at > STALE_S:
+        out["numbers_from"] = age_words(now - store.updated_at)
+        out["why_old"] = "They only refresh while a Claude Code session is open."
+    out["card"] = "shown to him"
+    return json.dumps(out)
+
+
+# "show my usage", "what's the claude usage like?", "how close am I to the limit": the card comes
+# up and the model says the numbers (the claude_usage tool, forced). Asked of Appy, whole messages
+# only, naming Claude, "my usage", the usage limits, the plan usage or the card: "what's the
+# limit?", "how's my usage of the printer", "the data usage on my phone" or "the CPU usage" aren't
+# his. "The usage" alone ("how's the usage", "and the usage?") only while the card is up or was
+# just talked about (in_context); "the usage" with "like" / "looking" is a meter check, his any time
+_LEAD = (r"^\W*(?:(?:ok(?:ay)?|so|hey|yo|oh|well|alright|appy|bro|dude|buddy|bud|man|quick|and)\W+)*"
          r"(?:(?:can|could|would|will)\s+(?:you|ya|u)\s+|please\s+|pls\s+)*")
-_END = r"[\s,.!?]*(?:(?:appy|bud|buddy|man|dude|bro|please|pls|for\s+me|real\s+quick|now)[\s,.!?]*)*$"
+_END = r"[\s,.!?]*(?:(?:appy|bud|buddy|man|dude|bro|please|pls|for\s+me|real\s+quick|(?:right\s+)?now)[\s,.!?]*)*$"
 _CLAUDE = r"claude(?:\s+code)?(?:'s)?"
-_NOUN = (r"(?:(?:my|the)\s+" + _CLAUDE + r"\s+(?:plan\s+)?(?:usage|limits?|rate\s+limits?)"
-         r"|my\s+(?:plan\s+)?usage|the\s+plan\s+usage|(?:my|the)\s+usage\s+card)(?:\s+card)?")
+_NOUN = (r"(?:(?:(?:my|the)\s+)?" + _CLAUDE + r"\s+(?:plan\s+)?(?:usage(?:\s+limits?)?|limits?|rate\s+limits?)"
+         r"|my\s+(?:plan\s+)?usage(?:\s+limits?)?|the\s+plan\s+usage|(?:my|the)\s+usage\s+(?:card|limits?))"
+         r"(?:\s+card)?")
+_HOW = r"(?:\s+(?:like|looking(?:\s+like)?|at|right\s+now|today|so\s+far|these\s+days|this\s+week))?"
+_ASK = (r"(?:how'?s|how\s+is|how\s+are|how're|what'?s|what\s+is|what\s+are|what're|where'?s|where\s+is"
+        r"|where\s+are|where're|check|tell\s+me|how\s+about|what\s+about)\s+(?:on\s+)?")
+_SHOWING = r"(?:show|bring\s+up|pull\s+up|open|put\s+up|display|give)\s+(?:me\s+)?"
+_LIMIT = r"(?:claude(?:\s+code)?\s+(?:usage\s+|rate\s+|plan\s+)?|(?:usage|rate|plan)\s+)limits?"
 _SHOW = re.compile(
     _LEAD + r"(?:"
-    r"(?:show|bring\s+up|pull\s+up|open|put\s+up|display|give)\s+(?:me\s+)?" + _NOUN +
-    r"|(?:how'?s|how\s+is|how\s+are|what'?s|what\s+is|what\s+are|check)\s+(?:on\s+)?" + _NOUN +
-    r"|how\s+much\s+(?:of\s+my\s+)?claude(?:\s+code)?(?:\s+usage)?\s+(?:have\s+i\s+got|do\s+i\s+have"
-    r"|is|have\s+i)\s+left"
-    r"|am\s+i\s+(?:close\s+to|near|nearly\s+at|over)\s+(?:my|the)\s+claude(?:\s+code)?\s+(?:usage\s+)?"
-    r"limits?"
-    r"|(?:my\s+)?claude(?:\s+code)?\s+usage)" + _END,
+    r"(?:" + _SHOWING + r"|" + _ASK + r")?" + _NOUN + _HOW +
+    r"|" + _ASK + r"(?:the\s+)?usage\s+(?:looking(?:\s+like)?|like)"
+    r"|" + _ASK + r"my\s+limits?\s+(?:at|looking(?:\s+like)?)"
+    r"|(?:" + _SHOWING + r")?(?:claude(?:\s+code)?\s+)?usage\s+limits?"
+    r"|how\s+much\s+(?:of\s+(?:my|the)\s+)?(?:claude(?:\s+code)?(?:\s+usage)?|usage|(?:claude\s+)?(?:usage\s+)?limits?)"
+    r"\s+(?:is|do\s+i\s+have|have\s+i(?:\s+got)?|did\s+i|i've(?:\s+got)?|i\s+have(?:\s+got)?)\s+(?:left|used|use)"
+    r"|(?:am\s+i\s+(?:close\s+to|near|nearly\s+at|over|at|hitting|about\s+to\s+hit)|how\s+(?:close|near)\s+am\s+i\s+to"
+    r"|(?:have|did)\s+i\s+hit)\s+(?:my|the)\s+" + _LIMIT +
+    r"|(?:am\s+i\s+(?:close\s+to|near|nearly\s+at)|how\s+(?:close|near)\s+am\s+i\s+to)\s+(?:my|the)\s+limits?"
+    r")" + _END,
+    re.IGNORECASE)
+_SHOW_IN_CONTEXT = re.compile(
+    _LEAD + r"(?:" + _SHOWING + r"|" + _ASK + r")?(?:the\s+)?usage(?:\s+(?:at|now|right\s+now))?" + _END,
     re.IGNORECASE)
 # Naming the card: any time it's up. "Put it away" and the like: only just after it came up or
 # was talked about (RECENT_S in claude_watch), else it may well mean another card
@@ -254,11 +292,13 @@ _CLOSE_BARE = re.compile(
 
 
 def route(text: str, card_open: bool, recent: bool = False) -> str | None:
-    """"show" for an ask to see the usage; "close" for "close the usage card" while it's up, or
-    a bare "put it away" while it's up and `recent` (shown or talked about just now)."""
+    """"show" for an ask to see the usage (the claude_usage tool, through the model); "close" for
+    "close the usage card" while it's up, or a bare "put it away" while it's up and `recent`
+    (shown or talked about just now). A bare "how's the usage" is "show" only while the card is
+    up or `recent`."""
     text = text.replace("’", "'").strip()
     if card_open and (_CLOSE_NAMED.match(text) or (recent and _CLOSE_BARE.match(text))):
         return "close"
-    if _SHOW.match(text):
+    if _SHOW.match(text) or ((card_open or recent) and _SHOW_IN_CONTEXT.match(text)):
         return "show"
     return None

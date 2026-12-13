@@ -542,6 +542,23 @@ APPS_TOOL_SCHEMAS = [
     },
 ]
 
+# Sent to the model always (claude_watch.py is always made): claude_usage.py
+CLAUDE_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "claude_usage",
+            "description": (
+                "Tudor's Claude plan usage: how much of the five-hour window and of the week "
+                "he's used, and when each resets. Each call also shows him the usage card, so "
+                "call it every time he asks about his Claude usage or limits, even if you looked "
+                "earlier: the numbers change."
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+
 # Sent to the model only while whiteboard capture is on (main.py, APPY_WHITEBOARD; whiteboard/)
 WHITEBOARD_TOOL_SCHEMAS = [
     {
@@ -902,6 +919,19 @@ def show_on_tablet(what: str = "", text: str | None = None) -> str:
     return _tablet.show(what, text) if _tablet else _NO_TABLET
 
 
+_claude = None  # claude_watch.ClaudeWatch, set by main()
+_NO_CLAUDE = json.dumps({"error": "Claude usage isn't set up."})
+
+
+def set_claude(watch) -> None:
+    global _claude
+    _claude = watch
+
+
+def claude_usage() -> str:
+    return _claude.usage_tool() if _claude else _NO_CLAUDE
+
+
 _look = None  # look.Look, set by main() unless APPY_LOOK=0
 _apps = None  # apps.Apps, set by main()
 
@@ -1133,6 +1163,7 @@ TOOL_MAP = {
     "show_on_tablet": show_on_tablet,
     "look": look,
     "apps": apps,
+    "claude_usage": claude_usage,
     "whiteboard": whiteboard,
     "dummy": dummy,
     "dummy_power": dummy_power,
@@ -2369,7 +2400,7 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     request to forget / remember something (only while memory is on), set_mode for a clear
     request to switch to the other mode, a music tool for a clear music command (only
     while the DJ is set up; `strict_music`: see music_call), get_weather for a clear
-    weather question.
+    weather question, claude_usage for an ask about the Claude usage (claude_watch.asks).
 
     Gemma often answers weather follow-ups from its earlier reply instead of calling the
     tool (no card, and for "in 3 hours" made-up or refused answers), whatever the
@@ -2381,6 +2412,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
+    if _claude is not None and _claude.asks(text):  # whole messages naming the Claude usage
+        return ForcedCall("claude_usage", {})
     if _whiteboard is not None and (board := whiteboard_call(text)):  # before "file ..." desk routes
         return board
     if desk := desk_call(text, now):
@@ -2593,9 +2626,9 @@ def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime
 
 # Tools whose results go stale: the agent drops them from the history after each turn,
 # so asking again calls the tool again (and shows its card) instead of reusing old data.
-# "what's playing" answers go stale as fast as the weather
+# "what's playing" answers go stale as fast as the weather, and so does the Claude usage
 STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "led_strip_status",
-                         "printer_status", "robot_status"})
+                         "printer_status", "robot_status", "claude_usage"})
 
 
 # Tudor's words for the current turn, when it began, his message before ("remind me in a

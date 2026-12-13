@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from claude_usage import UsageStore, card, route, usage_line
+from claude_usage import UsageStore, card, route, usage_line, usage_result
 
 NOW = datetime(2026, 12, 12, 14, 0).timestamp()
 FIVE_RESET = int(datetime(2026, 12, 12, 16, 40).timestamp())
@@ -191,6 +191,46 @@ class LineTests(unittest.TestCase):
         self.assertIn("ago", line)
 
 
+class ResultTests(unittest.TestCase):
+    """The claude_usage tool's result: the numbers for the model to say in its own words."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.clock = Clock()
+        self.store = UsageStore(Path(self.tmp.name) / "u.json", now=self.clock)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_no_numbers_yet_says_why(self):
+        out = json.loads(usage_result(self.store))
+        self.assertIn("status line", out["no_numbers_yet"])
+        self.assertNotIn("five_hour_window", out)
+
+    def test_both_windows(self):
+        self.store.update(limits(81, 43))
+        out = json.loads(usage_result(self.store))
+        self.assertEqual(out["five_hour_window"], {"used": "81%", "resets": "at 16:40"})
+        self.assertEqual(out["weekly_window"], {"used": "43%", "resets": "Monday at 09:00"})
+        self.assertNotIn("numbers_from", out)
+        self.assertEqual(out["card"], "shown to him")
+
+    def test_reset_and_stale(self):
+        self.store.update(limits(81, 43))
+        self.clock.t = FIVE_RESET + 25 * 60
+        out = json.loads(usage_result(self.store))
+        self.assertEqual(out["five_hour_window"], {"reset_since": True})
+        self.assertEqual(out["weekly_window"]["used"], "43%")
+        self.assertIn("ago", out["numbers_from"])
+        self.assertIn("session", out["why_old"])
+
+    def test_one_window(self):
+        self.store.update(limits(seven=12))
+        out = json.loads(usage_result(self.store))
+        self.assertNotIn("five_hour_window", out)
+        self.assertEqual(out["weekly_window"]["used"], "12%")
+
+
 class RouteTests(unittest.TestCase):
     SHOW = ("show my usage", "How's my Claude usage?", "what's my claude usage",
             "Appy, show me my Claude usage please", "how much Claude have I got left?",
@@ -198,13 +238,31 @@ class RouteTests(unittest.TestCase):
             "am I close to my Claude limit?", "what are my Claude limits?",
             "what's the claude rate limit", "check my claude usage", "claude usage",
             "show my plan usage", "what's my plan usage", "how much claude usage do I have left",
-            "bring up the usage card", "how are my claude code limits")
+            "bring up the usage card", "how are my claude code limits",
+            # 13 Dec: these two fell through to Gemma with no numbers ("I can't see your limits")
+            "what's the claude usage like?", "show me the usage limits",
+            "how's the usage looking", "what are my limits at", "how close am I to the limit",
+            "what's the usage like?", "how's my usage looking", "where's my usage at",
+            "what's my claude usage at right now", "usage limits?", "what are the usage limits",
+            "how much usage do I have left", "how much of my limit have I used",
+            "have I hit my claude limit", "am I near the limit", "how are my limits looking",
+            "and my claude usage?", "what's the claude code usage looking like",
+            "how's claude usage", "show me claude usage", "how much of my claude usage is left",
+            "how’s the usage looking appy")
     # review: these don't name Claude (or "my usage"), so they're the model's, not the card's
     NOT_SHOW = ("what's the limit?", "what are the limits?", "what's the rate limit",
-                "check the limits", "how's the usage", "what is my limit now",
+                "check the limits", "what is my limit now",
                 "what's my limit", "show the limits", "how's my usage of the printer",
                 "show my tasks", "show me the usage of grep", "claude's a good model",
-                "what's the CPU usage", "what's the speed limit here")
+                "what's the CPU usage", "what's the speed limit here",
+                "the data usage on my phone", "what's the data usage on my phone",
+                "what's the data usage like", "how's the cpu usage looking", "am I over the limit",
+                "what's the usage of this function", "how's the memory usage", "is the usage high",
+                "what's the limit like", "have I hit the limit", "how close am I to the speed limit",
+                "how's my usage of the printer looking")
+    # no Claude in it: the card's only while it's up or was just talked about
+    SHOW_IN_CONTEXT = ("how's the usage", "what's the usage", "and the usage?", "usage?",
+                       "check the usage", "how's the usage now")
     CLOSE_ANY_TIME = ("hide the usage card", "close the usage", "put the usage card away",
                       "close my usage card", "dismiss the usage card", "put away the usage card",
                       "close the claude usage")
@@ -220,6 +278,12 @@ class RouteTests(unittest.TestCase):
         for text in self.NOT_SHOW:
             self.assertIsNone(route(text, card_open=False), text)
             self.assertIsNone(route(text, card_open=True, recent=True), text)
+
+    def test_bare_usage_only_with_the_card_up_or_just_after(self):
+        for text in self.SHOW_IN_CONTEXT:
+            self.assertIsNone(route(text, card_open=False, recent=False), text)
+            self.assertEqual(route(text, card_open=True, recent=False), "show", text)
+            self.assertEqual(route(text, card_open=False, recent=True), "show", text)
 
     def test_close_naming_the_card_any_time_its_up(self):
         for text in self.CLOSE_ANY_TIME:
