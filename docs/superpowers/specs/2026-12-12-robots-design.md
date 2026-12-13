@@ -182,14 +182,19 @@ Another session is designing Dummy's mood engine (`life.py`, RobotArmControl bra
 - **Where Tudor is** (`POST /appy/presence {place, first_today, away_s, t}`): every change of
   place and every arrival (presence `Places.on_place`), plus every 60 s; Appy's own place names.
   Fire-and-forget, never blocking the camera thread; only while Dummy is there.
-- **Appy's own lines** (`robots/banter.py`, banter only, after Appy has said them): a dig at Dummy
-  goes as `appy_tease` (at most one per 15 min, none within 2 min of a Dummy report); a grudging
-  compliment as `appy_praise` (one an hour); an order of Appy's own as `appy_own` (one per 30 min),
-  **gestures only** (wave, bow, dance, sent as Dummy's own phrase), never a pick, a carry or a move,
-  and never on top of a request of Tudor's. Never in reply to a report. Found in code; the model
+- **Appy's own lines** (`robots/banter.py`, banter only, after Appy has said them): every dig at
+  Dummy goes as `appy_tease` (none within 2 min of a Dummy report; the 15 min gap only decides
+  whether the hint invites one, and Dummy's own brake, one comeback a minute, limits his
+  reactions); every grudging compliment or thanks as `appy_praise`; an order of Appy's own as
+  `appy_own` (one per 30 min), **gestures only** (wave, bow, dance, sent as Dummy's own phrase),
+  never a pick, a carry or a move; other talk about him as `appy_about` (a head tilt), only to a
+  Dummy whose `/appy/state` lists it in `talk_intents` (an older one would act on a command phrase
+  in it). About him: names him ("dummy" the common word doesn't: a dummy variable, a crash-test
+  dummy), or says "he" on Tudor's turn about him. Nothing on a turn that passed a request of
+  Tudor's on, never in reply to a report. Found in code; the model
   gets the framing ("you'd rather have another robot; an overeager puppy you underestimate; fond
   underneath") only on turns about Dummy, with whether a dig is welcome right now.
-- **Dummy enforces it too**: `appy_tease`/`appy_praise` are never acted on as orders, even with a
+- **Dummy enforces it too**: `appy_tease`/`appy_praise`/`appy_about` are never acted on as orders, even with a
   command inside; `appy_own` acts only on the spoken reactions (gestures). A stop is always a stop.
 - **Reports**: answered in one line (banter, at most one a minute), never with a new dig or order;
   his mood shapes it (grudge > 0.5 sulking at Appy, score < -0.3 Tudor upset him, energy < 0.3
