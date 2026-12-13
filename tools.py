@@ -899,7 +899,53 @@ def set_tablet(tablet) -> None:
 
 
 def show_on_tablet(what: str = "", text: str | None = None) -> str:
-    return _tablet.show(what, text) if _tablet else _NO_TABLET
+    if not _tablet:
+        return _NO_TABLET
+    if what == "last_look" and _look is not None and "look" not in _turn["tools"]:
+        stale = _tablet_age("look")
+        wanted = tablet_look_wanted(_turn["text"], stale is None or stale > _tablet_stale_after())
+        if wanted == "robot":
+            return json.dumps({"error": "Nothing was sent to the tablet. " + LOOK_ROBOT_ERROR})
+        if wanted == "look":
+            return _look_and_show(_turn["text"])
+    return _tablet.show(what, text)
+
+
+def _tablet_age(kind: str) -> float | None:
+    age = getattr(_tablet, "age_of_latest", None)
+    return age(kind) if age else None
+
+
+def _tablet_stale_after() -> float:
+    from tablet.hub import STALE_AFTER_S
+    return STALE_AFTER_S
+
+
+def _latest_look_id() -> str | None:
+    newest = _tablet.store.latest("look") if getattr(_tablet, "store", None) is not None else None
+    return newest and newest.get("id")
+
+
+def _look_and_show(said: str) -> str:
+    """show_on_tablet("last_look") for a turn that means the screen as it is now: a new look
+    first (the look tool's own guards and all), then that screenshot goes to the tablet. If no
+    new screenshot was kept, nothing is sent: never the old one in its place."""
+    before = _latest_look_id()
+    at = "screens" if _BOTH_SCREENS.search(said) else "window" if _A_WINDOW.search(said) else "screen"
+    result = look(at)
+    _turn["tools"].insert(len(_turn["tools"]) - 1, "look")  # it ran before this show
+    _turn["tablet_look"] = result
+    looked = json.loads(result)
+    if _latest_look_id() in (None, before):
+        why = looked.get("error") or "the new screenshot wasn't kept"
+        return json.dumps({"error": f"Nothing was sent to the tablet: {why}"})
+    shown = json.loads(_tablet.show("last_look"))
+    if "error" not in shown:
+        shown["note"] = "Took a new screenshot just now; it's on the tablet now."
+    shown.update({k: looked[k] for k in ("looked_at", "description", "in_front") if k in looked})
+    if "error" in looked and "error" not in shown:
+        shown["description_error"] = looked["error"]
+    return json.dumps(shown)
 
 
 _look = None  # look.Look, set by main() unless APPY_LOOK=0
@@ -938,6 +984,8 @@ def about_a_robot(text: str) -> bool:
 def look(at: str = "screen") -> str:
     if not _look:
         return json.dumps({"error": "Looking at the screen is off."})
+    if _turn["tablet_look"] is not None:  # show_on_tablet took this turn's look already
+        return _turn["tablet_look"]
     said = _turn["text"]
     if _LOOK_MUSIC.search(said) and not _LOOK_SCREEN_WORDS.search(said):
         return json.dumps({"error": "He's talking about the music, not his screen: answer without "
@@ -2521,6 +2569,54 @@ _BOTH_SCREENS = re.compile(r"\b(?:both|all)\b.*\b(?:screens|monitors|displays)\b
 _A_WINDOW = re.compile(r"\bwindow\b", re.IGNORECASE)
 
 
+# "look at this and send it over to the tablet" (live 13 Dec): Gemma called only
+# show_on_tablet("last_look"), which sent the 12:10 screenshot at 13:39. show_on_tablet takes the
+# new look itself for a turn that asks to look now, anywhere in the sentence (the forced route above
+# is anchored to a sentence that's only the ask), or names the screen as it is now. Not "the last
+# screenshot", "the one from earlier", nor an ask for later
+_TABLET_LOOK_ASK = re.compile(
+    r"\b(?:(?:take|have|get|grab)\s+(?:a|another)\s+(?:quick\s+|little\s+|new\s+|fresh\s+)?"
+    r"(?:look|peek|glance|gander)\b"
+    r"|(?:look|peek|glance)\s+(?:at\s+)?(?:this|that|it|here|these|my|the|both|all)\b"
+    r"|check\s+(?:this|that|it)\s+out|check\s+out\s+(?:this|that|my|the)\b"
+    r"|(?:take|grab|snap|get|make)\s+(?:a\s+|another\s+)?(?:new\s+|fresh\s+|quick\s+)?"
+    r"(?:screenshot|screen\s?shot|screen\s?grab|screen\s?cap|snapshot)"
+    r"|screenshot\s+(?:this|that|it|my|the)\b"
+    r"|what(?:'s|\s+is)\s+on\s+(?:my|the)\s+(?:screens?|monitors?)"
+    r"|what\s+i(?:'m|\s+am)\s+(?:looking\s+at|seeing|working\s+on)"
+    r"|\b(?:my|this|both|all(?:\s+my)?)\s+(?:screens?|monitors?|displays?|desktop|window)\b(?!\s*(?:shot|grab|cap)))",
+    re.IGNORECASE)
+# Words for what's in front of him, which mean a new look only when the kept one is stale ("send
+# this to the tablet"); "send it over again" re-sends the kept one
+_TABLET_THIS = re.compile(r"\b(?:this|these|here|right\s+now|the\s+screens?\b(?!\s*(?:shot|grab|cap)))",
+                          re.IGNORECASE)
+_TABLET_EARLIER = re.compile(
+    r"\b(?:(?:last|previous|earlier|old(?:er)?|other)\s+(?:one|screenshot|screen\s?shot|shot|look"
+    r"|picture|image|capture|snapshot)|(?:from|taken|sent)\s+(?:earlier|before|yesterday|this\s+morning)"
+    r"|you\s+(?:took|sent|had)|the\s+one\s+from)\b", re.IGNORECASE)
+_TABLET_AGAIN = re.compile(r"\b(?:again|re-?send|once\s+more)\b", re.IGNORECASE)
+_LOOKISH = re.compile(r"\b(?:look|peek|glance|check\s+out|screenshot|picture|photo|see)\b", re.IGNORECASE)
+
+
+def tablet_look_wanted(text: str, stale: bool) -> str | None:
+    """For show_on_tablet("last_look") with no look yet this turn: "look" when the turn means the
+    screen as it is now, so a new screenshot is taken first; "robot" when it asks to look at Dummy
+    or fifi, which a screenshot can't show; None to send the kept one. `stale`: the kept one is
+    older than tablet.hub.STALE_AFTER_S, or there's none."""
+    text = text.replace("\u2019", "'")
+    if _LOOK_MUSIC.search(text) and not _LOOK_SCREEN_WORDS.search(text):
+        return None
+    if about_a_robot(text):
+        return "robot" if _LOOKISH.search(text) else None
+    if _TABLET_EARLIER.search(text) or _LOOK_LATER.search(text):
+        return None
+    if _TABLET_LOOK_ASK.search(text):
+        return "look"
+    if stale and _TABLET_THIS.search(text) and not _TABLET_AGAIN.search(text):
+        return "look"
+    return None
+
+
 def look_call(text: str, recent_tools: frozenset[str]) -> ForcedCall | None:
     """look for a clear ask to look at the screen (only while looking is on). A follow-up
     ("look again", "and now?") goes by the turn before's tools (_turn), not `recent_tools`."""
@@ -2602,7 +2698,7 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 # minute" ... "yes please"), what desk_add filed this turn with its remind time dropped, and
 # the tools called this turn and the turn before, in order (a look follow-up: look_call)
 _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
-         "tools": [], "tools_before": ()}
+         "tools": [], "tools_before": (), "tablet_look": None}
 
 
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
@@ -2613,6 +2709,7 @@ def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
     _turn["no_time"] = {}
     _turn["tools_before"], _turn["tools"] = tuple(_turn["tools"]), []
+    _turn["tablet_look"] = None  # the look show_on_tablet took this turn, its result
     if new := getattr(_dj, "new_turn", None):
         new()
 
