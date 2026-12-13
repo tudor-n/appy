@@ -1014,7 +1014,8 @@ def main():
                                       activity.hint() if activity else "",  # what's in front
                                       # his answer to a loose-end question: what it could close
                                       loose.replied(user_input) if loose else "",
-                                      robots.hint(user_input, source)),  # about Dummy: the framing
+                                      robots.hint(user_input, source),  # about Dummy: the framing
+                                      claude.hint(user_input)),  # old usage numbers: say how old
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(

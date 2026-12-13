@@ -227,23 +227,45 @@ def usage_line(store: UsageStore, now: float | None = None) -> str:
 
 def usage_result(store: UsageStore, now: float | None = None) -> str:
     """The claude_usage tool's result (JSON): the same facts as usage_line, for the model to say
-    in its own words. No numbers yet: why, in `no_numbers_yet`."""
+    in its own words. No numbers yet: why, in `no_numbers_yet`.
+
+    QA 13 Dec: old numbers carry their age in each window's value (Gemma still drops it: the
+    turn's hint says it, usage_hint), a reset says when (it came out as "reset about five hours
+    ago", the readings' age) and a missing window says not to give one (left out, or "no numbers
+    yet", Gemma made one up)."""
     now = store.now() if now is None else now
     w = store.windows()
     if w["five_hour"] is None and w["seven_day"] is None:
         return json.dumps({"no_numbers_yet": usage_line(store, now), "card": "not shown: nothing to show"})
+    old = store.updated_at is not None and now - store.updated_at > STALE_S
+    as_of = f", as of {age_words(now - store.updated_at)}" if old else ""
     out: dict = {}
     for key, name in (("five_hour", "five_hour_window"), ("seven_day", "weekly_window")):
         cur = w[key]
         if cur is None:
-            continue
-        out[name] = ({"reset_since": True} if cur["pct"] is None else
-                     {"used": pct_words(cur["pct"]), "resets": when_words(cur["resets_at"], now)})
-    if store.updated_at is not None and now - store.updated_at > STALE_S:
-        out["numbers_from"] = age_words(now - store.updated_at)
-        out["why_old"] = "They only refresh while a Claude Code session is open."
+            words = "five-hour" if key == "five_hour" else "weekly"
+            out[name] = f"not known: Claude Code hasn't sent the {words} numbers yet, so don't give one"
+        elif cur["pct"] is None:
+            out[name] = {"used": "no reading since it reset",
+                         "reset": f"{when_words(cur['resets_at'], now)}, {age_words(now - cur['resets_at'])}"}
+        else:
+            out[name] = {"used": pct_words(cur["pct"]) + as_of, "resets": when_words(cur["resets_at"], now)}
+    if old:
+        out["old_numbers"] = (f"These were read {age_words(now - store.updated_at)}: say so. They only "
+                              "refresh while a Claude Code session is open.")
     out["card"] = "shown to him"
     return json.dumps(out)
+
+
+def usage_hint(store: UsageStore, now: float | None = None) -> str:
+    """The hint for a turn that asks while the numbers are old ("" otherwise). In the result
+    alone the age was dropped from every live reply (QA 13 Dec, 0 of ~30 across wordings); as
+    the turn's hint it was said 4/4."""
+    now = store.now() if now is None else now
+    if not store.has_data() or store.updated_at is None or now - store.updated_at <= STALE_S:
+        return ""
+    return (f"[His Claude usage numbers are from {age_words(now - store.updated_at)}, not live: "
+            "say how old they are.]")
 
 
 # "show my usage", "what's the claude usage like?", "how close am I to the limit": the card comes
@@ -271,7 +293,8 @@ _HOW = r"(?:\s+(?:like|looking(?:\s+like)?|at|right\s+now|today|so\s+far|these\s
 _ASK = (r"(?:how'?s|how\s+is|how\s+are|how're|what'?s|what\s+is|what\s+are|what're|where'?s|where\s+is"
         r"|where\s+are|where're|check|tell\s+me|how\s+about|what\s+about)\s+(?:on\s+)?")
 _SHOWING = r"(?:show|bring\s+up|pull\s+up|open|put\s+up|display|give)\s+(?:me\s+)?"
-_LIMIT = r"(?:" + _CLAUDE_WORD + r"(?:\s+code)?\s+(?:usage\s+|rate\s+|plan\s+)?|(?:usage|rate|plan)\s+)limits?"
+_LIMIT = (r"(?:" + _CLAUDE_WORD + r"(?:\s+code)?\s+(?:usage\s+|rate\s+|plan\s+)?|(?:usage|rate|plan)\s+)"
+          r"limits?")
 _SHOW = re.compile(
     _LEAD + r"(?:"
     r"(?:" + _SHOWING + r"|" + _ASK + r")?" + _NOUN + _HOW +

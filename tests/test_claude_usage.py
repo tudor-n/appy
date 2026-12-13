@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from claude_usage import UsageStore, card, route, usage_line, usage_result
+from claude_usage import UsageStore, card, route, usage_hint, usage_line, usage_result
 
 NOW = datetime(2026, 12, 12, 14, 0).timestamp()
 FIVE_RESET = int(datetime(2026, 12, 12, 16, 40).timestamp())
@@ -212,23 +212,45 @@ class ResultTests(unittest.TestCase):
         out = json.loads(usage_result(self.store))
         self.assertEqual(out["five_hour_window"], {"used": "81%", "resets": "at 16:40"})
         self.assertEqual(out["weekly_window"], {"used": "43%", "resets": "Monday at 09:00"})
-        self.assertNotIn("numbers_from", out)
+        self.assertNotIn("old_numbers", out)
         self.assertEqual(out["card"], "shown to him")
 
-    def test_reset_and_stale(self):
+    def test_old_numbers_say_so_in_each_window(self):
+        # QA 13 Dec: with the age in a field of its own, Gemma said 3-hour-old numbers as live 4/4
         self.store.update(limits(81, 43))
-        self.clock.t = FIVE_RESET + 25 * 60
+        self.clock.t = NOW + 3 * 3600
         out = json.loads(usage_result(self.store))
-        self.assertEqual(out["five_hour_window"], {"reset_since": True})
-        self.assertEqual(out["weekly_window"]["used"], "43%")
-        self.assertIn("ago", out["numbers_from"])
-        self.assertIn("session", out["why_old"])
+        self.assertEqual(out["weekly_window"]["used"], "43%, as of about 3 hours ago")
+        self.assertIn("about 3 hours ago", out["old_numbers"])
+        self.assertIn("session", out["old_numbers"])
 
-    def test_one_window(self):
+    def test_a_reset_says_when(self):
+        # QA 13 Dec: {"reset_since": true} next to "numbers_from" came out as "the five-hour window
+        # reset about five hours ago" (it reset 10 minutes ago)
+        self.store.update(limits(81, 43))
+        self.clock.t = FIVE_RESET + 10 * 60
+        out = json.loads(usage_result(self.store))
+        self.assertEqual(out["five_hour_window"],
+                         {"used": "no reading since it reset", "reset": "at 16:40, 10 minutes ago"})
+        self.assertIn("43%, as of", out["weekly_window"]["used"])
+        self.assertIn("ago", out["old_numbers"])
+
+    def test_a_missing_window_says_so(self):
+        # QA 13 Dec: with the weekly one left out, "and the weekly?" got a made-up figure 4/4
         self.store.update(limits(seven=12))
         out = json.loads(usage_result(self.store))
-        self.assertNotIn("five_hour_window", out)
+        self.assertIn("hasn't sent the five-hour numbers yet", out["five_hour_window"])
         self.assertEqual(out["weekly_window"]["used"], "12%")
+
+    def test_the_hint_for_old_numbers(self):
+        # QA 13 Dec: the age in the result alone was dropped from every live reply (0 of ~30
+        # across wordings); in the turn's hint it was said 4/4
+        self.assertEqual(usage_hint(self.store), "")  # no numbers: the result says why
+        self.store.update(limits(81, 43))
+        self.assertEqual(usage_hint(self.store), "")
+        self.clock.t = NOW + 3 * 3600
+        self.assertIn("about 3 hours ago", usage_hint(self.store))
+        self.assertIn("say how old", usage_hint(self.store))
 
 
 class RouteTests(unittest.TestCase):

@@ -352,6 +352,14 @@ class UsageToolTests(unittest.TestCase):
         for text in ("and the weekly one?", "when does it reset?", "what about the five hour one"):
             self.assertEqual(self.tools.forced_call(text, frozenset()).name, "claude_usage", text)
 
+    def test_old_numbers_hint_the_ask(self):
+        self.assertEqual(self.watch.hint("how's my claude usage"), "")  # no numbers
+        self.watch.usage.update({"rate_limits": {"five_hour": {"used_percentage": 40,
+                                                               "resets_at": RESET}}})
+        self.watch.usage.updated_at -= 3 * 3600
+        self.assertIn("about 3 hours ago", self.watch.hint("how's my claude usage"))
+        self.assertEqual(self.watch.hint("how's the weather"), "")
+
     def test_bare_usage_forced_only_around_the_card(self):
         self.assertIsNone(self.tools.forced_call("how's the usage", frozenset()))
         self.watch.tool_card()
@@ -421,6 +429,7 @@ class MainWiringTests(unittest.TestCase):
         self.assertIn("tools.CLAUDE_TOOL_SCHEMAS", src)
         self.assertIn('if name == "claude_usage":', src)  # show_tool_card: the sticky card
         self.assertIn("claude.tool_card()", src)
+        self.assertIn("claude.hint(user_input)", src)  # old numbers: the turn's hint says so
         self.assertIn("claude_news.result(False)", src)
         self.assertIn("claude_news.result(said)", src)
         self.assertIn("claude_news.hello_result(said)", src)

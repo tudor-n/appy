@@ -17,7 +17,7 @@ from typing import Callable
 import claude_server
 from claude_news import ClaudeNews
 from claude_sessions import Sessions
-from claude_usage import DATA, UsageStore, card, route as usage_route, usage_result
+from claude_usage import DATA, UsageStore, card, route as usage_route, usage_hint, usage_result
 
 BADGE = "claude"
 RECENT_S = 120  # a bare "put it away" is the usage card's only this soon after it was up or said
@@ -107,6 +107,10 @@ class ClaudeWatch:
         only while the card is up or just after): tools.forced_call makes the turn call
         claude_usage."""
         return usage_route(text, self.ui.usage_card_open(), self._recent()) == "show"
+
+    def hint(self, text: str) -> str:
+        """For main's turn hint: an ask while the numbers are old says how old (usage_hint)."""
+        return usage_hint(self.usage) if self.asks(text) else ""
 
     def usage_tool(self) -> str:
         """The claude_usage tool's result: the numbers, for the model to say (usage_result)."""
