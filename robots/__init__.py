@@ -314,6 +314,10 @@ class Robots:
         kind, what = job
         if kind == "bed":  # Dummy.on_event finishes it (app closed, power off), then _bedtime
             return
+        if kind == "wake" and ev.get("ok") and self.dummy.state().get("arm") == "lost":
+            # his wake-up ran with no arm behind it (13 Dec): his own "awake" isn't true
+            ev = {**ev, "ok": False, "result": "his app went through the wake-up, but the arm "
+                                               "isn't connected to it (the link is lost)"}
         if kind == "wake" or self.mode() == "banter":  # in focus, his own beep was the answer
             self.queue_turn(report_text(kind, what, ev))
 
@@ -483,10 +487,16 @@ class Robots:
         if "error" in st:
             return _json({"dummy": "his app isn't running (he's off or asleep)"})
         arm = {"up": "connected", "sim": "simulated (no arm)", "lost": "not connected"}
-        return _json({"dummy": {"live": st.get("live"), "awake": st.get("awake"),
-                                "busy": st.get("busy"), "holding": st.get("held"),
-                                "arm": arm.get(st.get("arm"), st.get("arm")),
-                                "takes_orders": bool(st.get("live")) and self.mode() == "banter"}})
+        lost = st.get("arm") == "lost"  # live and awake on a lost link are his app's, not his
+        out = {"live": st.get("live"), "awake": bool(st.get("awake")) and not lost,
+               "busy": st.get("busy"), "holding": st.get("held"),
+               "arm": arm.get(st.get("arm"), st.get("arm")),
+               "takes_orders": bool(st.get("live")) and not lost and self.mode() == "banter"}
+        if lost:
+            out["note"] = ("His app is open but has lost the arm (its power was likely cut), so he "
+                           "can't move. To wake him up, use dummy_power with on=true: it powers "
+                           "the arm back on.")
+        return _json({"dummy": out})
 
     def tool_fifi(self, say: str) -> str:
         if self.mode() == "focus":
