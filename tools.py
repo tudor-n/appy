@@ -901,11 +901,14 @@ def set_tablet(tablet) -> None:
 def show_on_tablet(what: str = "", text: str | None = None) -> str:
     if not _tablet:
         return _NO_TABLET
-    if what == "last_look" and _look is not None and "look" not in _turn["tools"]:
+    failed = _turn["look_failed"]
+    if what == "last_look" and _look is not None and ("look" not in _turn["tools"] or failed):
         stale = _tablet_age("look")
         wanted = tablet_look_wanted(_turn["text"], stale is None or stale > _tablet_stale_after())
         if wanted == "robot":
             return json.dumps({"error": "Nothing was sent to the tablet. " + LOOK_ROBOT_ERROR})
+        if wanted == "look" and failed:  # QA 13 Dec: its look failed; the old one isn't the screen now
+            return json.dumps({"error": f"Nothing was sent to the tablet: {failed}"})
         if wanted == "look":
             return _look_and_show(_turn["text"])
     return _tablet.show(what, text)
@@ -994,7 +997,11 @@ def look(at: str = "screen") -> str:
         return json.dumps({"error": LOOK_ROBOT_ERROR + (
             " robot_status tells whether Dummy is on, awake, busy or holding something."
             if _robots is not None and _robots.dummy is not None else "")})
-    return _look.look(at)
+    before = _latest_look_id() if _tablet else None
+    result = _look.look(at)
+    kept = _tablet is None or _latest_look_id() not in (None, before)
+    _turn["look_failed"] = None if kept else json.loads(result).get("error") or "the new screenshot wasn't kept"
+    return result
 
 
 # Dummy's app is his: the robots open it at wake-up and close it at bedtime, in order (Live,
@@ -2711,7 +2718,7 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 # minute" ... "yes please"), what desk_add filed this turn with its remind time dropped, and
 # the tools called this turn and the turn before, in order (a look follow-up: look_call)
 _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
-         "tools": [], "tools_before": (), "tablet_look": None}
+         "tools": [], "tools_before": (), "tablet_look": None, "look_failed": None}
 
 
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
@@ -2723,6 +2730,7 @@ def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
     _turn["no_time"] = {}
     _turn["tools_before"], _turn["tools"] = tuple(_turn["tools"]), []
     _turn["tablet_look"] = None  # the look show_on_tablet took this turn, its result
+    _turn["look_failed"] = None  # why this turn's last look kept no new screenshot
     if new := getattr(_dj, "new_turn", None):
         new()
 

@@ -327,6 +327,18 @@ class FreshLookTests(unittest.TestCase):
         self.send("I want to look at my screen on the tablet")  # his screen as it is now
         self.assertEqual(len(self.looker.calls), 1)
 
+    def test_a_look_that_failed_this_turn_sends_nothing(self):
+        # QA 13 Dec: the model's own look failed, then show_on_tablet sent the 89-min-old one
+        self.looker.fail = True
+        result = self.send("look at this and send it to the tablet", "look")
+        self.assertIn("Nothing was sent", result["error"])
+        self.assertIn("Spectacle", result["error"])
+        self.assertEqual(self.looker.calls, ["screen"])  # not tried twice
+        self.assertEqual(self.tablet.store.shown(), [])
+        result = self.send("send the last screenshot to the tablet", "look")  # the old one, asked for
+        self.assertEqual(self.on_top(), self.old["id"])
+        self.assertTrue(result["stale"])
+
     def test_an_old_one_asked_for_is_sent_with_its_age(self):
         for said in ("send the last screenshot to the tablet", "send it over again",
                      "show the screenshot from earlier on the tablet", "send it to the tablet"):
