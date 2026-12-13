@@ -40,6 +40,13 @@ class UiBridgeTests(unittest.TestCase):
         bridge.mode("banter")
         self.assertEqual(sent, [{"type": "mode", "value": "banter"}])
 
+    def test_a_tablet_note_is_sent(self):
+        bridge = UiBridge()
+        sent = []
+        bridge.emit = sent.append
+        bridge.note("n-1", "M3 x 12\nfour", "14:02")
+        self.assertEqual(sent, [{"type": "note", "id": "n-1", "text": "M3 x 12\nfour", "at": "14:02"}])
+
     def test_replays_only_the_latest_status(self):
         bridge = UiBridge()
         bridge.status("booting")
@@ -166,6 +173,47 @@ class UiBridgeTests(unittest.TestCase):
         with TestClient(bridge.app).websocket_connect("/ws") as ws:
             self.assertEqual(receive(ws), {"type": "mode", "value": "banter"})
             self.assertEqual(receive(ws), {"type": "desk_card_close"})
+
+    def test_a_sticky_usage_card_is_replayed_until_closed(self):
+        bridge = UiBridge()
+        card = {"widget": "usage", "five_hour": {"pct": 81.0, "resets_at": 5}, "seven_day": None,
+                "updated_at": 1, "sticky": True}
+        sent = []
+        bridge.emit = sent.append
+        bridge.usage_card(card)
+        self.assertEqual(sent, [{"type": "widget", **card}])
+        self.assertTrue(bridge.usage_card_open())
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            self.assertEqual(receive(ws), {"type": "desk_card_close"})
+            self.assertEqual(receive(ws), {"type": "widget", **card})
+        bridge.usage_card_close()
+        self.assertEqual(sent[-1], {"type": "usage_card_close"})
+        self.assertFalse(bridge.usage_card_open())
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            self.assertEqual(receive(ws), {"type": "desk_card_close"})
+            self.assertEqual(receive(ws), {"type": "usage_card_close"})
+
+    def test_an_announced_usage_card_is_not_replayed_and_fades(self):
+        clock = [100.0]
+        bridge = UiBridge(clock=lambda: clock[0])
+        bridge.emit = lambda payload: None
+        bridge.usage_card({"widget": "usage", "five_hour": None, "seven_day": None,
+                           "updated_at": None, "sticky": False})
+        self.assertIsNone(bridge.last_usage)
+        self.assertTrue(bridge.usage_card_open())
+        clock[0] += 15
+        self.assertFalse(bridge.usage_card_open())
+
+    def test_usage_card_clicked_away(self):
+        calls = []
+        bridge = UiBridge(on_usage_card_closed=lambda: calls.append("closed"))
+        bridge.emit = lambda payload: None
+        bridge.usage_card({"widget": "usage", "sticky": True})
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            ws.send_json({"type": "usage_card_closed"})
+            ws.send_json({"type": "user_text", "text": "  "})
+        self.assertEqual(calls, ["closed"])
+        self.assertFalse(bridge.usage_card_open())
 
     def test_desk_pill_and_error_events(self):
         bridge = UiBridge()

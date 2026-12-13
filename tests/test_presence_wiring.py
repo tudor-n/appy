@@ -326,3 +326,213 @@ class YesToARemarkTests(unittest.TestCase):
         r.result(True, "Some music?")
         t[0] += 10
         self.assertEqual(r.replied("yes please"), (["music"], "Some music?"))
+
+
+class OpenersWiringTests(unittest.TestCase):
+    """Appy 4.4 PR 3: a due opener, event or back-off line becomes a "proactive" turn."""
+
+    def setUp(self):
+        self.queued = []
+
+    def remarks(self, env=None, state=None):
+        return presence.remarks_for(lambda s, t: self.queued.append((s, t)), lambda: "banter",
+                                    state, env or {})
+
+    def due(self, r, *due):
+        import time
+        r._pending = (due[0], due[1], r._clock())
+        with redirect_stdout(io.StringIO()):
+            r._on_due(*due)
+            deadline = time.monotonic() + 2
+            while not self.queued and r._pending is not None and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return self.queued[-1] if self.queued else None
+
+    def topics(self, kinds):
+        from presence.topics import OpenerTopics, Topic
+        topics = OpenerTopics(None, {kind: (lambda kind=kind: [Topic(f"{kind}:x", kind,
+                                                                     f"the {kind} thing")])
+                                     for kind in kinds})
+        topics.refresh()
+        return topics
+
+    def test_openers_on_unless_turned_off(self):
+        from presence.openers import OpenerClock
+        self.assertIsInstance(self.remarks().openers, OpenerClock)
+        self.assertIsNone(self.remarks({"APPY_OPENERS": "0"}).openers)
+
+    def test_an_opener_about_a_topic(self):
+        r = self.remarks()
+        r.topics = self.topics(["idea"])
+        source, text = self.due(r, "opener", "desk", 0)
+        self.assertEqual(source, "proactive")
+        self.assertIn("The thing: the idea thing.", text)
+        self.assertIn("what he thinks", text)
+        self.assertEqual(r.topics.kinds(), [])                # used up
+
+    def test_a_room_opener_offers_through_the_offers(self):
+        r = self.remarks(state=lambda place: {"lamp": lambda: False})
+        r.offers._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        source, text = self.due(r, "opener", "corner", 0)
+        self.assertEqual(source, "proactive")
+        self.assertIn("lamp is off", text)
+        self.assertIn("only of: the lamp", text)
+        r.result(True, "Dark in this corner. Want the lamp?")
+        self.assertEqual(r.replied("sure"), (["lamp"], "Dark in this corner. Want the lamp?"))
+
+    def test_nothing_to_talk_about_skips_the_opener(self):
+        r = self.remarks(state=lambda place: {})
+        self.assertIsNone(self.due(r, "opener", "desk", 0))
+        self.assertIsNone(r._pending)
+        self.assertFalse(r.openers.opener_due())
+
+    def test_music_stopped_offers_music(self):
+        r = self.remarks()
+        r.offers._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        source, text = self.due(r, "event", "desk", 0, "music_stopped")
+        self.assertEqual(source, "proactive")
+        self.assertIn("You can offer music", text)
+        r.result(True, "Bit quiet now. Want some music back on?")
+        self.assertEqual(r.replied("yes please")[0], ["music"])
+
+    def test_music_stopped_without_an_offer(self):
+        r = self.remarks()
+        r.offers._rng = type("No", (), {"random": lambda self: 1.0})()
+        _, text = self.due(r, "event", "desk", 0, "music_stopped")
+        self.assertIn("Make no offer", text)
+
+    def test_late_and_idle_and_backoff(self):
+        r = self.remarks()
+        _, late = self.due(r, "event", "workbench", 0, "late")
+        self.assertIn("getting late", late)
+        self.assertRegex(late, r"It's \d\d:\d\d and")
+        r.devices(["dummy"])
+        _, idle = self.due(r, "event", "desk", 0, "devices_idle")
+        self.assertIn("since: Dummy.", idle)
+        source, backoff = self.due(r, "backoff", "desk", 0)
+        self.assertEqual(source, "proactive")
+        self.assertIn("in no mood for conversation", backoff)
+
+
+class LooseEndWiringTests(OpenersWiringTests):
+    """Appy 4.4 PR 4: a loose-end opener, and LooseEnds told once it's said."""
+
+    def loose_topics(self):
+        from presence.topics import OpenerTopics, Topic
+        thread = {"id": "bbb", "project": "dummy", "source": "task:t-9c5e", "line": "glare"}
+        topics = OpenerTopics(None, {"loose_end": lambda: [
+            Topic("thread:bbb", "loose_end", "an open task in his Dummy project: 'glare'",
+                  data=thread)]})
+        topics.refresh()
+        return topics, thread
+
+    def test_a_loose_end_is_a_question_that_could_close_it(self):
+        r = self.remarks(state=lambda place: {})
+        r.topics, thread = self.loose_topics()
+        told = []
+        r.loose = type("L", (), {"said": lambda self, t: told.append(t)})()
+        source, text = self.due(r, "opener", "desk", 0)
+        self.assertEqual(source, "proactive")
+        self.assertIn("could close it", text)
+        self.assertIn("not a secretary", text)
+        self.assertEqual(told, [])          # not until it's said
+        r.result(True, "Did the glare thing ever sort itself out?")
+        self.assertEqual(told, [thread])
+
+    def test_a_dropped_loose_end_isnt_marked_asked(self):
+        r = self.remarks(state=lambda place: {})
+        r.topics, _ = self.loose_topics()
+        told = []
+        r.loose = type("L", (), {"said": lambda self, t: told.append(t)})()
+        self.due(r, "opener", "desk", 0)
+        r.result(False)
+        self.assertEqual(told, [])
+
+
+class ScreenWiringTests(unittest.TestCase):
+    """Appy 4.5 PR 5: a due screen event or screen opener becomes a "proactive" turn."""
+
+    setUp, remarks, due = (OpenersWiringTests.setUp, OpenersWiringTests.remarks,
+                           OpenersWiringTests.due)
+
+    def watch(self, r):
+        from datetime import date
+
+        from presence.screen import ScreenWatch
+        from tests.fakes import FakeActivity
+        self.t = 1000.0
+        self.activity = FakeActivity(lambda: self.t)
+        r.screen = ScreenWatch(self.activity, today=lambda: date(2026, 12, 12))
+        return r.screen
+
+    def screen_due(self, r):
+        ev = r.screen.event()
+        self.assertIsNotNone(ev)
+        r._screen_ev, r._event = ev, "screen"
+        return self.due(r, "event", "desk", 0, "screen")
+
+    def test_a_due_screen_event_is_queued_as_proactive(self):
+        r = self.remarks()
+        self.watch(r)
+        self.activity.days = {"fifi": 5}
+        self.activity.show("the terminal", "fifi")
+        self.t += 600
+        source, text = self.screen_due(r)
+        self.assertEqual(source, "proactive")
+        self.assertIn("he's back on fifi in Claude Code, after 5 days away from it", text)
+        self.assertIn("don't guess", text)
+        r.result(True, "Fifi again, after five days?")
+        self.assertIsNone(r.screen.event())             # told
+
+    def test_bambu_line_gets_the_printer(self):
+        r = self.remarks(state=lambda place: {"printer": lambda: {"state": "idle"},
+                                              "led": lambda: False})
+        self.watch(r)
+        self.activity.show("Bambu Studio", opened=True)
+        _, text = self.screen_due(r)
+        self.assertIn("he just opened Bambu Studio", text)
+        self.assertIn("the 3D printer is idle", text)
+        r.result(False)
+        self.queued.clear()
+        self.activity.show("KiCad", opened=True)
+        _, kicad = self.screen_due(r)
+        self.assertNotIn("printer", kicad)
+
+    def test_screen_opener_kind_in_rotation(self):
+        r = self.remarks(state=lambda place: {})
+        self.watch(r)
+        self.activity.show("the terminal", "appy")
+        self.t += 40 * 60
+        source, text = self.due(r, "opener", "desk", 0)  # the only kind with material
+        self.assertEqual(source, "proactive")
+        self.assertIn("The thing: on the laptop, he's been in Claude Code on appy for the last 40 min.",
+                      text)
+        r.result(True, "Still on appy?")
+        self.assertIsNone(r.screen.topic())              # used up for today
+        self.queued.clear()
+        self.assertIsNone(self.due(r, "opener", "desk", 0))  # nothing else: skipped
+
+    def test_a_screen_opener_isnt_wanted_away_from_the_desk(self):
+        # review (4.5 PR 5): only a screen event was held to the desk; a queued screen opener
+        # was still said after he walked to the workbench
+        r = self.remarks(state=lambda place: {})
+        self.watch(r)
+        self.activity.show("the terminal", "appy")
+        self.t += 40 * 60
+        r._place = "desk"                                # where the remark rules have him
+        self.assertIn("Claude Code on appy", self.due(r, "opener", "desk", 0)[1])
+        self.assertTrue(r.still_wanted())
+        with redirect_stdout(io.StringIO()):
+            r.tick("workbench")
+        self.assertFalse(r.still_wanted())
+        r.result(False)
+        r._pending = ("opener", "desk", r._clock())      # the next, another kind: anywhere
+        self.assertTrue(r.still_wanted())
+
+    def test_no_screen_opener_away_from_the_desk(self):
+        r = self.remarks(state=lambda place: {})
+        self.watch(r)
+        self.activity.show("the terminal", "appy")
+        self.t += 40 * 60
+        self.assertIsNone(self.due(r, "opener", "workbench", 0))
+        self.assertIsNotNone(r.screen.topic())           # not used up

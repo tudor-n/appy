@@ -341,6 +341,12 @@ class HubTests(unittest.TestCase):
         self.clock = Clock()
         self.hub = Hub(self.places, clock=self.clock)
 
+    def test_the_bench_camera_for_the_whiteboard(self):
+        self.assertIsNone(self.hub.bench_camera())  # no camera loop
+        bench = object()
+        self.hub.watcher = type("W", (), {"camera": lambda self, name: bench if name == "bench" else None})()
+        self.assertIs(self.hub.bench_camera(), bench)
+
     def test_the_hub_follows_places_while_the_camera_sees(self):
         self.places._place = "out"
         self.assertFalse(self.hub.is_present())
@@ -456,10 +462,6 @@ class HubTests(unittest.TestCase):
         self.assertEqual(self.places.heard_n, 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BlindWithRealPlacesTests(unittest.TestCase):
     """The hub and the real place machine together (review: a blind camera only hid the
     place from questions; the place machine still said bye and hello)."""
@@ -508,3 +510,54 @@ class BlindWithRealPlacesTests(unittest.TestCase):
         self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
         self.assertEqual(len(self.events), 1)  # only the first hello: no second arrival
         self.assertEqual(self.places.place(), "desk")
+
+
+class HubOpenerForwardTests(unittest.TestCase):
+    def test_forwards_to_the_remarks_and_is_a_no_op_without(self):
+        from presence.hub import Hub
+        calls = []
+
+        class R:
+            def heard_speech(self, music):
+                calls.append(("heard", music))
+
+            def music(self, playing, by_him=False):
+                calls.append(("music", playing))
+
+            def devices(self, on):
+                calls.append(("devices", on))
+        hub = Hub(None)
+        for call in (lambda: hub.heard_speech(True), lambda: hub.music(False),
+                     lambda: hub.set_topics("topics"), lambda: hub.devices(["usb"])):
+            call()                                        # no cameras: nothing happens
+        hub.remarks = R()
+        hub.heard_speech(True)
+        hub.music(False)
+        hub.devices(["usb"])
+        hub.set_topics("topics")
+        self.assertEqual(calls, [("heard", True), ("music", False), ("devices", ["usb"])])
+        self.assertEqual(hub.remarks.topics, "topics")
+
+
+class HubPlaceTests(unittest.TestCase):
+    """For Dummy (robots/): where he is, and every move."""
+
+    def test_place_and_on_place(self):
+        places = FakePlaces("workbench")
+        places.on_place = None
+        hub = Hub(places)
+        self.assertEqual(hub.place(), "workbench")
+        handler = lambda place, first, away: None  # noqa: E731
+        hub.on_place(handler)
+        self.assertIs(places.on_place, handler)
+        hub.camera_ok(False)
+        self.assertIsNone(hub.place())  # a blind camera's place is unreliable (Dummy gets "unknown")
+
+    def test_no_cameras(self):
+        hub = Hub(None)
+        self.assertIsNone(hub.place())
+        hub.on_place(lambda *a: None)  # nothing to hook: fine
+
+
+if __name__ == "__main__":
+    unittest.main()

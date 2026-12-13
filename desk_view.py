@@ -171,6 +171,12 @@ class DeskView:
             fields["text"] = parts[0]
         return self._add_one(**fields)
 
+    def file_note(self, text: str, body: str, project: str | None, said: str = "") -> str:
+        """One note with a multi-line body (a whiteboard's Markdown), filed by code: not split
+        into entries the way the model's notes are. `project` None is General."""
+        return self._noticed(self._add_one(kind="note", text=text, body=body, project=project,
+                                           said=said))
+
     def _add_one(self, **fields) -> str:
         raw = self.client.add(**fields)
         try:

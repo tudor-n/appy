@@ -50,7 +50,13 @@ class VersionTests(unittest.TestCase):
         s = {"jv4.4.2": "- c", "jv4.4.1": "- b", "jv4.4.0": "- a"}
         self.assertEqual(startup.news_since("jv4.4.0", "jv4.4.2", s),
                          "jv4.4.1:\n- b\n\njv4.4.2:\n- c")
-        self.assertEqual(startup.news_since(None, "jv4.4.2", s), "jv4.4.2:\n- c")  # first ever
+        # first start ever: the whole current release (mock-main QA 12 Dec: all of 4.4 merged
+        # before the first 4.4 start told only jv4.4.3's news), not older ones
+        s_old = dict(s, **{"jv4.3.4": "- old"})
+        self.assertEqual(startup.news_since(None, "jv4.4.2", s_old),
+                         "jv4.4.0:\n- a\n\njv4.4.1:\n- b\n\njv4.4.2:\n- c")
+        self.assertEqual(startup.news_since(None, "jv4.4.1", s_old),
+                         "jv4.4.0:\n- a\n\njv4.4.1:\n- b")
         self.assertIsNone(startup.news_since("jv4.4.2", "jv4.4.2", s))
         self.assertIsNone(startup.news_since("jv4.4.2", "jv4.4.1", s))  # an older checkout
         self.assertEqual(startup.news_since("jv4.3.4", "jv4.4.1", {"jv4.4.1": "- b"}),
@@ -63,6 +69,16 @@ class VersionTests(unittest.TestCase):
         version = startup.read_version()
         self.assertIsNotNone(version)
         self.assertIn(version, startup.whats_new())
+
+    def test_every_documented_release_is_in_version_and_whats_new(self):
+        """QA 12 Dec: 4.5's PRs named jv4.5.x in docs/whats-new-4.5.md but left VERSION at jv4.4.3,
+        so Appy kept saying he was jv4.4.3 and never told 4.5's news."""
+        import re
+        version, sections = startup.read_version(), startup.whats_new()
+        for doc in sorted((startup.ROOT / "docs").glob("whats-new-*.md")):
+            for named in re.findall(r"\((jv\d+(?:\.\d+)+)\)", doc.read_text(encoding="utf-8")):
+                self.assertFalse(startup.is_newer(named, version), f"{doc.name}: {named} > {version}")
+                self.assertIn(named, sections, f"{doc.name}: {named} has no WHATS_NEW.md section")
 
 
 class _Draw:
@@ -207,6 +223,16 @@ class StartupTurnTests(unittest.TestCase):
         self.assertIn("Fifi passed", note)
 
 
+class SeveralUpdatesTests(unittest.TestCase):
+    def test_several_versions_ask_for_the_main_ones(self):
+        # mock-main QA 12 Dec: given all of 4.4's news, 6 of 6 greetings told only jv4.4.3's
+        news = "jv4.4.0:\n- a\n\njv4.4.1:\n- b"
+        text = startup.startup_turn(10, 1, False, news, "jv4.4.1")
+        self.assertIn("several updates", text)
+        self.assertNotIn("several updates", startup.startup_turn(10, 1, False, "jv4.4.1:\n- b",
+                                                                 "jv4.4.1"))
+
+
 class ShouldMarkTests(unittest.TestCase):
     """The news counts as told only if the greeting was actually said (review: run_turn never
     raises, an LLM error rolls back and leaves no reply, and the news was lost for good)."""
@@ -231,6 +257,42 @@ class ShouldMarkTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_main_review_fixes_for_self_started_turns(self):
+        # 4.4 PR 3 review: a failed turn isn't "said"; any said line pushes the openers back;
+        # his answer to a talk-only line needs no "Appy" while music plays; his own stop isn't
+        # an event
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("said = agent.last_turn_ok", src)
+        self.assertIn("presence.appy_spoke(source)", src)
+        self.assertIn("if source in TALK_ONLY:  # HEARING-WORKAROUND(respeaker)", src)
+        self.assertIn(".music(own or riffs, by_him=", src)
+
+    def test_main_wires_loose_ends(self):
+        # 4.4 PR 4: the Mac's loose ends are an opener kind, and his answer gets their hint
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn('"loose_end": lambda: loose_end_topics(desk_client, date.today())', src)
+        self.assertIn("presence.set_topics(topics, loose)", src)
+        self.assertIn("loose.replied(user_input) if loose else", src)
+
+    def test_main_reports_an_alarm_said_only_with_a_reply(self):
+        import inspect
+
+        import main
+        self.assertIn("alarms.result(said and bool(agent.last_reply()))",
+                      inspect.getsource(main.main))
+
+    def test_an_alarm_is_never_stale(self):
+        import main
+        self.assertFalse(main.self_started_is_stale("alarm", 0, 10, 100))  # spoke, and waited
+        self.assertTrue(main.self_started_is_stale("remark", 0, 10, 100))
+        self.assertTrue(main.self_started_is_stale("startup", 0, 0, 100))  # waited too long
+
     def test_version_line(self):
         self.assertEqual(startup.version_line("jv4.4.0"), "You are Appy, version jv4.4.0.")
         self.assertEqual(startup.version_line(None), "")
@@ -239,6 +301,24 @@ class WiringTests(unittest.TestCase):
         import main
         self.assertIn("startup", main.SELF_STARTED)
         self.assertIn("startup", main.TALK_ONLY)
+
+    def test_proactive_is_a_talk_only_self_started_source(self):
+        import main
+        self.assertIn("proactive", main.SELF_STARTED)
+        self.assertIn("proactive", main.TALK_ONLY)
+        self.assertTrue(main.self_started_is_stale("proactive", 0, 10, 100))
+
+    def test_openers_are_wired_in(self):
+        import inspect
+
+        import main
+        source = inspect.getsource(main.main)
+        for wiring in ("presence.heard_speech(", "presence.set_topics(", '["hub"].music(',
+                       "presence.devices(", "set_usb_things(", "OpenerTopics("):
+            self.assertIn(wiring, source)
+        # a proactive line is reported back like a remark, with what Appy said
+        self.assertIn('if source in REMARK_LIKE:', source)
+        self.assertEqual(main.REMARK_LIKE, ("remark", "proactive"))
 
 
 if __name__ == "__main__":

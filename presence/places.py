@@ -57,6 +57,10 @@ class Places:
         self._laptop_at: float | None = None
         self._left_at: float | None = None
         self._came_in_at = clock()
+        # (place, first_today, away_s) on every change of place, and on every arrival with its
+        # first_today/away_s (False/None otherwise). Main sends it to Dummy (robots/). Called
+        # under the lock: it must not block.
+        self.on_place: Callable[[str, bool, float | None], None] | None = None
         # the camera threads, the timer and the voice path all call in
         self._lock = threading.RLock()
         self._paused = False  # the laptop camera is blind: nothing moves, nothing is said
@@ -99,9 +103,12 @@ class Places:
                     return
             if arriving:
                 away = None if self._left_at is None else now - self._left_at
-                self._set(seen_at)
+                self._set(seen_at, announce=False)  # announced below, with the arrival's details
                 self._came_in_at, self._left_at = now, None
-                self._notify(self._on_arrive, away, self._first_today(), seen_at)
+                first = self._first_today()
+                self._notify(self._on_arrive, away, first, seen_at)
+                if self.on_place is not None:
+                    self._notify(self.on_place, seen_at, first, away)
             elif seen_at != self._place:
                 self._set(seen_at)
 
@@ -174,10 +181,12 @@ class Places:
         self._left_at, self._last_in_door = at, False
         self._notify(self._on_leave)
 
-    def _set(self, place: str) -> None:
+    def _set(self, place: str, announce: bool = True) -> None:
         if place != self._place:
             self._log(f"[presence] {self._place} -> {place}")
             self._place, self._since = place, self._wall()
+            if announce and self.on_place is not None:
+                self._notify(self.on_place, place, False, None)
 
     def _first_today(self) -> bool:
         today = self._today().isoformat()

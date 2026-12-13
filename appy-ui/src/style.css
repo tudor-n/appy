@@ -129,6 +129,28 @@ scrollbar slider {
     border-radius: 16px 16px 2px 16px;
 }
 
+/* A note typed on the workbench tablet: Appy's side and colors, outlined; a click copies it */
+.bubble-tablet {
+    background-color: rgba(232, 230, 230, 0.91);
+    border: 2px solid #ff9f0a;
+    border-radius: 16px 16px 16px 2px;
+}
+.bubble-tablet.copied {
+    border-color: #30d158;
+}
+.bubble-tablet .bubble-text {
+    color: #000000;
+}
+.bubble-head {
+    color: #636366;
+    font-size: 10px;
+    font-weight: 600;
+    margin-bottom: 2px;
+}
+.bubble-tablet.copied .bubble-head {
+    color: #248a3d;
+}
+
 .bubble-text {
     color: #ffffff;
     font-size: 13px;
@@ -295,6 +317,42 @@ button.effort-opt.active:hover {
     font-size: 9px;
     font-weight: 500;
     margin: 1px 8px 0 8px;
+}
+
+/* The Claude usage card (usage.rs): the cards' colours and pop-in, two bars */
+.usage-card {
+    padding: 12px 14px 10px 14px;
+}
+.usage-title {
+    color: #000000;
+    font-family: "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    margin-bottom: 4px;
+}
+.usage-name {
+    color: #636366;
+    font-size: 11px;
+    font-weight: 600;
+}
+.usage-pct {
+    color: #000000;
+    font-family: "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
+.usage-reset {
+    color: #8e8e93;
+    font-size: 10px;
+    font-weight: 500;
+    margin-bottom: 4px;
+}
+.usage-age {
+    color: #8e8e93;
+    font-size: 9px;
+    font-weight: 500;
 }
 
 /* The desk card (desk.rs): to-do, projects or one project. The cards' colours and

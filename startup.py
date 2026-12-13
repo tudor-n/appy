@@ -67,11 +67,16 @@ def whats_new(root: Path = ROOT) -> dict[str, str]:
 def news_since(announced: str | None, current: str | None,
                sections: dict[str, str]) -> str | None:
     """What's new for Appy to tell: every version after `announced` up to `current`, oldest
-    first. Nothing announced yet (the first start ever): only `current`'s, not the history."""
+    first. Nothing announced yet (the first start ever): the current release's (jv4.4.x for
+    jv4.4.3), not the history before it (mock-main QA 12 Dec: with all of 4.4 merged before the
+    first start, only jv4.4.3's would have been told)."""
     if not is_newer(current, announced):
         return None
     if announced is None or parse_version(announced) is None:
-        versions = [current] if current in sections else []
+        release = parse_version(current)[:2]
+        versions = sorted((v for v in sections if parse_version(v)
+                           and parse_version(v)[:2] == release and not is_newer(v, current)),
+                          key=parse_version)
     else:
         versions = sorted((v for v in sections
                            if is_newer(v, announced) and not is_newer(v, current)),
@@ -175,7 +180,12 @@ def startup_turn(hour: int, count: int | None, mention: bool, news: str | None,
         # "you may tease him" let Gemma say "Back again?" without the number (live check)
         text += (f" This is the {_ordinal(count)} time he's started you today: tease him about "
                  f"it, and say how many times.")
-    if news:
+    if news and news.count("\njv") >= 1:  # several versions' news (the first start of a release)
+        # mock-main QA 12 Dec: given all of 4.4's, 6 of 6 told only the newest version's
+        text += (f" You were just updated to {version}, several updates at once. Tell him the "
+                 f"main things that are new across all of them (two or three, the biggest "
+                 f"first), briefly, in your own words, as your own news (not a list):\n{news}")
+    elif news:
         text += (f" You were just updated to {version}. Tell him what's new, briefly, in your "
                  f"own words, as your own news (not a list):\n{news}")
     seed = greeting_seeds.hello_note()

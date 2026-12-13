@@ -208,6 +208,24 @@ class PlacesTests(unittest.TestCase):
         self.p.observe("laptop", DESK)
         self.assertEqual(self.events, [])
 
+    def test_every_change_of_place_and_every_arrival_is_announced(self):
+        # for Dummy (robots/): every move, and an arrival once, with its first_today/away_s
+        moves = []
+        self.p.on_place = lambda place, first, away: moves.append(
+            (place, first, None if away is None else round(away)))
+        self.p.observe("laptop", DESK)
+        self.assertEqual(moves, [("desk", True, None)])  # the arrival, said once
+        self.run_for(6)
+        self.assertEqual(moves[-1], ("corner", False, None))
+        self.run_for(1, "laptop", IN_DOOR)
+        self.run_for(16)
+        self.assertEqual(moves[-1], ("out", False, None))
+        self.w.t += 600
+        self.p.observe("laptop", DESK)
+        self.assertEqual(moves[-1][:2], ("desk", False))
+        self.assertGreaterEqual(moves[-1][2], 600)
+        self.assertEqual(len([m for m in moves if m[0] == "desk"]), 2)
+
     def test_the_workbench_camera_puts_him_at_the_workbench(self):
         self.p.observe("laptop", DESK)
         self.run_for(2, "bench", BENCH)

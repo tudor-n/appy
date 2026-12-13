@@ -776,9 +776,12 @@ class MainShutdownTests(unittest.TestCase):
 
         src = (Path(__file__).resolve().parent.parent / "main.py").read_text()
         final = src[src.rindex("    finally:\n"):]
-        first, second = (line.strip() for line in final.splitlines()[1:3])
+        first = final.splitlines()[1].strip()
         self.assertTrue(first.startswith("ducker.close()"), first)
-        self.assertTrue(second.startswith("background.stop()"), second)
+        # then the quick ones (the activity watcher's KWin script, a few ms) and the player,
+        # all before the log upload
+        self.assertLess(final.index("background.stop()"), final.index("log.end("))
+        self.assertLess(final.index("background.stop()"), final.index("presence.stop()"))
 
     def test_sigterm_runs_the_shutdown(self):
         # bin/appy's SIGTERM would otherwise skip `finally` and leave spotifyd running
