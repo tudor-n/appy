@@ -412,3 +412,38 @@ class OpenersWiringTests(unittest.TestCase):
         source, backoff = self.due(r, "backoff", "desk", 0)
         self.assertEqual(source, "proactive")
         self.assertIn("in no mood for conversation", backoff)
+
+
+class LooseEndWiringTests(OpenersWiringTests):
+    """Appy 4.4 PR 4: a loose-end opener, and LooseEnds told once it's said."""
+
+    def loose_topics(self):
+        from presence.topics import OpenerTopics, Topic
+        thread = {"id": "bbb", "project": "dummy", "source": "task:t-9c5e", "line": "glare"}
+        topics = OpenerTopics(None, {"loose_end": lambda: [
+            Topic("thread:bbb", "loose_end", "an open task in his Dummy project: 'glare'",
+                  data=thread)]})
+        topics.refresh()
+        return topics, thread
+
+    def test_a_loose_end_is_a_question_that_could_close_it(self):
+        r = self.remarks(state=lambda place: {})
+        r.topics, thread = self.loose_topics()
+        told = []
+        r.loose = type("L", (), {"said": lambda self, t: told.append(t)})()
+        source, text = self.due(r, "opener", "desk", 0)
+        self.assertEqual(source, "proactive")
+        self.assertIn("could close it", text)
+        self.assertIn("not a secretary", text)
+        self.assertEqual(told, [])          # not until it's said
+        r.result(True, "Did the glare thing ever sort itself out?")
+        self.assertEqual(told, [thread])
+
+    def test_a_dropped_loose_end_isnt_marked_asked(self):
+        r = self.remarks(state=lambda place: {})
+        r.topics, _ = self.loose_topics()
+        told = []
+        r.loose = type("L", (), {"said": lambda self, t: told.append(t)})()
+        self.due(r, "opener", "desk", 0)
+        r.result(False)
+        self.assertEqual(told, [])

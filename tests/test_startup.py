@@ -50,7 +50,13 @@ class VersionTests(unittest.TestCase):
         s = {"jv4.4.2": "- c", "jv4.4.1": "- b", "jv4.4.0": "- a"}
         self.assertEqual(startup.news_since("jv4.4.0", "jv4.4.2", s),
                          "jv4.4.1:\n- b\n\njv4.4.2:\n- c")
-        self.assertEqual(startup.news_since(None, "jv4.4.2", s), "jv4.4.2:\n- c")  # first ever
+        # first start ever: the whole current release (mock-main QA 12 Dec: all of 4.4 merged
+        # before the first 4.4 start told only jv4.4.3's news), not older ones
+        s_old = dict(s, **{"jv4.3.4": "- old"})
+        self.assertEqual(startup.news_since(None, "jv4.4.2", s_old),
+                         "jv4.4.0:\n- a\n\njv4.4.1:\n- b\n\njv4.4.2:\n- c")
+        self.assertEqual(startup.news_since(None, "jv4.4.1", s_old),
+                         "jv4.4.0:\n- a\n\njv4.4.1:\n- b")
         self.assertIsNone(startup.news_since("jv4.4.2", "jv4.4.2", s))
         self.assertIsNone(startup.news_since("jv4.4.2", "jv4.4.1", s))  # an older checkout
         self.assertEqual(startup.news_since("jv4.3.4", "jv4.4.1", {"jv4.4.1": "- b"}),
@@ -207,6 +213,16 @@ class StartupTurnTests(unittest.TestCase):
         self.assertIn("Fifi passed", note)
 
 
+class SeveralUpdatesTests(unittest.TestCase):
+    def test_several_versions_ask_for_the_main_ones(self):
+        # mock-main QA 12 Dec: given all of 4.4's news, 6 of 6 greetings told only jv4.4.3's
+        news = "jv4.4.0:\n- a\n\njv4.4.1:\n- b"
+        text = startup.startup_turn(10, 1, False, news, "jv4.4.1")
+        self.assertIn("several updates", text)
+        self.assertNotIn("several updates", startup.startup_turn(10, 1, False, "jv4.4.1:\n- b",
+                                                                 "jv4.4.1"))
+
+
 class ShouldMarkTests(unittest.TestCase):
     """The news counts as told only if the greeting was actually said (review: run_turn never
     raises, an LLM error rolls back and leaves no reply, and the news was lost for good)."""
@@ -243,6 +259,17 @@ class WiringTests(unittest.TestCase):
         self.assertIn("presence.appy_spoke(source)", src)
         self.assertIn("if source in TALK_ONLY:  # HEARING-WORKAROUND(respeaker)", src)
         self.assertIn(".music(own or riffs, by_him=", src)
+
+    def test_main_wires_loose_ends(self):
+        # 4.4 PR 4: the Mac's loose ends are an opener kind, and his answer gets their hint
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn('"loose_end": lambda: loose_end_topics(desk_client, date.today())', src)
+        self.assertIn("presence.set_topics(topics, loose)", src)
+        self.assertIn("loose.replied(user_input) if loose else", src)
+
     def test_main_reports_an_alarm_said_only_with_a_reply(self):
         import inspect
 

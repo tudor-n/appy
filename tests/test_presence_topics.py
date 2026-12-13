@@ -158,5 +158,96 @@ class OpenerTopicsTests(unittest.TestCase):
         self.assertIsNone(topics.pick("idea"))
 
 
+
+class LooseEndTopicsTests(unittest.TestCase):
+    """Appy 4.4 PR 4: the Mac's loose ends (GET /desk/threads) as opener topics."""
+
+    THREADS = [
+        {"id": "aaa", "project": "fifi", "source": "journal", "date": "2026-12-06",
+         "line": "Tends to drive a bit to the side; need to look into a software fix.",
+         "status": "open", "evidence": None, "asked_at": None},
+        {"id": "bbb", "project": "dummy", "source": "task:t-9c5e", "date": None,
+         "line": "Look into Dummy's hearing and glare issues", "status": "maybe_done",
+         "evidence": "Glare issues are mostly resolved after the two merged PRs.",
+         "asked_at": None},
+    ]
+
+    class Client:
+        def __init__(self, threads):
+            self._threads = threads
+
+        def threads(self):
+            if isinstance(self._threads, Exception):
+                raise self._threads
+            return self._threads
+
+    def test_threads_become_topics(self):
+        found = {t.key: t for t in tp.loose_end_topics(self.Client(self.THREADS), TODAY)}
+        drift, glare = found["thread:aaa"], found["thread:bbb"]
+        self.assertEqual(drift.kind, "loose_end")
+        self.assertEqual(drift.day, date(2026, 12, 6))
+        self.assertIn("drive a bit to the side", drift.render(TODAY))
+        self.assertIn("Fifi journal, 6 days ago", drift.render(TODAY))
+        self.assertIn("open task", glare.text)
+        self.assertIn("Glare issues are mostly resolved", glare.text)
+        self.assertEqual(glare.data["source"], "task:t-9c5e")  # for loose_ends.LooseEnds
+
+    def test_mac_down_or_old_service_is_nothing(self):
+        self.assertEqual(tp.loose_end_topics(self.Client(None), TODAY), [])
+        self.assertEqual(tp.loose_end_topics(self.Client([]), TODAY), [])
+
+    def test_asked_on_the_mac_lately_is_left_alone(self):
+        import time
+        asked = [dict(self.THREADS[0], asked_at=time.time() - 3600)]
+        self.assertEqual(tp.loose_end_topics(self.Client(asked), TODAY), [])
+
+    def test_old_journal_loose_ends_still_count(self):
+        # a 30-day window is for moments; an unfixed bug from two months ago is still open
+        old = [dict(self.THREADS[0], date="2026-10-01")]
+        topics = tp.OpenerTopics(None, {"loose_end": lambda: tp.loose_end_topics(
+            self.Client(old), TODAY)}, today=lambda: TODAY)
+        topics.refresh()
+        self.assertEqual(topics.kinds(), ["loose_end"])
+
+    def test_a_loose_end_said_lately_under_another_key_waits(self):
+        # review: the greeting brought up task t-9c5e, then an opener asked about it again
+        topics = tp.OpenerTopics(None, {"loose_end": lambda: tp.loose_end_topics(
+            self.Client(self.THREADS), TODAY)}, today=lambda: TODAY)
+        topics.refresh()
+        topics._own_used["task:t-9c5e"] = topics._clock()
+        topics._own_used["journal:fifi:tends to drive a bit to the side; need to look into a "
+                         "software fix."] = topics._clock()
+        self.assertEqual(topics.kinds(), [])
+
+    def test_picking_a_loose_end_uses_its_aliases(self):
+        topics = tp.OpenerTopics(None, {"loose_end": lambda: tp.loose_end_topics(
+            self.Client(self.THREADS[1:]), TODAY)}, today=lambda: TODAY)
+        topics.refresh()
+        topics.pick("loose_end")
+        self.assertIn("task:t-9c5e", topics._own_used)
+
+    def test_too_new_loose_ends_wait(self):
+        import time
+        new = [dict(self.THREADS[1], first_seen=time.time() - 3600)]
+        self.assertEqual(tp.loose_end_topics(self.Client(new), TODAY), [])
+        old = [dict(self.THREADS[1], first_seen=time.time() - 3 * 86400)]
+        self.assertEqual(len(tp.loose_end_topics(self.Client(old), TODAY)), 1)
+
+    def test_maybe_done_names_where_the_evidence_is(self):
+        note = [dict(self.THREADS[1], evidence_source="note")]
+        topic = tp.loose_end_topics(self.Client(note), TODAY)[0]
+        self.assertIn("his Dummy notes say", topic.text)
+
+    def test_pick_prefers_when_asked(self):
+        topics = tp.OpenerTopics(None, {"loose_end": lambda: tp.loose_end_topics(
+            self.Client(self.THREADS), TODAY)}, today=lambda: TODAY, rng=random.Random(1))
+        topics.refresh()
+        picked = topics.pick("loose_end", prefer=lambda t: t.data["project"] == "dummy")
+        self.assertEqual(picked.key, "thread:bbb")
+        # nothing preferred left: any fresh one
+        picked = topics.pick("loose_end", prefer=lambda t: t.data["project"] == "dummy")
+        self.assertEqual(picked.key, "thread:aaa")
+
+
 if __name__ == "__main__":
     unittest.main()

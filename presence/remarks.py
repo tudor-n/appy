@@ -186,6 +186,7 @@ class Remarks:
         self.openers, self._hour = openers, hour
         self._rng = rng or random.Random()
         self.topics = None  # presence.topics.OpenerTopics, once main.py has made them
+        self.loose = None  # loose_ends.LooseEnds: told when a loose-end question was said
         self._on_result = on_result  # told what became of each due line (the printer's marks)
         self._lock = threading.Lock()
         self._place: str | None = None

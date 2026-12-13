@@ -22,7 +22,7 @@ import random
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Callable
 
@@ -30,6 +30,7 @@ import greeting_seeds as gs
 
 JOURNAL_DAYS = 30   # journal lines this recent can come up
 REFRESH_S = 20 * 60
+NEW_THREAD_S = 2 * 86400  # a loose end first seen on the Mac this recently isn't asked about yet
 
 # a journal line about something that happened, beside the seeds' win words
 _EVENT = re.compile(r"\b(fell|broke|crash\w*|first|record|finally)\b", re.I)
@@ -48,6 +49,11 @@ class Topic:
     kind: str    # one of presence.openers.KINDS
     text: str    # what the model is told; "{ago}" becomes how long ago `day` was
     day: date | None = None
+    # what else the code needs once it's said (a loose end's thread, for loose_ends.LooseEnds)
+    data: dict | None = field(default=None, compare=False, hash=False)
+    # the same thing under other keys (a loose end is also a greeting seed's task:<id>, or a
+    # journal moment): fresh only if all are, and picking uses them all (4.4 PR 4 review)
+    aliases: tuple = ()
 
     def render(self, today: date) -> str:
         return self.text.replace("{ago}", gs._ago(self.day, today)) if self.day else self.text
@@ -139,6 +145,46 @@ def idea_topics(desk, today: date) -> list[Topic]:
             if text and not _CHANGE.search(text) and not _NOT_AN_IDEA.search(text)]
 
 
+def loose_end_topics(client, today: date) -> list[Topic]:
+    """The Mac's loose ends (appy_memory/threads.py, 4.4 PR 4): an open task, or a note or journal
+    line nothing later resolved. One asked on the Mac within the cooldown (by another laptop,
+    or before a restart lost the seeds) is left alone."""
+    threads = client.threads() if client is not None else None
+    topics = []
+    for t in threads or []:
+        asked = t.get("asked_at")
+        if asked and time.time() - float(asked) < gs.COOLDOWN_S:
+            continue
+        # 4.4 PR 4 review: a task he filed this morning isn't a loose end yet
+        if time.time() - float(t.get("first_seen") or 0) < NEW_THREAD_S:
+            continue
+        project = str(t.get("project") or "").title()
+        line = str(t.get("line") or "").strip()
+        if not line:
+            continue
+        source = str(t.get("source") or "")
+        slug = str(t.get("project") or "")
+        if source.startswith("task:"):
+            text = f"an open task in his {project} project: '{line}'"
+            day, aliases = None, (source,)  # greeting_seeds.task_seeds' key
+        else:
+            aliases = (f"{source}:{slug}:{line.lower()}",)  # a journal moment / note follow-up
+            text = f"from his {project} {t.get('source')}, {{ago}}: '{line}'"
+            try:
+                day = date.fromisoformat(str(t.get("date")))
+            except ValueError:
+                day, text = None, text.replace(", {ago}", "")
+        if t.get("status") == "maybe_done" and t.get("evidence"):
+            # live check 12 Dec: put after the task as "but a later line says", 0 of 4 replies
+            # mentioned it; said as the point, with what to ask
+            where = "notes say" if t.get("evidence_source") == "note" else "journal says"
+            text += (f". Since then his {project} {where}: '{t['evidence']}'. So it may be "
+                     "done, or partly: say what you read and ask whether it's done")
+        topics.append(Topic(f"thread:{t['id']}", "loose_end", text, day, data=dict(t),
+                            aliases=aliases))
+    return topics
+
+
 def memory_topics(context: dict | None) -> list[Topic]:
     return [Topic(seed.key, "memory", seed.text) for seed in gs.memory_seeds(context)]
 
@@ -186,16 +232,20 @@ class OpenerTopics:
         """The kinds that have something fresh to talk about."""
         return list(dict.fromkeys(t.kind for t in self._fresh()))
 
-    def pick(self, kind: str) -> Topic | None:
-        """One fresh thing of this kind, at random, now used up; None when there's none."""
+    def pick(self, kind: str, prefer: Callable[[Topic], bool] | None = None) -> Topic | None:
+        """One fresh thing of this kind, at random, now used up; None when there's none. With
+        `prefer`, one it likes if there is any (Dummy's loose ends at the workbench)."""
         fresh = [t for t in self._fresh() if t.kind == kind]
         if not fresh:
             return None
+        if prefer is not None:
+            fresh = [t for t in fresh if prefer(t)] or fresh
         topic = self._rng.choice(fresh)
-        if self._seeds is not None:
-            self._seeds.use(topic.key)
-        else:
-            self._own_used[topic.key] = self._clock()
+        for key in (topic.key, *topic.aliases):
+            if self._seeds is not None:
+                self._seeds.use(key)
+            else:
+                self._own_used[key] = self._clock()
         return topic
 
     def render(self, topic: Topic) -> str:
@@ -205,8 +255,9 @@ class OpenerTopics:
         with self._lock:
             topics = list(self._topics)
         today = self._today()
-        return [t for t in topics if self._is_fresh(t.key)
-                and (t.day is None or (today - t.day).days <= JOURNAL_DAYS)]
+        return [t for t in topics if all(self._is_fresh(k) for k in (t.key, *t.aliases))
+                and (t.day is None or t.kind == "loose_end"  # an old bug is still open
+                     or (today - t.day).days <= JOURNAL_DAYS)]
 
     def _is_fresh(self, key: str) -> bool:
         if self._seeds is not None:

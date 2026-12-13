@@ -19,8 +19,9 @@ import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 from presence.byes import Byes
 from presence.state import led_on, outlet_on, project_names, today_tasks
-from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, memory_topics,
-                             moment_topics)
+from loose_ends import LooseEnds
+from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, loose_end_topics,
+                             memory_topics, moment_topics)
 from presence.turns import READS, printer_busy, set_usb_things, usb_things
 import tools
 from agent import Agent, model_client
@@ -496,15 +497,19 @@ def main():
     # What openers talk about (4.4 PR 3): journal moments and follow-ups, ideas on notes and
     # specs, memory; the cooldown is the greeting seeds' own. Only with the cameras (no remarks,
     # no openers); APPY_OPENERS=0 turns them off
-    topics = None
+    # Loose ends (4.4 PR 4): the Mac's open threads as one more kind; his answer to one gets a
+    # hint so the model can close it (loose_ends.py)
+    topics = loose = None
     if presence.remarks is not None and presence.remarks.openers is not None:
+        loose = LooseEnds(desk_client) if desk_client else None
         topics = OpenerTopics(seeds, {
             "moment": lambda: moment_topics(desk_view, date.today()),
             "follow_up": lambda: follow_up_topics(desk_view, date.today()),
             "idea": lambda: idea_topics(desk_view, date.today()),
-            "memory": lambda: memory_topics(memory.context() if memory else None)})
+            "memory": lambda: memory_topics(memory.context() if memory else None),
+            "loose_end": lambda: loose_end_topics(desk_client, date.today())})
         topics.start()
-        presence.set_topics(topics)
+        presence.set_topics(topics, loose)
     if os.getenv("APPY_DUMP_PROMPT"):  # exactly what the model gets as its system prompt
         dump = log.path.with_suffix(".prompt.txt")
         try:
@@ -761,7 +766,9 @@ def main():
                     hint=address.join(seeds.first_turn(user_input),  # a seed for his greeting
                                       titles.pick(tools.current_mode(),  # sometimes a "sir"
                                                   greeting_seeds.is_greeting(user_input)),
-                                      yes_to_remark),
+                                      yes_to_remark,
+                                      # his answer to a loose-end question: what it could close
+                                      loose.replied(user_input) if loose else ""),
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(

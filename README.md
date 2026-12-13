@@ -304,6 +304,29 @@ voice).
 .venv/bin/python dev/check_desk.py 3            # live check that the model picks the right desk tool
 ```
 
+**Loose ends** (4.4). Beside the consolidator, the Mac reads each project's notes and journal and
+asks the model which lines are still open (a bug, "need to look into…", an idea not built yet,
+with nothing later saying it was sorted), and, as a second question, which open tasks a later
+line says are done. It keeps only lines that really are on the desk, plus every open task, in
+`MEMORY_DIR/threads.json` (not in the desk repo, so Undo never meets a commit Tudor didn't make).
+A pass runs when the desk changed, or every 3 hours, only while the laptop is idle.
+`GET /desk/threads` lists them; `POST /desk/threads/{id}` with `{"action": "asked"}` or
+`"dismiss"` marks one. `APPY_THREADS=0` in the Mac's `.env` turns it off.
+
+On the laptop they're one more opener kind ("loose_end", with the openers: `APPY_OPENERS=0` turns
+them off too). Each is asked at most once every 3 days, not before the Mac has seen it for 2
+days (only tasks due by today; reminders are the alarms' job), at the workbench Dummy's first,
+as one question that could close it. His first answer within 3 minutes is read in code
+(`loose_ends.py`): "drop it" dismisses it on the Mac (and a task gets a hint to remove it),
+"done"/"fixed"/"sorted" (or a short yes, when the journal said it may be done) adds a hint to
+tick the task off or note it in the journal if his words say so, and "not yet", "don't forget
+it" or anything else changes nothing.
+
+```sh
+git clone macmini:appy-desk /tmp/desk-copy
+.venv/bin/python dev/check_threads.py /tmp/desk-copy 3   # live: what the pass finds
+```
+
 ## Presence
 
 Appy knows where Tudor is in the room (`presence/`, design in

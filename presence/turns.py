@@ -77,8 +77,8 @@ def bye_turn(mode: str) -> str | None:
     he leaves, even right after a turn (Tudor, 2026-12-04)."""
     if mode != "banter":
         return None
-    return ("[presence] Tudor just walked out of the room. Say one short, casual bye (a few "
-            "words), no question.")
+    return ("[presence] He just walked out of the room. Say one short, casual bye (a few "
+            f"words), no question. {NO_NAME}")
 
 
 # What each place may offer, from Tudor's examples (live test 2026-12-04: the LED strip "has no
@@ -362,7 +362,7 @@ def remark_turn(place: str, hour: int, state: dict,
         gone = corner_words(busy) if spot == "corner" else _where(spot)
         away = _duration(minutes * 60) if minutes else "under a minute"  # fast mode
         where = f"back {where} after {away} {gone}"
-    what = (f"Tudor just settled {where}; it's {_part_of_day(hour)}."
+    what = (f"He just settled {where}; it's {_part_of_day(hour)}."
             + (f" Right now: {', '.join(facts)}." if facts else ""))
     offering = _offering(place, state, offer, skip, extra)
     if place == "corner" and busy:  # the print is the news: no angle to talk past it
@@ -370,7 +370,9 @@ def remark_turn(place: str, hour: int, state: dict,
     else:
         angle = (angles or ANGLES).pick(hour, tasks=bool(state.get("tasks")), facts=things_on,
                                         back=bool(back))
-    return f"[presence] {what} Say one short, spoken line: {angle}.{extra} {offering}"
+    # mock-main QA 12 Dec: "Afternoon, Tudor." in 8 of 76 remark and break lines, the ones
+    # without it (Tudor: "less name calling, more sir/boss")
+    return f"[presence] {what} Say one short, spoken line: {angle}.{extra} {offering} {NO_NAME}"
 
 
 # -- openers (Appy 4.4 PR 3, docs/superpowers/specs/2026-12-12-proactivity-design.md) -------
@@ -387,6 +389,13 @@ _OPENER_ANGLES = {
     "follow_up": "ask how it's holding up or how it turned out",
     "idea": "share an idea or opinion of your own about it, then ask what he thinks",
     "memory": "bring it up casually, to get a chat going",
+    # 4.4 PR 4 (Tudor, 12 Dec: "that way it won't sound annoying... acting like a secretary")
+    # live check 12 Dec: told "if a later line says...", 1 of 1 asked a vague "those sensor
+    # issues"; the thing is named, and the later line is said back
+    "loose_end": "ask about it in one short, natural question that could close it, naming it "
+                 "plainly in its own words; you're his partner checking in, not a secretary "
+                 "reading a list. If a later line says it's partly or mostly done, mention that "
+                 "and ask whether the rest is sorted too",
 }
 
 
@@ -459,10 +468,10 @@ def backoff_turn() -> str:
 
 def break_turn(place: str, minutes: int, hour: int) -> str:
     """What Appy is told after an hour in the room without a break."""
-    return (f"[presence] Tudor has been at it for {_duration(minutes * 60)} without a break; he's "
+    return (f"[presence] He has been at it for {_duration(minutes * 60)} without a break; he's "
             f"{_where(place)}, and it's {_part_of_day(hour)}. Tell him to take a break, outright "
             f"(saying how long he's been at it isn't enough), in one short, spoken line of your "
-            f"own. No offer.")
+            f"own. No offer. {NO_NAME}")
 
 
 # The 3D printer (docs/superpowers/specs/2026-12-05-printer-design.md): what Appy says on its own
