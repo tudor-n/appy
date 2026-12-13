@@ -82,6 +82,20 @@ class RobotLinkTests(unittest.TestCase):
         self.link.stop()
         self.assertEqual(self.robot.requests[-1][:2], ("POST", "/appy/stop"))
 
+    def test_state_keeps_what_he_takes_as_talk(self):
+        # QA 13 Dec: an older Dummy acted on command phrases in appy_about lines; his /appy/state says
+        # which intents he takes as talk, never as orders
+        self.assertEqual(self.link.talk_intents, ())  # not known yet: none
+        self.robot.answers["/appy/state"] = {"live": True, "talk_intents": ["appy_tease", "appy_praise", "appy_about"]}
+        self.link.state()
+        self.assertEqual(self.link.talk_intents, ("appy_tease", "appy_praise", "appy_about"))
+        self.robot.answers["/appy/state"] = {"live": True}  # an older Dummy
+        self.link.state()
+        self.assertEqual(self.link.talk_intents, ())
+        self.robot.answers["/appy/state"] = {"live": True, "talk_intents": "appy_about"}  # not a list
+        self.link.state()
+        self.assertEqual(self.link.talk_intents, ())
+
     def test_an_http_error_is_an_error_with_the_robots_words(self):
         self.robot.answers["/appy/wake"] = (403, {"ok": False, "result": "Appy only, from this computer"})
         self.assertEqual(self.link.wake(), {"error": "Appy only, from this computer"})
@@ -139,6 +153,23 @@ class EventPumpTests(unittest.TestCase):
         with unittest.mock.patch("builtins.print"):
             self.assertTrue(self.pump.poll_once())
         self.assertEqual(seen, [1, 2])
+
+    def test_what_he_takes_as_talk_is_read_when_he_comes_up(self):
+        self.robot.answers["/appy/events"] = {"seq": 0, "events": []}
+        self.robot.answers["/appy/state"] = {"talk_intents": ["appy_about"]}
+        self.pump.poll_once()
+        self.assertEqual(self.pump.link.talk_intents, ("appy_about",))
+        self.pump.poll_once()
+        self.assertEqual(sum(r[1] == "/appy/state" for r in self.robot.requests), 1)  # once, not every poll
+        # gone (perhaps for an update): not known until he's back, then read again
+        self.robot.answers["/appy/events"] = (500, {})
+        self.pump.poll_once()
+        self.assertEqual(self.pump.link.talk_intents, ())
+        self.robot.answers["/appy/events"] = {"seq": 0, "events": []}
+        self.robot.answers["/appy/state"] = {"live": True}
+        self.pump.poll_once()
+        self.assertEqual(sum(r[1] == "/appy/state" for r in self.robot.requests), 2)
+        self.assertEqual(self.pump.link.talk_intents, ())
 
     def test_unreachable_marks_down(self):
         pump = EventPump(RobotLink("Dummy", f"http://127.0.0.1:{free_port()}", timeout=0.3),

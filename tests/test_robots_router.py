@@ -53,6 +53,13 @@ class StopWordTests(unittest.TestCase):
         self.assertEqual(names_robot("tell fifi to come here"), "fifi")
         self.assertEqual(names_robot("Dumby left"), "dummy")
         self.assertIsNone(names_robot("what a dumb idea"))
+        # QA 13 Dec: "dummy" the common word isn't him (no hint, no turn about him)
+        for text in ["my regression needs a dummy variable", "I need some dummy data", "it's a crash test dummy",
+                     "use a dummy object here", "a dummy run first", "the ventriloquist's dummy"]:
+            self.assertIsNone(names_robot(text), text)
+        self.assertEqual(names_robot("is dummy a dummy?"), "dummy")
+        self.assertEqual(names_robot("can you test dummy's gripper"), "dummy")
+        self.assertEqual(names_robot("Dummy, put the dummy data card down"), "dummy")
 
 
 class RouterTests(unittest.TestCase):

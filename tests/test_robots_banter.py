@@ -55,7 +55,7 @@ class TagTests(unittest.TestCase):
 
     def test_an_order_of_his_own_is_a_gesture_never_on_top_of_tudors(self):
         line = "Dummy, give us a wave, good boy."
-        self.assertNotEqual(self.b.tag(line, tudor_asked=True)[0], "appy_own")  # it's a tease then
+        self.assertIsNone(self.b.tag(line, tudor_asked=True))  # Tudor's own request's turn: nothing of Appy's
         b = Banter(self.c)
         self.assertEqual(b.tag(line), ("appy_own", "Dummy, wave"))
         self.c.t += OWN_GAP_S - 1
@@ -80,6 +80,55 @@ class TagTests(unittest.TestCase):
         self.assertEqual(self.b.tag("Dummy, take a bow.")[0], "appy_own")
         self.assertIsNone(self.b.tag("Dummy, take a bow."))  # too soon: not sent at all
         self.assertIsNone(self.b.tag("On it, sir. Dummy, wave.", tudor_asked=True))  # his own request said back
+
+    def test_a_turn_about_him_needs_him_in_the_reply(self):
+        # QA 13 Dec: on a turn naming Dummy every reply went as appy_about ("Sunny, 12 degrees, sir.",
+        # "Yes.", which an older Dummy hears as "yes" to a pending pick)
+        for line in ["Sunny, 12 degrees, sir.", "Yes.", "Yep.", "Done, sir.", "Done, sir: tomorrow at 9."]:
+            self.assertIsNone(self.b.tag(line, about_turn=True), line)
+        for line in ["Yes, he's been waiting a while.", "I haven't seen him move, sir.", "His gripper is shut."]:
+            self.assertEqual(self.b.tag(line, about_turn=True), ("appy_about", line), line)
+        # a dig on a turn about him is about him, "he" or not
+        self.assertEqual(self.b.tag("An overeager puppy, sir.", about_turn=True)[0], "appy_tease")
+
+    def test_dummy_the_common_word_isnt_him(self):
+        # QA 13 Dec (e2e): "Add a dummy variable ..." went to Dummy, and his head tilt came back as a turn
+        for line in ["Add a dummy variable for each category but one.", "Like a crash-test dummy, it takes the hit.",
+                     "Use a dummy object that returns fixed data.", "Fill it with dummy text for now.",
+                     "It's a ventriloquist's dummy, sir.", "Do a dummy run first."]:
+            self.assertIsNone(self.b.tag(line), line)
+        self.assertEqual(self.b.tag("Dummy is a dummy sometimes, sir.")[0], "appy_about")
+
+    def test_nothing_on_tudors_own_request_turns(self):
+        # QA 13 Dec: "tell dummy he's a good boy" -> Appy's "Told Dummy he's a good boy, sir." went as a
+        # dig (Tudor's praise became a grudge against Appy); "He's going for the pliers now" as about
+        for line in ["Told Dummy he's a good boy, sir.", "On it, sir. He's going for the pliers now.",
+                     "Done. He'll start expecting treats every five minutes.", "Thanks passed on, Dummy's bowing.",
+                     "Nice work from Dummy, sir."]:
+            self.assertIsNone(self.b.tag(line, tudor_asked=True, about_turn=True), line)
+
+    def test_appys_own_scolding_and_thanks_reach_him(self):
+        # QA 13 Dec: since #75 these are "requests" (cheers), and a line holding a request went nowhere
+        for line in ["Bad boy, Dummy!", "Naughty Dummy.", "Shame on you, Dummy.", "Dummy, bad robot."]:
+            self.assertEqual(self.b.tag(line), ("appy_tease", line), line)
+        self.assertEqual(self.b.tag("Thanks, Dummy."), ("appy_praise", "Thanks, Dummy."))
+        # thanks to Tudor isn't praise for Dummy
+        line = "Thank you, sir. Dummy's at the start pose."
+        self.assertEqual(self.b.tag(line), ("appy_about", line))
+
+    def test_everyday_words_are_no_digs(self):
+        # QA 13 Dec (e2e): four plain lines went as digs and took his grudge from 0.2 to 1.0
+        for line in ["Dummy's fetching the pliers now.", "Dummy will stay on his perch till you need him.",
+                     "Dummy's got the stick of glue, sir.", "Dummy's sitting in the dim corner, sir.",
+                     "Dummy's got the pliers; his tail cable is tidy.", "Dummy left the scrap of tape there.",
+                     "Dummy says it's a treat to watch, sir."]:
+            self.assertNotEqual((self.b.tag(line) or ("",))[0], "appy_tease", line)
+        for line in ["Dummy, sit.", "Stay, Dummy!", "Dummy's a bit dim, sir.", "Dummy, you dim bulb.",
+                     "Dummy would chase his own tail if he had one.", "Dummy wants a treat for that.",
+                     "Dummy's like a dog with a new stick.", "Dummy, fetch!", "Dummy, you tin can.",
+                     "Dummy's one bolt short of a scrap heap.", "Throw Dummy a stick, sir."]:
+            self.assertEqual((self.b.tag(line) or ("",))[0], "appy_tease", line)
+            self.c.t += 1
 
     def test_a_robot_turn_sends_digs_and_praise_but_not_plain_talk(self):
         # "[robot] Dummy finished ..." gets "Dummy put it down, sir.": not worth a head tilt every job

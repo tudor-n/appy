@@ -134,7 +134,7 @@ class DummyEndToEnd(unittest.TestCase):
                                                    "away_s": 60.0, "t": time.time()}), {"ok": True})
         self.assertIn("error", self.dummy.link.presence({"place": "bench"}))
         r = self.dummy.link.say("Dummy, up 2 cm, you puppy", intent="appy_tease")
-        self.assertFalse(r.get("ok"), r)
+        self.assertIsNone(r.get("id"), r)  # a newer Dummy hears the dig ("noted"), but no job, no move
         self.assertFalse(self.dummy.state().get("moving"))
         r = self.dummy.link.say("Dummy, up 2 cm", intent="appy_own")
         self.assertFalse(r.get("ok"), r)  # Appy's own orders are gestures only

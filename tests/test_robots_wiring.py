@@ -240,6 +240,7 @@ class FakeLink:
 
     def __init__(self):
         self.said, self.places = [], []
+        self.talk_intents = ("appy_tease", "appy_praise", "appy_about")
 
     def say(self, text, need_wake=False, intent="tudor_asked"):
         self.said.append((text, intent))
@@ -279,6 +280,34 @@ class BanterWiringTests(unittest.TestCase):
         r.turn_done("Sunny, sir. Unlike that overeager puppy's mood.")  # not a turn about him, no name
         self.assertEqual(len(dummy.link.said), 1)
 
+    def test_appy_about_only_to_a_dummy_who_takes_it_as_talk(self):
+        # QA 13 Dec (e2e, Dummy master): "Dummy's up." / "Dummy, home." as appy_about moved the arm
+        r, dummy, _, _ = make_with_link()
+        dummy.link.talk_intents = ()  # an older Dummy: his /appy/state names none
+        r.turn_started("how's dummy", "voice")
+        r.turn_done("Dummy's up, sir.")
+        r.turn_started("how's dummy", "voice")
+        r.turn_done("Dummy? Still an overeager puppy, sir.")  # digs go as before
+        self.assertEqual(dummy.link.said, [("Dummy? Still an overeager puppy, sir.", "appy_tease")])
+        dummy.link.talk_intents = ("appy_tease", "appy_praise", "appy_about")
+        r.turn_started("how's dummy", "voice")
+        r.turn_done("Dummy's up, sir.")
+        self.assertEqual(dummy.link.said[-1], ("Dummy's up, sir.", "appy_about"))
+
+    def test_two_reports_that_read_the_same_are_both_answered_quietly(self):
+        # QA 13 Dec: report_turns was a set: the answer to the second same-text report went to Dummy
+        r, dummy, turns, _ = make_with_link()
+        r.report_gap = 0
+        ev = {"kind": "report", "did": "tilted his head at you", "at": "appy", "mood": {}}
+        r.on_dummy_event(dict(ev))
+        r.on_dummy_event(dict(ev))
+        self.assertEqual(len(turns), 2)
+        for t in turns:
+            r.turn_started(t, "robot")
+            r.turn_done("Nice one, Dummy.")
+        self.assertEqual(dummy.link.said, [])
+        self.assertFalse(r.report_turns)
+
     def test_a_job_report_turn_sends_no_plain_talk(self):
         r, dummy, _, _ = make_with_link()
         r.turn_started("[robot] Dummy finished what Tudor asked (put it down): done.", "robot")
@@ -303,13 +332,14 @@ class BanterWiringTests(unittest.TestCase):
         r.turn_started("tell dummy to wave", "voice")
         r.tool_dummy("wave")
         r.turn_done("On it, sir. Dummy, give us a wave, good boy.")
-        self.assertEqual([i for _, i in dummy.link.said], ["appy_tease"])  # the dig, not a second wave
+        self.assertEqual(dummy.link.said, [])  # Tudor's request's turn: no wave, dig or praise of Appy's on top
 
     def test_the_hint_only_on_turns_about_dummy_while_he_is_there(self):
         r, dummy, _, box = make_with_link()
         self.assertIn("overeager puppy", r.hint("is dummy awake", "voice"))
         self.assertIn("overeager puppy", r.hint("[robot] Dummy finished", "robot"))
         self.assertEqual(r.hint("what's the weather", "voice"), "")
+        self.assertEqual(r.hint("my regression needs a dummy variable", "text"), "")  # the common word
         # QA 12 Dec: Appy's own openers and news lines that name Dummy got the banter framing
         for source in ("proactive", "startup", "presence", "whiteboard", "tablet"):
             self.assertEqual(r.hint("[presence] Switched on at the workbench: Dummy and the USB ports.",
@@ -324,7 +354,8 @@ class BanterWiringTests(unittest.TestCase):
         text = report_text("report", "", {"did": "turned his back on you", "why": "a puppy joke", "at": "appy",
                                           "mood": {"grudge": 0.7, "score": -0.5, "energy": 0.2},
                                           "ok": False})
-        for part in ["turned his back on you at you", "still sulking", "upset him", "sleepy",
+        self.assertNotIn("you at you", text)  # QA 13 Dec: his "did" already says who
+        for part in ["turned his back on you (a puppy joke", "still sulking", "upset him", "sleepy",
                      "say nothing about it working", "don't give him another order or tease him"]:
             self.assertIn(part, text)
         plain = report_text("report", "", {"did": "nodded", "at": "tudor", "mood": {"energy": 0.9}})

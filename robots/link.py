@@ -23,6 +23,9 @@ class RobotLink:
         self.name = name
         self.url = url.rstrip("/")
         self.timeout = timeout
+        # The intents the robot takes as Appy's talk, never as orders (its /appy/state "talk_intents"),
+        # from the last state read. Not known, or an older robot that doesn't say: none
+        self.talk_intents: tuple[str, ...] = ()
 
     def _call(self, method: str, path: str, body: dict | None = None,
               timeout: float | None = None) -> dict | list:
@@ -42,7 +45,11 @@ class RobotLink:
             return {"error": f"{self.name} isn't answering"}
 
     def state(self) -> dict:
-        return self._call("GET", "/appy/state")
+        st = self._call("GET", "/appy/state")
+        if isinstance(st, dict) and "error" not in st:
+            talk = st.get("talk_intents")
+            self.talk_intents = tuple(i for i in talk if isinstance(i, str)) if isinstance(talk, list) else ()
+        return st
 
     def say(self, text: str, need_wake: bool = False, intent: str = "tudor_asked") -> dict:
         return self._call("POST", "/appy/say",
@@ -79,6 +86,7 @@ class EventPump:
         self.wait, self.retry = wait, retry
         self.since = 0
         self.up = False  # the robot answered the last poll
+        self._state_read = False  # its /appy/state (talk_intents) read since it last came up
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -94,10 +102,15 @@ class EventPump:
         got = self.link.events(self.since, self.mode(), self.wait)
         if not isinstance(got, dict) or "error" in got:
             self.up = False
+            # gone, perhaps for an update: what it takes as talk isn't known until it's back
+            self._state_read, self.link.talk_intents = False, ()
             return False
         self.up = True
         if got.get("seq", 0) < self.since:  # the robot restarted: its count starts over
             self.since = 0
+            self._state_read = False
+        if not self._state_read:
+            self._state_read = "error" not in self.link.state()
         for ev in got.get("events", []):
             self.since = max(self.since, ev.get("seq", 0))
             try:

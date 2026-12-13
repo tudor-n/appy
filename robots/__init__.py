@@ -14,8 +14,10 @@ Design: docs/superpowers/specs/2026-12-12-robots-design.md.
 import json
 import os
 import queue
+import re
 import threading
 import time
+from collections import Counter
 from typing import Callable
 
 from robots.dummy import Dummy
@@ -74,6 +76,8 @@ def report_text(kind: str, what: str, ev: dict) -> str:
         # Dummy's own reaction (his personality, life.py): answer it, never with a new dig or order
         why = f" ({ev['why']})" if ev.get("why") else ""
         at = "at you" if ev.get("at") == "appy" else "at Tudor" if ev.get("at") == "tudor" else ""
+        if at == "at you" and re.search(r"\byour?\b", str(ev.get("did") or "")):
+            at = ""  # his words already say it ("turned his back on you"): not "on you at you"
         mood = ev.get("mood") if isinstance(ev.get("mood"), dict) else {}
         notes = []
         if _num(mood.get("grudge")) > 0.5:
@@ -120,7 +124,8 @@ class Robots:
         self.banter = Banter(clock, chatty)  # Appy's own lines to Dummy (robots/banter.py)
         self._turn = ("", "")  # the running turn's (text, source)
         self._tudor_asked = False  # the running turn passed a request of Tudor's on to Dummy
-        self.report_turns: set[str] = set()  # queued turns answering a Dummy "report"
+        # queued turns answering a Dummy "report", by text: two reports can read the same (QA 13 Dec)
+        self.report_turns: Counter = Counter()
         self.place: Callable[[], str] | None = None  # where Tudor is (presence), for the heartbeat
         self._stop_beat = threading.Event()
 
@@ -132,8 +137,8 @@ class Robots:
               f"fifi {'at ' + fifi.link.url if fifi.online else 'not online yet'}")
         chatty = chatty_on(env)
         if chatty:
-            print(f"[robots] chatty test mode on ({CHATTY_ENV}=1): Appy's digs every "
-                  f"{CHATTY_TEASE_GAP_S:.0f} s, orders and praise every {CHATTY_OWN_GAP_S:.0f} s, "
+            print(f"[robots] chatty test mode on ({CHATTY_ENV}=1): Appy is invited to tease every "
+                  f"{CHATTY_TEASE_GAP_S:.0f} s, his own orders every {CHATTY_OWN_GAP_S:.0f} s, "
                   f"Dummy's reports every {CHATTY_REPORT_GAP_S:.0f} s; the safety rules are unchanged")
         return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=chatty)
 
@@ -184,17 +189,20 @@ class Robots:
 
     def _after_reply(self, reply: str) -> None:
         """What Appy just said about Dummy (a dig, a compliment, an order of his own, or plain talk)
-        goes to him with its intent (never in focus, never answering a report, never for Tudor's
-        own request's sake)."""
+        goes to him with its intent (never in focus, never answering a report, never on a turn
+        that passed a request of Tudor's on). Plain talk only to a Dummy who takes it as talk."""
         text, source = self._turn
         if (not reply or self.mode() != "banter" or self.dummy is None or self.pump is None
-                or not self.pump.up or (source == "robot" and text in self.report_turns)):
+                or not self.pump.up or (source == "robot" and self.report_turns[text] > 0)):
             return
         about = source in ("voice", "text") and names_robot(text or "") == "dummy"
         if not (tag := self.banter.tag(reply, tudor_asked=self._tudor_asked, about_turn=about,
                                        robot_turn=source == "robot")):
             return
         intent, line = tag
+        if intent == "appy_about" and intent not in getattr(self.dummy.link, "talk_intents", ()):
+            # QA 13 Dec: an older Dummy acts on a command phrase in it ("Dummy's up." moved the arm)
+            return
         print(f"[robots] Dummy <- {intent}: {line!r}")
         self.run(lambda: self.dummy.link.say(line, intent=intent))
 
@@ -225,8 +233,9 @@ class Robots:
         try:
             self._after_reply(reply)
         finally:
-            if self._turn[1] == "robot":
-                self.report_turns.discard(self._turn[0])
+            if self._turn[1] == "robot" and self.report_turns[self._turn[0]] > 0:
+                self.report_turns[self._turn[0]] -= 1
+                self.report_turns += Counter()  # drops the ones at 0
 
     def _talking(self, on: bool) -> None:
         """Told in order by one worker (two threads could deliver "on" after "off")."""
@@ -295,7 +304,7 @@ class Robots:
             if self.mode() == "banter" and now - self.last_report >= self.report_gap:
                 self.last_report = now
                 text = report_text("report", "", ev)
-                self.report_turns.add(text)
+                self.report_turns[text] += 1
                 self.queue_turn(text)
 
     def _register(self, job_id, kind: str, what: str) -> None:
