@@ -226,3 +226,26 @@ class SleepTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunDetachedTests(unittest.TestCase):
+    """The command Appy opens Dummy's app with (live 13 Dec: "wake him" never reached the launcher)."""
+
+    def test_a_tilde_inside_the_command_is_expanded(self):
+        import os
+        from unittest import mock
+        from robots import dummy
+        with mock.patch.object(dummy.subprocess, "Popen") as popen:
+            dummy.run_detached(dummy.DEFAULT_APP_CMD)()
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[:3], ["/usr/bin/python3", "-I", "-S"])
+        self.assertEqual(argv[3], os.path.expanduser("~/.local/share/dummy/app/desktop/launcher.py"))
+        self.assertNotIn("~", " ".join(argv))
+
+    def test_a_leading_tilde_still_works(self):
+        import os
+        from unittest import mock
+        from robots import dummy
+        with mock.patch.object(dummy.subprocess, "Popen") as popen:
+            dummy.run_detached("~/bin/thing --flag")()
+        self.assertEqual(popen.call_args.args[0], [os.path.expanduser("~/bin/thing"), "--flag"])
