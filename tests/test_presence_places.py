@@ -287,12 +287,56 @@ class PlacesTests(unittest.TestCase):
         self.assertNotEqual(self.p.place(), "out")
         self.assertNotIn("leave", self.events)
 
-    def test_resume_is_silent(self):
-        self.p.resume(False)
-        self.assertEqual(self.p.place(), "out")
-        self.p.resume(True)
+    def test_resume_in_the_room_is_the_corner_and_silent(self):
+        self.p.observe("laptop", DESK)
+        self.events.clear()
+        self.p.pause()
+        self.w.t += 600
+        self.p.resume()
         self.assertEqual(self.p.place(), "corner")
         self.assertEqual(self.events, [])
+        self.p.observe("laptop", DESK)  # seen again in the room: a move, not an arrival
+        self.assertEqual(self.p.place(), "desk")
+        self.assertEqual(self.events, [])
+
+    def test_out_when_it_went_blind_is_still_out_when_it_sees_again(self):
+        # live 13 Dec: he left at 16:03 (the bye), the room went dark, at ~17:30 he came back
+        # and the light came on: resume put him in the corner, so no hello, and an opener 26 s
+        # after he walked in. Out when it went blind: out until he's seen coming back
+        moves = []
+        self.p.on_place = lambda place, first, away: moves.append(
+            (place, first, None if away is None else round(away)))
+        self.p.observe("laptop", DESK)
+        self.walk_out()
+        self.assertEqual(self.p.place(), "out")
+        left = self.events.index("leave")
+        self.p.pause()                     # the room goes dark
+        self.w.t += 87 * 60
+        self.p.resume()                    # the light comes on
+        self.assertEqual(self.p.place(), "out")
+        self.assertFalse(self.p.is_present())
+        self.assertEqual(self.events[left + 1:], [])
+        self.p.observe("laptop", DESK)     # then he's seen: the arrival, with the real time away
+        arrive = self.events[-1]
+        self.assertEqual(arrive[0], "arrive")
+        self.assertEqual(arrive[3], "desk")
+        self.assertAlmostEqual(arrive[1], 87 * 60 + 15, delta=2)
+        self.assertEqual(moves[-1][0], "desk")
+        self.assertAlmostEqual(moves[-1][2], 87 * 60 + 15, delta=2)
+
+    def test_not_seen_yet_when_it_went_blind_is_not_seen_yet_after(self):
+        # Appy started in a dark room: the first sighting is still the first arrival (no hello:
+        # the start greeted him), not a silent corner
+        moves = []
+        self.p.on_place = lambda place, first, away: moves.append((place, first, away))
+        self.p.pause()
+        self.w.t += 600
+        self.p.resume()
+        self.assertEqual(self.p.place(), "unknown")
+        self.assertEqual(self.events, [])
+        self.p.observe("laptop", DESK)
+        self.assertEqual(self.events, [("arrive", None, True, "desk")])
+        self.assertEqual(moves, [("desk", True, None)])
 
     def test_without_a_door_he_can_never_leave(self):
         p = Places(None, on_arrive=lambda *a: None, on_leave=lambda: self.events.append("leave"),

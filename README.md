@@ -444,7 +444,10 @@ kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
 
 - **The laptop camera's light** is on while Appy runs.
 - **Without a camera that can see** (not set up, dark, another app using it), Tudor counts as in
-  the room, and Appy says no hello or bye.
+  the room, and Appy says no hello or bye. When it sees again it picks up from where it went
+  blind: in the room, silently; out (he'd left before the lights went off), still out until he's
+  seen coming in, which gets the hello with the real time away (heard in the dark: he's back,
+  no hello).
 - **Switches:** `APPY_PRESENCE=0` turns the cameras off. `APPY_PRESENCE_CAMERAS=laptop` leaves
   the workbench camera to Dummy. `APPY_CAMERA_LAPTOP` / `APPY_CAMERA_BENCH` pick a device by
   hand.
