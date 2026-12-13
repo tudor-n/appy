@@ -31,3 +31,18 @@
 - The tablet's Appy tile shows how many Claudes are waiting on you.
 - Ask "how's my Claude usage?" and I'll put the 5-hour and weekly numbers on a card; "put it
   away" closes it. If either goes past 80% I'll warn you, and once more at 95%.
+
+## PR 4: whiteboard capture (jv4.5.3)
+
+- Turn Dummy's camera to the whiteboard and say "grab the whiteboard" (or "for Fifi"). I read it
+  in the background and tell you when it's done.
+- The text goes on the desk as a note, word for word, the to-dos become tasks, and diagrams come
+  out as proper Mermaid. Anything I can't read, I say so; I don't guess.
+- It's on the tablet too: the cleaned-up photo, the text and the diagrams. "Copy that" puts it on
+  your clipboard, ready for Claude.
+- If you forget to turn the camera back, I'll remind you once after a quarter of an hour.
+- I find the board even when it's small in the picture on a light wall: by its frame, or by
+  asking my model where it is. I only say I can't see it when the model can't either.
+- If I can see the board but can't read most of it, I say so and why (usually: it's too small in
+  the picture, move the camera closer), show you the photo, and file nothing. A diagram I can't
+  read shows as its photo, not as boxes of question marks.
