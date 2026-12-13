@@ -101,7 +101,7 @@ New `appy_link.py` (pure where it can be, tested offline) plus hooks in `server.
 | `POST /appy/stop` | STOP, as the button. Always works (no Live, no page needed). |
 | `POST /appy/wake` | Live on, Wake all, START POSE, then the `wake` gesture. Refused with no page open. |
 | `POST /appy/sleep` | The spoken relax (park on the desk, then limp). Done when the event says so. |
-| `GET /appy/events?since=N&mode=banter\|focus` | Long-poll (≤5 s). Events: `done` (an Appy job finished: `{id, ok, result}`), `live` (`{on}`), `heard` (the ear's transcript, routed), `stopped`. Each poll also tells Dummy Appy is alive and which mode it is in. |
+| `GET /appy/events?since=N&mode=banter\|focus` | Long-poll (≤5 s). Events: `done` (an Appy job finished: `{id, ok, result}`), `live` (`{on}`), `heard` (the ear's transcript, routed), `stopped`. Each poll also tells Dummy Appy is alive and which mode it is in. Answer `{seq, events, boot?}`; `boot` (newer Dummy) is a per-process id. A fresh Appy's first poll (`wait=0`) only takes its `since` from `seq` and keeps the `done` events: the feed from before it started was handled by the Appy before it. A new `boot` (or `seq` below `since`) is a restart: read from 0, forget the old job ids. |
 
 Rules:
 - **The Live gate lives in Dummy**: with Live off, `/appy/say` refuses everything except

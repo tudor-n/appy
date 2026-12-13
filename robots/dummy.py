@@ -241,6 +241,13 @@ class Dummy:
         self.bed_job = None
         self.background(lambda: self._bed_done(ev))
 
+    def forget_jobs(self) -> bool:
+        """His app restarted: his job ids start over. True if a bedtime was waiting on one (it
+        never finishes now: his power stays on)."""
+        was = self.bed_job is not None
+        self.bed_job, self.early_done = None, {}
+        return was
+
     def _bed_done(self, ev: dict) -> None:
         if not ev.get("ok"):
             self._bedtime(False, f"he didn't get parked ({ev.get('result')}), so his power stays on")

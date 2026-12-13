@@ -114,7 +114,8 @@ class Robots:
         self.unclaimed: dict = {}  # job id -> (its "done" event, when it came)
         self.last_report = -REPORT_GAP_S
         self.lock = threading.Lock()
-        self.pump = EventPump(dummy.link, mode, self.on_dummy_event) if dummy else None
+        self.pump = (EventPump(dummy.link, mode, self.on_dummy_event, on_restart=self.dummy_restarted)
+                     if dummy else None)
         if dummy is not None:
             dummy.on_bedtime = self._bedtime
         self.banter = Banter(clock, chatty)  # Appy's own lines to Dummy (robots/banter.py)
@@ -294,6 +295,15 @@ class Robots:
                 text = report_text("report", "", ev)
                 self.report_turns.add(text)
                 self.queue_turn(text)
+
+    def dummy_restarted(self) -> None:
+        """His app restarted (the pump saw it): his job ids start over at 1, so the old ones would
+        claim the new run's jobs, and a waited-for bedtime would cut his power on someone else's."""
+        with self.lock:
+            self.jobs, self.unclaimed = {}, {}
+        print("[robots] Dummy's app restarted: his old jobs are forgotten")
+        if self.dummy.forget_jobs():
+            self._bedtime(False, "his app restarted before he was parked, so his power stays on")
 
     def _register(self, job_id, kind: str, what: str) -> None:
         if job_id is None:

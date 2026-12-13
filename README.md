@@ -277,6 +277,11 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
   nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music).
 - **Two ears.** While Appy is there, Dummy's webcam mic forwards what it hears; a line both mics
   brought counts once, and what it hears while Appy talks is Appy (`robots/router.py`).
+- **A fresh Appy never acts on what was heard before it started.** Dummy keeps his recent events
+  (up to 300); a starting Appy skips them, apart from finished jobs (`done`), so lines said to the
+  Appy before it aren't carried out again. When Dummy's app restarts while Appy runs, its new
+  events are read from the start and Appy forgets the old run's jobs (his ids start over); a
+  bedtime waiting on one leaves his power on (`robots/link.py`, `EventPump`).
 
 `.env`: `DUMMY_URL` (default `http://127.0.0.1:8080`; empty: off; the tablet and the whiteboard
 use it too), `DUMMY_APP_CMD`,

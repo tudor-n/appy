@@ -1,6 +1,7 @@
 import threading
 import json
 import unittest
+import unittest.mock
 
 from robots import Robots, report_text
 from robots.fifi import Fifi, OFFLINE
@@ -20,6 +21,7 @@ class FakeDummy:
         self.on_bedtime = None
         self.link = type("L", (), {"url": "http://x"})()
         self.cancelled = threading.Event()
+        self.forgot = 0
 
     def state(self):
         return self.st
@@ -49,6 +51,10 @@ class FakeDummy:
 
     def on_event(self, ev):
         self.events.append(ev)
+
+    def forget_jobs(self):
+        self.forgot += 1
+        return False
 
 
 def make(mode="banter"):
@@ -412,6 +418,61 @@ class EventTests(unittest.TestCase):
     def test_report_texts(self):
         self.assertIn("couldn't finish", report_text("do", "up", {"ok": False, "result": "x"}))
         self.assertIn("didn't work", report_text("wake", "", {"ok": False, "result": "x"}))
+
+
+class DummyRestartTests(unittest.TestCase):
+    """His ids start over at 1 when his app restarts: Appy's old ones mustn't claim the new jobs."""
+
+    def test_a_dummy_restart_forgets_old_job_ids(self):
+        r, dummy, turns, _, _ = make()
+        r.tool_dummy("pick up the pliers")  # job 4, of the old process
+        r.dummy_restarted()
+        self.assertEqual(dummy.forgot, 1)
+        r.on_dummy_event({"kind": "done", "id": 4, "ok": True, "result": "nodded"})  # a new job 4
+        self.assertEqual(turns, [])
+        self.assertIn(4, r.unclaimed)
+
+    def test_a_dummy_restart_mid_bedtime_keeps_his_power_on(self):
+        from tests.test_robots_dummy import AWAKE, make as make_dummy
+        d, _, log, _ = make_dummy([AWAKE])
+        turns: list[str] = []
+        r = Robots(d, Fifi(None), lambda: "banter", turns.append, run=lambda fn: fn())
+        with unittest.mock.patch("builtins.print"):
+            self.assertEqual(d.put_to_bed(), {"ok": True, "job": 9})
+            r.dummy_restarted()
+        self.assertIsNone(d.bed_job)
+        self.assertEqual(len(turns), 1)
+        self.assertIn("power stays on", turns[0])
+        r.on_dummy_event({"kind": "done", "id": 9, "ok": True, "result": "nodded"})  # the new run's 9
+        self.assertEqual(log, [])  # no close, no outlet off
+        self.assertEqual(len(turns), 1)
+
+    def test_a_fresh_appy_never_replays_dummys_heard_lines(self):
+        from robots.dummy import Dummy
+        from robots.link import RobotLink
+        from tests.test_robots_link import FakeRobot
+        robot = FakeRobot()
+        self.addCleanup(robot.close)
+        events = [{"seq": 1, "kind": "heard", "text": "Appy, can you start up my soldering iron?"},
+                  {"seq": 2, "kind": "heard", "text": "Open up the FIFI project"},
+                  {"seq": 3, "kind": "heard", "text": "Dummy, roll left"},
+                  {"seq": 4, "kind": "done", "id": 2, "ok": True, "result": "rolled"}]
+
+        def feed(path, body):
+            since = int(path.split("since=")[1].split("&")[0])
+            return {"seq": events[-1]["seq"], "events": [e for e in events if e["seq"] > since]}
+        robot.answers["/appy/events"] = feed
+        heard: list[str] = []
+        turns: list[str] = []
+        r = Robots(Dummy(RobotLink("Dummy", robot.url)), Fifi(None), lambda: "banter", turns.append,
+                   heard.append, run=lambda fn: fn())
+        r.pump.wait = 0
+        self.assertTrue(r.pump.poll_once())
+        self.assertEqual(heard, [])
+        self.assertEqual(turns, [])
+        events.append({"seq": 5, "kind": "heard", "text": "Appy, what time is it?"})
+        r.pump.poll_once()
+        self.assertEqual(heard, ["Appy, what time is it?"])
 
 
 if __name__ == "__main__":
