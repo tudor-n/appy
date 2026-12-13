@@ -20,7 +20,7 @@ from typing import Callable
 
 from robots.dummy import Dummy
 from robots.fifi import Fifi
-from robots.intents import robot_request
+from robots.intents import is_cheer, robot_request, said_to_dummy
 from robots.link import EventPump
 from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, Banter
 from robots.router import Route, Router, names_robot, stop_target
@@ -410,15 +410,25 @@ class Robots:
         if stop_target(say):  # never behind the wait below: straight out
             self.stop(["dummy"])
             return _json({"ok": True, "done": "stopped"})
-        st = self.dummy.wait_idle()
+        say = said_to_dummy(say)  # as he knows it ("you did great" -> "good job"; an order without its thanks)
+        # praise, thanks or a scold is his reaction, not a job: it never waits for one or cuts one
+        # off (his gesture waits out a pick; his mood hears it at once), and no "finished" turn
+        cheer = is_cheer(say)
+        st = self.dummy.state() if cheer else self.dummy.wait_idle()
+        if cheer and st.get("moving") and not st.get("busy"):  # a step settling: a moment, then his gesture
+            st = self.dummy.wait_idle()
         if why := self.dummy.can_drive(st):
             return _json({"error": why})
-        if st.get("busy"):  # still on the last job: a new command would cut it off (mid-carry)
+        if st.get("busy") and not cheer:  # still on the last job: a new command would cut it off (mid-carry)
             return _json({"error": "Dummy is still busy with the last thing. Say \"Dummy, stop\" "
                                    "first if he should drop it."})
         r = self.dummy.say(say)
         if "error" in r:
             return _json({"error": r["error"]})
+        if cheer and r.get("kind") == "command":
+            if not r.get("ok"):
+                return _json({"ok": True, "heard": f"Dummy heard it, but couldn't show it now: {r.get('result')}"})
+            return _json({"ok": True, "done": r.get("result")})
         if not r.get("ok"):
             return _json({"error": f"Dummy: {r.get('result')}"})
         if r.get("pending"):

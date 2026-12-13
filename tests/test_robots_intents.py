@@ -1,6 +1,6 @@
 import unittest
 
-from robots.intents import robot_request
+from robots.intents import is_cheer, robot_request, said_to_dummy
 
 ON = ("dummy_power", {"on": True})
 OFF = ("dummy_power", {"on": False})
@@ -80,6 +80,79 @@ class RobotRequestTests(unittest.TestCase):
             self.assertEqual(robot_request(text), ("dummy", {"say": what}), text)
         # "tell him '...'" only when the quote names Dummy: "him" could be anyone
         self.assertIsNone(robot_request("tell him 'good boy'"))
+
+    def test_an_order_with_a_cheer_goes_as_the_order_alone(self):
+        # QA 13 Dec (e2e): "dummy wave, good boy" went out whole, and Dummy knew neither half; "dummy
+        # pick up the pliers, thanks" became a pick of "pliers thanks"
+        cases = {
+            "dummy wave, good boy": "wave",
+            "dummy put it down, good boy": "put it down",
+            "dummy pick up the pliers, thanks": "pick up the pliers",
+            "dummy pick up the pliers thanks": "pick up the pliers",
+            "Dummy, bring it to me. Thank you!": "bring it to me",
+            "tell dummy to wave, good boy": "wave",
+            "dummy stop, bad boy": "stop",
+            "dummy stop thanks": "stop",
+            "thanks dummy, now pick up the pliers": "pick up the pliers",
+            "good boy dummy, now wave": "wave",
+            "dummy, thank you, put it down please": "put it down please",
+            "dummy good boy pick up the pliers": "pick up the pliers",
+            "dummy, bad boy, stop": "stop",
+            # a cheer word that is part of the order stays in it
+            "dummy, say thank you": "say thank you",
+            "dummy, do a good job": "do a good job",
+        }
+        for text, what in cases.items():
+            self.assertEqual(robot_request(text), ("dummy", {"say": what}), text)
+        for text in ["thanks, dummy variable fixed it", "thank you dummy, that's all"]:
+            self.assertIsNone(robot_request(text), text)
+
+    def test_a_cheer_for_something_is_still_a_cheer(self):
+        # QA 13 Dec: "tell dummy thank you for the pliers" went out whole: unknown to him, the thanks lost
+        cases = {
+            "tell dummy thank you for the pliers": "thank you",
+            "dummy thanks for bringing it": "thanks",
+            "thank dummy for the pliers": "thank you",
+            "good job on the pliers, dummy": None,
+            "well done dummy, for the pick": "well done",
+        }
+        for text, what in cases.items():
+            self.assertEqual(robot_request(text), what and ("dummy", {"say": what}), text)
+
+    def test_did_great_and_insults_in_his_own_words(self):
+        # QA 13 Dec (live Gemma): "tell dummy he did great" got dummy("you did great"), unknown to him;
+        # "dummy you're stupid" wasn't passed on, though his "no" reaction knows it (hearing.py)
+        cases = {
+            "tell dummy he did great": "good job",
+            "tell dummy he did amazing": "good job",
+            "tell dummy he was brilliant": "good job",
+            "dummy, you did great": "good job",
+            "you did really great, dummy": "good job",
+            "dummy you're stupid": "you're stupid",
+            "dummy, you are so dumb": "you're dumb",
+            "dummy you're useless": "are you useless",
+            "Dummy, you idiot!": "you idiot",
+            "you're an idiot dummy": "you idiot",
+            "tell dummy he's useless": "are you useless",
+        }
+        for text, what in cases.items():
+            self.assertEqual(robot_request(text), ("dummy", {"say": what}), text)
+        for text in ["dummy's stupid", "is dummy dumb?", "the dummy variable is useless", "great, dummy variable",
+                     "you're great"]:
+            self.assertIsNone(robot_request(text), text)
+
+    def test_what_the_model_passes_is_read_the_same(self):
+        # the model's own dummy(...) call: "you did great" / "pick up the pliers, thanks" as he knows them
+        self.assertEqual(said_to_dummy("you did great"), "good job")
+        self.assertEqual(said_to_dummy("pick up the pliers, thanks"), "pick up the pliers")
+        self.assertEqual(said_to_dummy("thank you for the pliers"), "thank you")
+        self.assertEqual(said_to_dummy("up 3 cm"), "up 3 cm")
+        self.assertEqual(said_to_dummy("retrieve the pliers"), "retrieve the pliers")
+        self.assertEqual(said_to_dummy("say thank you"), "say thank you")
+        for say in ["good boy", "Thanks!", "thank you", "you're stupid", "are you useless", "shame on you"]:
+            self.assertTrue(is_cheer(said_to_dummy(say)), say)
+        for say in ["pick up the pliers", "wave", "say thank you", "stop", "bow"]:
+            self.assertFalse(is_cheer(said_to_dummy(say)), say)
 
     def test_looking_at_him_is_his_status_not_a_screenshot(self):
         # QA 12 Dec (real Gemma): "look at Dummy" / "take a look at the arm" took a screenshot,

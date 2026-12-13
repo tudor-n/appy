@@ -141,6 +141,47 @@ class ReviewFixTests(unittest.TestCase):
         self.assertTrue(dummy.cancelled.is_set())
         self.assertEqual(dummy.said, [])
 
+    def test_a_stop_with_a_scold_goes_out_without_waiting(self):
+        # QA 13 Dec (e2e): dummy("stop, bad boy") waited for the dance to finish, then was unknown
+        r, dummy, _, _, _ = make()
+        dummy.wait_idle = lambda seconds=0: self.fail("a stop waited for him")
+        for say in ["stop, bad boy", "stop thanks", "stop, good boy"]:
+            self.assertEqual(json.loads(r.tool_dummy(say)), {"ok": True, "done": "stopped"}, say)
+        self.assertEqual(dummy.said, [])
+        self.assertTrue(r.heard_now("dummy stop, bad boy", "voice"))
+
+    def test_a_cheer_while_he_is_busy_still_reaches_him(self):
+        # QA 13 Dec (sim): "good boy" mid-job waited for it, then was refused as "still busy"
+        r, dummy, turns, _, _ = make()
+        dummy.st = {**dummy.st, "busy": True}
+        dummy.wait_idle = lambda seconds=0: self.fail("a cheer waited for his job")
+        dummy.say_answer = {"id": 7, "ok": False, "kind": "command", "cmd": "praise",
+                            "result": "didn't dance: a pick is running"}
+        out = json.loads(r.tool_dummy("good boy"))
+        self.assertTrue(out["ok"], out)
+        self.assertIn("a pick is running", out["heard"])
+        self.assertEqual(dummy.said, [("good boy", False)])
+
+    def test_a_cheer_is_no_job_of_tudors(self):
+        # QA 13 Dec (sim): "good boy" came back as "Dummy finished what Tudor asked (good boy)", a
+        # second line from Appy for every thank-you
+        r, dummy, turns, _, _ = make()
+        dummy.say_answer = {"id": 8, "ok": True, "kind": "command", "cmd": "praise", "result": "perked up",
+                            "pending": True}
+        self.assertEqual(json.loads(r.tool_dummy("Thank you!")), {"ok": True, "done": "perked up"})
+        r.on_dummy_event({"kind": "done", "id": 8, "ok": True, "result": "perked up"})
+        self.assertEqual(turns, [])
+        self.assertEqual(r.jobs, {})
+
+    def test_the_models_wording_goes_as_he_knows_it(self):
+        # QA 13 Dec (live Gemma): dummy("you did great") was unknown to him; an order with a thanks
+        # on it lost the order
+        r, dummy, _, _, _ = make()
+        dummy.say_answer = {"id": 9, "ok": True, "result": "perked up", "pending": False}
+        r.tool_dummy("you did great")
+        r.tool_dummy("pick up the pliers, thanks")
+        self.assertEqual([s for s, _ in dummy.said], ["good job", "pick up the pliers"])
+
     def test_still_busy_after_the_wait_is_refused_not_cut_off(self):
         r, dummy, _, _, _ = make()
         dummy.st = {**dummy.st, "busy": True}
