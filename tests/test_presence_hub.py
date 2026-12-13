@@ -508,3 +508,30 @@ class BlindWithRealPlacesTests(unittest.TestCase):
         self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
         self.assertEqual(len(self.events), 1)  # only the first hello: no second arrival
         self.assertEqual(self.places.place(), "desk")
+
+
+class HubOpenerForwardTests(unittest.TestCase):
+    def test_forwards_to_the_remarks_and_is_a_no_op_without(self):
+        from presence.hub import Hub
+        calls = []
+
+        class R:
+            def heard_speech(self, music):
+                calls.append(("heard", music))
+
+            def music(self, playing, by_him=False):
+                calls.append(("music", playing))
+
+            def devices(self, on):
+                calls.append(("devices", on))
+        hub = Hub(None)
+        for call in (lambda: hub.heard_speech(True), lambda: hub.music(False),
+                     lambda: hub.set_topics("topics"), lambda: hub.devices(["usb"])):
+            call()                                        # no cameras: nothing happens
+        hub.remarks = R()
+        hub.heard_speech(True)
+        hub.music(False)
+        hub.devices(["usb"])
+        hub.set_topics("topics")
+        self.assertEqual(calls, [("heard", True), ("music", False), ("devices", ["usb"])])
+        self.assertEqual(hub.remarks.topics, "topics")

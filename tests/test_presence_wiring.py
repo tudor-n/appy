@@ -326,3 +326,89 @@ class YesToARemarkTests(unittest.TestCase):
         r.result(True, "Some music?")
         t[0] += 10
         self.assertEqual(r.replied("yes please"), (["music"], "Some music?"))
+
+
+class OpenersWiringTests(unittest.TestCase):
+    """Appy 4.4 PR 3: a due opener, event or back-off line becomes a "proactive" turn."""
+
+    def setUp(self):
+        self.queued = []
+
+    def remarks(self, env=None, state=None):
+        return presence.remarks_for(lambda s, t: self.queued.append((s, t)), lambda: "banter",
+                                    state, env or {})
+
+    def due(self, r, *due):
+        import time
+        r._pending = (due[0], due[1], r._clock())
+        with redirect_stdout(io.StringIO()):
+            r._on_due(*due)
+            deadline = time.monotonic() + 2
+            while not self.queued and r._pending is not None and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return self.queued[-1] if self.queued else None
+
+    def topics(self, kinds):
+        from presence.topics import OpenerTopics, Topic
+        topics = OpenerTopics(None, {kind: (lambda kind=kind: [Topic(f"{kind}:x", kind,
+                                                                     f"the {kind} thing")])
+                                     for kind in kinds})
+        topics.refresh()
+        return topics
+
+    def test_openers_on_unless_turned_off(self):
+        from presence.openers import OpenerClock
+        self.assertIsInstance(self.remarks().openers, OpenerClock)
+        self.assertIsNone(self.remarks({"APPY_OPENERS": "0"}).openers)
+
+    def test_an_opener_about_a_topic(self):
+        r = self.remarks()
+        r.topics = self.topics(["idea"])
+        source, text = self.due(r, "opener", "desk", 0)
+        self.assertEqual(source, "proactive")
+        self.assertIn("The thing: the idea thing.", text)
+        self.assertIn("what he thinks", text)
+        self.assertEqual(r.topics.kinds(), [])                # used up
+
+    def test_a_room_opener_offers_through_the_offers(self):
+        r = self.remarks(state=lambda place: {"lamp": lambda: False})
+        r.offers._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        source, text = self.due(r, "opener", "corner", 0)
+        self.assertEqual(source, "proactive")
+        self.assertIn("lamp is off", text)
+        self.assertIn("only of: the lamp", text)
+        r.result(True, "Dark in this corner. Want the lamp?")
+        self.assertEqual(r.replied("sure"), (["lamp"], "Dark in this corner. Want the lamp?"))
+
+    def test_nothing_to_talk_about_skips_the_opener(self):
+        r = self.remarks(state=lambda place: {})
+        self.assertIsNone(self.due(r, "opener", "desk", 0))
+        self.assertIsNone(r._pending)
+        self.assertFalse(r.openers.opener_due())
+
+    def test_music_stopped_offers_music(self):
+        r = self.remarks()
+        r.offers._rng = type("Yes", (), {"random": lambda self: 0.0})()
+        source, text = self.due(r, "event", "desk", 0, "music_stopped")
+        self.assertEqual(source, "proactive")
+        self.assertIn("You can offer music", text)
+        r.result(True, "Bit quiet now. Want some music back on?")
+        self.assertEqual(r.replied("yes please")[0], ["music"])
+
+    def test_music_stopped_without_an_offer(self):
+        r = self.remarks()
+        r.offers._rng = type("No", (), {"random": lambda self: 1.0})()
+        _, text = self.due(r, "event", "desk", 0, "music_stopped")
+        self.assertIn("Make no offer", text)
+
+    def test_late_and_idle_and_backoff(self):
+        r = self.remarks()
+        _, late = self.due(r, "event", "workbench", 0, "late")
+        self.assertIn("getting late", late)
+        self.assertRegex(late, r"It's \d\d:\d\d and")
+        r.devices(["dummy"])
+        _, idle = self.due(r, "event", "desk", 0, "devices_idle")
+        self.assertIn("since: Dummy.", idle)
+        source, backoff = self.due(r, "backoff", "desk", 0)
+        self.assertEqual(source, "proactive")
+        self.assertIn("in no mood for conversation", backoff)

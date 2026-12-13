@@ -119,6 +119,7 @@ class AgentTurnTests(unittest.TestCase):
             text_chunk(" you?"),
         ]])
         run_quietly(agent, "hi")
+        self.assertTrue(agent.last_turn_ok)
 
         self.assertEqual(speaker.spoken, ["Hello there, my good friend.", "How are you?"])
         self.assertIn(("response", "Hello there, my good friend. How are you?", "happy"), ui.events)
@@ -182,6 +183,7 @@ class AgentTurnTests(unittest.TestCase):
     def test_llm_error_rolls_back_and_reports(self):
         agent, _, _, ui = make_agent([ConnectionError("server down")])
         run_quietly(agent, "hi")  # must not raise
+        self.assertFalse(agent.last_turn_ok)  # 4.4 PR 3 review: main.py doesn't count it said
 
         self.assertEqual([m["role"] for m in agent.messages], ["system"])
         responses = [e for e in ui.events if e[0] == "response"]
@@ -1595,9 +1597,10 @@ class CacheFriendlyRequestTests(unittest.TestCase):
     def test_main_runs_presence_remark_and_printer_turns_talk_only(self):
         import main
 
-        # 4.4 PR 2 review: an alarm is talk-only too; "don't call tools" in its prompt stayed in
+        # 4.4 PR 2 review (and PR 3's openers, "proactive"): an alarm is talk-only too; "don't call tools" in its prompt stayed in
         # the history and could stop his "push it to 4" on the next turn
-        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "startup", "alarm"})
+        self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "startup", "alarm",
+                                                "proactive"})
         self.assertTrue(set(main.TALK_ONLY) <= set(main.SELF_STARTED))
         # main() is one long loop with no seam to drive a turn through, so its wiring is
         # checked in the source

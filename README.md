@@ -344,6 +344,26 @@ the live test and stayed (Tudor, v4.3.1: "it makes it feel quite alive"); `APPY_
 switches to the calmer ones from the design (settle a minute, the corner two, quiet a minute,
 back at the desk after 10 min).
 
+**Openers** (`presence/openers.py`, `presence/topics.py`, 4.4; design in
+`docs/superpowers/specs/2026-12-12-proactivity-design.md`): in banter mode, while the cameras
+run, Appy starts conversations on his own. After a random quiet stretch (4-15 min at first,
+growing x1.5-2.5 after each one; anything Tudor says starts it over) he brings up one real
+thing, picked in code, taking turns between the kinds: a journal win or event ("remember
+when..."), a journal or note line about a fix or change ("how's the hot glue holding up?"), an
+idea of his own on a note or spec line, something from long-term memory, or what's on in the
+room (with the usual offers). A thing brought up isn't brought up again for about 3 days, shared
+with the greeting seeds. Any voice the ear hears breaks the quiet (a call, a visitor), except
+while music plays: then only his turns do. Event lines can come in any 30 s pause: the music
+stopped 10 min ago and stayed off, the first quiet moment after 21:00 and after midnight, and
+Dummy or the USB ports on for an hour while he stays away from the workbench (the strip is read
+every 5 min). Two of these lines unanswered (3 min each) and he says one dry "I'll leave you to
+it" line, then none of them for an hour, or until Tudor speaks first. Remarks, "back" lines, the
+break nudge, hellos and printer news don't count and are never silenced. `APPY_OPENERS=0` turns
+openers and event lines off. The USB ports' things come from the strip: in
+`~/nedis-strip/config.toml`, the `usb` outlet's location after a ":" (`location = "all USB ports
+(one switch): Dummy's tablet charger and the magnifying glass light"`); offers then name them,
+and the desk can offer the USB ports too. `dev/check_openers.py` checks what the model says.
+
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
 from about 5 s at the laptop, then you step out of view for 15 s so it learns what in the empty

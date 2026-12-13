@@ -231,6 +231,18 @@ class ShouldMarkTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_main_review_fixes_for_self_started_turns(self):
+        # 4.4 PR 3 review: a failed turn isn't "said"; any said line pushes the openers back;
+        # his answer to a talk-only line needs no "Appy" while music plays; his own stop isn't
+        # an event
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("said = agent.last_turn_ok", src)
+        self.assertIn("presence.appy_spoke(source)", src)
+        self.assertIn("if source in TALK_ONLY:  # HEARING-WORKAROUND(respeaker)", src)
+        self.assertIn(".music(own or riffs, by_him=", src)
     def test_main_reports_an_alarm_said_only_with_a_reply(self):
         import inspect
 
@@ -252,6 +264,24 @@ class WiringTests(unittest.TestCase):
         import main
         self.assertIn("startup", main.SELF_STARTED)
         self.assertIn("startup", main.TALK_ONLY)
+
+    def test_proactive_is_a_talk_only_self_started_source(self):
+        import main
+        self.assertIn("proactive", main.SELF_STARTED)
+        self.assertIn("proactive", main.TALK_ONLY)
+        self.assertTrue(main.self_started_is_stale("proactive", 0, 10, 100))
+
+    def test_openers_are_wired_in(self):
+        import inspect
+
+        import main
+        source = inspect.getsource(main.main)
+        for wiring in ("presence.heard_speech(", "presence.set_topics(", '["hub"].music(',
+                       "presence.devices(", "set_usb_things(", "OpenerTopics("):
+            self.assertIn(wiring, source)
+        # a proactive line is reported back like a remark, with what Appy said
+        self.assertIn('if source in REMARK_LIKE:', source)
+        self.assertEqual(main.REMARK_LIKE, ("remark", "proactive"))
 
 
 if __name__ == "__main__":

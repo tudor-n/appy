@@ -15,10 +15,12 @@ from presence import config
 from presence.cameras import SYSFS
 from presence.hub import Hub
 from presence.models import FILES, MODELS_DIR
+from presence.openers import Kinds, OpenerClock
 from presence.remarks import LIVELY, Remarks, Timings
 from presence.state import read_state
-from presence.turns import (break_turn, bye_turn, hello_turn, hello_with_news, offer_keys,
-                            printer_busy, remark_turn)
+from presence.turns import (READS, _room_facts, backoff_turn, break_turn, bye_turn, event_turn,
+                            hello_turn, hello_with_news, offer_keys, opener_turn, printer_busy,
+                            remark_turn, room_turn)
 
 __all__ = ["Hub", "build", "hello_turn", "bye_turn", "remark_turn", "break_turn",
            "remarks_for"]
@@ -54,10 +56,15 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
                 on_printer_said: Callable[[str, str], None] | None = None) -> Remarks:
     """The remark rules (PR 2b), wired to say what's due: what's on is read in a background
     thread (state(place) gives the readers, see presence/state.py), then the turn is queued as
-    "remark" for main.py, which reports back whether it was said."""
+    "remark" for main.py, which reports back whether it was said. Openers, event lines and the
+    back-off (4.4 PR 3) are queued as "proactive"; APPY_OPENERS=0 turns them off."""
     calm = env.get("APPY_PRESENCE_CALM", "").strip() == "1"
     if calm:
         print("[presence] calm timings (APPY_PRESENCE_CALM)")
+    openers = OpenerClock() if env.get("APPY_OPENERS", "1").strip() != "0" else None
+    if openers is None:
+        print("[presence] openers off (APPY_OPENERS=0)")
+    kinds = Kinds()  # the opener kinds take turns, across openers
 
     marks: list[tuple[str, str]] = []  # what the queued corner remark told about the printer
 
@@ -65,6 +72,11 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
         try:
             hour = datetime.now().hour
             marks.clear()
+            if kind in ("opener", "event", "backoff"):
+                text = proactive(kind, place, hour, came_from)
+                if text:
+                    queue("proactive", text)
+                return
             if kind == "break":
                 text = break_turn(place, minutes, hour)
             else:
@@ -85,6 +97,36 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             print(f"[presence] remark: {type(exc).__name__}: {exc}")
             remarks.result(False)
 
+    def proactive(kind: str, place: str, hour: int, event: str | None) -> str | None:
+        """A due opener, event or back-off line's text (4.4 PR 3); None: an opener with nothing
+        to talk about, skipped."""
+        if kind == "backoff":
+            return backoff_turn()
+        if kind == "event":
+            if event == "music_stopped":
+                offer, skip = remarks.offers.plan()
+                offer_music = offer and "music" not in skip
+                remarks.offering(["music"] if offer_music else [])
+                return event_turn(event, place, hour, offer_music)
+            if event == "late":
+                return event_turn(event, place, hour, False,
+                                  clock_text=datetime.now().strftime("%H:%M"))
+            return event_turn(event, place, hour, False, devices=remarks.idle_words())
+        now = read_state(state(place) if state else {})
+        mine = {k: v for k, v in now.items() if k in READS.get(place, ())}
+        topics = remarks.topics
+        room = bool(_room_facts(place, mine) or offer_keys(place, now))
+        kind = kinds.pick((["room"] if room else []) + (topics.kinds() if topics else []))
+        topic = topics.pick(kind) if kind not in (None, "room") else None
+        if kind is None or (kind != "room" and topic is None):
+            remarks.skip_opener()  # nothing worth saying: no opener, and the clock moves on
+            return None
+        if kind == "room":
+            offer, skip = remarks.offers.plan()
+            remarks.offering(offer_keys(place, now, skip) if offer else [])
+            return room_turn(place, hour, now, offer, skip)
+        return opener_turn(kind, topics.render(topic), place, hour)
+
     def on_result(said: bool) -> None:  # a said corner remark told the printer's news
         done, marks[:] = list(marks), []
         if said and on_printer_said is not None:
@@ -95,7 +137,7 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
                     print(f"[presence] printer said: {type(exc).__name__}: {exc}")
 
     remarks = Remarks(lambda *due: threading.Thread(target=say, args=due, daemon=True).start(),
-                      mode, Timings() if calm else LIVELY, on_result=on_result)
+                      mode, Timings() if calm else LIVELY, on_result=on_result, openers=openers)
     return remarks
 
 
