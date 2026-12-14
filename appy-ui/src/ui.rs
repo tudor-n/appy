@@ -528,6 +528,20 @@ fn init_layer_shell(window: &ApplicationWindow) {
     window.set_keyboard_mode(KeyboardMode::OnDemand);
 }
 
+/// "AI assistant v4.5.5" from the VERSION file ("jv4.5.5": "jv" is Appy's own spelling).
+fn version_subtitle(version: &str) -> String {
+    match version.trim().trim_start_matches('j') {
+        "" => "AI assistant".to_string(),
+        v => format!("AI assistant {v}"),
+    }
+}
+
+/// The subtitle for this build: VERSION is built in (cargo rebuilds when it changes), so it
+/// can't fall behind as the hand-typed one did (v4.3.4 all through 4.4 and 4.5).
+fn subtitle() -> String {
+    version_subtitle(include_str!("../../VERSION"))
+}
+
 /// "Appy / AI assistant" title, shown only in glass (locked) mode.
 fn brand_header() -> GtkBox {
     let title = Label::builder()
@@ -538,7 +552,7 @@ fn brand_header() -> GtkBox {
     title.add_css_class("brand-title");
 
     let subtitle = Label::builder()
-        .label("AI assistant v4.3.4")
+        .label(subtitle())
         .xalign(0.0)
         .halign(Align::Start)
         .build();
@@ -552,4 +566,20 @@ fn brand_header() -> GtkBox {
     header.append(&title);
     header.append(&subtitle);
     header
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_header_shows_the_version_file() {
+        assert_eq!(version_subtitle("jv4.5.5\n"), "AI assistant v4.5.5");
+        assert_eq!(version_subtitle("  jv4.6.0  "), "AI assistant v4.6.0");
+        assert_eq!(version_subtitle("v5.0.0"), "AI assistant v5.0.0");
+        assert_eq!(version_subtitle(""), "AI assistant");
+        // the one built in is the repo's VERSION, never a hand-typed copy
+        let file = include_str!("../../VERSION");
+        assert!(subtitle().ends_with(file.trim().trim_start_matches('j')), "{}", subtitle());
+    }
 }

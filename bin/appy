@@ -93,7 +93,7 @@ fi
 needs_rebuild=0
 if [[ -n "$updated_from" ]]; then
     changed="$(git -C "$ROOT" diff --name-only "$updated_from" HEAD)"
-    if grep -q '^appy-ui/' <<<"$changed"; then
+    if grep -qE '^appy-ui/|^VERSION$' <<<"$changed"; then  # its header shows VERSION
         needs_rebuild=1
     fi
     if grep -q '^appy-pill/' <<<"$changed"; then
@@ -111,6 +111,17 @@ if [[ -n "$updated_from" ]]; then
     fi
 fi
 
+# An overlay older than its last change (main pulled by hand, 13 Dec: the launcher never saw it
+# change, and the 12 Dec overlay ran on without the usage card) is rebuilt too
+if (( ! needs_rebuild )) && [[ -x "$UI_BIN" ]]; then
+    code_at="$(git -C "$ROOT" log -1 --format=%ct -- appy-ui VERSION 2>/dev/null || true)"
+    built_at="$(stat -c %Y "$UI_BIN" 2>/dev/null || stat -f %m "$UI_BIN" 2>/dev/null || echo 0)"
+    if [[ -n "$code_at" ]] && (( built_at < code_at )); then
+        note "the overlay is older than its code; rebuilding..."
+        needs_rebuild=1
+    fi
+fi
+
 if (( needs_rebuild )) || { (( build )) && (( start )); }; then
     if (( needs_rebuild )); then
         note "the overlay changed; rebuilding..."
@@ -119,6 +130,8 @@ if (( needs_rebuild )) || { (( build )) && (( start )); }; then
     fi
     "$CARGO" build --release --quiet --manifest-path "$ROOT/appy-ui/Cargo.toml" \
         || die "overlay build failed"
+    # cargo leaves an up-to-date binary alone: mark it as checked, so it isn't "older" next time
+    [[ -e "$UI_BIN" ]] && touch "$UI_BIN"
 fi
 
 (( start )) || exit 0
