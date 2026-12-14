@@ -30,6 +30,9 @@ class RobotLink:
         # The intents the robot takes as Appy's talk, never as orders (its /appy/state "talk_intents"),
         # from the last state read. Not known, or an older robot that doesn't say: none
         self.talk_intents: tuple[str, ...] = ()
+        # Whether Live is on in his app: from the last state read, then his "live" events
+        # (Robots.on_dummy_event). None: not known (not read yet, he's gone, or he doesn't say)
+        self.live: bool | None = None
 
     def _call(self, method: str, path: str, body: dict | None = None,
               timeout: float | None = None) -> dict | list:
@@ -53,6 +56,7 @@ class RobotLink:
         if isinstance(st, dict) and "error" not in st:
             talk = st.get("talk_intents")
             self.talk_intents = tuple(i for i in talk if isinstance(i, str)) if isinstance(talk, list) else ()
+            self.live = st.get("live") if isinstance(st.get("live"), bool) else None
         return st
 
     def say(self, text: str, need_wake: bool = False, intent: str = "tudor_asked") -> dict:
@@ -116,7 +120,7 @@ class EventPump:
             self.breaks += self.up
             self.up = False
             # gone, perhaps for an update: what it takes as talk isn't known until it's back
-            self._state_read, self.link.talk_intents = False, ()
+            self._state_read, self.link.talk_intents, self.link.live = False, (), None
             return False
         was_up, self.up = self.up, True
         events = got.get("events", [])

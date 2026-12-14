@@ -33,6 +33,13 @@ JOB_KEEP_S = 600.0  # a job not reported in this long is forgotten (a pick takes
 PLACE_BEAT_S = 60.0  # where Tudor is goes to Dummy at least this often
 REPORT_GAP_S = 60.0  # Dummy's own remarks ("report" events) get at most one line a minute
 CHATTY_REPORT_GAP_S = 10.0  # APPY_ROBOTS_CHATTY=1 (testing): one every 10 s at most
+# Live going off because his app lost the link to the arm (it never turns Live back on): told at
+# most this often, since a flaky link drops it again and again (14 Dec: 6 drops in 8 minutes)
+LIVE_LOST_GAP_S = 300.0
+LIVE_LOST_TEXT = ("[robot] Dummy's app just lost the link to his arm, so Live went off: he takes no "
+                  "orders and does nothing on his own until Live is on again (Tudor can switch it on "
+                  "on his page, or say \"wake Dummy up\"). Tell Tudor in one short line, in plain "
+                  "words. No greeting.")
 CHATTY_ENV = "APPY_ROBOTS_CHATTY"
 CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you and Dummy spar every "
                  "minute or so instead of every quarter to full hour. If Tudor asks about it, or why "
@@ -117,6 +124,7 @@ class Robots:
         self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked, when, pump.breaks then)
         self.unclaimed: dict = {}  # job id -> (its "done" event, when it came)
         self.last_report = -REPORT_GAP_S
+        self.last_live_lost = -LIVE_LOST_GAP_S
         self.lock = threading.Lock()
         self.pump = (EventPump(dummy.link, mode, self.on_dummy_event, on_restart=self.dummy_restarted)
                      if dummy else None)
@@ -184,6 +192,7 @@ class Robots:
         # only his turns and Dummy's reports: an opener or a news line of Appy's own that names
         # Dummy ("Dummy and the USB ports are still on") isn't banter (QA 12 Dec)
         if (self.mode() != "banter" or self.dummy is None or self.pump is None or not self.pump.up
+                or self._live_off()
                 or not (source == "robot"
                         or (source in ("voice", "text") and names_robot(text or "") == "dummy"))):
             return ""
@@ -196,6 +205,8 @@ class Robots:
         text, source = self._turn
         if (not reply or self.mode() != "banter" or self.dummy is None or self.pump is None
                 or not self.pump.up or (source == "robot" and self.report_turns[text] > 0)):
+            return
+        if self._live_off():  # he'd only note it and skip it: nothing sent, no gap used up
             return
         about = source in ("voice", "text") and names_robot(text or "") == "dummy"
         if not (tag := self.banter.tag(reply, tudor_asked=self._tudor_asked, about_turn=about,
@@ -238,6 +249,10 @@ class Robots:
             if self._turn[1] == "robot" and self.report_turns[self._turn[0]] > 0:
                 self.report_turns[self._turn[0]] -= 1
                 self.report_turns += Counter()  # drops the ones at 0
+
+    def _live_off(self) -> bool:
+        """Live is known to be off in his app (not known counts as on: an older Dummy)."""
+        return getattr(self.dummy.link, "live", None) is False
 
     def _talking(self, on: bool) -> None:
         """Told in order by one worker (two threads could deliver "on" after "off")."""
@@ -300,6 +315,8 @@ class Robots:
                     self.unclaimed[ev.get("id")] = (ev, self.clock())
             if job is not None:
                 self._job_done(job, ev)
+        elif kind == "live":
+            self._live_changed(ev)
         elif kind == "report":
             self.banter.report_came()  # no dig at him for 2 min, answered or not
             now = self.clock()
@@ -309,6 +326,21 @@ class Robots:
                 self.report_turns[text] += 1
                 self.queue_turn(text)
 
+    def _live_changed(self, ev: dict) -> None:
+        """His "live" event: Appy's lines to him wait while it's off; an arm link lost is told."""
+        on = ev.get("on")
+        self.dummy.link.live = on if isinstance(on, bool) else None
+        if on is not False or self.mode() != "banter":
+            return
+        if "why" in ev:
+            lost = ev.get("why") == "link_lost"
+        else:  # a Dummy that doesn't say why: his arm gone right now (a quick reconnect is missed)
+            lost = self.dummy.state().get("arm") == "lost"
+        now = self.clock()
+        if lost and now - self.last_live_lost >= LIVE_LOST_GAP_S:
+            self.last_live_lost = now
+            self.queue_turn(LIVE_LOST_TEXT)
+
     def dummy_restarted(self) -> None:
         """His app restarted (the pump saw it): his job ids start over at 1, so the old ones would
         claim the new run's jobs, and a waited-for bedtime would cut his power on someone else's.
@@ -316,6 +348,7 @@ class Robots:
         since the last failed poll went to the new run (a wake-up after his app was closed) and
         stays; one sent while the old run still answered is old."""
         breaks = self.pump.breaks
+        self.dummy.link.live = None  # the new run's state read says
         with self.lock:
             old = len(self.jobs)
             self.jobs = {k: v for k, v in self.jobs.items() if breaks and v[3] == breaks}
