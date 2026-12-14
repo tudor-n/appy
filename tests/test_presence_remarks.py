@@ -851,10 +851,10 @@ class YesToAnOfferTests(unittest.TestCase):
             self.assertFalse(is_accept(not_yes), not_yes)
 
     def test_a_yes_right_after_a_remark_gives_what_it_offered(self):
-        self.o.said(["power", "soldering_iron"], "Want Dummy and the USB ports up, and the iron on?")
+        self.o.said(["dummy", "usb", "soldering_iron"], "Want Dummy and the USB ports up, and the iron on?")
         self.t += 20
         self.assertEqual(self.o.replied("sure"),
-                         (["power", "soldering_iron"], "Want Dummy and the USB ports up, and the iron on?"))
+                         (["dummy", "usb", "soldering_iron"], "Want Dummy and the USB ports up, and the iron on?"))
 
     def test_only_the_first_thing_he_says_answers_it(self):
         self.o.said(["music"], "Some music?")

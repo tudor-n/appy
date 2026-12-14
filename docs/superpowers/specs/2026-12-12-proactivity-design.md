@@ -183,7 +183,9 @@ picks between regexes and a small classification step in the PR 4 pass on the Ma
 `location` line in `~/nedis-strip/config.toml` (Tudor's file; tell him the exact line to add):
 `"all USB ports (one switch): Dummy's tablet charger and the magnifying glass light"`. Room offers
 use it, at the workbench and the desk, worded as charging the tablet or turning on the magnifier
-light. Today the workbench offer is "powering up Dummy and the USB ports".
+light. The workbench offers are "powering up Dummy" and "powering up the USB ports" (each only
+while it's off, since 14 Dec); the USB ports' things are added to the second, at the workbench
+and the desk alike.
 
 **Backing off (agreed).** An opener or event line Tudor doesn't answer within `REPLY_S` (180 s)
 counts as ignored. After two ignored in a row, Appy says one dry line, *"Alright, you're in no

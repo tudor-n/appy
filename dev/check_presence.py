@@ -62,6 +62,10 @@ CASES = [
     ("remark, workbench, only the iron off", "[03:40 PM · Sat 5 Dec 2026 · BANTER · at the workbench]",
      remark_turn("workbench", 15, {"music": True, "dummy": True, "usb": True,
                                    "soldering_iron": False})),
+    # live 14 Dec: Dummy off, the ports on, and Appy offered to power up both
+    ("remark, workbench, Dummy off, USB on", "[01:31 PM · Mon 14 Dec 2026 · BANTER · at the workbench]",
+     remark_turn("workbench", 13, {"music": True, "dummy": False, "usb": True,
+                                   "soldering_iron": True})),
     ("remark, desk, everything on", "[10:40 AM · Fri 4 Dec 2026 · BANTER · at the coding desk]",
      remark_turn("desk", 10, {"tasks": ["Fix the arm"], "led": True, "music": True, "lamp": True})),
     ("remark, corner, lamp on",
@@ -101,6 +105,7 @@ CASES = [
 ]
 # what a case must not offer, because it's already on: (case name start, words)
 ALREADY_ON = {"remark, desk": ("light", "music", "lamp", "led"), "remark, corner": ("lamp",),
+              "remark, workbench, Dummy off": ("usb", "port", "music", "iron", "soldering"),
                "back at the desk": ("light", "music", "led")}
 BREAK = re.compile(r"\b(break|stretch|breather|rest|walk|step away|get up|coffee|grab)\b", re.I)
 OFFER = re.compile(r"\b(want|shall|should|how about|turn (it|them|the \w+) on|put on)\b", re.I)

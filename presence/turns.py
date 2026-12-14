@@ -81,6 +81,10 @@ def bye_turn(mode: str) -> str | None:
             f"words), no question. {NO_NAME}")
 
 
+# The USB ports, at the workbench and (with things plugged in, set_usb_things) at the desk: the
+# same words for both, since yes_note reads one map of every place's offers
+_USB_WORDS = "powering up the USB ports"
+
 # What each place may offer, from Tudor's examples (live test 2026-12-04: the LED strip "has no
 # relevance" at the workbench). presence.state reads only these (READS)
 OFFERS = {
@@ -90,7 +94,9 @@ OFFERS = {
              # Tudor (live test 2026-12-04): "no offers for projects"
              ("projects", "opening one of his projects on the desk")),
     "workbench": (("music", "music"),
-                  ("power", "powering up Dummy and the USB ports"),
+                  # each on its own, offered only while it's off (live 14 Dec: one offer for
+                  # both asked to power up the USB ports while they were on)
+                  ("dummy", "powering up Dummy"), ("usb", _USB_WORDS),
                   # the outlet feeds the iron's power supply; the iron itself stays unplugged
                   # until he plugs it in (Tudor, 2026-12-05)
                   ("soldering_iron", "turning on the soldering iron's power supply")),
@@ -104,7 +110,8 @@ _SAID = {"led": r"\bLED\b|\bstrip\b|\blights\b",
          "music": r"\bmusic\b|\bsongs?\b|\btunes\b|\bplaylist|\bplay\b",
          "tasks": r"\btasks?\b|\bto-?dos?\b|\bdue\b",
          "projects": r"\bprojects?\b",
-         "power": r"\bDummy\b|\bUSB\b" + _USB_THINGS,
+         # "Dummy's tablet" is one of the USB ports' things, not Dummy
+         "dummy": r"\bDummy\b(?!['\u2019]s tablet)",
          "usb": r"\bUSB\b" + _USB_THINGS,
          "soldering_iron": r"\bsoldering\b|\biron\b",
          "lamp": r"\blamp\b",
@@ -138,8 +145,7 @@ READS = {"desk": ("led", "music", "tasks", "projects", "printer"),
 # What's plugged into the USB ports (Appy 4.4 PR 3): the strip knows "usb" only as one switch, so
 # Tudor writes the things into its outlet's location in ~/nedis-strip/config.toml, after a ":"
 # ("all USB ports (one switch): Dummy's tablet charger and the magnifying glass light"). With
-# them, the workbench's power offer names them, and the desk can offer the USB ports too.
-_POWER_WORDS = dict(OFFERS["workbench"])["power"]
+# them, the USB ports' offer names them, and the desk can offer the USB ports too.
 _DESK_OFFERS, _DESK_READS = OFFERS["desk"], READS["desk"]
 
 
@@ -156,10 +162,10 @@ def usb_things(location: str | None) -> str | None:
 def set_usb_things(text: str | None) -> None:
     """main.py, once the power strip is known (None: back to the plain words). OFFERS and READS
     are changed in place: yes_note and main.py's room_state read them as they are now."""
-    words = f"{_POWER_WORDS} ({text})" if text else _POWER_WORDS
-    OFFERS["workbench"] = tuple((k, words if k == "power" else w) for k, w in OFFERS["workbench"])
+    words = f"{_USB_WORDS} ({text})" if text else _USB_WORDS
+    OFFERS["workbench"] = tuple((k, words if k == "usb" else w) for k, w in OFFERS["workbench"])
     if text:
-        OFFERS["desk"] = _DESK_OFFERS + (("usb", f"turning on the USB ports ({text})"),)
+        OFFERS["desk"] = _DESK_OFFERS + (("usb", words),)
         READS["desk"] = _DESK_READS + ("usb",)
     else:
         OFFERS["desk"], READS["desk"] = _DESK_OFFERS, _DESK_READS
@@ -285,8 +291,6 @@ def _offers(place: str, state: dict) -> list[tuple[str, str]]:
             offers.append((key, words))
         elif key == "projects" and state.get("projects"):
             offers.append((key, f"{words} ({', '.join(state['projects'])})"))
-        elif key == "power" and (state.get("dummy") is False or state.get("usb") is False):
-            offers.append((key, words))
         elif key == "printer_light":
             if printer and printer["state"] != "off" and printer.get("light") is False:
                 offers.append((key, words))

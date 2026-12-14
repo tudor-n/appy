@@ -116,7 +116,8 @@ Tudor's examples set the tone:
   - at the workbench only: the `dummy` outlet (DUMMY, the robot arm) and the `usb` switch (all
     the strip's USB ports), on or off (**Tudor**: "add a suggestion for starting the usbs and
     dummy when at the workbench"). Both off → "want me to power up Dummy and the USB ports?"
-    counts as the one offer;
+    counts as the one offer; since 14 Dec they are two offers, each made only while it's off
+    (Dummy off, ports on: "power up Dummy?"), and both off ask once for both;
   - the LED strip, on or off, from its status;
   - music: playing or not, from the DJ's `riff_state()` (enough: Appy's music is the DJ);
   - at the desk only: up to 3 of today's tasks from the desk agenda, overdue first, then due

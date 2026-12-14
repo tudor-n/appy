@@ -310,9 +310,9 @@ class YesToARemarkTests(unittest.TestCase):
         hub = Hub(None)
         self.assertEqual(hub.replied("sure"), "")   # no cameras: nothing to tell
         hub.remarks = type("R", (), {"replied": lambda self, text: (
-            ["power", "music"], "Want Dummy and the USB ports up?")})()
+            ["dummy", "usb", "music"], "Want Dummy and the USB ports up?")})()
         note = hub.replied("sure")
-        self.assertIn("powering up Dummy and the USB ports", note)
+        self.assertIn("powering up Dummy and powering up the USB ports.", note)
         self.assertNotIn("music", note)             # offered to the line, not said in it
         hub.remarks = type("R", (), {"replied": lambda self, text: ([], "")})()
         self.assertEqual(hub.replied("nah"), "")
