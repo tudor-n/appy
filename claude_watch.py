@@ -1,5 +1,6 @@
 """Claude Code in the brain (4.5 piece 3): the endpoint appy-hook posts to, the sessions, the
-plan usage, what Appy says about them, the tablet badge and the "show my usage" route.
+plan usage, what Appy says about them, the tablet badge, the usage card and its route ("show my
+usage" goes through the model: the claude_usage tool, forced; "put it away" is done here).
 
 - `APPY_CLAUDE_WATCH=0` silences everything Appy would say on his own about Claude (sessions
   and running hot) and the tablet badge; the endpoint, the numbers and the card still work.
@@ -16,7 +17,7 @@ from typing import Callable
 import claude_server
 from claude_news import ClaudeNews
 from claude_sessions import Sessions
-from claude_usage import DATA, UsageStore, card, route as usage_route, usage_line
+from claude_usage import DATA, UsageStore, card, route as usage_route, usage_hint, usage_result
 
 BADGE = "claude"
 RECENT_S = 120  # a bare "put it away" is the usage card's only this soon after it was up or said
@@ -88,22 +89,39 @@ class ClaudeWatch:
             self.tablet.set_badge(BADGE, badge_text(len(self.sessions.needing())), attention=True)
 
     # -- the card ---------------------------------------------------------------------------------
+    def _recent(self) -> bool:
+        return self._card_at is not None and self.clock() - self._card_at < RECENT_S
+
     def route(self, text: str, expression: str = "neutral") -> tuple[str, str] | None:
-        """"show my usage" / "close the usage card" (while it's up; a bare "put it away" only
-        within RECENT_S of it coming up): done here, said as a ready-made line (main's
-        say_ready). None when it isn't one of those."""
-        recent = self._card_at is not None and self.clock() - self._card_at < RECENT_S
-        what = usage_route(text, self.ui.usage_card_open(), recent)
-        if what == "close":
+        """"close the usage card" (while it's up; a bare "put it away" only within RECENT_S of it
+        coming up or being talked about): done here, said as a ready-made line (main's
+        say_ready). None for anything else: an ask to see it goes to the model (asks)."""
+        if usage_route(text, self.ui.usage_card_open(), self._recent()) == "close":
             self.ui.usage_card_close()
             self._card_at = None
             return "Put away.", expression
-        if what == "show":
-            self._card_at = self.clock()
-            if self.usage.has_data():
-                self.ui.usage_card(card(self.usage, sticky=True))
-            return usage_line(self.usage), expression
         return None
+
+    def asks(self, text: str) -> bool:
+        """An ask to see the usage ("what's the claude usage like?"; a bare "how's the usage"
+        only while the card is up or just after): tools.forced_call makes the turn call
+        claude_usage."""
+        return usage_route(text, self.ui.usage_card_open(), self._recent()) == "show"
+
+    def hint(self, text: str) -> str:
+        """For main's turn hint: an ask while the numbers are old says how old (usage_hint)."""
+        return usage_hint(self.usage) if self.asks(text) else ""
+
+    def usage_tool(self) -> str:
+        """The claude_usage tool's result: the numbers, for the model to say (usage_result)."""
+        return usage_result(self.usage)
+
+    def tool_card(self) -> None:
+        """claude_usage ran (main's show_tool_card): the card comes up and stays (none without
+        numbers yet), and a bare "put it away" is its for RECENT_S."""
+        self._card_at = self.clock()
+        if self.usage.has_data():
+            self.ui.usage_card(card(self.usage, sticky=True))
 
     def show_hot_card(self) -> None:
         """Running hot: the card comes up with the line, and flies back by itself."""

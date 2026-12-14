@@ -14,13 +14,15 @@ Design: docs/superpowers/specs/2026-12-12-robots-design.md.
 import json
 import os
 import queue
+import re
 import threading
 import time
+from collections import Counter
 from typing import Callable
 
 from robots.dummy import Dummy
 from robots.fifi import Fifi
-from robots.intents import robot_request
+from robots.intents import is_cheer, robot_request, said_to_dummy
 from robots.link import EventPump
 from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, Banter
 from robots.router import Route, Router, names_robot, stop_target
@@ -74,6 +76,8 @@ def report_text(kind: str, what: str, ev: dict) -> str:
         # Dummy's own reaction (his personality, life.py): answer it, never with a new dig or order
         why = f" ({ev['why']})" if ev.get("why") else ""
         at = "at you" if ev.get("at") == "appy" else "at Tudor" if ev.get("at") == "tudor" else ""
+        if at == "at you" and re.search(r"\byour?\b", str(ev.get("did") or "")):
+            at = ""  # his words already say it ("turned his back on you"): not "on you at you"
         mood = ev.get("mood") if isinstance(ev.get("mood"), dict) else {}
         notes = []
         if _num(mood.get("grudge")) > 0.5:
@@ -122,7 +126,8 @@ class Robots:
         self.banter = Banter(clock, chatty)  # Appy's own lines to Dummy (robots/banter.py)
         self._turn = ("", "")  # the running turn's (text, source)
         self._tudor_asked = False  # the running turn passed a request of Tudor's on to Dummy
-        self.report_turns: set[str] = set()  # queued turns answering a Dummy "report"
+        # queued turns answering a Dummy "report", by text: two reports can read the same (QA 13 Dec)
+        self.report_turns: Counter = Counter()
         self.place: Callable[[], str] | None = None  # where Tudor is (presence), for the heartbeat
         self._stop_beat = threading.Event()
 
@@ -134,8 +139,8 @@ class Robots:
               f"fifi {'at ' + fifi.link.url if fifi.online else 'not online yet'}")
         chatty = chatty_on(env)
         if chatty:
-            print(f"[robots] chatty test mode on ({CHATTY_ENV}=1): Appy's digs every "
-                  f"{CHATTY_TEASE_GAP_S:.0f} s, orders and praise every {CHATTY_OWN_GAP_S:.0f} s, "
+            print(f"[robots] chatty test mode on ({CHATTY_ENV}=1): Appy is invited to tease every "
+                  f"{CHATTY_TEASE_GAP_S:.0f} s, his own orders every {CHATTY_OWN_GAP_S:.0f} s, "
                   f"Dummy's reports every {CHATTY_REPORT_GAP_S:.0f} s; the safety rules are unchanged")
         return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=chatty)
 
@@ -185,15 +190,21 @@ class Robots:
         return self.banter.hint()
 
     def _after_reply(self, reply: str) -> None:
-        """What Appy just said, if it's a dig, a compliment or an order of his own, goes to Dummy with
-        its intent (never in focus, never answering a report, never for Tudor's own request's sake)."""
+        """What Appy just said about Dummy (a dig, a compliment, an order of his own, or plain talk)
+        goes to him with its intent (never in focus, never answering a report, never on a turn
+        that passed a request of Tudor's on). Plain talk only to a Dummy who takes it as talk."""
         text, source = self._turn
         if (not reply or self.mode() != "banter" or self.dummy is None or self.pump is None
-                or not self.pump.up or (source == "robot" and text in self.report_turns)):
+                or not self.pump.up or (source == "robot" and self.report_turns[text] > 0)):
             return
-        if not (tag := self.banter.tag(reply, tudor_asked=self._tudor_asked)):
+        about = source in ("voice", "text") and names_robot(text or "") == "dummy"
+        if not (tag := self.banter.tag(reply, tudor_asked=self._tudor_asked, about_turn=about,
+                                       robot_turn=source == "robot")):
             return
         intent, line = tag
+        if intent == "appy_about" and intent not in getattr(self.dummy.link, "talk_intents", ()):
+            # QA 13 Dec: an older Dummy acts on a command phrase in it ("Dummy's up." moved the arm)
+            return
         print(f"[robots] Dummy <- {intent}: {line!r}")
         self.run(lambda: self.dummy.link.say(line, intent=intent))
 
@@ -224,8 +235,9 @@ class Robots:
         try:
             self._after_reply(reply)
         finally:
-            if self._turn[1] == "robot":
-                self.report_turns.discard(self._turn[0])
+            if self._turn[1] == "robot" and self.report_turns[self._turn[0]] > 0:
+                self.report_turns[self._turn[0]] -= 1
+                self.report_turns += Counter()  # drops the ones at 0
 
     def _talking(self, on: bool) -> None:
         """Told in order by one worker (two threads could deliver "on" after "off")."""
@@ -294,7 +306,7 @@ class Robots:
             if self.mode() == "banter" and now - self.last_report >= self.report_gap:
                 self.last_report = now
                 text = report_text("report", "", ev)
-                self.report_turns.add(text)
+                self.report_turns[text] += 1
                 self.queue_turn(text)
 
     def dummy_restarted(self) -> None:
@@ -335,6 +347,10 @@ class Robots:
         kind, what = job
         if kind == "bed":  # Dummy.on_event finishes it (app closed, power off), then _bedtime
             return
+        if kind == "wake" and ev.get("ok") and self.dummy.state().get("arm") == "lost":
+            # his wake-up ran with no arm behind it (13 Dec): his own "awake" isn't true
+            ev = {**ev, "ok": False, "result": "his app went through the wake-up, but the arm "
+                                               "isn't connected to it (the link is lost)"}
         if kind == "wake" or self.mode() == "banter":  # in focus, his own beep was the answer
             self.queue_turn(report_text(kind, what, ev))
 
@@ -428,18 +444,29 @@ class Robots:
         say = str(say or "").strip()
         if not say:
             return _json({"error": "Say what Dummy should do, like 'pick up the pliers' or 'up 3 cm'."})
-        if stop_target(say):  # never behind the wait below: straight out
+        heard = said_to_dummy(say)  # as he knows it ("you did great" -> "good job"; an order without its thanks)
+        if stop_target(say) or stop_target(heard):  # never behind the wait below: straight out
             self.stop(["dummy"])
             return _json({"ok": True, "done": "stopped"})
-        st = self.dummy.wait_idle()
+        say = heard
+        # praise, thanks or a scold is his reaction, not a job: it never waits for one or cuts one
+        # off (his gesture waits out a pick; his mood hears it at once), and no "finished" turn
+        cheer = is_cheer(say)
+        st = self.dummy.state() if cheer else self.dummy.wait_idle()
+        if cheer and st.get("moving") and not st.get("busy"):  # a step settling: a moment, then his gesture
+            st = self.dummy.wait_idle()
         if why := self.dummy.can_drive(st):
             return _json({"error": why})
-        if st.get("busy"):  # still on the last job: a new command would cut it off (mid-carry)
+        if st.get("busy") and not cheer:  # still on the last job: a new command would cut it off (mid-carry)
             return _json({"error": "Dummy is still busy with the last thing. Say \"Dummy, stop\" "
                                    "first if he should drop it."})
         r = self.dummy.say(say)
         if "error" in r:
             return _json({"error": r["error"]})
+        if cheer and r.get("kind") == "command":
+            if not r.get("ok"):
+                return _json({"ok": True, "heard": f"Dummy heard it, but couldn't show it now: {r.get('result')}"})
+            return _json({"ok": True, "done": r.get("result")})
         if not r.get("ok"):
             return _json({"error": f"Dummy: {r.get('result')}"})
         if r.get("pending"):
@@ -504,10 +531,16 @@ class Robots:
         if "error" in st:
             return _json({"dummy": "his app isn't running (he's off or asleep)"})
         arm = {"up": "connected", "sim": "simulated (no arm)", "lost": "not connected"}
-        return _json({"dummy": {"live": st.get("live"), "awake": st.get("awake"),
-                                "busy": st.get("busy"), "holding": st.get("held"),
-                                "arm": arm.get(st.get("arm"), st.get("arm")),
-                                "takes_orders": bool(st.get("live")) and self.mode() == "banter"}})
+        lost = st.get("arm") == "lost"  # live and awake on a lost link are his app's, not his
+        out = {"live": st.get("live"), "awake": bool(st.get("awake")) and not lost,
+               "busy": st.get("busy"), "holding": st.get("held"),
+               "arm": arm.get(st.get("arm"), st.get("arm")),
+               "takes_orders": bool(st.get("live")) and not lost and self.mode() == "banter"}
+        if lost:
+            out["note"] = ("His app is open but has lost the arm (its power was likely cut), so he "
+                           "can't move. To wake him up, use dummy_power with on=true: it powers "
+                           "the arm back on.")
+        return _json({"dummy": out})
 
     def tool_fifi(self, say: str) -> str:
         if self.mode() == "focus":

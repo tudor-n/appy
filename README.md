@@ -290,12 +290,14 @@ use it too), `DUMMY_APP_CMD`,
 `DUMMY_CLOSE_CMD`, `FIFI_URL` (empty: fifi isn't online yet).
 
 **Chatty test mode** (`APPY_ROBOTS_CHATTY=1`, off by default): to watch Appy and Dummy interact
-without waiting. Appy's digs come every 45 s at most (not 15 min), his own gesture orders and
-grudging praise every 60 s (not 30 and 60 min), no dig for 10 s after a Dummy report (not 2 min),
+without waiting. Appy is invited to tease every 45 s (not 15 min), his own gesture orders come
+every 60 s at most (not 30 min), no dig for 10 s after a Dummy report (not 2 min),
 Dummy's reports get a line every 10 s (not 1 min), and the strip is read every 30 s so Dummy's idle
 line comes after 90 s away from the bench (not an hour). Startup logs `[robots] chatty test mode on`,
 and Appy says so when asked. Only the gaps change: stops, gestures-only orders of his own, the power
-guard, Live and focus work exactly as without it (`tests/test_robots_chatty.py`).
+guard, Live and focus work exactly as without it (`tests/test_robots_chatty.py`). Every dig and
+every compliment Appy says goes to Dummy, chatty or not: the gaps only decide whether Appy is invited
+to tease, and Dummy's own brake (one comeback a minute) limits his reactions.
 
 ## 3D printer
 
@@ -451,7 +453,10 @@ kept, in `~/.local/share/appy/`. No frame is saved or sent anywhere.
 
 - **The laptop camera's light** is on while Appy runs.
 - **Without a camera that can see** (not set up, dark, another app using it), Tudor counts as in
-  the room, and Appy says no hello or bye.
+  the room, and Appy says no hello or bye. When it sees again it picks up from where it went
+  blind: in the room, silently; out (he'd left before the lights went off), still out until he's
+  seen coming in, which gets the hello with the real time away (heard in the dark: he's back,
+  no hello).
 - **Switches:** `APPY_PRESENCE=0` turns the cameras off. `APPY_PRESENCE_CAMERAS=laptop` leaves
   the workbench camera to Dummy. `APPY_CAMERA_LAPTOP` / `APPY_CAMERA_BENCH` pick a device by
   hand.
@@ -614,13 +619,22 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
   - Lines a few seconds apart become one ("appy-44 and Dummy both finished"). While you're out of
     the room they wait, and come as one "while you were out" when you're back (in the hello).
   - The tablet's APPY tile shows "1 Claude waiting".
-- **Usage** (`claude_usage.py`): "show my usage" / "how's my Claude usage?" brings up a card with
-  the 5-hour and weekly windows (bar, percentage, reset time; "updated N min ago" when the numbers
-  are over 10 minutes old: they only refresh while a session runs) and says them in one line.
-  It stays until "close the usage card" or a click; a bare "put it away" / "close it" counts only
-  within 2 minutes of the card coming up or being talked about. Only asks that name Claude, "my
-  usage", the plan usage or the card bring it up ("what's the limit?" or "how's the usage" are
-  left to the model). When a window crosses 80% Appy says so once and the
+- **Usage** (`claude_usage.py`): "show my usage", "what's the claude usage like?", "show me the
+  usage limits", "how close am I to the limit" makes a model turn that must call the
+  `claude_usage` tool (like the weather): the card comes up with the 5-hour and weekly windows
+  (bar, percentage, reset time; "updated N min ago" when the numbers are over 10 minutes old: they
+  only refresh while a session runs) and Appy says the numbers in his own words, and how old
+  they are when they're over 10 minutes old (the turn's hint tells him: from the tool's result
+  alone he left it out). With no numbers yet there's no card and he says why; a window with none
+  yet he says he doesn't have. The tool's result is dropped from the history after the
+  turn, so a later ask gets fresh numbers. The card stays until "close the usage card" or a click
+  (said as a ready-made "Put away."); a bare "put it away" / "close it" counts only within 2 minutes
+  of the card coming up or being talked about. Only asks that name Claude, "my usage", the usage
+  limits, the plan usage or the card bring it up ("what's the limit?", "the CPU usage" or "my usage
+  of the printer" are left to the model); a bare "how's the usage", or a follow-up on one window
+  ("and the weekly one?", "when does it reset?"), only while the card is up or within those 2
+  minutes. Whisper's "clawed", "claw" or "cloud" usage counts as Claude's ("is it cloudy" stays
+  the weather's), and so does an "um" or "thanks" around the ask or the close. When a window crosses 80% Appy says so once and the
   card comes up for ~14 s; at 95% a last warning. Not while you're out (said when you're back if
   it still holds); in focus mode too. Numbers and warnings: `~/.local/share/appy/claude-usage.json`.
 - **Switches:** `APPY_CLAUDE_WATCH=0` silences everything he'd say on his own about Claude

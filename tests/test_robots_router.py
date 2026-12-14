@@ -23,14 +23,28 @@ class StopWordTests(unittest.TestCase):
                           ("Dummy, no, stop!", "dummy"), ("Stop, Dummy, stop!", "dummy"),
                           ("stop please dummy", "dummy"), ("no no stop", "all"), ("whoa stop", "all"),
                           ("wait stop", "all"), ("tell Dummy to stop", "dummy"),
-                          ("make dummy stop", "dummy"), ("hold it", "all"), ("stop all of you", "all")]:
+                          ("make dummy stop", "dummy"), ("hold it", "all"), ("stop all of you", "all"),
+                          # QA 13 Dec (e2e): a cheer or a scold with the stop kept it from being one,
+                          # and the arm danced on
+                          ("dummy stop, bad boy", "dummy"), ("stop dummy, good boy", "dummy"),
+                          ("no dummy stop bad boy", "dummy"), ("dummy stop thanks", "dummy"),
+                          ("Dummy, stop! Thank you.", "dummy"), ("naughty dummy, stop", "dummy"),
+                          ("shame on you dummy, stop", "dummy"),
+                          # verify 13 Dec: #75's other cheers and its insults too ("dummy stop, you
+                          # idiot" waited 5.2 s for his dance to end)
+                          ("dummy stop, good job", "dummy"), ("dummy stop, well done", "dummy"),
+                          ("dummy stop, you idiot", "dummy"), ("dummy stop you stupid robot", "dummy"),
+                          ("stop dummy, nice work", "dummy"), ("dummy stop, you're useless", "dummy"),
+                          ("stop, great job dummy", "dummy")]:
             self.assertEqual(stop_target(text), who, text)
 
     def test_not_stops(self):
         for text in ["stop the music", "don't stop", "Dummy, pick up the pliers", "bus stop",
                      "can you stop playing this song", "stop reminding me", "unstoppable",
                      "no no no", "wait", "hold on", "I'll stay here", "that's all, stop the timer",
-                     "Dummy, stop the music for me", "stop stop stop stop stop stop stop stop stop stop stop"]:
+                     "Dummy, stop the music for me", "stop stop stop stop stop stop stop stop stop stop stop",
+                     "good boy", "thanks dummy", "stop being a bad boy, dummy", "did dummy stop?",
+                     "are you stopping"]:
             self.assertIsNone(stop_target(text), text)
 
     def test_named(self):
@@ -46,6 +60,13 @@ class StopWordTests(unittest.TestCase):
         self.assertEqual(names_robot("tell fifi to come here"), "fifi")
         self.assertEqual(names_robot("Dumby left"), "dummy")
         self.assertIsNone(names_robot("what a dumb idea"))
+        # QA 13 Dec: "dummy" the common word isn't him (no hint, no turn about him)
+        for text in ["my regression needs a dummy variable", "I need some dummy data", "it's a crash test dummy",
+                     "use a dummy object here", "a dummy run first", "the ventriloquist's dummy"]:
+            self.assertIsNone(names_robot(text), text)
+        self.assertEqual(names_robot("is dummy a dummy?"), "dummy")
+        self.assertEqual(names_robot("can you test dummy's gripper"), "dummy")
+        self.assertEqual(names_robot("Dummy, put the dummy data card down"), "dummy")
 
 
 class RouterTests(unittest.TestCase):

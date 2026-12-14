@@ -132,7 +132,8 @@ New package `robots/`:
   server is gone *and* the last state said limp.
 - `fifi.py`: the same link at `FIFI_URL`; empty → every call answers "fifi isn't online yet".
 - `router.py`: what happens to a heard line before the model:
-  1. **Stop**: a stop word alone or with a robot name → `/appy/stop` to every awake robot, no
+  1. **Stop**: a stop word alone or with a robot name (a cheer or a scold with it too: "Dummy,
+     stop, bad boy") → `/appy/stop` to every awake robot, no
      turn. In banter, Appy says a short line ("Stopped him, sir.") **(my call)**.
   2. **Focus**: addressed to Appy (his name, or within 8 s of his last reply) → Appy's turn;
      else, if Dummy is up, `/appy/say {need_wake: true}` (Dummy decides); "fifi …" → fifi;
@@ -145,7 +146,11 @@ New package `robots/`:
   `dummy(say)`: a phrase for Dummy; `dummy_power(on)`; `robot_status(robot)`;
   `fifi(say)`. Forced in code for clear requests: "wake up / turn on / start Dummy" →
   `dummy_power{on: true}`; "turn off / shut down / put Dummy to sleep" → `dummy_power{on:
-  false}`; "tell Dummy to X", "Dummy, X", "ask Dummy to X" → `dummy{say: X}`.
+  false}`; "tell Dummy to X", "Dummy, X", "ask Dummy to X" → `dummy{say: X}`. Praise, thanks and
+  scolding for him ("tell Dummy he did great", "thanks Dummy", "Dummy, you're stupid") →
+  `dummy{say}` with the phrase his hearing knows ("good job", "thanks", "you're stupid"); with an
+  order ("Dummy, wave, good boy") the order goes alone. A cheer is his reaction, not a job: it
+  isn't refused while he's busy and gets no "finished" turn.
 - **Reporting**: `dummy` and `dummy_power` return at once ("Dummy is on it") with the job id,
   so the turn ends and the ear opens again (stop stays possible). When the job's `done` event
   arrives, a self-started `robot` turn ("[Dummy finished: picked up the pliers]") makes Appy
@@ -177,14 +182,19 @@ Another session is designing Dummy's mood engine (`life.py`, RobotArmControl bra
 - **Where Tudor is** (`POST /appy/presence {place, first_today, away_s, t}`): every change of
   place and every arrival (presence `Places.on_place`), plus every 60 s; Appy's own place names.
   Fire-and-forget, never blocking the camera thread; only while Dummy is there.
-- **Appy's own lines** (`robots/banter.py`, banter only, after Appy has said them): a dig at Dummy
-  goes as `appy_tease` (at most one per 15 min, none within 2 min of a Dummy report); a grudging
-  compliment as `appy_praise` (one an hour); an order of Appy's own as `appy_own` (one per 30 min),
-  **gestures only** (wave, bow, dance, sent as Dummy's own phrase), never a pick, a carry or a move,
-  and never on top of a request of Tudor's. Never in reply to a report. Found in code; the model
+- **Appy's own lines** (`robots/banter.py`, banter only, after Appy has said them): every dig at
+  Dummy goes as `appy_tease` (none within 2 min of a Dummy report; the 15 min gap only decides
+  whether the hint invites one, and Dummy's own brake, one comeback a minute, limits his
+  reactions); every grudging compliment or thanks as `appy_praise`; an order of Appy's own as
+  `appy_own` (one per 30 min), **gestures only** (wave, bow, dance, sent as Dummy's own phrase),
+  never a pick, a carry or a move; other talk about him as `appy_about` (a head tilt), only to a
+  Dummy whose `/appy/state` lists it in `talk_intents` (an older one would act on a command phrase
+  in it). About him: names him ("dummy" the common word doesn't: a dummy variable, a crash-test
+  dummy), or says "he" on Tudor's turn about him. Nothing on a turn that passed a request of
+  Tudor's on, never in reply to a report. Found in code; the model
   gets the framing ("you'd rather have another robot; an overeager puppy you underestimate; fond
   underneath") only on turns about Dummy, with whether a dig is welcome right now.
-- **Dummy enforces it too**: `appy_tease`/`appy_praise` are never acted on as orders, even with a
+- **Dummy enforces it too**: `appy_tease`/`appy_praise`/`appy_about` are never acted on as orders, even with a
   command inside; `appy_own` acts only on the spoken reactions (gestures). A stop is always a stop.
 - **Reports**: answered in one line (banter, at most one a minute), never with a new dig or order;
   his mood shapes it (grudge > 0.5 sulking at Appy, score < -0.3 Tudor upset him, energy < 0.3

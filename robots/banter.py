@@ -8,9 +8,20 @@ goes as Dummy's own phrase for it):
   gesture (wave, nod, bow, shake, dance), never a pick, a carry or a move: Appy doesn't decide on
   its own to send the arm at something with Tudor's hands near it. Never for what Tudor asked
   (that went as "tudor_asked"). At most one per OWN_GAP_S.
-- "appy_tease": a dig at Dummy (a puppy, a golden retriever). At most one per TEASE_GAP_S, and none
-  within NO_TEASE_AFTER_REPORT_S of a Dummy "report" (no bickering loop).
-- "appy_praise": a rare, grudging compliment. At most one per PRAISE_GAP_S.
+- "appy_tease": a dig at Dummy (a puppy, a golden retriever). Every one he says goes (Tudor, 13 Dec:
+  Dummy reacts to what Appy says about him, digs most of all), but none within
+  NO_TEASE_AFTER_REPORT_S of a Dummy "report" (no bickering loop). TEASE_GAP_S only decides whether
+  the hint invites a dig; Dummy keeps his own brake (one comeback a minute).
+- "appy_praise": a grudging compliment, or his thanks. Every one goes (PRAISE_GAP_S is kept for the
+  chatty values).
+- "appy_about": anything else Appy says about him. Dummy only tilts his head at it, and only DUMMY
+  builds that know the intent take it as talk: it goes only to one whose /appy/state lists it in
+  "talk_intents" (robots.Robots._after_reply); an older one would act on a command phrase in it.
+A line is about him when it names him ("dummy" the common word doesn't: robots.router), or (on
+Tudor's own turn about Dummy) says "he", or is a dig. On a robot turn (a job's result) plain talk
+isn't sent: a head tilt at every finished job is noise. A line holding an order is never plain talk
+(an order of Appy's too soon): it goes as an order, a dig or praise, or not at all. Nothing goes on
+a turn that passed a request of Tudor's on: what Appy says then is about Tudor's request.
 
 Found in code (Gemma doesn't tag its own lines). The wording is the model's; `hint()` is the
 framing it gets on turns that are about Dummy.
@@ -20,6 +31,7 @@ import time
 from typing import Callable
 
 from robots.intents import robot_request
+from robots.router import without_common_dummy
 
 TEASE_GAP_S = 15 * 60.0
 OWN_GAP_S = 30 * 60.0
@@ -33,15 +45,30 @@ CHATTY_OWN_GAP_S = 60.0
 CHATTY_PRAISE_GAP_S = 60.0
 CHATTY_NO_TEASE_AFTER_REPORT_S = 10.0
 
-_DUMMY = re.compile(r"\b(?:dummy|dummie|dumby|dumbie)\b", re.IGNORECASE)
+_NAME = r"(?:dummy|dummie|dumby|dumbie)"
+_DUMMY = re.compile(rf"\b{_NAME}\b", re.IGNORECASE)
+_HE = re.compile(r"\b(?:he|him|his|himself)\b", re.IGNORECASE)
+# A dig: the puppy words, or an everyday word only in a dig's frame (QA 13 Dec: "Dummy's fetching
+# the pliers", "stay on his perch", "the stick of glue", "the dim corner" went as digs, and took his
+# grudge from 0.2 to 1.0 in four plain lines)
 _TEASE = re.compile(
-    r"\b(?:pupp(?:y|ies)|pup|retriever|dog(?:gy|go)?|good\s+boy|fetch(?:ing)?|tail|woof|bark(?:ing)?|"
-    r"leash|treats?|squirrel|stick|walkies|over-?eager|clumsy|goofball|dim|toaster|tin\s+can|"
-    r"bucket\s+of\s+bolts|scrap|bless\s+him|sit|stay|roll\s+over)\b", re.IGNORECASE)
+    r"\b(?:pupp(?:y|ies)|pup|retriever|dog(?:gy|go)|good\s+(?:boy|dog|doggy|pup)|bad\s+(?:boy|robot)|naughty|shame\s+on\s+(?:you|him)|"
+    r"woof|leash|squirrel|walkies|over-?eager|clumsy|goofball|dimwit|dim\s+bulb|toaster|tin\s+can|"
+    r"bucket\s+of\s+bolts|scrap\s*(?:heap|yard|metal)|(?:pile|bag|lump|heap)\s+of\s+scrap|bless\s+him|roll\s+over|play\s+fetch|"
+    r"(?:a\s+bit|bit|so|rather|pretty|quite|a\s+little)\s+dim|"
+    r"(?:wag(?:s|ged|ging)?|chas(?:e|es|ed|ing))\s+(?:his|your|its)\s+(?:own\s+)?tail|"
+    r"(?:expect|want|earn|deserve|get)\w*\s+(?:a\s+|some\s+|his\s+|more\s+)?treats?|"
+    r"give\s+(?:him|you|dummy)\s+(?:a\s+|some\s+|his\s+)?treats?|"
+    r"(?:throw|fetch|chase)\w*\s+(?:(?:him|you|dummy)\s+)?(?:a|the|his|new)\s+(?:new\s+)?stick|"
+    r"stick\s+to\s+(?:chase|fetch)|"
+    r"(?:like|such|what)\s+an?\s+(?:\w+\s+)?(?:dog|mutt|pet)|"
+    rf"{_NAME}\W+(?:sit|stay|fetch|heel|speak)(?=\W*(?:$|[.!?]))|(?:sit|stay|fetch|heel)\W+{_NAME})\b",
+    re.IGNORECASE | re.MULTILINE)
 _PRAISE = re.compile(
     r"\b(?:not\s+bad|nice\s+(?:work|job|one)|good\s+(?:job|work)|well\s+done|impressive|nailed\s+it|"
     r"smooth|credit|proud|not\s+too\s+shabby|great\s+(?:job|work)|i'?ll\s+give\s+(?:him|you)\s+that|"
-    r"show-?off|fair\s+play)\b", re.IGNORECASE)
+    rf"show-?off|fair\s+play|(?:thanks|thank\s+you)(?:\s+a\s+lot)?\W+{_NAME}|{_NAME}\W+(?:thanks|thank\s+you))\b",
+    re.IGNORECASE)
 _GESTURE = re.compile(r"^(?:give\s+(?:us|me|him|tudor)\s+a\s+|do\s+(?:a|your|the)\s+(?:little\s+)?|take\s+a\s+)?"
                       r"(?P<g>wave|bow|dance)\b", re.IGNORECASE)
 # Dummy's matcher takes only his own short phrases ("Dummy, wave at Tudor, good boy" is unknown to
@@ -93,24 +120,36 @@ class Banter:
         return HINT + (" A light dig at him is fine." if self.tease_ok() else
                        " Don't tease him this time.")
 
-    def tag(self, reply: str, tudor_asked: bool = False) -> tuple[str, str] | None:
-        """(intent, text) for Dummy, or None: what Appy's line `reply` is to him, within the limits.
-        `tudor_asked`: this turn passed on a request of Tudor's (no appy_own on top of it)."""
+    def tag(self, reply: str, tudor_asked: bool = False, about_turn: bool = False,
+            robot_turn: bool = False) -> tuple[str, str] | None:
+        """(intent, text) for Dummy, or None: what Appy's line `reply` is to him.
+        `tudor_asked`: this turn passed on a request of Tudor's: nothing (what Appy says of it is
+        Tudor's request said back, "Told Dummy he's a good boy, sir.", not a dig of Appy's).
+        `about_turn`: Tudor's line was about Dummy, so "he" in the reply is him.
+        `robot_turn`: the turn answers a robot job's result (plain talk isn't sent)."""
         reply = (reply or "").strip()
-        if not reply or not _DUMMY.search(reply):
+        if not reply or tudor_asked:
+            return None
+        said = without_common_dummy(reply.replace("’", "'"))
+        named = bool(_DUMMY.search(said))
+        if not (named or about_turn):
             return None
         now = self.clock()
-        about = reply  # the whole line: "Dummy? Still an overeager puppy." is about him throughout
-        if (not tudor_asked and (order := gesture_order(reply))
-                and now - self.last["appy_own"] >= self.own_gap):
+        if (order := gesture_order(said)) and now - self.last["appy_own"] >= self.own_gap:
             self.last["appy_own"] = now
             return "appy_own", order
-        if _TEASE.search(about):
-            if self.tease_ok():
-                self.last["appy_tease"] = now
-                return "appy_tease", reply
-            return None  # a dig too soon: not a compliment either
-        if _PRAISE.search(about) and now - self.last["appy_praise"] >= self.praise_gap:
+        if _TEASE.search(said):  # on a turn about him, a dig is about him, "he" or not
+            if now - self.last_report < self.after_report:
+                return None  # a dig in reply to his report: no bickering loop
+            self.last["appy_tease"] = now
+            return "appy_tease", reply
+        if not (named or _HE.search(said)):
+            return None  # an answer to Tudor ("Yes.", "Sunny, 12 degrees, sir."), not about him
+        if _PRAISE.search(said):
             self.last["appy_praise"] = now
             return "appy_praise", reply
-        return None
+        # a job's result, or an order (Tudor's, or one of Appy's too soon): never plain talk. His
+        # praise, thanks or a scold from Appy ("Thanks, Dummy.") isn't an order
+        if robot_turn or any(robot_request(x, cheers=False) for x in _sentences(said)):
+            return None
+        return "appy_about", reply

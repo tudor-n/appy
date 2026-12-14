@@ -29,8 +29,8 @@ class FakePlaces:
     def heard(self):
         self.heard_n += 1
 
-    def resume(self, present):
-        self.resumed.append(present)
+    def resume(self):
+        self.resumed.append("resume")
 
     def pause(self):
         self.resumed.append("pause")
@@ -366,7 +366,7 @@ class HubTests(unittest.TestCase):
         self.hub.camera_ok(False)
         self.hub.camera_ok(True)
         self.hub.camera_ok(True)
-        self.assertEqual(self.places.resumed, ["pause", True])
+        self.assertEqual(self.places.resumed, ["pause", "resume"])
 
     def test_the_camera_starting_healthy_resumes_nothing(self):
         self.hub.camera_ok(True)
@@ -510,6 +510,93 @@ class BlindWithRealPlacesTests(unittest.TestCase):
         self.places.observe("laptop", (0.3, 0.2, 0.6, 1.0))
         self.assertEqual(len(self.events), 1)  # only the first hello: no second arrival
         self.assertEqual(self.places.place(), "desk")
+
+    def remarks(self):
+        """Real remark rules with a real opener clock (first gap 4 min), on the test's clock."""
+        import random
+
+        from presence.openers import OpenerClock
+        from presence.remarks import LIVELY, Remarks
+        self.due = []
+        openers = OpenerClock(clock=lambda: self.t[0], rng=random.Random(4), first=(240.0, 240.0))
+        self.hub.remarks = Remarks(lambda *due: self.due.append(due), lambda: "banter", LIVELY,
+                                   clock=lambda: self.t[0], log=lambda line: None,
+                                   openers=openers, hour=lambda: 17)
+
+    def go(self, seconds, box=None):
+        for _ in range(int(seconds * 2)):
+            self.t[0] += 0.5
+            if box is not None:
+                self.places.observe("laptop", box)
+            self.places.tick()
+            self.hub.tick()
+
+    def test_out_when_the_room_went_dark_gets_the_hello_when_seen_again(self):
+        # live 13 Dec 2026: he left at 16:03 (the bye), the room went dark, ~17:30 he came back
+        # and the light came on. The camera seeing again put him in the corner silently: no
+        # hello, and "It's getting a bit quiet over there" 26 s after he walked in
+        self.remarks()
+        moves = []
+        self.hub.on_place(lambda place, first, away: moves.append((place, first, away)))
+        desk, door = (0.3, 0.2, 0.6, 1.0), (0.82, 0.1, 0.98, 1.0)
+        self.go(120, desk)                       # in the room, at the desk
+        self.go(1, door)
+        self.go(5)                               # out the door: the bye
+        self.assertEqual(self.events[-1], "leave")
+        left_at = self.t[0] - 5
+        self.go(60)
+        self.hub.camera_ok(False)                 # the room goes dark: blind
+        self.go(87 * 60)
+        self.hub.camera_ok(True)                  # the light comes on
+        self.due.clear()
+        self.assertEqual(self.places.place(), "out")
+        self.assertFalse(self.hub.is_present())
+        self.assertEqual(self.hub.place(), "out")
+        self.go(120)                             # unseen: no opener for someone who's out
+        self.assertEqual(self.due, [])
+        self.assertEqual(self.events[-1], "leave")
+        self.go(0.5, desk)                       # then he's seen at the desk: the arrival
+        kind, away, first, place = self.events[-1]
+        self.assertEqual((kind, first, place), ("arrive", False, "desk"))
+        self.assertAlmostEqual(away, self.t[0] - left_at, delta=3)
+        self.assertGreater(away, 87 * 60)
+        self.assertEqual(moves[-1][:2], ("desk", False))  # Dummy hears the arrival
+        self.assertAlmostEqual(moves[-1][2], away, delta=0.01)
+        hello = hello_turn(away, place, "banter", 17)
+        self.assertIsNotNone(hello)
+        self.assertIn("after 1 h 30 min out", hello)  # the real time away
+
+    def test_in_the_room_when_it_went_dark_is_still_silent(self):
+        # unchanged: blind with him in the room, seeing again is the corner, no hello; even if
+        # he left meanwhile (a blind camera can't see him go: he's seen next in the room)
+        self.remarks()
+        desk = (0.3, 0.2, 0.6, 1.0)
+        self.go(120, desk)
+        self.hub.camera_ok(False)
+        self.go(87 * 60)
+        self.hub.camera_ok(True)
+        self.assertEqual(self.places.place(), "corner")
+        self.assertTrue(self.hub.is_present())
+        self.go(1, desk)
+        self.assertEqual(self.places.place(), "desk")
+        self.assertEqual([e for e in self.events if e[0] == "arrive"], [self.events[0]])
+
+    def test_heard_in_the_dark_after_coming_back_is_no_hello_later(self):
+        # out when it went blind, then he talked to Appy in the dark: he's back, so the light
+        # coming on is the corner (as heard() is when out), and the next sighting no arrival
+        desk, door = (0.3, 0.2, 0.6, 1.0), (0.82, 0.1, 0.98, 1.0)
+        self.go(10, desk)
+        self.go(1, door)
+        self.go(5)
+        self.hub.camera_ok(False)
+        self.go(600)
+        self.hub.heard()
+        self.assertEqual(self.places.place(), "out")  # not told while blind
+        self.hub.camera_ok(True)
+        self.assertEqual(self.places.place(), "corner")
+        self.go(1, desk)
+        self.assertEqual(self.places.place(), "desk")
+        self.assertEqual(self.events[-1], "leave")
 
 
 class HubOpenerForwardTests(unittest.TestCase):

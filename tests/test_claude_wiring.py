@@ -116,20 +116,39 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(watch.sessions.all(), [])
         self.assertEqual(claude_watch.PRUNE_S, 60)
 
-    def test_usage_post_and_the_route(self):
+    def test_an_ask_goes_to_the_model_and_the_tool_shows_the_card(self):
         watch = self.build()
-        self.assertEqual(watch.route("show my usage")[0][:13], "I don't have ")
+        self.assertIsNone(watch.route("show my usage"))  # a model turn now, not a ready line
+        self.assertTrue(watch.asks("show my usage"))
+        self.assertIn("status line", json.loads(watch.usage_tool())["no_numbers_yet"])
+        watch.tool_card()  # no numbers yet: no card
         self.assertEqual(self.ui.cards, [])
         self.post(watch, "/api/claude/usage", {"rate_limits": {
             "five_hour": {"used_percentage": 42, "resets_at": RESET}}})
-        line, expression = watch.route("how's my Claude usage?")
-        self.assertIn("42%", line)
-        self.assertEqual(expression, "neutral")
+        self.assertTrue(watch.asks("what's the claude usage like?"))
+        self.assertEqual(json.loads(watch.usage_tool())["five_hour_window"]["used"], "42%")
+        self.assertEqual(self.ui.cards, [])  # the result alone shows nothing: show_tool_card does
+        watch.tool_card()
         self.assertTrue(self.ui.cards[-1]["sticky"])
+        self.assertEqual(self.ui.cards[-1]["five_hour"]["pct"], 42.0)
         self.assertEqual(watch.route("put it away"), ("Put away.", "neutral"))
         self.assertEqual(self.ui.closed, 1)
         self.assertIsNone(watch.route("put it away"))  # closed: not ours any more
         self.assertIsNone(watch.route("what's the weather"))
+        self.assertFalse(watch.asks("what's the weather"))
+
+    def test_bare_how_is_the_usage_only_around_the_card(self):
+        now = [1000.0]
+        watch = self.build()
+        watch.clock = lambda: now[0]
+        self.assertFalse(watch.asks("how's the usage"))  # could be anything's usage
+        watch.tool_card()  # no numbers, no card: but it was just talked about
+        self.assertTrue(watch.asks("how's the usage"))
+        now[0] += claude_watch.RECENT_S + 1
+        self.assertFalse(watch.asks("how's the usage"))
+        self.ui.open = True  # the card's up (shown by itself, running hot)
+        self.assertTrue(watch.asks("how's the usage"))
+        self.assertFalse(watch.asks("what's the CPU usage"))
 
     def test_bare_put_it_away_only_within_two_minutes(self):
         now = [1000.0]
@@ -137,7 +156,7 @@ class WatchTests(unittest.TestCase):
         watch.clock = lambda: now[0]
         self.post(watch, "/api/claude/usage", {"rate_limits": {
             "five_hour": {"used_percentage": 42, "resets_at": RESET}}})
-        watch.route("show my usage")
+        watch.tool_card()
         now[0] += claude_watch.RECENT_S + 1
         self.assertIsNone(watch.route("put it away"))  # long after: maybe another card
         self.assertEqual(watch.route("close the usage card"), ("Put away.", "neutral"))
@@ -154,7 +173,9 @@ class WatchTests(unittest.TestCase):
         self.assertNotIn("claude", self.tablet.badges)
         self.post(watch, "/api/claude/usage", {"rate_limits": {
             "five_hour": {"used_percentage": 90, "resets_at": RESET}}})
-        self.assertIsNotNone(watch.route("show my usage"))
+        self.assertTrue(watch.asks("show my usage"))
+        watch.tool_card()
+        self.assertTrue(self.ui.cards[-1]["sticky"])
 
     def test_hot_card_is_announced_not_sticky(self):
         watch = self.build()
@@ -251,6 +272,151 @@ class SettingsTests(unittest.TestCase):
         self.assertIn('+  "statusLine"', out.getvalue())
 
 
+class UsageToolTests(unittest.TestCase):
+    """"what's the claude usage like?" as a model turn, like the weather: claude_usage is forced,
+    its result has the numbers, show_tool_card brings the card up, and the exchange goes stale."""
+
+    def setUp(self):
+        import tools
+        self.tools = tools
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ui = FakeUi()
+        self.watch = claude_watch.build(
+            env={"APPY_CLAUDE_WATCH": "0"}, ui=self.ui, tablet=None, presence=FakePresence("desk"),
+            activity=None, mode=lambda: "banter", queue=lambda s, t: None,
+            usage_path=Path(self.tmp.name) / "u.json", port=0)
+        self.addCleanup(self.watch.stop)
+        tools.set_claude(self.watch)
+        self.addCleanup(tools.set_claude, None)
+
+    def numbers(self, pct=42):
+        self.watch.usage.update({"rate_limits": {"five_hour": {"used_percentage": pct, "resets_at": RESET}}})
+
+    def test_the_tool_is_offered_and_goes_stale(self):
+        names = [s["function"]["name"] for s in self.tools.CLAUDE_TOOL_SCHEMAS]
+        self.assertEqual(names, ["claude_usage"])
+        self.assertIn("claude_usage", self.tools.TOOL_MAP)
+        self.assertIn("claude_usage", self.tools.STALE_TOOLS)  # never answered from old numbers
+
+    def test_run_tool(self):
+        self.assertIn("no_numbers_yet", json.loads(self.tools.run_tool("claude_usage", "")))
+        self.numbers()
+        out = json.loads(self.tools.run_tool("claude_usage", "{}"))
+        self.assertEqual(out["five_hour_window"]["used"], "42%")
+        self.tools.set_claude(None)
+        self.assertIn("error", json.loads(self.tools.run_tool("claude_usage", "")))
+
+    def test_forced_for_an_ask(self):
+        from tools import ForcedCall
+        for text in ("what's the claude usage like?", "show me the usage limits",
+                     "how's the usage looking", "what are my limits at",
+                     "how close am I to the limit", "show my usage", "how’s my Claude usage?"):
+            self.assertEqual(self.tools.forced_call(text, frozenset()),
+                             ForcedCall("claude_usage", {}), text)
+
+    def test_not_forced(self):
+        for text in ("what's the CPU usage", "how's my usage of the printer", "what's the limit?",
+                     "the data usage on my phone", "how's the usage", "close the usage card"):
+            call = self.tools.forced_call(text, frozenset())
+            self.assertNotEqual(getattr(call, "name", None), "claude_usage", text)
+        self.tools.set_claude(None)  # not set up: never forced
+        self.assertIsNone(self.tools.forced_call("show my usage", frozenset()))
+
+    def test_misheard_claude_is_the_usage_and_clouds_stay_the_weather(self):
+        """QA 13 Dec: "how's my cloud usage" forced get_weather (its card, and no numbers), and
+        after a weather turn so did "how much claude have i used this week" (its "this week")."""
+        from tools import ForcedCall
+        weather = frozenset({"get_weather"})
+        for text in ("how's my cloud usage", "what's my cloud usage", "How's my clawed usage?",
+                     "how's my cloud code usage looking"):
+            for recent in (frozenset(), weather):
+                self.assertEqual(self.tools.forced_call(text, recent), ForcedCall("claude_usage", {}),
+                                 text)
+        self.assertEqual(self.tools.forced_call("how much claude have i used this week", weather),
+                         ForcedCall("claude_usage", {}))
+        # missed by the matcher, it's still no weather follow-up
+        for text in ("how's my claude usage for tomorrow", "is my cloud usage high this week"):
+            call = self.tools.forced_call(text, weather)
+            self.assertNotEqual(getattr(call, "name", None), "get_weather", text)
+        for text in ("is it cloudy", "how cloudy will it be", "any clouds today",
+                     "cloud cover tomorrow?", "how's the cloud cover looking"):
+            self.assertEqual(getattr(self.tools.forced_call(text, frozenset()), "name", None),
+                             "get_weather", text)
+
+    def test_window_follow_ups_forced_around_the_card(self):
+        """"and the weekly one?" after an answer: the exchange is gone from the history
+        (STALE_TOOLS), so it needs the numbers again."""
+        self.assertIsNone(self.tools.forced_call("and the weekly one?", frozenset()))
+        self.watch.tool_card()
+        for text in ("and the weekly one?", "when does it reset?", "what about the five hour one"):
+            self.assertEqual(self.tools.forced_call(text, frozenset()).name, "claude_usage", text)
+
+    def test_old_numbers_hint_the_ask(self):
+        self.assertEqual(self.watch.hint("how's my claude usage"), "")  # no numbers
+        self.watch.usage.update({"rate_limits": {"five_hour": {"used_percentage": 40,
+                                                               "resets_at": RESET}}})
+        self.watch.usage.updated_at -= 3 * 3600
+        self.assertIn("about 3 hours ago", self.watch.hint("how's my claude usage"))
+        self.assertEqual(self.watch.hint("how's the weather"), "")
+
+    def test_bare_usage_forced_only_around_the_card(self):
+        self.assertIsNone(self.tools.forced_call("how's the usage", frozenset()))
+        self.watch.tool_card()
+        self.assertEqual(self.tools.forced_call("how's the usage", frozenset()).name, "claude_usage")
+
+    def test_a_mode_switch_with_an_ask_keeps_the_ask(self):
+        call = self.tools.forced_call("lock in, show my claude usage", frozenset())
+        self.assertEqual(call.name, "claude_usage")
+
+    def agent(self, scripts):
+        from tests.test_agent import make_agent
+        shown = []
+
+        def show_tool_card(name, result):  # main's, for this tool
+            shown.append(name)
+            if name == "claude_usage":
+                self.watch.tool_card()
+        agent, client, speaker, _ = make_agent(scripts, run_tool=self.tools.run_tool,
+                                               on_tool_result=show_tool_card,
+                                               stale_tools=self.tools.STALE_TOOLS)
+        return agent, client, speaker, shown
+
+    def test_the_turn_answers_from_the_numbers_and_shows_the_card(self):
+        from tests.test_agent import run_quietly
+        from tests.fakes import text_chunk, tool_chunk
+        self.numbers(42)
+        agent, client, speaker, shown = self.agent([
+            [tool_chunk(0, "c1", "claude_usage", "{}")],
+            [text_chunk("You're at 42% of the five-hour window, sir.")],
+        ])
+        text = "what's the claude usage like?"
+        run_quietly(agent, text, force=self.tools.forced_call(text, agent.recent_tools))
+        self.assertEqual(client.calls[0]["tool_choice"], "required")
+        result = client.calls[1]["messages"][-1]["content"]
+        self.assertIn('"used": "42%"', result)
+        self.assertEqual(shown, ["claude_usage"])
+        self.assertTrue(self.ui.cards[-1]["sticky"])
+        self.assertEqual(speaker.spoken, ["You're at 42% of the five-hour window, sir."])
+        # stale like the weather: the next ask can't be answered from this one's numbers
+        self.assertFalse(any(m.get("role") == "tool" or m.get("tool_calls") for m in agent.messages))
+        self.assertEqual(self.watch.route("put it away"), ("Put away.", "neutral"))
+
+    def test_a_skipped_call_is_made_anyway(self):
+        from tests.test_agent import run_quietly
+        from tests.fakes import text_chunk
+        agent, client, speaker, shown = self.agent([
+            [text_chunk("I can't see your limits, sir.")],  # skipped the forced call
+            [text_chunk("No numbers yet, sir: they come once a Claude Code session's open.")],
+        ])
+        text = "show me the usage limits"
+        run_quietly(agent, text, force=self.tools.forced_call(text, agent.recent_tools))
+        self.assertEqual(shown, ["claude_usage"])
+        self.assertIn("no_numbers_yet", client.calls[1]["messages"][-1]["content"])
+        self.assertEqual(self.ui.cards, [])  # no numbers: no card
+        self.assertNotIn("I can't see your limits, sir.", " ".join(speaker.spoken))
+
+
 class MainWiringTests(unittest.TestCase):
     def test_wiring(self):
         import main
@@ -258,7 +424,12 @@ class MainWiringTests(unittest.TestCase):
         self.assertIn("claude", main.TALK_ONLY)
         src = inspect.getsource(main.main)
         self.assertIn("claude_watch.build(", src)
-        self.assertIn("claude.route(user_input", src)
+        self.assertIn("claude.route(user_input", src)  # "put it away": a ready line
+        self.assertIn("tools.set_claude(claude)", src)  # "show my usage": claude_usage, forced
+        self.assertIn("tools.CLAUDE_TOOL_SCHEMAS", src)
+        self.assertIn('if name == "claude_usage":', src)  # show_tool_card: the sticky card
+        self.assertIn("claude.tool_card()", src)
+        self.assertIn("claude.hint(user_input)", src)  # old numbers: the turn's hint says so
         self.assertIn("claude_news.result(False)", src)
         self.assertIn("claude_news.result(said)", src)
         self.assertIn("claude_news.hello_result(said)", src)

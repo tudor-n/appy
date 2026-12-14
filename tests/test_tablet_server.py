@@ -120,6 +120,48 @@ class HubTests(unittest.TestCase):
         self.assertEqual(shown[0]["kind"], "look")
         self.assertTrue(shown[0]["url"].startswith("/api/tablet/shown/"))
 
+    def test_a_recent_look_is_sent_as_now(self):
+        with mock.patch("tablet.store._now", return_value="2026-12-12T14:59:00"):
+            self.t.store.add_image("look", png(), "the laptop screen · 14:59", show=False)
+        result = json.loads(self.t.show("last_look"))
+        self.assertEqual(result, {"shown": "last_look", "taken": "14:59", "note": "It's on the tablet now."})
+
+    def test_an_old_look_says_how_old_it_is(self):
+        # live 13 Dec: the 12:10 screenshot went out at 13:39 as "It's on the tablet now."
+        with mock.patch("tablet.store._now", return_value="2026-12-12T13:30:00"):
+            self.t.store.add_image("look", png(), "the laptop screen · 13:30", show=False)
+        result = json.loads(self.t.show("last_look"))
+        self.assertEqual((result["shown"], result["taken"], result["age_min"], result["stale"]),
+                         ("last_look", "13:30", 90, True))
+        self.assertIn("the 13:30 screenshot (the laptop screen), 90 min old, not a new one", result["note"])
+        self.assertNotIn("now", result["note"])
+        self.assertEqual(self.t.state("127.0.0.1:8003", None)["shown"][0]["kind"], "look")
+
+    def test_the_age_in_words(self):
+        for created, words in (("2026-12-12T14:57:30", "2 min old"), ("2026-12-12T11:40:00", "about 3 h old"),
+                               ("2026-12-11T18:05:00", "the 11 Dec 18:05 screenshot"),
+                               ("2026-12-09T15:00:00", "3 days old")):
+            with mock.patch("tablet.store._now", return_value=created):
+                self.t.store.add_image("look", png(), "the screen", show=False)
+            self.assertIn(words, json.loads(self.t.show("last_look"))["note"], created)
+
+    def test_an_old_whiteboard_says_how_old_it_is(self):
+        with mock.patch("tablet.store._now", return_value="2026-12-12T12:00:00"):
+            self.t.store.add_text("whiteboard", "# Gripper", caption="Gripper", show=False, group="g")
+            self.t.store.add_image("whiteboard", png(), "Gripper", show=False, group="g")
+        result = json.loads(self.t.show("last_whiteboard"))
+        self.assertTrue(result["stale"])
+        self.assertIn("the 12:00 whiteboard capture (Gripper), about 3 h old", result["note"])
+        with mock.patch("tablet.store._now", return_value="2026-12-12T14:59:30"):
+            self.t.store.add_image("whiteboard", png(), "Board", show=False, group="h")
+        self.assertEqual(json.loads(self.t.show("last_whiteboard"))["note"], "It's on the tablet now.")
+
+    def test_age_of_latest(self):
+        self.assertIsNone(self.t.age_of_latest("look"))
+        with mock.patch("tablet.store._now", return_value="2026-12-12T14:58:00"):
+            self.t.store.add_image("look", png(), "the screen", show=False)
+        self.assertEqual(self.t.age_of_latest("look"), 120.0)
+
     def test_show_text_with_a_diagram(self):
         result = json.loads(self.t.show("text", "# Plan\n\n```mermaid\ngraph TD; A-->B\n```"))
         self.assertEqual((result["diagrams"], result["undrawn"]), (1, 0))
@@ -230,6 +272,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(resp.getheader("Content-Type"), "text/html; charset=utf-8")
         self.assertEqual(self.call("GET", "/tablet/logic.js")[0], 200)
         self.assertEqual(self.call("GET", "/tablet/nope.js")[0], 404)
+        status, body, resp = self.call("GET", "/tablet/icon.png")
+        self.assertEqual(status, 200)
+        self.assertEqual(resp.getheader("Content-Type"), "image/png")
         status, body, resp = self.call("GET", "/tablet/appy.appcache")
         self.assertEqual(resp.getheader("Content-Type"), "text/cache-manifest; charset=utf-8")
         self.assertTrue(body.startswith(b"CACHE MANIFEST\n# "))
@@ -238,7 +283,7 @@ class ServerTests(unittest.TestCase):
     def test_the_manifest_changes_with_an_asset(self):
         web = Path(self.tmp.name) / "web"
         web.mkdir()
-        for name in ("index.html", "tablet.css", "kb.js", "logic.js", "tablet.js"):
+        for name in ("index.html", "tablet.css", "kb.js", "logic.js", "tablet.js", "icon.png"):
             (web / name).write_text(name)
         with mock.patch.object(server_mod, "WEB", web):
             first = server_mod.manifest()

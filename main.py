@@ -500,6 +500,8 @@ def main():
         """Pop a card out next to Appy for tools that have one."""
         if name == "get_weather" and (card := tools.weather_card(result)):
             ui.widget(card)
+        if name == "claude_usage":  # the usage card, sticky ("put it away" closes it)
+            claude.tool_card()
         if card := dj.music_card(name, result):
             ui.widget(card)
         if name == "set_mode":  # the mascot's resting face shows the mode
@@ -661,6 +663,7 @@ def main():
     claude = claude_watch.build(ui=ui, tablet=tablet, presence=presence, activity=activity,
                                 mode=tools.current_mode, queue=queue_self_started)
     claude_news = claude_box["news"] = claude.news
+    tools.set_claude(claude)  # "what's the claude usage like?": the claude_usage tool, forced
 
     agent = Agent(
         client,
@@ -675,6 +678,7 @@ def main():
                + (printer.schemas() if printer else [])
                + (tools.TABLET_TOOL_SCHEMAS if tablet else [])
                + (tools.LOOK_TOOL_SCHEMAS if looker else []) + tools.APPS_TOOL_SCHEMAS
+               + tools.CLAUDE_TOOL_SCHEMAS
                + (tools.WHITEBOARD_TOOL_SCHEMAS if board_job else [])
                + robots.schemas()),
         speaker=speaker,
@@ -977,8 +981,8 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
-            # "pair the tablet", "copy that", "show my usage", "put it away" (the usage card):
-            # done in code, said as a ready-made line
+            # "pair the tablet", "copy that", "put it away" (the usage card): done in code, said
+            # as a ready-made line ("show my usage" is a model turn: claude_usage, forced)
             if (tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
                     ready := claude.route(user_input, tools.pinned_expression() or "neutral")):
                 turn_times["user"] = time.monotonic()
@@ -1010,7 +1014,8 @@ def main():
                                       activity.hint() if activity else "",  # what's in front
                                       # his answer to a loose-end question: what it could close
                                       loose.replied(user_input) if loose else "",
-                                      robots.hint(user_input, source)),  # about Dummy: the framing
+                                      robots.hint(user_input, source),  # about Dummy: the framing
+                                      claude.hint(user_input)),  # old usage numbers: say how old
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
                     force=tools.forced_call(
