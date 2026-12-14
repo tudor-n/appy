@@ -78,7 +78,8 @@ cd appy-ui && cargo test
 `VERSION` holds Appy's version (`jv4.4.0`; "jv" is Jarvis version, on purpose) and
 `WHATS_NEW.md` a few lines per version for him to retell. Every release PR bumps both (a test
 checks `WHATS_NEW.md` has the current version). The version goes into the system prompt, so he
-always knows it.
+always knows it. The overlay's header (glass mode) shows it too: `appy-ui` builds `VERSION` in, and
+the launcher rebuilds the overlay when `VERSION` changes or the built overlay is older than its code.
 
 Every start greets Tudor (`startup.py`), in focus mode too: one real thing from memory or the
 desk, like the hellos. From the 3rd start of a day he sometimes teases him about the count; the
