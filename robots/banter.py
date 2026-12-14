@@ -143,6 +143,13 @@ class Banter:
         return HINT + (" A light dig at him is fine." if self.tease_ok() else
                        " Don't tease him this time.")
 
+    @staticmethod
+    def kind_of(reply: str) -> str | None:
+        """"appy_tease" or "appy_praise" for a line, else None; no gaps, nothing used up (a rally's
+        answer: robots.Robots._after_reply)."""
+        said = without_common_dummy((reply or "").replace("’", "'"))
+        return "appy_tease" if _TEASE.search(said) else "appy_praise" if _PRAISE.search(said) else None
+
     def tag(self, reply: str, tudor_asked: bool = False, about_turn: bool = False,
             robot_turn: bool = False) -> tuple[str, str] | None:
         """(intent, text) for Dummy, or None: what Appy's line `reply` is to him.

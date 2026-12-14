@@ -59,9 +59,12 @@ class RobotLink:
             self.live = st.get("live") if isinstance(st.get("live"), bool) else None
         return st
 
-    def say(self, text: str, need_wake: bool = False, intent: str = "tudor_asked") -> dict:
-        return self._call("POST", "/appy/say",
-                          {"text": text, "need_wake": need_wake, "intent": intent})
+    def say(self, text: str, need_wake: bool = False, intent: str = "tudor_asked",
+            reply_to: int | None = None) -> dict:
+        body = {"text": text, "need_wake": need_wake, "intent": intent}
+        if reply_to is not None:  # a rally: Appy's answer to his report with this seq
+            body["reply_to"] = reply_to
+        return self._call("POST", "/appy/say", body)
 
     def stop(self) -> dict:
         return self._call("POST", "/appy/stop", timeout=1.5)

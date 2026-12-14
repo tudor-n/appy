@@ -5,6 +5,7 @@ checkout with the /appy API (and DUMMY_PYTHON, default <repo>/.venv/bin/python, 
     DUMMY_REPO=~/dev/RobotArmControl-appy .venv/bin/python -m unittest tests.test_robots_e2e
 """
 import json
+import random
 import os
 import shutil
 import socket
@@ -218,6 +219,44 @@ class DummyEndToEnd(unittest.TestCase):
         self.page_send({"type": "debug", "timing": False})
         self.assertTrue(until(lambda: self.dummy.state().get("debug") is False
                               and self.dummy.state().get("hand_check") is True, 5))
+        self.robots.tool_robot_chatty("off")
+
+    def test_1c_a_rally_goes_back_and_forth_until_he_ends_it(self):
+        # Tudor, 14 Dec: Appy and Dummy keep going at it (reply_to, round, ended)
+        self.robots.tool_dummy_power(True)
+        self.assertTrue(until(lambda: self.dummy.state().get("live") and not self.dummy.state().get("busy"), 40))
+        if "debug" not in self.dummy.state():
+            self.skipTest("this Dummy has no debug switch (feat/life-debug)")
+        self.page_send({"type": "debug", "timing": True, "hand_check": False})
+        self.addCleanup(lambda: self.page_send({"type": "debug", "timing": False}))
+        self.assertTrue(until(lambda: self.dummy.state().get("debug") is True, 5))
+        self.robots.tool_robot_chatty("max")
+        always = random.Random(1)
+        self.robots.rng = type("R", (), {"random": lambda _: 0.0, "choice": lambda _, seq: always.choice(seq)})()
+        sent, say = [], self.dummy.link.say
+        self.dummy.link.say = lambda text, *a, **k: (sent.append(k.get("reply_to")), say(text, *a, **k))[1]
+        self.robots.turn_started("how's dummy", "voice")
+        self.robots.turn_done("Dummy? Still an overeager puppy, sir.")
+        rally = lambda: [t for t in self.turns if "going at it" in t or "done with it" in t]
+        if not until(lambda: rally() or [t for t in self.turns if t.startswith("[robot] Dummy just")], 25):
+            self.fail(f"no answer from him: {self.turns}")
+        if not rally():
+            self.skipTest("this Dummy has no rallies (feat/life-rally): his report has no round")
+        answered = 0
+        while answered < 8:
+            turn = until(lambda: next((t for t in rally()[answered:]), None), 30)
+            self.assertTrue(turn, self.turns)
+            answered += 1
+            until(lambda: not self.dummy.state().get("moving"), 20)
+            self.robots.turn_started(turn, "robot")
+            self.robots.turn_done("Dummy, you clumsy toaster, sir." if answered % 2 else "Not bad, Dummy. I'll give him that.")
+            if "done with it" in turn:
+                break
+        self.assertIn("done with it", rally()[-1], self.turns)  # he ended it (6 rounds at most)
+        self.assertGreaterEqual(answered, 2, self.turns)
+        self.assertEqual(sent[0], None)  # the dig that started it is a fresh line
+        self.assertTrue(all(isinstance(x, int) for x in sent[1:-1]), sent)  # each answer names his report
+        self.assertIsNone(sent[-1])  # the last word is a fresh line
         self.robots.tool_robot_chatty("off")
 
     def test_2_bedtime_parks_goes_limp_then_power_off(self):
