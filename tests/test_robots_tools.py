@@ -60,7 +60,7 @@ class RobotToolsTests(unittest.TestCase):
 
     def test_schemas(self):
         names = [s["function"]["name"] for s in self.robots.schemas()]
-        self.assertEqual(names, ["dummy", "dummy_power", "robot_status"])  # fifi once she's online
+        self.assertEqual(names, ["dummy", "dummy_power", "robot_status", "robot_chatty"])  # fifi once she's online
 
     def test_strip_guard_keeps_an_awake_arm_powered(self):
         strip = FakeStrip()

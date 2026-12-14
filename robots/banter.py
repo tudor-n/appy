@@ -44,6 +44,16 @@ CHATTY_TEASE_GAP_S = 45.0
 CHATTY_OWN_GAP_S = 60.0
 CHATTY_PRAISE_GAP_S = 60.0
 CHATTY_NO_TEASE_AFTER_REPORT_S = 10.0
+# "max" (Tudor asks Appy for it, to debug Dummy's life): a dig invited on every turn about him, even
+# right after his report; his own orders 10 s apart (Dummy's own brakes are his). The same rules.
+MAX_TEASE_GAP_S = 0.0
+MAX_OWN_GAP_S = 10.0
+MAX_PRAISE_GAP_S = 0.0
+MAX_NO_TEASE_AFTER_REPORT_S = 0.0
+# the gaps by chatty level: (tease, own, praise, no tease after a report)
+GAPS = {"off": (TEASE_GAP_S, OWN_GAP_S, PRAISE_GAP_S, NO_TEASE_AFTER_REPORT_S),
+        "test": (CHATTY_TEASE_GAP_S, CHATTY_OWN_GAP_S, CHATTY_PRAISE_GAP_S, CHATTY_NO_TEASE_AFTER_REPORT_S),
+        "max": (MAX_TEASE_GAP_S, MAX_OWN_GAP_S, MAX_PRAISE_GAP_S, MAX_NO_TEASE_AFTER_REPORT_S)}
 
 _NAME = r"(?:dummy|dummie|dumby|dumbie)"
 _DUMMY = re.compile(rf"\b{_NAME}\b", re.IGNORECASE)
@@ -97,14 +107,16 @@ def gesture_order(text: str) -> str | None:
 
 
 class Banter:
-    def __init__(self, clock: Callable[[], float] = time.monotonic, chatty: bool = False):
+    def __init__(self, clock: Callable[[], float] = time.monotonic, chatty: bool | str = False):
         self.clock = clock
-        self.tease_gap, self.own_gap, self.praise_gap, self.after_report = (
-            (CHATTY_TEASE_GAP_S, CHATTY_OWN_GAP_S, CHATTY_PRAISE_GAP_S, CHATTY_NO_TEASE_AFTER_REPORT_S)
-            if chatty else (TEASE_GAP_S, OWN_GAP_S, PRAISE_GAP_S, NO_TEASE_AFTER_REPORT_S))
+        self.set_level("test" if chatty is True else chatty or "off")
         never = float("-inf")
         self.last = {"appy_tease": never, "appy_own": never, "appy_praise": never}
         self.last_report = never
+
+    def set_level(self, level: str) -> None:
+        """The chatty level's gaps (GAPS): "off", "test" or "max"."""
+        self.tease_gap, self.own_gap, self.praise_gap, self.after_report = GAPS[level]
 
     def report_came(self) -> None:
         """Dummy sent a "report": no tease for NO_TEASE_AFTER_REPORT_S (said or not)."""
