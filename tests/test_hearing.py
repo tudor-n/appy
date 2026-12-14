@@ -148,6 +148,14 @@ class PromptEchoTests(unittest.TestCase):
             with self.subTest(real=real):
                 self.assertFalse(is_prompt_echo(real, WHISPER_PROMPT, hotwords="Kiss, Prince"))
 
+    def test_the_prompt_names_claude(self):
+        # QA 13 Dec: without it, "How's my Claude usage?" came out "How's my clawed usage?"
+        from hearing import WHISPER_PROMPT, is_prompt_echo
+
+        self.assertIn("Claude", WHISPER_PROMPT)
+        self.assertTrue(is_prompt_echo("Jarvis, and Claude Code.", WHISPER_PROMPT))
+        self.assertFalse(is_prompt_echo("How's my Claude usage?", WHISPER_PROMPT))
+
     def test_library_names_said_alone_are_real_speech(self):
         # "Which artist?" "The Rolling Stones." must not be thrown away as an echo
         from hearing import WHISPER_PROMPT, is_prompt_echo

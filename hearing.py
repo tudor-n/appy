@@ -71,7 +71,7 @@ class SmartTurnDetector:
 
 # Whisper's context: names it should expect. Over noise it sometimes just repeats this
 # (or the hotwords) back, which is_prompt_echo catches.
-WHISPER_PROMPT = "Hey Appy, this is Tudor talking about Dummy, Fifi, Sibiu, Atlas, and Jarvis."
+WHISPER_PROMPT = "Hey Appy, this is Tudor talking about Dummy, Fifi, Sibiu, Atlas, and Jarvis, and Claude Code."
 
 
 def _words(text: str) -> list[str]:
