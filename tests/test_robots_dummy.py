@@ -220,7 +220,8 @@ class SleepTests(unittest.TestCase):
         r = d.put_to_bed()
         self.assertEqual(r, {"ok": True, "job": 9})
         self.assertEqual(log, [])  # nothing cut while he's still parking
-        d.on_event({"kind": "done", "id": 9, "ok": True, "result": "Voice: relaxed in the rest pose"})
+        d.on_event({"kind": "done", "id": 9, "cmd": "relax", "ok": True,
+                    "result": "Voice: relaxed in the rest pose"})
         self.assertEqual(log, ["close", "dummy off"])
         self.assertEqual(told, [(True, "parked, limp, and his power is off")])
 
@@ -236,7 +237,8 @@ class SleepTests(unittest.TestCase):
         told = []
         d.on_bedtime = lambda ok, what: told.append((ok, what))
         d.put_to_bed()
-        d.on_event({"kind": "done", "id": 9, "ok": False, "result": "stopped before it finished"})
+        d.on_event({"kind": "done", "id": 9, "cmd": "relax", "ok": False,
+                    "result": "stopped before it finished"})
         self.assertEqual(log, [])
         self.assertFalse(told[0][0])
         self.assertIn("stays on", told[0][1])
@@ -264,7 +266,7 @@ class SleepTests(unittest.TestCase):
         sleep = link.sleep
 
         def fast_sleep():
-            d.on_event({"kind": "done", "id": 9, "ok": True})  # the pump got it first
+            d.on_event({"kind": "done", "id": 9, "cmd": "relax", "ok": True})  # the pump got it first
             return sleep()
         link.sleep = fast_sleep
         d.put_to_bed()
@@ -278,6 +280,45 @@ class SleepTests(unittest.TestCase):
         d.on_event({"kind": "live", "on": False})
         self.assertEqual(log, [])
         self.assertEqual(d.bed_job, 9)
+
+    def test_a_bedtime_finishes_only_on_its_own_command(self):
+        # a stale id (his app restarted, ids start over) on another job mustn't cut his power
+        d, _, log, _ = make([AWAKE, {**AWAKE, "limp": True, "awake": False}, DOWN])
+        d.put_to_bed()
+        d.on_event({"kind": "done", "id": 9, "cmd": "wave", "ok": True})
+        self.assertEqual(log, [])
+        self.assertEqual(d.bed_job, 9)
+        d.on_event({"kind": "done", "id": 9, "cmd": "relax", "ok": True})
+        self.assertEqual(log, ["close", "dummy off"])
+
+
+class ForgetJobsTests(unittest.TestCase):
+    """His app restarted: his job ids start over at 1."""
+
+    def test_a_pending_bedtime_is_forgotten(self):
+        d, _, log, _ = make([AWAKE])
+        d.put_to_bed()
+        self.assertTrue(d.forget_jobs(0))
+        self.assertIsNone(d.bed_job)
+        self.assertFalse(d.forget_jobs(0))
+
+    def test_an_old_runs_early_done_is_forgotten(self):
+        d, _, log, _ = make([AWAKE, {**AWAKE, "limp": True, "awake": False}, DOWN])
+        d.early_done = {9: {"kind": "done", "id": 9, "cmd": "relax", "ok": True}}  # the old run's 9
+        d.forget_jobs(0)
+        d.put_to_bed()  # the new run's job 9
+        self.assertEqual(log, [])
+        self.assertEqual(d.bed_job, 9)
+
+    def test_a_bedtime_sent_after_contact_was_lost_is_the_new_runs(self):
+        d, _, log, _ = make([AWAKE])
+        breaks = {"n": 1}
+        d.breaks = lambda: breaks["n"]
+        d.put_to_bed()  # the pump had lost contact once: this went to whoever answers now
+        self.assertFalse(d.forget_jobs(1))
+        self.assertEqual(d.bed_job, 9)
+        self.assertTrue(d.forget_jobs(2))  # sent before the last break: the old run's
+        self.assertIsNone(d.bed_job)
 
 
 if __name__ == "__main__":

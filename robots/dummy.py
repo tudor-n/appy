@@ -32,6 +32,7 @@ DEFAULT_APP_CMD = "/usr/bin/python3 -I -S ~/.local/share/dummy/app/desktop/launc
 DEFAULT_CLOSE_CMD = "pkill -TERM -x dummy-desktop"  # the window quits like a close: it stops its server
 OUTLETS_ON = ("usb", "dummy")
 OUTLET_OFF = "dummy"
+BED_CMD = "relax"  # the cmd of every /appy/sleep job (server.py appy_sleep)
 
 
 def arm_present() -> bool:
@@ -88,6 +89,8 @@ class Dummy:
         self.arm_present, self.clock, self.sleep = arm_present, clock, sleep
         self.on_bedtime = on_bedtime  # (ok, what happened) once a bedtime has finished
         self.bed_job: int | None = None
+        self.bed_break = 0  # breaks() when bed_job was sent
+        self.breaks: Callable[[], int] = lambda: 0  # the event pump's lost contacts (Robots wires it)
         self.early_done: dict[int, dict] = {}  # "done" events that beat sleep()'s reply
         self.last_state: dict = {}
         self.last_state_at = float("-inf")
@@ -239,7 +242,7 @@ class Dummy:
             r = self.link.sleep()
             if "error" in r or not r.get("ok"):
                 return {"error": r.get("error") or r.get("result") or "he didn't take the bedtime"}
-            self.bed_job = r.get("id")
+            self.bed_job, self.bed_break = r.get("id"), self.breaks()
             if (early := self.early_done.pop(self.bed_job, None)) is not None:
                 self.on_event(early)
             return {"ok": True, "job": self.bed_job}
@@ -250,12 +253,24 @@ class Dummy:
         """The robot's events: a bedtime's park finishing closes the app and cuts the power."""
         if ev.get("kind") != "done":
             return
-        if self.bed_job is None or ev.get("id") != self.bed_job:
+        # its own command too: an id from before his app restarted may name another job of the
+        # new run (no boot id to see a restart that collides), and that one mustn't cut his power
+        if self.bed_job is None or ev.get("id") != self.bed_job or ev.get("cmd") != BED_CMD:
             if self.lock.locked():  # a bedtime may be waiting for sleep()'s reply
                 self.early_done = {**dict(list(self.early_done.items())[-4:]), ev.get("id"): ev}
             return
         self.bed_job = None
         self.background(lambda: self._bed_done(ev))
+
+    def forget_jobs(self, breaks: int) -> bool:
+        """His app restarted: his job ids start over. A bedtime sent since the pump's last lost
+        contact (`breaks`, 0: never lost) went to the new run and stays; True if an older one was
+        forgotten (it never finishes now: his power stays on)."""
+        self.early_done = {}
+        if self.bed_job is None or (breaks and self.bed_break == breaks):
+            return False
+        self.bed_job = None
+        return True
 
     def _bed_done(self, ev: dict) -> None:
         if not ev.get("ok"):

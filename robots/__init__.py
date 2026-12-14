@@ -114,13 +114,15 @@ class Robots:
         self.run = run or (lambda fn: threading.Thread(target=fn, daemon=True).start())
         self.router = Router(mode, clock)
         self._talk_q = None  # Appy talking on/off, for Dummy's ear (_talking)
-        self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked, when)
+        self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked, when, pump.breaks then)
         self.unclaimed: dict = {}  # job id -> (its "done" event, when it came)
         self.last_report = -REPORT_GAP_S
         self.lock = threading.Lock()
-        self.pump = EventPump(dummy.link, mode, self.on_dummy_event) if dummy else None
+        self.pump = (EventPump(dummy.link, mode, self.on_dummy_event, on_restart=self.dummy_restarted)
+                     if dummy else None)
         if dummy is not None:
             dummy.on_bedtime = self._bedtime
+            dummy.breaks = lambda: self.pump.breaks
         self.banter = Banter(clock, chatty)  # Appy's own lines to Dummy (robots/banter.py)
         self._turn = ("", "")  # the running turn's (text, source)
         self._tudor_asked = False  # the running turn passed a request of Tudor's on to Dummy
@@ -307,6 +309,25 @@ class Robots:
                 self.report_turns[text] += 1
                 self.queue_turn(text)
 
+    def dummy_restarted(self) -> None:
+        """His app restarted (the pump saw it): his job ids start over at 1, so the old ones would
+        claim the new run's jobs, and a waited-for bedtime would cut his power on someone else's.
+        Every restart is a break for the pump (a failed poll, or the restart itself): a job sent
+        since the last failed poll went to the new run (a wake-up after his app was closed) and
+        stays; one sent while the old run still answered is old."""
+        breaks = self.pump.breaks
+        with self.lock:
+            old = len(self.jobs)
+            self.jobs = {k: v for k, v in self.jobs.items() if breaks and v[3] == breaks}
+            self.unclaimed = {}
+            kept = len(self.jobs)
+        bed = self.dummy.forget_jobs(breaks)
+        print(f"[robots] Dummy's app restarted: {old - kept} old job{'' if old - kept == 1 else 's'} "
+              f"forgotten{' (a bedtime: his power stays on)' if bed else ''}, {kept} kept (sent "
+              f"since contact was lost, so the new run's)")
+        if bed:
+            self._bedtime(False, "his app restarted before he was parked, so his power stays on")
+
     def _register(self, job_id, kind: str, what: str) -> None:
         if job_id is None:
             return
@@ -318,7 +339,7 @@ class Robots:
             # over at 1 when the app restarts, and an old entry would claim a new job's "done"
             self.jobs = {k: v for k, v in self.jobs.items() if now - v[2] <= JOB_KEEP_S}
             if early is None:
-                self.jobs[job_id] = (kind, what, now)
+                self.jobs[job_id] = (kind, what, now, self.pump.breaks if self.pump else 0)
         if early is not None:
             self._job_done((kind, what), early[0])
 

@@ -16,6 +16,10 @@ from typing import Callable
 TIMEOUT_S = 3.0
 POLL_WAIT_S = 5.0
 RETRY_S = 2.0  # the event pump's pause after the robot didn't answer
+# of the feed the robot already had when this Appy first reached it, only these are delivered: what
+# it heard then was said to the Appy before this one, which acted on it (13 Dec: replayed as new
+# orders, the soldering iron went on); a "done" only claims a job of this Appy's (ids only grow)
+FIRST_CONTACT_KEEP = ("done",)
 
 
 class RobotLink:
@@ -77,15 +81,21 @@ class RobotLink:
 
 class EventPump:
     """Reads a robot's event feed in the background and hands each event to `on_event`. The
-    poll itself tells the robot that Appy is there, and in which mode (`mode()`)."""
+    poll itself tells the robot that Appy is there, and in which mode (`mode()`). The feed from
+    before this Appy's first contact is skipped (FIRST_CONTACT_KEEP apart); `on_restart` is
+    called when the robot's app has restarted (its seq and job ids start over)."""
 
     def __init__(self, link: RobotLink, mode: Callable[[], str],
                  on_event: Callable[[dict], None], wait: float = POLL_WAIT_S,
-                 retry: float = RETRY_S):
+                 retry: float = RETRY_S, on_restart: Callable[[], None] | None = None):
         self.link, self.mode, self.on_event = link, mode, on_event
         self.wait, self.retry = wait, retry
+        self.on_restart = on_restart
         self.since = 0
+        self.synced = False  # the robot has answered once: `since` is where this Appy came in
+        self.boot = None  # the robot's per-process id, if it sends one ("boot")
         self.up = False  # the robot answered the last poll
+        self.breaks = 0  # times it stopped answering after it had answered (any restart is one)
         self._state_read = False  # its /appy/state (talk_intents) read since it last came up
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -99,25 +109,53 @@ class EventPump:
         self._stop.set()
 
     def poll_once(self) -> bool:
-        got = self.link.events(self.since, self.mode(), self.wait)
+        # the first contact doesn't wait: a line said during a long wait would be skipped with
+        # the backlog
+        got = self.link.events(self.since, self.mode(), self.wait if self.synced else 0)
         if not isinstance(got, dict) or "error" in got:
+            self.breaks += self.up
             self.up = False
             # gone, perhaps for an update: what it takes as talk isn't known until it's back
             self._state_read, self.link.talk_intents = False, ()
             return False
-        self.up = True
-        if got.get("seq", 0) < self.since:  # the robot restarted: its count starts over
+        was_up, self.up = self.up, True
+        events = got.get("events", [])
+        if not self.synced:
+            self.synced, self.boot = True, got.get("boot")
+            self.since = got.get("seq", 0)
+            events = [ev for ev in events if ev.get("kind") in FIRST_CONTACT_KEEP]
+        elif got.get("boot") and self.boot and got["boot"] != self.boot:
+            # restarted, maybe already past our since (its events 1..since would be skipped):
+            # read the new run from its start on the next poll
+            self.boot, self.since = got["boot"], 0
+            self._state_read = False  # the new run may take other talk
+            self._restarted(was_up)
+            return True
+        elif got.get("seq", 0) < self.since:  # restarted (no boot id): its count starts over
             self.since = 0
             self._state_read = False
+            self._restarted(was_up)
+        self.boot = got.get("boot") or self.boot
         if not self._state_read:
             self._state_read = "error" not in self.link.state()
-        for ev in got.get("events", []):
+        for ev in events:
             self.since = max(self.since, ev.get("seq", 0))
             try:
                 self.on_event(ev)
             except Exception as e:  # one bad event mustn't end the pump
                 print(f"[{self.link.name}] event handler failed: {type(e).__name__}: {e}")
         return True
+
+    def _restarted(self, was_up: bool) -> None:
+        # closing his window answers the poll in flight before the new run starts: no poll failed,
+        # yet it was a break all the same (after a failed one, it's already counted)
+        self.breaks += was_up
+        print(f"[{self.link.name}] restarted: reading the new event feed from its start")
+        if self.on_restart:
+            try:
+                self.on_restart()
+            except Exception as e:  # the pump goes on whatever the handler does
+                print(f"[{self.link.name}] restart handler failed: {type(e).__name__}: {e}")
 
     def _run(self) -> None:
         while not self._stop.is_set():

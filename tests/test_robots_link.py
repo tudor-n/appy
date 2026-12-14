@@ -120,10 +120,25 @@ class EventPumpTests(unittest.TestCase):
         self.robot = FakeRobot()
         self.addCleanup(self.robot.close)
         self.got: list[dict] = []
+        self.restarts: list[bool] = []
         self.pump = EventPump(RobotLink("Dummy", self.robot.url), lambda: "banter",
-                              self.got.append, wait=0)
+                              self.got.append, wait=0, on_restart=lambda: self.restarts.append(True))
+
+    def feed(self, events, boot=None):
+        """/appy/events answers from `events` (all past `since`), as the robot does."""
+        def answer(path, body):
+            since = int(path.split("since=")[1].split("&")[0])
+            got = {"seq": max([e["seq"] for e in events], default=0),
+                   "events": [e for e in events if e["seq"] > since]}
+            return {**got, "boot": boot} if boot else got
+        self.robot.answers["/appy/events"] = answer
+
+    def polls(self) -> list[str]:
+        """The /appy/events paths asked so far (a pump also reads /appy/state when he comes up)."""
+        return [r[1] for r in self.robot.requests if r[1].startswith("/appy/events")]
 
     def test_pump_delivers_in_order(self):
+        self.pump.synced = True
         def feed(path, body):
             since = int(path.split("since=")[1].split("&")[0])
             evs = [{"seq": 1, "kind": "live", "on": True}, {"seq": 2, "kind": "done", "id": 1}]
@@ -136,13 +151,96 @@ class EventPumpTests(unittest.TestCase):
         self.assertIn("mode=banter", self.robot.requests[-1][1])
 
     def test_a_restarted_robot_starts_over(self):
-        self.pump.since = 40
+        self.pump.synced, self.pump.since = True, 40
         self.robot.answers["/appy/events"] = {"seq": 1, "events": [{"seq": 1, "kind": "live"}]}
         self.pump.poll_once()
         self.assertEqual(self.pump.since, 1)
         self.assertEqual(len(self.got), 1)
+        self.assertEqual(self.restarts, [True])  # his old job ids mean nothing now
+
+    # a fresh Appy never acts on what the robot heard before it started (13 Dec 23:14: the whole
+    # feed of the day came back as new orders, the soldering iron went on)
+    BACKLOG = [{"seq": 1, "kind": "heard", "text": "Appy, start up my soldering iron"},
+               {"seq": 2, "kind": "heard", "text": "Open up the FIFI project"},
+               {"seq": 3, "kind": "heard", "text": "Dummy, roll left"},
+               {"seq": 4, "kind": "done", "id": 2, "ok": True},
+               {"seq": 5, "kind": "live", "on": True}]
+
+    def test_first_contact_skips_the_backlog(self):
+        self.pump.wait = 1.5
+        self.feed(self.BACKLOG)
+        self.assertTrue(self.pump.poll_once())
+        self.assertEqual([e["seq"] for e in self.got], [4])  # a done only claims a job of ours
+        self.assertEqual(self.pump.since, 5)
+        self.assertIn("wait=0", self.polls()[0])  # a line said meanwhile isn't skipped
+        self.assertEqual(self.restarts, [])
+
+    def test_after_first_contact_the_pump_long_polls(self):
+        self.pump.wait = 1.5
+        events = list(self.BACKLOG)
+        self.feed(events)
+        self.pump.poll_once()
+        events.append({"seq": 6, "kind": "heard", "text": "Appy, what time is it"})
+        self.pump.poll_once()
+        path = self.polls()[1]
+        self.assertIn("wait=1.5", path)
+        self.assertIn("since=5", path)
+        self.assertEqual([e["seq"] for e in self.got], [4, 6])
+
+    def test_first_contact_after_the_robot_was_down(self):
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.assertFalse(self.pump.poll_once())
+        self.assertFalse(self.pump.synced)
+        self.feed(self.BACKLOG)
+        self.assertTrue(self.pump.poll_once())
+        self.assertEqual([e["seq"] for e in self.got], [4])
+        self.assertEqual(self.pump.since, 5)
+
+    def test_a_new_boot_rereads_from_zero(self):
+        # restarted and already past our since (seq 1..4 of the new run would be skipped by seq)
+        self.pump.synced, self.pump.boot, self.pump.since = True, "a", 4
+        events = [{"seq": n, "kind": "live", "on": True} for n in range(1, 6)]
+        self.feed(events, boot="b")
+        self.assertTrue(self.pump.poll_once())
+        self.assertEqual(self.got, [])
+        self.assertEqual(self.pump.since, 0)
+        self.assertEqual(self.restarts, [True])
+        self.pump.poll_once()
+        self.assertIn("since=0", self.polls()[-1])
+        self.assertEqual([e["seq"] for e in self.got], [1, 2, 3, 4, 5])
+        self.assertEqual(self.restarts, [True])
+
+    def test_same_boot_after_an_outage_delivers_what_came(self):
+        self.pump.synced, self.pump.boot, self.pump.since = True, "a", 4
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.assertFalse(self.pump.poll_once())
+        self.assertTrue(self.pump.synced)
+        self.feed([{"seq": 5, "kind": "done", "id": 3, "ok": True},
+                   {"seq": 6, "kind": "heard", "text": "Dummy, up"}], boot="a")
+        self.pump.poll_once()
+        self.assertIn("since=4", self.polls()[-1])
+        self.assertEqual([e["seq"] for e in self.got], [5, 6])
+        self.assertEqual(self.restarts, [])
+
+    def test_a_robot_with_a_boot_id_first_contact_still_skips(self):
+        self.feed(self.BACKLOG, boot="a")
+        self.pump.poll_once()
+        self.assertEqual([e["seq"] for e in self.got], [4])
+        self.assertEqual(self.pump.boot, "a")
+
+    def test_a_robot_without_a_boot_id(self):
+        events = list(self.BACKLOG)
+        self.feed(events)
+        self.pump.poll_once()
+        self.assertIsNone(self.pump.boot)
+        events.append({"seq": 6, "kind": "heard", "text": "Appy, lights off"})
+        self.pump.poll_once()
+        self.pump.poll_once()  # nothing new: nothing again
+        self.assertEqual([e["seq"] for e in self.got], [4, 6])
+        self.assertEqual(self.restarts, [])
 
     def test_a_failing_handler_doesnt_stop_the_pump(self):
+        self.pump.synced = True
         self.robot.answers["/appy/events"] = {"seq": 2, "events": [{"seq": 1}, {"seq": 2}]}
         seen = []
 
@@ -153,6 +251,50 @@ class EventPumpTests(unittest.TestCase):
         with unittest.mock.patch("builtins.print"):
             self.assertTrue(self.pump.poll_once())
         self.assertEqual(seen, [1, 2])
+
+    def test_a_failing_restart_handler_doesnt_stop_the_pump(self):
+        def boom():
+            raise RuntimeError("boom")
+        self.pump.on_restart = boom
+        self.pump.synced, self.pump.since = True, 40
+        self.robot.answers["/appy/events"] = {"seq": 1, "events": [{"seq": 1, "kind": "live"}]}
+        with unittest.mock.patch("builtins.print"):
+            self.assertTrue(self.pump.poll_once())
+        self.assertEqual([e["seq"] for e in self.got], [1])
+        self.assertEqual(self.pump.since, 1)
+
+    def test_breaks_count_each_time_contact_is_lost(self):
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 0)  # never had contact: nothing lost
+        self.feed(self.BACKLOG)
+        self.pump.poll_once()
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.pump.poll_once()
+        self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 1)  # one outage, however many polls fail in it
+        self.feed(self.BACKLOG)
+        self.pump.poll_once()
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 2)
+
+    def test_a_restart_seen_while_up_is_a_break_too(self):
+        # his window closed: the old run answered its last poll, the next answer is the new run's
+        self.feed(self.BACKLOG, boot="a")
+        self.pump.poll_once()
+        self.feed([], boot="b")
+        with unittest.mock.patch("builtins.print"):
+            self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 1)
+        self.robot.answers["/appy/events"] = (500, {"ok": False})
+        self.pump.poll_once()  # gone for a while: one break
+        self.robot.answers["/appy/events"] = {"seq": 0, "events": []}  # back, seq below since
+        self.pump.since = 3
+        with unittest.mock.patch("builtins.print"):
+            self.pump.poll_once()
+        self.assertEqual(self.pump.breaks, 2)  # the failed poll was the break: not counted twice
+        self.assertEqual(len(self.restarts), 2)
 
     def test_what_he_takes_as_talk_is_read_when_he_comes_up(self):
         self.robot.answers["/appy/events"] = {"seq": 0, "events": []}
@@ -168,6 +310,20 @@ class EventPumpTests(unittest.TestCase):
         self.robot.answers["/appy/events"] = {"seq": 0, "events": []}
         self.robot.answers["/appy/state"] = {"live": True}
         self.pump.poll_once()
+        self.assertEqual(sum(r[1] == "/appy/state" for r in self.robot.requests), 2)
+        self.assertEqual(self.pump.link.talk_intents, ())
+
+    def test_a_new_boot_reads_what_he_takes_as_talk_again(self):
+        # a quick close and reopen fails no poll: the new run (perhaps updated) is asked afresh
+        self.robot.answers["/appy/state"] = {"talk_intents": ["appy_about"]}
+        self.feed([], boot="a")
+        self.pump.poll_once()
+        self.assertEqual(self.pump.link.talk_intents, ("appy_about",))
+        self.robot.answers["/appy/state"] = {"talk_intents": []}
+        self.feed([], boot="b")
+        with unittest.mock.patch("builtins.print"):
+            self.pump.poll_once()
+            self.pump.poll_once()
         self.assertEqual(sum(r[1] == "/appy/state" for r in self.robot.requests), 2)
         self.assertEqual(self.pump.link.talk_intents, ())
 
