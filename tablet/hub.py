@@ -23,6 +23,13 @@ NO_WHITEBOARD = "There's no whiteboard capture to show yet."
 NO_TEXT = "Give the text to show."
 BAD_WHAT = "what must be last_look, last_whiteboard or text"
 CAPTION_CHARS = 60
+# A screenshot or whiteboard capture older than this isn't sent as if it were current: the result
+# says when it was taken and how old it is. Live 13 Dec: "look at this and send it over to the
+# tablet" sent the 12:10 screenshot at 13:39 as "It's on the tablet now", and Appy said it had sent
+# "that screenshot"; Tudor didn't see what he was looking at. tools.show_on_tablet takes a new
+# look first when the turn means the screen as it is now
+STALE_AFTER_S = 120
+THING = {"look": "screenshot", "whiteboard": "whiteboard capture"}
 
 
 class ArmProbe:
@@ -49,6 +56,15 @@ class ArmProbe:
                 return True
         except (OSError, ValueError, TypeError):
             return False
+
+
+def _age_words(minutes: int) -> str:
+    """90 -> "90 min", 200 -> "about 3 h", 3000 -> "2 days"."""
+    if minutes < 120:
+        return f"{minutes} min"
+    if minutes < 48 * 60:
+        return f"about {round(minutes / 60)} h"
+    return f"{round(minutes / 1440)} days"
 
 
 def _caption(markdown: str) -> str:
@@ -144,10 +160,41 @@ class Tablet:
             return json.dumps(result)
         if what in ("last_look", "last_whiteboard"):
             kind = "look" if what == "last_look" else "whiteboard"
-            if not self.store.show_latest(kind):
+            items = self.store.show_latest(kind)
+            if not items:
                 return json.dumps({"error": NO_LOOK if kind == "look" else NO_WHITEBOARD})
-            return json.dumps({"shown": what, "note": "It's on the tablet now."})
+            newest = max((i for i in items if i["kind"] == kind), key=lambda i: i["seq"])
+            return json.dumps({"shown": what, **self._age_note(kind, newest)})
         return json.dumps({"error": BAD_WHAT})
+
+    def age_of_latest(self, kind: str) -> float | None:
+        """How many seconds ago the newest kept `kind` item was made; None when there's none
+        (or its time can't be read)."""
+        newest = self.store.latest(kind)
+        try:
+            return (self.clock() - datetime.fromisoformat(newest["created"])).total_seconds()
+        except (TypeError, KeyError, ValueError):
+            return None
+
+    def _age_note(self, kind: str, item: dict) -> dict:
+        """What the tool result says about when `item` was taken: never that an old one is new."""
+        thing = THING[kind]
+        try:
+            created = datetime.fromisoformat(item["created"])
+        except (TypeError, KeyError, ValueError):
+            return {"note": f"It's on the tablet, but when this {thing} was taken isn't known: "
+                            f"don't call it new."}
+        now = self.clock()
+        age_s = (now - created).total_seconds()
+        taken = f"{created:%H:%M}" if created.date() == now.date() else f"{created:%-d %b %H:%M}"
+        if age_s <= STALE_AFTER_S:
+            return {"taken": taken, "note": "It's on the tablet now."}
+        minutes = int(age_s // 60)
+        what = (item.get("caption") or "").split(" · ")[0].strip()
+        old = f"the {taken} {thing}{f' ({what})' if what else ''}, {_age_words(minutes)} old"
+        return {"taken": taken, "age_min": minutes, "stale": True,
+                "note": f"It's on the tablet, but it's {old}, not a new one: tell him how old it "
+                        f"is, and don't call it new."}
 
     # -- what the tablet (and appy-request) send -------------------------------------------------
     def _tell(self, hook, value) -> None:
