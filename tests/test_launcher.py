@@ -143,6 +143,35 @@ class LauncherUpdateTests(unittest.TestCase):
         self.assertEqual(len(self.tool_calls()), 1, self.tool_calls())
         self.assertTrue(self.tool_calls()[0].startswith("cargo build --release"), self.tool_calls())
 
+    def test_a_version_bump_rebuilds_the_overlay(self):
+        # the overlay's header shows VERSION (built in), so a new version needs a new build
+        self.commit_upstream("version", {"VERSION": "jv4.5.6\n"})
+        code, out = self.run_launcher("--update")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.tool_calls()), 1, self.tool_calls())
+        self.assertTrue(self.tool_calls()[0].startswith("cargo build --release"), self.tool_calls())
+
+    def overlay_built_at(self, when):
+        ui_bin = self.app / "appy-ui" / "target" / "release" / "appy-ui"
+        self.write(self.app, "appy-ui/target/release/appy-ui", "#!/bin/sh\n", executable=True)
+        os.utime(ui_bin, (when, when))
+
+    def test_an_overlay_older_than_its_code_is_rebuilt(self):
+        # 13 Dec: main was pulled by hand, the launcher never saw the overlay change, and the
+        # overlay built on 12 Dec ran on without the usage card
+        self.overlay_built_at(1_000_000)  # 1970: older than every commit
+        code, out = self.run_launcher("--update")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.tool_calls()), 1, self.tool_calls())
+        self.assertTrue(self.tool_calls()[0].startswith("cargo build --release"), self.tool_calls())
+        self.assertIn("older than its code", out)
+
+    def test_an_overlay_newer_than_its_code_isnt_rebuilt(self):
+        self.overlay_built_at(4_000_000_000)  # 2096
+        code, out = self.run_launcher("--update")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.tool_calls(), [])
+
     def test_pill_changes_are_reinstalled(self):
         self.commit_upstream("pill", {"appy-pill/contents/ui/main.qml": "Item { }\n"})
         code, out = self.run_launcher("--update")

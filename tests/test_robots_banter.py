@@ -133,6 +133,25 @@ class TagTests(unittest.TestCase):
             self.assertEqual((self.b.tag(line) or ("",))[0], "appy_tease", line)
             self.c.t += 1
 
+    def test_backhanded_lines_are_digs(self):
+        # live 14 Dec: these went as appy_about, so Dummy only tilted his head (no grudge, no comeback)
+        for line in ["He's just trying to be helpful, but we both know he's mostly just a glorified cable holder.",
+                     "I don't dislike him, sir. He just has a lot of personality for something that lives on "
+                     "the workbench.",
+                     "He's definitely a lot of personality for just five servos and some aluminum.",
+                     "He certainly has the personality of one, though I'd trade a bit of that enthusiasm for "
+                     "some precision any day.",
+                     "He's just listening intently, as if he understands the conversation.",
+                     "Dummy's nothing but a fancy desk lamp, sir.", "Dummy's not exactly a genius, sir.",
+                     "Dummy's pretending to follow along again."]:
+            self.assertEqual((self.b.tag(line, about_turn=True) or ("",))[0], "appy_tease", line)
+            self.c.t += 1
+        for line in ["Dummy's holding the cables for you, sir.", "He's got a lot of energy today, sir.",
+                     "Dummy is mostly at his perch these days.", "He's just trying to be helpful, sir.",
+                     "Dummy has a lot of personality, sir.", "He waved as if on cue.",
+                     "Dummy's listening, sir."]:
+            self.assertNotEqual((self.b.tag(line, about_turn=True) or ("",))[0], "appy_tease", line)
+
     def test_a_robot_turn_sends_digs_and_praise_but_not_plain_talk(self):
         # "[robot] Dummy finished ..." gets "Dummy put it down, sir.": not worth a head tilt every job
         self.assertIsNone(self.b.tag("Dummy put it down, sir.", robot_turn=True))
