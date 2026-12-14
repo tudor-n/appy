@@ -144,14 +144,18 @@ class Places:
         with self._lock:
             self._paused = True
 
-    def resume(self, present: bool) -> None:
-        """The camera sees again after being blind: pick up silently."""
+    def resume(self) -> None:
+        """The camera sees again after being blind: pick up silently from where it went blind
+        (nothing moves while paused). In the room then: in the room now, the corner, even if he
+        went out meanwhile (it couldn't see him go). Out, or not seen yet, then: still so, with
+        when he left kept, so the next sighting is a real arrival, the hello with the real time
+        away (live 13 Dec 2026: he left, the room went dark, and coming back with the light on
+        was a silent corner, then an opener 26 s after he walked in)."""
         with self._lock:
             self._paused = False
-            self._set("corner" if present else "out")
+            if self._place not in ("out", "unknown"):
+                self._set("corner")
             self._last_in_door, self._last_seen = False, None
-            if not present:
-                self._left_at = self._clock()
 
         # what the rest of Appy asks
 

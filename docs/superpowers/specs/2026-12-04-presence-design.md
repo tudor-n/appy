@@ -143,6 +143,11 @@ opens it while it runs.
 set up yet, Appy treats Tudor as in the room: no hello, no bye, no place in the turn. It never
 decides he left because it can't see him. When the camera works again it picks up silently from
 "in the room".
+- **Seeing again after he'd left (fix, 13 Dec 2026):** out (or not seen yet) when the camera went
+  blind, he stays so when it sees again, and the next sighting is a normal arrival: the hello
+  with the real time away. Live, he left at 16:03, the room went dark, and coming back at ~17:30
+  with the light on was a silent "corner", then an opener 26 s later. In the room when it went
+  blind: as above, the corner, silently, even if he left during the blind stretch.
 - **The workbench camera is unreachable:** the workbench is simply never seen, so time there
   counts as "the corner". No bye, since he didn't go through the doorway.
 - **Off switch:** `APPY_PRESENCE=0`. `APPY_PRESENCE_CAMERAS=laptop` uses only the laptop camera.

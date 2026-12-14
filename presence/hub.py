@@ -19,6 +19,7 @@ class Hub:
                  wall: Callable[[], datetime] = datetime.now):
         self._places, self._clock, self._wall = places, clock, wall
         self._seeing = places is not None
+        self._heard_blind = False  # a voice turn while the camera was blind
         self._started = clock()
         self.watcher = None  # the camera loop, when there is one (stopped with the hub)
         self.remarks = None  # presence.remarks.Remarks, when the cameras run (PR 2b)
@@ -36,16 +37,21 @@ class Hub:
 
     def camera_ok(self, ok: bool) -> None:
         """The laptop camera's health, from the watcher. Blind: in the room, silent. Seeing
-        again: pick up from "in the room", silently."""
+        again: pick up silently from where it went blind (Places.resume): in the room, or still
+        out until he's seen coming in (the hello). Heard while blind: he's in the room, told to
+        places now (heard() when out is the corner, no hello)."""
         if self._places is None or ok == self._seeing:
             return
         self._seeing = ok
         if ok:
-            self._places.resume(True)
+            self._places.resume()
+            if self._heard_blind:
+                self._places.heard()
             if self.remarks is not None:
                 self.remarks.reset()
         else:
             self._places.pause()
+        self._heard_blind = False
 
     def on_place(self, handler) -> None:
         """handler(place, first_today, away_s) on every change of place and every arrival."""
@@ -108,6 +114,8 @@ class Hub:
     def heard(self) -> None:
         if p := self._live():
             p.heard()
+        elif self._places is not None:
+            self._heard_blind = True  # told to places when the camera sees again
 
     # openers (4.4 PR 3): what the opener clock and the event lines hear about
 
