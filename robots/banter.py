@@ -62,6 +62,17 @@ _TEASE = re.compile(
     r"(?:throw|fetch|chase)\w*\s+(?:(?:him|you|dummy)\s+)?(?:a|the|his|new)\s+(?:new\s+)?stick|"
     r"stick\s+to\s+(?:chase|fetch)|"
     r"(?:like|such|what)\s+an?\s+(?:\w+\s+)?(?:dog|mutt|pet)|"
+    # backhanded (live 14 Dec: these went as plain talk, so he only tilted his head): a "glorified"
+    # thing, "nothing but a", "a lot of personality for something...", trading his zeal for
+    # precision, "as if he understands", "not exactly a genius"
+    r"glorified|(?:nothing\s+but|little\s+more\s+than|no\s+more\s+than|mostly\s+just)\s+an?\s+\w+|"
+    r"(?:personality|attitude|confidence|ego)\s+for\s+(?:just\s+|only\s+)?(?:something|someone|five|5|"
+    r"some\s+servos|an?\s+(?:pile|bunch|handful|few|robot|arm|machine|lamp))|"
+    r"(?:trade|swap)\w*\s+(?:\w+\s+){0,5}for\s+(?:some|a\s+bit\s+of|a\s+little|more)\s+"
+    r"(?:precision|accuracy|brains|sense|competence|skill)|"
+    r"as\s+if\s+(?:he|you)\s+(?:actually\s+|really\s+)?(?:understands?|knows?|gets?|follows?|has\s+a\s+clue)|"
+    r"pretend\w*\s+to\s+(?:understand|follow|listen|know)|"
+    r"not\s+exactly\s+(?:a\s+)?(?:genius|brilliant|bright|subtle|graceful|precise)|"
     rf"{_NAME}\W+(?:sit|stay|fetch|heel|speak)(?=\W*(?:$|[.!?]))|(?:sit|stay|fetch|heel)\W+{_NAME})\b",
     re.IGNORECASE | re.MULTILINE)
 _PRAISE = re.compile(
