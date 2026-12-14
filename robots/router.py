@@ -35,6 +35,16 @@ _ROBOT_NAMES = {
 }
 _ROBOT = {name: re.compile(rf"\b(?:{words})\b", re.IGNORECASE) for name, words in _ROBOT_NAMES.items()}
 _ANY_ROBOT = "|".join(_ROBOT_NAMES.values())
+# "dummy" the common word isn't him (QA 13 Dec: "my regression needs a dummy variable" got the
+# banter framing, and Appy's answer went to Dummy): a dummy variable / data / run..., a crash-test
+# or ventriloquist's dummy, "a dummy" + a noun
+_COMMON_DUMMY = re.compile(
+    r"\b(?:crash[-\s]?test|ventriloquist'?s?|tailor'?s?|shop)\s+dumm(?:y|ie)\b"
+    r"|\bdumm(?:y|ie)\s+(?:variables?|data|run|load|objects?|values?|text|files?|test|accounts?|inputs?|"
+    r"functions?|class(?:es)?|entr(?:y|ies)|content|payloads?|images?)\b"
+    r"|\ban?\s+dumm(?:y|ie)\s+(?!(?:and|or|but|with|who|that|which|is|was|has|had|if|when|at|in|on|to|for|of|"
+    r"like|sometimes|again|too|really|though|now|sir|boss)\b)(?=[a-z])",
+    re.IGNORECASE)
 # A stop is a short line made only of stop words, names and filler ("Dummy, no, stop!", "stop
 # please dummy", "whoa whoa stop", "tell Dummy to stop"), with at least one stop word. Anything
 # else in it ("stop the music", "don't stop", "bus stop") and it isn't one.
@@ -88,8 +98,14 @@ def names_appy(text: str) -> bool:
     return bool(_APPY_NAMED.search(text.replace("’", "'")))
 
 
+def without_common_dummy(text: str) -> str:
+    """`text` without "dummy" the common word ("a dummy variable", "crash-test dummy")."""
+    return _COMMON_DUMMY.sub(" ", text)
+
+
 def names_robot(text: str) -> str | None:
     """The robot a line names ("Dummy, up a bit", "tell fifi to come here"), or None."""
+    text = without_common_dummy(text)
     hits = [(rx.search(text).start(), name) for name, rx in _ROBOT.items() if rx.search(text)]
     return min(hits)[1] if hits else None
 
@@ -166,7 +182,7 @@ class Router:
             return Route("turn", stop=stops)
         # focus: everyone answers to his own name
         robot = names_robot(text)
-        said = text.replace("\u2019", "'")
+        said = without_common_dummy(text.replace("\u2019", "'"))
         appy_at = m.start() if (m := _APPY_NAMED.search(said)) else None
         robot_at = min(rx.search(said).start() for rx in _ROBOT.values() if rx.search(said)) if robot else None
         appy = appy_at is not None and (robot_at is None or appy_at <= robot_at)  # the first one named

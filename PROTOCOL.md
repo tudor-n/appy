@@ -118,3 +118,15 @@ The POST routes need an `X-Appy-Pill: 1` header and answer `{"ok": false}` witho
 | `POST /toggle` | Show/hide the overlay. `{"ok": true}` |
 | `POST /quit`   | Quit the overlay. `{"ok": true}` |
 | `POST /auto-approve` | Flip auto-approve (sends `memory_auto_approve` with the opposite of the current setting; nothing while it's unknown). `{"ok": true}` |
+
+## Dummy's /appy API (Appy as the client)
+
+The API is Dummy's (`docs/APPY.md` in RobotArmControl; `robots/link.py` here). Appy calls it on
+`DUMMY_URL`, never opening Dummy's WebSocket.
+
+| Request | What Appy uses of it |
+|---------|----------------------|
+| `GET /appy/state` | `live`, `awake`, `limp`, `busy`, `moving`, `held`, `arm`, and `talk_intents`: the `/appy/say` intents Dummy takes as talk, never as orders (`["appy_tease", "appy_praise", "appy_about"]`). Read whenever his state is, and once each time the event pump finds him up (again after he restarts or comes back). No field, or not a list: none. Appy sends `appy_about` only when it is listed (an older Dummy acts on a command phrase in it); digs and praise go either way. |
+| `POST /appy/say {text, need_wake, intent}` | `intent`: `tudor_asked` (Tudor's request, the default), `appy_own` (Appy's own gesture order), `appy_tease`, `appy_praise`, `appy_about` (Appy's lines about him, `robots/banter.py`). The answer's `id` and `pending`: a job whose `done` event Appy reports. Tudor's praise, thanks and scolding go as `tudor_asked` but aren't jobs: no busy refusal, no report. |
+| `GET /appy/events?since&mode&wait` | The long poll (`done`, `report`, `heard`, `live`); it also tells Dummy Appy is there, and in which mode. |
+| `POST /appy/stop`, `/appy/wake`, `/appy/sleep`, `/appy/presence`, `/appy/talking` | Stop, wake-up and bedtime, where Tudor is, and whether Appy is talking (Dummy's ear ignores him then). |

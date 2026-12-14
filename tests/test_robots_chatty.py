@@ -55,16 +55,17 @@ class GapTests(unittest.TestCase):
             b = Banter(c, chatty)
             self.assertEqual(b.tag(TEASE)[0], "appy_tease")
             c.t += CHATTY_TEASE_GAP_S + 1
-            self.assertEqual(b.tag(TEASE) is not None, chatty, chatty)
-            c.t += gap
+            self.assertEqual(b.tease_ok(), chatty, chatty)  # the gap shapes the hint; every dig still goes
             self.assertEqual(b.tag(TEASE)[0], "appy_tease")
+            c.t += gap
+            self.assertTrue(b.tease_ok())
         for chatty in (False, True):
             c = Clock()
             b = Banter(c, chatty)
             self.assertEqual(b.tag(PRAISE)[0], "appy_praise")
             self.assertEqual(b.tag(OWN)[0], "appy_own")
             c.t += CHATTY_OWN_GAP_S + 1
-            self.assertEqual(b.tag(PRAISE) is not None, chatty, chatty)
+            self.assertEqual(b.tag(PRAISE)[0], "appy_praise")  # praise always goes
             self.assertEqual(b.tag(OWN) is not None, chatty, chatty)
             b.report_came()
             c.t += CHATTY_NO_TEASE_AFTER_REPORT_S + 1
