@@ -616,10 +616,18 @@ class Robots:
                "arm": arm.get(st.get("arm"), st.get("arm")),
                "takes_orders": bool(st.get("live")) and not lost and self.mode() == "banter",
                "chatty": self.chatty_level}
+        notes = []
+        if st.get("debug"):  # his page's "No limits" (debugging): set there only, never by Appy
+            out["debug"], out["hand_check"] = True, st.get("hand_check") is not False
+            notes.append("Debug mode is on in his app: no limits on his reactions and idle moves"
+                         + ("" if out["hand_check"] else ", and his hand check is OFF: he moves even "
+                            "with a hand near him") + ".")
         if lost:
             out["note"] = ("His app is open but has lost the arm (its power was likely cut), so he "
                            "can't move. To wake him up, use dummy_power with on=true: it powers "
                            "the arm back on.")
+        if notes:
+            out["note"] = " ".join(([out["note"]] if "note" in out else []) + notes)
         return _json({"dummy": out})
 
     def tool_fifi(self, say: str) -> str:

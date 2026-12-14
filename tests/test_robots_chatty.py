@@ -304,3 +304,18 @@ class RuntimeWiringTests(unittest.TestCase):
         self.assertIn("robots.on_chatty.append", src)
         self.assertIn("presence.remarks.chatty_idle", src)
         self.assertIn("devices_wake", src)
+
+
+class DummyDebugTests(unittest.TestCase):
+    def test_robot_status_says_when_his_limits_are_off(self):
+        # Dummy's page "No limits" (debug) and its hand check: set on his page only, never by Appy
+        r, dummy, _, _, _ = robots(False)
+        st = json.loads(r.tool_robot_status("dummy"))["dummy"]
+        self.assertNotIn("debug", st)  # an older Dummy, or limits on: nothing said
+        dummy.st = {**dummy.st, "debug": True, "hand_check": False}
+        st = json.loads(r.tool_robot_status("dummy"))["dummy"]
+        self.assertEqual((st["debug"], st["hand_check"]), (True, False))
+        self.assertIn("hand check", st["note"])
+        dummy.st = {**dummy.st, "debug": True, "hand_check": True}
+        st = json.loads(r.tool_robot_status("dummy"))["dummy"]
+        self.assertEqual((st["debug"], st["hand_check"]), (True, True))
