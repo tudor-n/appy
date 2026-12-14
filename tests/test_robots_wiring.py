@@ -132,6 +132,36 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(json.loads(r.tool_fifi("come here")), {"error": OFFLINE})
 
 
+class LostArmWiringTests(unittest.TestCase):
+    """Live 13 Dec: the wake's "done" said awake while his state said arm "lost"; Appy said
+    "Dummy's awake"."""
+
+    def test_a_wake_done_with_the_arm_lost_isnt_reported_awake(self):
+        r, dummy, turns, _, _ = make()
+        r.tool_dummy_power(True)
+        dummy.st = {**dummy.st, "arm": "lost"}
+        r.on_dummy_event({"kind": "done", "id": 11, "ok": True, "result": "awake, at his perch, stretched"})
+        self.assertNotIn("Dummy is awake", turns[-1])
+        self.assertIn("didn't work", turns[-1])
+        self.assertIn("arm", turns[-1])
+
+    def test_a_wake_done_with_the_arm_up_is_awake(self):
+        r, dummy, turns, _, _ = make()
+        r.tool_dummy_power(True)
+        dummy.st = {**dummy.st, "arm": "up"}
+        r.on_dummy_event({"kind": "done", "id": 11, "ok": True, "result": "awake"})
+        self.assertIn("Dummy is awake", turns[-1])
+
+    def test_status_with_the_arm_lost_isnt_awake(self):
+        r, dummy, _, _, _ = make()
+        dummy.st = {**dummy.st, "arm": "lost"}
+        st = json.loads(r.tool_robot_status("dummy"))["dummy"]
+        self.assertFalse(st["awake"])
+        self.assertFalse(st["takes_orders"])
+        self.assertEqual(st["arm"], "not connected")
+        self.assertIn("wake", st["note"])
+
+
 class ReviewFixTests(unittest.TestCase):
     def test_a_stop_in_the_dummy_tool_goes_out_without_waiting(self):
         r, dummy, _, _, _ = make()

@@ -129,6 +129,62 @@ class WakeTests(unittest.TestCase):
         self.assertIn("isn't running", d.can_drive(DOWN))
 
 
+class LostArmTests(unittest.TestCase):
+    """Live 13 Dec: "power everything down" cut his outlet with the app left open; at "wake dummy up"
+    the app said live+awake but arm "lost", and the wake went straight to /appy/wake against nothing."""
+
+    LOST = {**AWAKE, "arm": "lost"}  # the 17:33 /appy/state
+    BACK = {**UP, "arm": "up"}  # reconnected: his server turns Live off on a reconnect
+
+    def test_a_lost_arm_is_not_already_awake(self):
+        d, link, log, _ = make([self.LOST, self.BACK])
+        r = d.wake_up()
+        self.assertNotIn("already", r)
+
+    def test_a_lost_arm_powers_on_and_waits_for_the_app_to_get_it_back(self):
+        d, link, log, _ = make([self.LOST, self.LOST, self.LOST, self.BACK])
+        r = d.wake_up()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(log, ["usb on", "dummy on"])  # the app is open: not launched again
+        self.assertEqual(link.calls[-1], "wake")
+        self.assertEqual(r["steps"], ["power on", "arm reconnected", "live on"])
+
+    def test_the_arm_on_usb_isnt_enough_the_app_must_reconnect(self):
+        d, link, log, clock = make([self.LOST], present=True)
+        r = d.wake_up()
+        self.assertIn("arm", r["error"])
+        self.assertIn("20 s", r["error"])
+        self.assertEqual(log, ["usb on", "dummy on"])
+        self.assertNotIn("wake", link.calls)
+        self.assertGreaterEqual(clock.t, 20)
+
+    def test_a_strip_error_stops_a_lost_arm_wake(self):
+        d, link, log, _ = make([self.LOST], strip_error="strip unreachable")
+        r = d.wake_up()
+        self.assertEqual(r["error"], "I couldn't switch the usb outlet on: strip unreachable")
+        self.assertNotIn("wake", link.calls)
+
+    def test_a_stop_while_the_arm_reconnects_keeps_live_off(self):
+        d, link, log, _ = make([self.LOST])
+        d.sleep = lambda s: d.cancelled.set()  # "Dummy, stop" while waiting for the arm
+        r = d.wake_up()
+        self.assertIn("stopped before Live", r["error"])
+        self.assertNotIn("wake", link.calls)
+
+    def test_a_simulated_arm_is_as_before(self):
+        d, link, log, _ = make([{**AWAKE, "arm": "sim"}])
+        self.assertTrue(d.wake_up()["already"])
+        d, link, log, _ = make([{**UP, "arm": "sim"}])
+        self.assertTrue(d.wake_up()["ok"])
+        self.assertEqual(log, [])
+        self.assertEqual(link.calls, ["state", "wake"])
+
+    def test_cant_drive_a_lost_arm(self):
+        d, _, _, _ = make([self.LOST])
+        self.assertIn("arm isn't connected", d.can_drive())
+        self.assertIsNone(d.can_drive({**AWAKE, "arm": "up"}))
+
+
 class IdleTests(unittest.TestCase):
     def test_wait_idle_waits_for_the_move_to_end(self):
         busy = {**AWAKE, "busy": True}

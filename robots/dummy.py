@@ -4,6 +4,8 @@ Waking up: the power strip's `usb` and `dummy` outlets on, wait for the arm to s
 dummy.local), open the DUMMY desktop app (its window is the page with the STOP button, and it starts
 his server), wait for the server and the page, then /appy/wake (Live on, the start pose, a stretch).
 Steps that are already done are skipped. Each has a deadline, and a failure says which step.
+His app open with the arm "lost" (his outlet cut under it) counts as no arm: power on, then
+wait for the app to report the arm "up" again.
 
 Going to bed: /appy/sleep (park on the desk, then limp); once its "done" event says he is limp, the
 app is closed and the `dummy` outlet switched off. Power is never cut from an arm that still holds
@@ -119,6 +121,9 @@ class Dummy:
         st = self.state() if st is None else st
         if "error" in st:
             return "Dummy's app isn't running (say \"wake up Dummy\")"
+        if st.get("arm") == "lost":
+            return ("Dummy's arm isn't connected (his app lost the link to it), so he can't move "
+                    "(say \"wake up Dummy\")")
         if not st.get("live"):
             return "Live is off on Dummy, so he isn't taking orders from me"
         return None
@@ -171,18 +176,29 @@ class Dummy:
             return {"error": why, "steps": steps}
 
         st = self.state()
-        if "error" not in st and st.get("live") and st.get("awake"):
+        down = "error" in st
+        # his app open with its link to the arm lost (his outlet was cut, 13 Dec): live and awake
+        # mean nothing then, so it's power and the arm as if the app weren't running
+        lost = not down and st.get("arm") == "lost"
+        if not down and not lost and st.get("live") and st.get("awake"):
             return {"ok": True, "already": True, "steps": steps}
-        if "error" in st:  # no server: power, the arm, the app
+        if down or lost:  # no server, or no arm behind it: power, the arm, the app
             if self.strip is not None:
                 for outlet in OUTLETS_ON:
                     if err := _strip_error(self.strip.switch(outlet, True)):
                         return fail(f"I couldn't switch the {outlet} outlet on: {err}")
                 steps.append("power on")
+        if down:
             if not self._wait(lambda: self.arm_present() or self.cancelled.is_set(), ARM_WAIT_S):
                 return fail(f"the arm didn't show up within {ARM_WAIT_S:.0f} s, on USB or Wi-Fi "
                             "(is it plugged in?)")
             steps.append("arm found")
+        elif lost:  # on USB isn't enough: his app has to have reconnected to it
+            if not self._wait(lambda: self.state().get("arm") == "up" or self.cancelled.is_set(),
+                              ARM_WAIT_S):
+                return fail(f"his app didn't get the arm back within {ARM_WAIT_S:.0f} s: his power "
+                            "is on, but the link to the arm is still lost (is it plugged in?)")
+            steps.append("arm reconnected")
         if "error" in st or not st.get("page_open"):
             if self.launch is None:
                 return fail("I don't know how to open Dummy's app (DUMMY_APP_CMD)")
