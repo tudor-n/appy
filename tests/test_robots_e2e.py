@@ -213,6 +213,8 @@ class DummyEndToEnd(unittest.TestCase):
                                   > before, 25), self.turns)
             before += 1
             until(lambda: not self.dummy.state().get("moving"), 20)
+        answers = [t for t in self.turns if t.startswith("[robot] Dummy just")]
+        self.assertFalse([t for t in answers if "didn't come off" in t], answers)  # ran to the end
         self.page_send({"type": "debug", "timing": False})
         self.assertTrue(until(lambda: self.dummy.state().get("debug") is False
                               and self.dummy.state().get("hand_check") is True, 5))
