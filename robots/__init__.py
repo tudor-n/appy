@@ -41,8 +41,8 @@ CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you an
 
 def chatty_on(env) -> bool:
     return env.get(CHATTY_ENV, "").strip() == "1"
-TUDOR_SOURCES = ("voice", "text")  # a turn of Tudor's own words (main maps Dummy's mic to "voice")
 FOCUS_ERROR = "Focus mode: Tudor talks to Dummy himself (\"Dummy, ...\"); don't drive him now."
+TUDOR_SOURCES = ("voice", "text")  # a turn of Tudor's own words (main maps Dummy's mic to "voice")
 
 
 def _json(d: dict) -> str:
@@ -516,11 +516,6 @@ class Robots:
         return _json({"ok": True, "going": "Dummy is parking, then going limp; then his power goes "
                                            "off. You'll be told when it's done."})
 
-    def _tudor_says_parked(self) -> bool:
-        """His word, not the model's: this message of Tudor's says Dummy is parked or limp."""
-        text, source = self._turn
-        return source in TUDOR_SOURCES and says_parked(text)
-
     def outlet_guard(self, outlet: str, on) -> str | None:
         """Why the power strip mustn't cut this outlet now, or None: Dummy's outlet (or all of them)
         off while he holds himself up would drop the arm."""
@@ -541,6 +536,11 @@ class Robots:
                     "otherwise tell him the outlet is still on.")
         return ("Dummy is awake and holding himself up: cutting his power would drop the arm. "
                 "Use dummy_power with on=false: he parks and goes limp first.")
+
+    def _tudor_says_parked(self) -> bool:
+        """His word, not the model's: this message of Tudor's says Dummy is parked or limp."""
+        text, source = self._turn
+        return source in TUDOR_SOURCES and says_parked(text)
 
     def tool_robot_status(self, robot: str = "dummy") -> str:
         robot = str(robot or "dummy").strip().lower()
