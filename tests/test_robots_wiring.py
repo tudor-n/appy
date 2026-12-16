@@ -46,7 +46,8 @@ class FakeDummy:
     def wake_up(self):
         return self.wake_answer
 
-    def put_to_bed(self):
+    def put_to_bed(self, tudor_says_parked=False):
+        self.bed_word = tudor_says_parked
         return self.bed_answer
 
     def on_event(self, ev):
@@ -124,6 +125,42 @@ class ToolTests(unittest.TestCase):
         r, dummy, _, _, _ = make()
         dummy.wake_answer = {"ok": True, "already": True, "steps": []}
         self.assertIn("already awake", json.loads(r.tool_dummy_power(True))["already"])
+
+    def test_tudors_word_that_hes_parked_reaches_the_bedtime(self):
+        r, dummy, _, _, _ = make()
+        r.turn_started("he's not running, he's parked. cut his power off", "text")
+        r.tool_dummy_power(False)
+        self.assertFalse(dummy.bed_word)
+        r.tool_dummy_power(False, tudor_says_parked="true")  # a string, as a model may send it
+        self.assertTrue(dummy.bed_word)
+        r.tool_dummy_power(False, tudor_says_parked="false")
+        self.assertFalse(dummy.bed_word)
+
+    def test_the_model_cant_say_hes_parked_for_tudor(self):
+        # 16 Dec replay (real Gemma): "you can turn him off for now" got tudor_says_parked=true 3/4
+        r, dummy, _, _, _ = make()
+        for text, source in [("usbs not plugged in, you can turn him off for now", "text"),
+                             ("he isn't parked yet, turn him off", "voice"),
+                             ("he's not limp", "text"),
+                             ("he's parked", "robot"),  # Dummy's report, not Tudor
+                             ("", "")]:
+            r.turn_started(text, source)
+            dummy.bed_word = None
+            r.tool_dummy_power(False, tudor_says_parked=True)
+            self.assertFalse(dummy.bed_word, text)
+        for text in ["he's parked, cut it", "he's limp", "he is resting, kill his power",
+                     "he's not running, he's parked. cut his power off"]:
+            r.turn_started(text, "voice")
+            r.tool_dummy_power(False, tudor_says_parked=True)
+            self.assertTrue(dummy.bed_word, text)
+
+    def test_a_refused_word_says_why(self):
+        r, dummy, _, _, _ = make()
+        dummy.bed_answer = {"error": "Nothing was switched: his outlet is still on."}
+        r.turn_started("turn him off", "text")
+        err = json.loads(r.tool_dummy_power(False, tudor_says_parked=True))["error"]
+        self.assertIn("his outlet is still on", err)
+        self.assertIn("only counts when Tudor himself says", err)
 
     def test_bedtime_reported_by_the_dummy_callback(self):
         r, dummy, turns, _, _ = make()
@@ -233,9 +270,25 @@ class ReviewFixTests(unittest.TestCase):
         self.assertIn("drop the arm", r.outlet_guard("dummy", "false"))
         self.assertIsNone(r.outlet_guard("dummy", "true"))
         dummy.st = {"error": "Dummy isn't answering"}
-        self.assertIn("can't tell whether he's limp", r.outlet_guard("dummy", False))
+        unsure = r.outlet_guard("dummy", False)
+        self.assertIn("can't tell whether he's limp", unsure)
+        # 16 Dec: refused three times, the model said it had cut him; say what's true, and the way out
+        self.assertIn("his outlet is still on", unsure)
+        self.assertIn("tudor_says_parked=true", unsure)
         dummy.st = {"limp": True}
         self.assertIsNone(r.outlet_guard("all", False))
+
+    def test_outlet_guard_takes_tudors_word_only_with_the_app_closed(self):
+        # 16 Dec replay: told "he's parked", Gemma went for the strip and stopped at the refusal
+        r, dummy, _, _, _ = make()
+        r.turn_started("he's not running, he's parked. cut his power off", "text")
+        dummy.st = {"error": "Dummy isn't answering"}
+        self.assertIsNone(r.outlet_guard("dummy", False))
+        dummy.st = {"live": True, "awake": True, "limp": False}  # his app sees him holding
+        self.assertIn("drop the arm", r.outlet_guard("dummy", False))
+        dummy.st = {"error": "Dummy isn't answering"}
+        r.turn_started("cut his power off", "text")
+        self.assertIn("still on", r.outlet_guard("dummy", False))
 
 
 class HeardNowTests(unittest.TestCase):

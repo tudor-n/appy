@@ -174,3 +174,19 @@ def robot_request(text: str, cheers: bool = True) -> tuple[str, dict] | None:
         if what:
             return "dummy", {"say": what}
     return None
+
+
+# Tudor saying Dummy is at rest: the only thing that lets bedtime cut his power with his app closed
+# (16 Dec replay: Gemma set tudor_says_parked on "you can turn him off for now", 3 runs of 4)
+_AT_REST = r"(?:parked|limp|resting|at\s+rest|relaxed|lying\s+down|folded(?:\s+up)?)"
+_SAYS_PARKED = re.compile(rf"\b{_AT_REST}\b", re.IGNORECASE)
+_NOT_PARKED = re.compile(
+    rf"(?:\bnot|n't|\bnever|\bno\s+longer)\s+(?:(?:yet|really|fully|quite|completely|properly)\s+)?{_AT_REST}\b",
+    re.IGNORECASE)
+
+
+def says_parked(text: str) -> bool:
+    """Whether Tudor's line says Dummy is parked or limp ("he's parked", "he's limp"), and not
+    the opposite ("he isn't parked yet")."""
+    text = str(text or "").replace("’", "'")
+    return bool(_SAYS_PARKED.search(text)) and not _NOT_PARKED.search(text)

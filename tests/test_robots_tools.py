@@ -62,6 +62,14 @@ class RobotToolsTests(unittest.TestCase):
         names = [s["function"]["name"] for s in self.robots.schemas()]
         self.assertEqual(names, ["dummy", "dummy_power", "robot_status"])  # fifi once she's online
 
+    def test_dummy_power_takes_tudors_word_that_hes_parked(self):
+        power = next(s["function"] for s in self.robots.schemas() if s["function"]["name"] == "dummy_power")
+        self.assertEqual(power["parameters"]["properties"]["tudor_says_parked"]["type"], "boolean")
+        self.assertEqual(power["parameters"]["required"], ["on"])
+        self.robots.turn_started("he's parked, cut his power", "voice")
+        tools.run_tool("dummy_power", json.dumps({"on": False, "tudor_says_parked": True}))
+        self.assertTrue(self.dummy.bed_word)
+
     def test_strip_guard_keeps_an_awake_arm_powered(self):
         strip = FakeStrip()
         tools.set_power_strip(strip)

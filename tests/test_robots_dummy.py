@@ -105,11 +105,35 @@ class WakeTests(unittest.TestCase):
         d, _, log, clock = make([DOWN], present=False)
         r = d.wake_up()
         self.assertIn("didn't show up within 20 s", r["error"])
-        self.assertEqual(log, ["usb on", "dummy on"])  # never opened the app on no arm
+        self.assertEqual(log[:2], ["usb on", "dummy on"])
+        self.assertNotIn("launch", log)  # never opened the app on no arm
         d, _, log, clock = make([DOWN])
         r = d.wake_up()
         self.assertIn("app didn't come up", r["error"])
         self.assertGreaterEqual(clock.t, 90)
+
+    def test_no_arm_switches_his_outlet_back_off(self):
+        # 16 Dec: woken with the ESP32 unplugged, the wake gave up but left his outlet on, and then
+        # nothing would cut it (no app to say he's limp). The arm never came up, so nothing holds it.
+        d, _, log, _ = make([DOWN], present=False)
+        r = d.wake_up()
+        self.assertEqual(log, ["usb on", "dummy on", "dummy off"])  # USB stays, as at bedtime
+        self.assertIn("switched his outlet back off", r["error"])
+
+    def test_no_arm_and_the_outlet_wont_go_off_says_its_still_on(self):
+        log: list[str] = []
+        clock = Clock()
+
+        class OnlyOn(FakeStrip):
+            def switch(self, outlet, on=True):
+                self.error = None if on else "strip unreachable"
+                return super().switch(outlet, on)
+        d = Dummy(FakeLink([DOWN]), OnlyOn(log), launch=lambda: log.append("launch"),
+                  arm_present=lambda: False, clock=clock, sleep=clock.sleep)
+        r = d.wake_up()
+        self.assertEqual(log, ["usb on", "dummy on", "dummy off"])
+        self.assertIn("his outlet is still on", r["error"])
+        self.assertIn("strip unreachable", r["error"])
 
     def test_a_strip_error_stops_the_wake(self):
         d, _, log, _ = make([DOWN], strip_error="strip unreachable")
@@ -258,6 +282,30 @@ class SleepTests(unittest.TestCase):
         d.last_state_at = clock.t - 5
         self.assertTrue(d.put_to_bed()["ok"])
         self.assertEqual(log, ["dummy off"])
+
+    def test_no_server_says_the_outlet_is_still_on(self):
+        # 16 Dec: refused, the model said "I'll cut it now", then "I did": say plainly it's on
+        d, _, log, _ = make([DOWN])
+        err = d.put_to_bed()["error"]
+        self.assertIn("his outlet is still on", err)
+        self.assertIn("tudor_says_parked", err)
+        self.assertEqual(log, [])
+
+    def test_no_server_cuts_power_on_tudors_word(self):
+        d, _, log, _ = make([DOWN])
+        r = d.put_to_bed(tudor_says_parked=True)
+        self.assertEqual(r, {"ok": True, "done": "parked, limp, and his power is off"})
+        self.assertEqual(log, ["dummy off"])
+
+    def test_tudors_word_doesnt_outrank_an_app_that_sees_him_holding(self):
+        d, link, log, _ = make([AWAKE])
+        r = d.put_to_bed(tudor_says_parked=True)
+        self.assertEqual(r, {"ok": True, "job": 9})  # parks first, as without it
+        self.assertIn("sleep", link.calls)
+        self.assertEqual(log, [])
+        d, link, log, _ = make([{**AWAKE, "live": False}])
+        self.assertIn("isn't parked", d.put_to_bed(tudor_says_parked=True)["error"])
+        self.assertEqual(log, [])
 
     def test_a_done_that_beats_the_sleep_reply_still_finishes_bedtime(self):
         d, link, log, _ = make([AWAKE, {**AWAKE, "limp": True, "awake": False}, DOWN])
