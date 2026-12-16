@@ -297,6 +297,61 @@ class DeskToolTests(unittest.TestCase):
         self.view.spec = None  # the card shows no spec: an ordinary message
         self.assertIsNone(self.forced("Version  jv4.3.3"))
 
+    def test_talk_about_a_projects_progress_isnt_a_spec(self):
+        # live 16 Dec: "have" (have to) + "is" (from the next sentence) + "v1" (the milestone)
+        # forced desk_add; Gemma rightly skipped it twice, and he heard "That didn't get filed"
+        for text in ("hm, i only have to wire the speaker and amp to fifi and then the display when "
+                     "it comes in and v1 will be finished. waiting on parts is such a drag though",
+                     "v1 of fifi is almost done", "fifi v1 is done", "fifi v1 needs a display",
+                     "i have to wire the amp to fifi before v2 ships",
+                     "fifi has to be done by v1", "Fifi's on v2 now",
+                     "fifi got her PCA board. waiting on the rest is a drag"):
+            with self.subTest(text):
+                self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
+
+    def test_a_spec_said_among_chat_is_still_filed(self):
+        for text in ("Fifi runs v2 firmware", "fifi v1 uses a MAX98357 amp",
+                     "fifi's on v2 firmware now, the old one kept dropping the ToF sensors",
+                     "fifi's amp is a MAX98357. waiting on parts is such a drag though",
+                     "the v2 board on fifi is 12x12 cm", "fifi needs a 2S BMS"):
+            with self.subTest(text):
+                self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
+
+    def test_asking_to_add_specs_is_no_guess(self):
+        for text in ("add specs to fifi: v1 has a speaker and amp",
+                     "add a spec to fifi, the display is a 2.8 inch TFT"):
+            with self.subTest(text):
+                call = self.forced(text)
+                self.assertEqual(call, ForcedCall("desk_add", None))
+                self.assertFalse(call.guess)
+        for text in ("put that in the spec", "update dummy's specs: the wrist is an MG996R",
+                     "add to fifi spec that v1 uses a MAX98357 amp", "also add a spec to fifi: speaker is 3W",
+                     "can you add the amp to fifi's specs", "add specs to fifi please"):
+            with self.subTest(text):
+                call = self.forced(text)
+                self.assertEqual(call, ForcedCall("desk_add", None))
+                self.assertFalse(call.guess)
+        for text in ("i'll add specs to fifi later", "should i add specs to fifi?",
+                     "i need to update the spec sometime", "we should put that in the spec eventually",
+                     "gonna add specs once the parts come"):
+            with self.subTest(text):
+                self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
+        self.assertTrue(self.forced("Fifi runs v2 firmware").guess)  # read as one: a guess
+
+    def test_with_a_spec_open_a_spec_line_files_there_without_the_projects_name(self):
+        self.view.spec = ("fifi", ["Motors", "Microcontroller"])
+        for text in ("the display is a 2.8 inch TFT", "the amp is a MAX98357", "v1 uses an SG90 servo"):
+            with self.subTest(text):
+                call = self.forced(text)
+                self.assertEqual(call, ForcedCall("desk_add", None))
+                self.assertTrue(call.guess)
+        for text in ("waiting on parts is such a drag", "is the display a 2.8 inch TFT?",
+                     "what's the display, a 2.8 inch TFT", "v1 is almost done"):
+            with self.subTest(text):
+                self.assertNotEqual(getattr(self.forced(text), "name", None), "desk_add")
+        self.view.spec = None  # nothing open: no project, no spec
+        self.assertIsNone(self.forced("the display is a 2.8 inch TFT"))
+
     def test_other_sentences_do_not_force_a_spec(self):
         tools.set_desk_projects(PROJECTS + [{"slug": "appy", "title": "Appy"}])
         for text in ("Hey Appy, I have 2 exams tomorrow.",

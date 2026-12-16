@@ -35,6 +35,15 @@ WRITTEN_AGAIN_REPLY = "Done."
 NOT_ASKED_RESULT = json.dumps({"error": "Not done: this is a line you started yourself, and "
                                "Tudor hasn't asked. Offer it and wait for his yes."})
 EMPTY_REPLY_FALLBACK = "Sorry, I lost my train of thought there. Say that again?"
+# A skipped guess's answer that says it was filed anyway (desk_spec_call forces because Gemma said
+# "noted" with no call, 3 Dec): retried, then SKIPPED_FORCED_REPLY, as for an ask
+_CLAIMS_FILED = re.compile(
+    r"\b(?:noted|filed|added|adding|logged|saved|updated|recorded|jotted|written|stored)\b"
+    r"|\b(?:i'll|i\s+will|let\s+me|i've|i\s+have)\s+(?:\w+\s+){0,3}?(?:add|note|file|log|save|put|update"
+    r"|write|jot|record)"
+    r"|\bmake\s+a\s+note\b|\bnote\s+of\s+(?:it|that|this)\b"
+    r"|\b(?:got|put)\s+(?:it|that|this)\s+(?:down|in|on)\b|\bon\s+the\s+(?:desk|spec)\b|\bin\s+the\s+specs?\b",
+    re.IGNORECASE)
 SKIPPED_FORCED_REPLY = {
     "memory_remember": "That didn't get saved. Tell me again what to remember.",
     "desk_add": "That didn't get filed. Tell me again?",
@@ -564,6 +573,10 @@ class Agent:
                 print(f"[model called {other} instead of {forced.name}; not made] ", end="", flush=True)
                 self.log.forced_cut_off(name=forced.name, reason="other_tool", output=other)
                 tool_calls = []
+            # code only read the line as a spec (live 16 Dec: a remark about fifi's v1): a model
+            # that answers it as talk, twice, is likely right, and its first answer stands
+            standing = (reply, expression) if skipped and forced.guess and not cut_off \
+                and reply.strip() and not _CLAIMS_FILED.search(reply) else None
             if skipped and forced.fallback_args is None and allow_tools and not retried \
                     and not cut_off:  # a runaway isn't run twice, nor a retry retried
                 # Offered every tool, LM Studio doesn't hold Gemma to "required": on "remember
@@ -579,7 +592,10 @@ class Agent:
                     tool_calls = []
                 tool_calls = [c for c in tool_calls if c["function"]["name"] == forced.name]
                 skipped = not tool_calls
-            if skipped and forced.fallback_args is None:
+            if skipped and standing:
+                print(f"[model skipped {forced.name} again, a guess; its answer stands] ", end="", flush=True)
+                (reply, expression), tool_calls = standing, []
+            elif skipped and forced.fallback_args is None:
                 print(f"[model skipped {forced.name}; nothing to fall back on] ", end="", flush=True)
                 reply = SKIPPED_FORCED_REPLY.get(forced.name, TOOL_LOOP_FALLBACK)
                 expression = "skeptical"

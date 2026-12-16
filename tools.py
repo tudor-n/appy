@@ -4,7 +4,7 @@ import json
 import os
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 import time
 import httpx
@@ -1713,11 +1713,14 @@ class ForcedCall:
     `fallback_args` are used only if it skips the call anyway, except the `pinned` ones,
     which win over the model's (and then its missing ones are filled in from them too).
     None means there's nothing to fall back on (only the model knows the arguments): a
-    skipped call then gets SKIPPED_FORCED_REPLY instead of an answer claiming it was done."""
+    skipped call then gets SKIPPED_FORCED_REPLY instead of an answer claiming it was done.
+    `guess`: Tudor didn't ask, code only read the line as one (a spec said in passing); a model
+    that skips it may be right, so its answer stands unless it claims the thing was filed."""
 
     name: str
     fallback_args: dict | None
     pinned: tuple[str, ...] = ()
+    guess: bool = field(default=False, compare=False)
 
     def pins(self, args: dict) -> bool:
         """Whether the pinned args win over the model's `args` (its one call to this tool
@@ -2009,6 +2012,19 @@ _DESK_ADD = re.compile(
     r"|(?:add|put)\s+\S.*\s(?:to|on)\s+(?:my|the)\s+(?:to-?do\s+)?(?:list|to-?dos?|tasks)\b)",
     re.IGNORECASE,
 )
+# Asked to add a spec ("add specs to fifi: …", "add to fifi spec that …", "put that in the spec",
+# "update dummy's specs"): no guess, whatever the line holds
+_DESK_ADD_SPEC = re.compile(
+    r"\b(?:(?:add|put|note|write|log|file)\b[^?]*?\b(?:to|in|into|on|under)\s+(?:(?:the|its|her|his|my"
+    r"|[\w-]+'s|[\w-]+)\s+)?spec(?:s|ification|ifications)?\b"
+    r"|(?:add|put)\s+(?:(?:a|an|another|some|the|these|this|that|those|new|more)\s+)?"
+    r"spec(?:s|ification|ifications)?\b"
+    r"|update\s+(?:the\s+|[\w-]+'s\s+)?spec(?:s|ification|ifications)?\b)",
+    re.IGNORECASE,
+)
+# ...unless he says what he'll do himself ("i'll add specs later", "i need to update the spec")
+_OWN_PLAN = re.compile(r"\b(?:i|we|i'll|i'd|i'm|we'll|we'd|gonna|gotta|should|must|will|need\s+to"
+                       r"|have\s+to|going\s+to)\b", re.IGNORECASE)
 
 # A reminder with a time ("remind me in 20 minutes…", "in half an hour", "tomorrow at 9", "at
 # 21:30"): the time is worked out here from the turn's clock and pinned. Left to Gemma, 44% got
@@ -2328,6 +2344,9 @@ def desk_call(text: str, now: datetime.datetime | None = None) -> ForcedCall | N
                           if slug and body else None)
     if _DESK_ADD.match(text) and not asking:
         return ForcedCall("desk_add", None)
+    if (spec := _DESK_ADD_SPEC.search(text)) and not asking \
+            and not _OWN_PLAN.search(_SENTENCE_END.split(text[:spec.start()])[-1]):
+        return ForcedCall("desk_add", None)
     if not asking and (done := _DESK_DONE.match(text)):
         what = _done_query(done.group("a") or done.group("b") or done.group("c") or "")
         if re.fullmatch(r"#?[a-z]-[0-9a-f]{3,}", what, re.IGNORECASE):
@@ -2360,7 +2379,15 @@ def desk_call(text: str, now: datetime.datetime | None = None) -> ForcedCall | N
 # dotted number, or a number with a unit does
 _UNITS = (r"(?:V|A|mA|mAh|W|mm|cm|m|kg|g|GB|MB|TB|Hz|rpm|%|\u00b0|volts?|amps?)")
 _EXACT_VALUE = re.compile(
-    r"[A-Z]{2,}\d|\bv\d|\d+\.\d+|\b\d+(?:\.\d+)?\s?" + _UNITS + r"(?![A-Za-z])")
+    r"[A-Z]{2,}\d|\d+\.\d+|\b\d+(?:\.\d+)?\s?" + _UNITS + r"(?![A-Za-z])")
+# A bare "v2" is a value only as a part's version ("runs v2 firmware", "uses v2 clamps", "the v2
+# board"), not as the project's milestone (live 16 Dec: "...and v1 will be finished" was filed as
+# a spec; "v1 of fifi", "fifi v1 needs a display", "before v2 ships" aren't specs either)
+_PART_VERSION = re.compile(
+    r"\b(?:a|an|the|its|her|his|their|uses?|using|runs?|running|with|on)\s+v\d+\s+"
+    r"(?!(?:is|isn't|was|will|would|has|had|of|for|to|and|or|but|done|finished|ready|almost|nearly"
+    r"|complete|completed|shipped|ships|out|soon|now|yet|when|once|after|before|by|then|though|too"
+    r"|already|needs?)\b)[a-z]", re.IGNORECASE)
 # A material or a part-style acronym is a spec value too ("the workbench clamp is printed in
 # PETG": seen live, Gemma said "noted" and called nothing)
 _MATERIAL = re.compile(
@@ -2372,7 +2399,21 @@ _ACRONYM = re.compile(r"\b(?:ESP|PCA|PSU|PCB|USB|LED|CNC|MCU|IMU|BMS|TFT|OLED|LC
 
 
 def _spec_value(text: str) -> bool:
-    return bool(_EXACT_VALUE.search(text) or _MATERIAL.search(text) or _ACRONYM.search(text))
+    return bool(_EXACT_VALUE.search(text) or _PART_VERSION.search(text) or _MATERIAL.search(text)
+                or _ACRONYM.search(text))
+
+
+# "have to wire it" is a chore, not a fact about the project ("has", "needs" stay facts)
+_MODAL = re.compile(r"\b(?:have|has|had|needs?|wants?|got)\s+to\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
+
+
+def _states_spec(text: str) -> bool:
+    """A sentence that states something with an exact-looking value: its verb and its value in
+    the same sentence (live 16 Dec: "have" from one, "is" from "waiting on parts is such a drag"
+    and "v1" from another made a long remark a spec)."""
+    return any(_FACT_VERB.search(_MODAL.sub(" ", s)) and _spec_value(s)
+               for s in _SENTENCE_END.split(text))
 
 
 _VOCATIVE = re.compile(r"^\s*(?:(?:hey|ok|okay|yo)\s+)?appy\b[,!.:]?\s*", re.IGNORECASE)
@@ -2390,6 +2431,7 @@ _APPY_YOU = re.compile(
 # A short line of the spec the desk card shows, by its key: "Version  jv4.3.3" (live 11 Dec,
 # with Appy's spec open: "I've updated the version" and no call)
 OPEN_SPEC_WORDS = 8
+OPEN_SPEC_STATEMENT_WORDS = 10  # a spec line said to the open card, not naming its project
 # A question with its "?" lost in speech-to-text ("what do I have to do to flash the ESP32 on
 # dummy") is not a spec to file
 _QUESTION_START = re.compile(
@@ -2408,7 +2450,7 @@ def desk_spec_call(text: str) -> ForcedCall | None:
     if _desk is None or text.rstrip().endswith("?"):
         return None
     if _names_open_spec_line(text):
-        return ForcedCall("desk_add", None)
+        return ForcedCall("desk_add", None, guess=True)
     # A leading "Hey Appy," is Tudor talking to Appy, not naming the appy project
     said = _VOCATIVE.sub("", text, count=1)
     # ("Appy is on 4.2" loses its "Appy" to the vocative strip, and is still a statement)
@@ -2416,10 +2458,14 @@ def desk_spec_call(text: str) -> ForcedCall | None:
     if _QUESTION_START.match(asked) and not _APPY_SUBJECT.match(text.strip()):
         return None
     told_appy = "appy" in _desk_slugs and _APPY_YOU.match(said.strip())  # (its value: a digit)
-    if not _FACT_VERB.search(said) or not (_spec_value(said) or told_appy) \
-            or not _names_project(text):
+    if not (told_appy or _states_spec(said)):
         return None
-    return ForcedCall("desk_add", None)
+    # the project named, or the one whose spec the card shows: a short line then ("the display is
+    # a 2.8 inch TFT"; "version jv4.3.4 is out, by the way, I tested it all evening" is talk)
+    if not _names_project(text) and (getattr(_desk, "open_spec", lambda: None)() is None
+                                     or len(said.split()) > OPEN_SPEC_STATEMENT_WORDS):
+        return None
+    return ForcedCall("desk_add", None, guess=True)
 
 
 def _names_project(text: str) -> bool:
