@@ -14,6 +14,7 @@ Design: docs/superpowers/specs/2026-12-12-robots-design.md.
 import json
 import os
 import queue
+import random
 import re
 import threading
 import time
@@ -24,7 +25,7 @@ from robots.dummy import Dummy
 from robots.fifi import Fifi
 from robots.intents import is_cheer, robot_request, said_to_dummy
 from robots.link import EventPump
-from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, Banter
+from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, HINT, Banter
 from robots.router import Route, Router, names_robot, stop_target
 
 QUICK_ANSWER_S = 2.5  # a wake-up or bedtime that fails at once is answered in the tool result
@@ -43,6 +44,15 @@ LIVE_LOST_TEXT = ("[robot] Dummy's app just lost the link to his arm, so Live we
 MAX_REPORT_GAP_S = 0.0  # chatty "max": every report of his is answered
 REPORT_GAPS = {"off": REPORT_GAP_S, "test": CHATTY_REPORT_GAP_S, "max": MAX_REPORT_GAP_S}
 CHATTY_LEVELS = tuple(REPORT_GAPS)
+# Rallies (Tudor, 14 Dec: "they can keep going at it ... so it doesn't feel scripted"): Dummy's
+# reports to Appy carry "round" and "ended" (his docs/APPY.md). Appy answers round n back, with
+# reply_to, by RALLY_CHANCE[level][n-1] (none past the last), and has the last word on an ended one
+# by LAST_WORD_CHANCE. The kind of answer varies (never the same twice running).
+RALLY_CHANCE = {"off": (0.3, 0.1), "test": (0.7, 0.5, 0.3), "max": (0.95, 0.85, 0.7, 0.55, 0.4)}
+LAST_WORD_CHANCE = {"off": 0.15, "test": 0.4, "max": 0.7}
+RALLY_KINDS = ("appy_tease", "appy_praise", "appy_tease", "appy_about")
+RALLY_ASK = {"appy_tease": "a light dig at him", "appy_praise": "a grudging compliment",
+             "appy_about": "a dry remark about him, no dig"}
 CHATTY_ENV = "APPY_ROBOTS_CHATTY"
 CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you and Dummy spar every "
                  "minute or so instead of every quarter to full hour. If Tudor asks about it, or why "
@@ -90,6 +100,28 @@ def report_text(kind: str, what: str, ev: dict) -> str:
                 f"what happened, in plain words. No greeting.")
     if kind == "report":
         # Dummy's own reaction (his personality, life.py): answer it, never with a new dig or order
+        return (f"[robot] {_report_head(ev)}. You may answer it in one short line; don't give him "
+                f"another order or tease him again. No greeting.")
+    held = f" He's holding the {ev['held']}." if ev.get("held") else ""
+    if ev.get("ok"):
+        return (f"[robot] Dummy finished what Tudor asked ({what}): {result}.{held} Tell Tudor in one "
+                f"short line that it's done. No greeting.")
+    return (f"[robot] Dummy couldn't finish what Tudor asked ({what}): {result}.{held} Tell Tudor in "
+            f"one short line what went wrong, in plain words. No greeting.")
+
+
+def rally_text(ev: dict, kind: str) -> str:
+    """A rally's turn: answer his report back (sent to him with reply_to)."""
+    if ev.get("ended"):
+        return (f"[robot] {_report_head(ev)}, and that's him done with it. Have the last word in one "
+                f"short line: {RALLY_ASK[kind]}, by name. No greeting.")
+    return (f"[robot] {_report_head(ev)}. You two are going at it: answer him back in one short "
+            f"line, {RALLY_ASK[kind]}, said to him or about him by name. No greeting.")
+
+
+def _report_head(ev: dict) -> str:
+    """ "Dummy just shook his head at you (you teased him) (he's sleepy)" """
+    if True:  # (kept indented as it was in report_text)
         why = f" ({ev['why']})" if ev.get("why") else ""
         at = "at you" if ev.get("at") == "appy" else "at Tudor" if ev.get("at") == "tudor" else ""
         if at == "at you" and re.search(r"\byour?\b", str(ev.get("did") or "")):
@@ -105,15 +137,7 @@ def report_text(kind: str, what: str, ev: dict) -> str:
         if ev.get("ok") is False or ev.get("interrupted"):
             notes.append("it didn't come off, so say nothing about it working")
         tone = f" ({'; '.join(notes)})" if notes else ""
-        return (f"[robot] Dummy just {ev.get('did', 'reacted')}{' ' + at if at else ''}{why}{tone}. "
-                f"You may answer it in one short line; don't give him another order or tease him "
-                f"again. No greeting.")
-    held = f" He's holding the {ev['held']}." if ev.get("held") else ""
-    if ev.get("ok"):
-        return (f"[robot] Dummy finished what Tudor asked ({what}): {result}.{held} Tell Tudor in one "
-                f"short line that it's done. No greeting.")
-    return (f"[robot] Dummy couldn't finish what Tudor asked ({what}): {result}.{held} Tell Tudor in "
-            f"one short line what went wrong, in plain words. No greeting.")
+        return f"Dummy just {ev.get('did', 'reacted')}{' ' + at if at else ''}{why}{tone}"
 
 
 class Robots:
@@ -147,6 +171,11 @@ class Robots:
         self._tudor_asked = False  # the running turn passed a request of Tudor's on to Dummy
         # queued turns answering a Dummy "report", by text: two reports can read the same (QA 13 Dec)
         self.report_turns: Counter = Counter()
+        # queued rally turns, by text: [(reply_to or None for a last word, the kind asked)]
+        self.rally_turns: dict[str, list[tuple[int | None, str]]] = {}
+        self.rally_last: str | None = None  # the kind of the last rally answer (never twice running)
+        self.rally_kinds = RALLY_KINDS
+        self.rng = random.Random()
         self.place: Callable[[], str] | None = None  # where Tudor is (presence), for the heartbeat
         self._stop_beat = threading.Event()
 
@@ -221,6 +250,8 @@ class Robots:
         """The framing for a turn about Dummy (banter, while he's there), else ""."""
         # only his turns and Dummy's reports: an opener or a news line of Appy's own that names
         # Dummy ("Dummy and the USB ports are still on") isn't banter (QA 12 Dec)
+        if source == "robot" and self.rally_turns.get(text) and self.mode() == "banter":
+            return HINT + " You two are going at it: answer him back, in character."
         if (self.mode() != "banter" or self.dummy is None or self.pump is None or not self.pump.up
                 or self._live_off()
                 or not (source == "robot"
@@ -233,10 +264,23 @@ class Robots:
         goes to him with its intent (never in focus, never answering a report, never on a turn
         that passed a request of Tudor's on). Plain talk only to a Dummy who takes it as talk."""
         text, source = self._turn
+        rally = None
+        if source == "robot" and self.rally_turns.get(text):
+            rally = self.rally_turns[text].pop(0)
+            if not self.rally_turns[text]:
+                del self.rally_turns[text]
         if (not reply or self.mode() != "banter" or self.dummy is None or self.pump is None
-                or not self.pump.up or (source == "robot" and self.report_turns[text] > 0)):
+                or not self.pump.up or (source == "robot" and rally is None and self.report_turns[text] > 0)):
             return
         if self._live_off():  # he'd only note it and skip it: nothing sent, no gap used up
+            return
+        if rally is not None:  # answering him back: what it reads as, else the kind asked for
+            reply_to, kind_asked = rally
+            intent = self.banter.kind_of(reply) or kind_asked
+            if intent == "appy_about" and intent not in getattr(self.dummy.link, "talk_intents", ()):
+                return
+            print(f"[robots] Dummy <- {intent} (reply to {reply_to}): {reply!r}")
+            self.run(lambda: self.dummy.link.say(reply, intent=intent, reply_to=reply_to))
             return
         about = source in ("voice", "text") and names_robot(text or "") == "dummy"
         if not (tag := self.banter.tag(reply, tudor_asked=self._tudor_asked, about_turn=about,
@@ -350,11 +394,35 @@ class Robots:
         elif kind == "report":
             self.banter.report_came()  # no dig at him for 2 min, answered or not
             now = self.clock()
-            if self.mode() == "banter" and now - self.last_report >= self.report_gap:
+            if self.mode() == "banter" and (rally := self._rally(ev)) is not None:
+                text, reply_to, kind_asked = rally
+                self.last_report = now
+                self.rally_turns.setdefault(text, []).append((reply_to, kind_asked))
+                self.queue_turn(text)
+            elif self.mode() == "banter" and now - self.last_report >= self.report_gap:
                 self.last_report = now
                 text = report_text("report", "", ev)
                 self.report_turns[text] += 1
                 self.queue_turn(text)
+
+    def _rally(self, ev: dict) -> tuple[str, int | None, str] | None:
+        """(turn text, reply_to, kind) if Appy answers this report back, else None. Only his
+        answers to Appy that say their round (a Dummy with rallies), with Live on."""
+        if "round" not in ev or ev.get("at") != "appy" or self._live_off():
+            return None
+        if ev.get("ended"):
+            chance, reply_to = LAST_WORD_CHANCE[self.chatty_level], None
+        else:
+            chances = RALLY_CHANCE[self.chatty_level]
+            n = int(_num(ev.get("round"), 1))
+            chance, reply_to = (chances[n - 1] if 1 <= n <= len(chances) else 0.0), ev.get("seq")
+        if self.rng.random() >= chance:
+            return None
+        takes = getattr(self.dummy.link, "talk_intents", ())
+        kinds = [k for k in self.rally_kinds if k != "appy_about" or k in takes] or ["appy_tease"]
+        kind = self.rng.choice([k for k in kinds if k != self.rally_last] or kinds)
+        self.rally_last = kind
+        return rally_text(ev, kind), reply_to, kind
 
     def _live_changed(self, ev: dict) -> None:
         """His "live" event: Appy's lines to him wait while it's off; an arm link lost is told."""
