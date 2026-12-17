@@ -153,6 +153,31 @@ def said_to_dummy(say: str) -> str:
     return req[1]["say"] if req and req[0] == "dummy" else say
 
 
+_CHATTY = re.compile(r"\bchatt(?:y|iness|er)\b", re.IGNORECASE)
+_CHATTY_QUESTION = re.compile(r"^\s*(?:(?:appy|hey)\W+)?(?:are|is|was|were|what|why|how|do|does|did)\b|\?\s*$",
+                              re.IGNORECASE)
+_CHATTY_MAX = re.compile(r"\b(?:max(?:imum|ed)?|full|all\s+the\s+way|crank\w*|highest|turn\w*\s+(?:it\s+|the\s+\w+\s+)?up)\b",
+                         re.IGNORECASE)
+_CHATTY_OFF = re.compile(r"\b(?:off|normal|stop\w*|disable\w*|enough|no\s+more|quiet\w*|down)\b",
+                         re.IGNORECASE)
+_CHATTY_ON = re.compile(r"\b(?:on|enable\w*|start\w*|be|go|switch\w*|mode)\b", re.IGNORECASE)
+
+
+def chatty_request(text: str) -> str | None:
+    """The chatty level ("max", "test" or "off") Tudor asks Appy for, or None (a question about it,
+    or chatty not as a mode: "you're chatty today")."""
+    said = text.replace("’", "'").strip()
+    if not _CHATTY.search(said) or _CHATTY_QUESTION.search(said):
+        return None
+    if _CHATTY_MAX.search(said):
+        return "max"
+    if _CHATTY_OFF.search(said):
+        return "off"
+    if _CHATTY_ON.search(said):
+        return "test"
+    return None
+
+
 def robot_request(text: str, cheers: bool = True) -> tuple[str, dict] | None:
     """(tool, args) for a clear request about Dummy, or None. cheers=False: orders only (no praise,
     thanks or scolding)."""

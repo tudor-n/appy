@@ -858,13 +858,19 @@ def fifi(say: str = "") -> str:
     return _robots.tool_fifi(say) if _robots else _NO_ROBOTS
 
 
+def robot_chatty(level: str = "max") -> str:
+    return _robots.tool_robot_chatty(level) if _robots else _NO_ROBOTS
+
+
 def robot_call(text: str) -> "ForcedCall | None":
     """The forced call for a clear request about Dummy (robots/intents.py): only in banter, and
     only while Dummy is set up. In focus Tudor talks to Dummy himself. The command is pinned:
     Dummy's own matcher reads it, so the model's rewording ("retrieve the pliers") can't lose it."""
     if _robots is None or _robots.dummy is None or _mode["value"] != "banter":
         return None
-    from robots.intents import robot_request
+    from robots.intents import chatty_request, robot_request
+    if level := chatty_request(text):  # testing him and Dummy: Tudor asks Appy, not Dummy
+        return ForcedCall("robot_chatty", {"level": level}, pinned=("level",))
     if not (req := robot_request(text)):
         return None
     name, args = req
@@ -1224,6 +1230,7 @@ TOOL_MAP = {
     "dummy": dummy,
     "dummy_power": dummy_power,
     "robot_status": robot_status,
+    "robot_chatty": robot_chatty,
     "fifi": fifi,
 }
 

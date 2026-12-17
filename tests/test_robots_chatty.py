@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import unittest
+import unittest.mock
 
 import presence
 import robots as robots_pkg
@@ -189,3 +190,132 @@ class SafetyIsTheSameTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LevelTests(unittest.TestCase):
+    """Tudor, 14 Dec: Appy's chattiness to maximum, by asking him, to debug Dummy's Live and life.
+    The level changes at runtime: off (normal), test (APPY_ROBOTS_CHATTY=1) and max."""
+
+    def test_max_takes_every_gap_away_and_off_puts_them_back(self):
+        from robots import MAX_REPORT_GAP_S
+        from robots.banter import MAX_NO_TEASE_AFTER_REPORT_S, MAX_OWN_GAP_S, MAX_PRAISE_GAP_S, MAX_TEASE_GAP_S
+        r, _, _, _, _ = robots(False)
+        self.assertEqual(r.chatty_level, "off")
+        r.set_chatty("max")
+        self.assertEqual((r.chatty, r.chatty_level, r.report_gap), (True, "max", MAX_REPORT_GAP_S))
+        b = r.banter
+        self.assertEqual((b.tease_gap, b.own_gap, b.praise_gap, b.after_report),
+                         (MAX_TEASE_GAP_S, MAX_OWN_GAP_S, MAX_PRAISE_GAP_S, MAX_NO_TEASE_AFTER_REPORT_S))
+        r.set_chatty("test")
+        self.assertEqual((r.report_gap, b.tease_gap), (CHATTY_REPORT_GAP_S, CHATTY_TEASE_GAP_S))
+        r.set_chatty("off")
+        self.assertEqual((r.chatty, r.report_gap, b.tease_gap, b.after_report),
+                         (False, REPORT_GAP_S, TEASE_GAP_S, NO_TEASE_AFTER_REPORT_S))
+
+    def test_max_answers_every_report_and_digs_right_after_one(self):
+        r, dummy, turns, _, clock = robots(False)
+        r.set_chatty("max")
+        for _ in range(3):
+            r.on_dummy_event({"kind": "report", "did": "shook his head"})
+        self.assertEqual(len(turns), 3)
+        self.assertIn("A light dig at him is fine", r.hint("how's dummy", "voice"))
+        r.turn_started("how's dummy", "voice")
+        r.turn_done(TEASE)
+        self.assertEqual(dummy.link.said[-1], (TEASE, "appy_tease"))
+
+    def test_the_rules_stay_at_max(self):
+        r, dummy, turns, box, _ = robots(False, mode="focus")
+        r.set_chatty("max")
+        r.on_dummy_event({"kind": "report", "did": "shook his head"})
+        r.turn_started("how's dummy", "voice")
+        r.turn_done(TEASE)
+        self.assertEqual((turns, dummy.link.said), ([], []))  # never in focus
+        box["mode"] = "banter"
+        r.on_dummy_event({"kind": "live", "on": False})
+        r.turn_started("how's dummy", "voice")
+        r.turn_done(TEASE)
+        self.assertEqual(dummy.link.said, [])  # never while Live is off
+
+    def test_the_tool_sets_it_says_so_and_tells_the_listeners(self):
+        r, _, _, _, _ = robots(False)
+        seen = []
+        r.on_chatty.append(seen.append)
+        out = json.loads(r.tool_robot_chatty("max"))
+        self.assertEqual((out.get("ok"), out.get("chatty")), (True, "max"))
+        self.assertEqual(seen, ["max"])
+        self.assertIn("error", json.loads(r.tool_robot_chatty("loud")))
+        self.assertEqual(r.chatty_level, "max")
+        self.assertEqual(json.loads(r.tool_robot_status("dummy"))["dummy"].get("chatty"), "max")
+        self.assertIn("robot_chatty", [s["function"]["name"] if "function" in s else s["name"]
+                                       for s in r.schemas()])
+
+    def test_the_env_can_start_it_at_max(self):
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            for value, level in (("1", "test"), ("max", "max"), ("0", "off"), ("", "off")):
+                r = Robots.build(None, lambda: "banter", lambda t: None,
+                                 env={"APPY_ROBOTS_CHATTY": value, "DUMMY_URL": "http://127.0.0.1:9"})
+                self.assertEqual(r.chatty_level, level, value)
+
+
+class AskingTests(unittest.TestCase):
+    def test_clear_requests(self):
+        from robots.intents import chatty_request
+        for said, level in (("turn your chattiness to max", "max"), ("max chatty mode", "max"),
+                            ("Appy, go full chatty with Dummy", "max"), ("crank the chattiness up", "max"),
+                            ("chatty mode to maximum please", "max"),
+                            ("turn on chatty mode", "test"), ("chatty test mode on", "test"),
+                            ("chatty mode off", "off"), ("stop being chatty", "off"),
+                            ("turn the chattiness back to normal", "off"), ("turn off chatty mode", "off")):
+            self.assertEqual(chatty_request(said), level, said)
+        for said in ("you're chatty today", "is chatty mode on?", "are you in chatty mode",
+                     "what's the weather", "max volume", "turn it off"):
+            self.assertIsNone(chatty_request(said), said)
+
+    def test_forced_while_dummy_is_set_up(self):
+        import tools
+        r, _, _, _, _ = robots(False)
+        tools.set_robots(r)
+        try:
+            call = tools.robot_call("max chatty mode please")
+            self.assertEqual((call.name, call.fallback_args), ("robot_chatty", {"level": "max"}))
+            self.assertIn("robot_chatty", tools.TOOL_MAP)
+        finally:
+            tools.set_robots(None)
+
+
+class RuntimeWiringTests(unittest.TestCase):
+    def test_the_idle_line_follows_the_level(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            r = presence.remarks_for(lambda s, t: None, lambda: "banter", None, {})
+            r.chatty_idle(True)
+            self.assertEqual(r._t.idle_s, CHATTY_IDLE_S)
+            r.chatty_idle(False)
+            self.assertEqual(r._t, LIVELY)
+            started = presence.remarks_for(lambda s, t: None, lambda: "banter", None,
+                                           {"APPY_ROBOTS_CHATTY": "max"})
+            self.assertEqual(started._t.idle_s, CHATTY_IDLE_S)
+            started.chatty_idle(False)
+            self.assertEqual(started._t, LIVELY)  # asked off after starting chatty: the normal hour
+
+    def test_main_follows_a_change(self):
+        import inspect
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("robots.on_chatty.append", src)
+        self.assertIn("presence.remarks.chatty_idle", src)
+        self.assertIn("devices_wake", src)
+
+
+class DummyDebugTests(unittest.TestCase):
+    def test_robot_status_says_when_his_limits_are_off(self):
+        # Dummy's page "No limits" (debug) and its hand check: set on his page only, never by Appy
+        r, dummy, _, _, _ = robots(False)
+        st = json.loads(r.tool_robot_status("dummy"))["dummy"]
+        self.assertNotIn("debug", st)  # an older Dummy, or limits on: nothing said
+        dummy.st = {**dummy.st, "debug": True, "hand_check": False}
+        st = json.loads(r.tool_robot_status("dummy"))["dummy"]
+        self.assertEqual((st["debug"], st["hand_check"]), (True, False))
+        self.assertIn("hand check", st["note"])
+        dummy.st = {**dummy.st, "debug": True, "hand_check": True}
+        st = json.loads(r.tool_robot_status("dummy"))["dummy"]
+        self.assertEqual((st["debug"], st["hand_check"]), (True, True))

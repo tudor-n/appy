@@ -40,6 +40,9 @@ LIVE_LOST_TEXT = ("[robot] Dummy's app just lost the link to his arm, so Live we
                   "orders and does nothing on his own until Live is on again (Tudor can switch it on "
                   "on his page, or say \"wake Dummy up\"). Tell Tudor in one short line, in plain "
                   "words. No greeting.")
+MAX_REPORT_GAP_S = 0.0  # chatty "max": every report of his is answered
+REPORT_GAPS = {"off": REPORT_GAP_S, "test": CHATTY_REPORT_GAP_S, "max": MAX_REPORT_GAP_S}
+CHATTY_LEVELS = tuple(REPORT_GAPS)
 CHATTY_ENV = "APPY_ROBOTS_CHATTY"
 CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you and Dummy spar every "
                  "minute or so instead of every quarter to full hour. If Tudor asks about it, or why "
@@ -47,7 +50,13 @@ CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you an
 
 
 def chatty_on(env) -> bool:
-    return env.get(CHATTY_ENV, "").strip() == "1"
+    return chatty_level(env) != "off"
+
+
+def chatty_level(env) -> str:
+    """APPY_ROBOTS_CHATTY: 1 is "test", max is "max", anything else "off"."""
+    value = env.get(CHATTY_ENV, "").strip().lower()
+    return "test" if value == "1" else "max" if value == "max" else "off"
 FOCUS_ERROR = "Focus mode: Tudor talks to Dummy himself (\"Dummy, ...\"); don't drive him now."
 
 
@@ -110,10 +119,12 @@ def report_text(kind: str, what: str, ev: dict) -> str:
 class Robots:
     def __init__(self, dummy: Dummy | None, fifi: Fifi, mode: Callable[[], str],
                  queue_turn: Callable[[str], None], put_heard: Callable[[str], None] | None = None,
-                 clock: Callable[[], float] = time.monotonic, run=None, chatty: bool = False):
+                 clock: Callable[[], float] = time.monotonic, run=None, chatty: bool | str = False):
         self.dummy, self.fifi = dummy, fifi
-        self.chatty = chatty  # APPY_ROBOTS_CHATTY: shorter gaps for testing, the same rules
-        self.report_gap = CHATTY_REPORT_GAP_S if chatty else REPORT_GAP_S
+        # APPY_ROBOTS_CHATTY, or Tudor asking (robot_chatty): shorter gaps for testing, the same rules
+        self.chatty_level = "test" if chatty is True else chatty or "off"
+        self.report_gap = REPORT_GAPS[self.chatty_level]
+        self.on_chatty: list[Callable[[str], None]] = []  # told the new level (presence, main)
         self.mode = mode
         self.queue_turn = queue_turn  # a "robot" self-started turn with this text
         self.put_heard = put_heard  # a line Dummy's mic heard, for the turn queue
@@ -131,7 +142,7 @@ class Robots:
         if dummy is not None:
             dummy.on_bedtime = self._bedtime
             dummy.breaks = lambda: self.pump.breaks
-        self.banter = Banter(clock, chatty)  # Appy's own lines to Dummy (robots/banter.py)
+        self.banter = Banter(clock, self.chatty_level)  # Appy's own lines to Dummy (robots/banter.py)
         self._turn = ("", "")  # the running turn's (text, source)
         self._tudor_asked = False  # the running turn passed a request of Tudor's on to Dummy
         # queued turns answering a Dummy "report", by text: two reports can read the same (QA 13 Dec)
@@ -145,12 +156,31 @@ class Robots:
         fifi = Fifi.from_env(env)
         print(f"[robots] Dummy {'at ' + dummy.link.url if dummy else 'off'}; "
               f"fifi {'at ' + fifi.link.url if fifi.online else 'not online yet'}")
-        chatty = chatty_on(env)
-        if chatty:
+        level = chatty_level(env)
+        if level == "test":
             print(f"[robots] chatty test mode on ({CHATTY_ENV}=1): Appy is invited to tease every "
                   f"{CHATTY_TEASE_GAP_S:.0f} s, his own orders every {CHATTY_OWN_GAP_S:.0f} s, "
                   f"Dummy's reports every {CHATTY_REPORT_GAP_S:.0f} s; the safety rules are unchanged")
-        return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=chatty)
+        elif level == "max":
+            print(f"[robots] chatty test mode on at max ({CHATTY_ENV}=max): no gaps; the safety rules "
+                  f"are unchanged")
+        return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=level)
+
+    @property
+    def chatty(self) -> bool:
+        return self.chatty_level != "off"
+
+    def set_chatty(self, level: str) -> None:
+        """Chatty test mode at runtime ("off", "test" or "max"): only the gaps change."""
+        self.chatty_level = level
+        self.report_gap = REPORT_GAPS[level]
+        self.banter.set_level(level)
+        print(f"[robots] chatty: {level}")
+        for listener in self.on_chatty:
+            try:
+                listener(level)
+            except Exception as e:  # a listener never stops the switch
+                print(f"[robots] chatty listener failed: {type(e).__name__}: {e}")
 
     def start(self) -> None:
         if self.pump:
@@ -460,6 +490,11 @@ class Robots:
                     "Is Dummy (or fifi) on, awake, busy, holding something? Call it every time you're "
                     "asked: earlier answers are out of date."),
                     {"robot": {"type": "string", "enum": ["dummy", "fifi"]}}, ["robot"]),
+                _schema("robot_chatty", (
+                    "Chatty test mode, for debugging you and Dummy together: 'max' (no gaps: you "
+                    "spar with him on every turn and answer every reaction of his), 'test' (short "
+                    "gaps) or 'off' (normal). Only when Tudor asks to change it."),
+                    {"level": {"type": "string", "enum": list(CHATTY_LEVELS)}}, ["level"]),
             ]
         if self.fifi.online:
             out.append(_schema("fifi", (
@@ -536,6 +571,17 @@ class Robots:
         return _json({"ok": True, "going": "Dummy is parking, then going limp; then his power goes "
                                            "off. You'll be told when it's done."})
 
+    def tool_robot_chatty(self, level: str = "max") -> str:
+        level = str(level or "").strip().lower()
+        if level not in CHATTY_LEVELS:
+            return _json({"error": f"No chatty level {level!r}: it's off, test or max."})
+        self.set_chatty(level)
+        return _json({"ok": True, "chatty": level, "note": {
+            "max": "Chatty test mode is at max: no gaps between your lines to Dummy and his "
+                   "reactions. Safety rules unchanged. Tell Tudor in one short line.",
+            "test": "Chatty test mode is on (short gaps). Tell Tudor in one short line.",
+            "off": "Chatty test mode is off: back to normal. Tell Tudor in one short line."}[level]})
+
     def outlet_guard(self, outlet: str, on) -> str | None:
         """Why the power strip mustn't cut this outlet now, or None: Dummy's outlet (or all of them)
         off while he holds himself up would drop the arm."""
@@ -568,11 +614,20 @@ class Robots:
         out = {"live": st.get("live"), "awake": bool(st.get("awake")) and not lost,
                "busy": st.get("busy"), "holding": st.get("held"),
                "arm": arm.get(st.get("arm"), st.get("arm")),
-               "takes_orders": bool(st.get("live")) and not lost and self.mode() == "banter"}
+               "takes_orders": bool(st.get("live")) and not lost and self.mode() == "banter",
+               "chatty": self.chatty_level}
+        notes = []
+        if st.get("debug"):  # his page's "No limits" (debugging): set there only, never by Appy
+            out["debug"], out["hand_check"] = True, st.get("hand_check") is not False
+            notes.append("Debug mode is on in his app: no limits on his reactions and idle moves"
+                         + ("" if out["hand_check"] else ", and his hand check is OFF: he moves even "
+                            "with a hand near him") + ".")
         if lost:
             out["note"] = ("His app is open but has lost the arm (its power was likely cut), so he "
                            "can't move. To wake him up, use dummy_power with on=true: it powers "
                            "the arm back on.")
+        if notes:
+            out["note"] = " ".join(([out["note"]] if "note" in out else []) + notes)
         return _json({"dummy": out})
 
     def tool_fifi(self, say: str) -> str:

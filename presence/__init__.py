@@ -195,12 +195,14 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             threading.Thread(target=say, args=due, daemon=True).start()
 
     timings = Timings() if calm else LIVELY
-    if env.get("APPY_ROBOTS_CHATTY", "").strip() == "1":  # testing the robots: Dummy's idle line soon
+    idle_off_s = timings.idle_s
+    if env.get("APPY_ROBOTS_CHATTY", "").strip().lower() in ("1", "max"):  # testing the robots: Dummy's idle line soon
         timings = dataclasses.replace(timings, idle_s=CHATTY_IDLE_S)
         print(f"[presence] chatty test mode (APPY_ROBOTS_CHATTY): Dummy's idle line after {CHATTY_IDLE_S:.0f} s")
     remarks = Remarks(spawn, mode, timings, clock=clock,
                       on_result=on_result, openers=openers, rng=rng,
                       **({"hour": hour} if hour is not None else {}))
+    remarks.idle_off_s = idle_off_s
     return remarks
 
 

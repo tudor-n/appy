@@ -29,6 +29,7 @@ docs/superpowers/specs/2026-12-04-remarks-design.md.
 """
 from __future__ import annotations
 
+import dataclasses
 import random
 import re
 import threading
@@ -182,6 +183,11 @@ _DEVICE_WORDS = {"dummy": "Dummy", "usb": "the USB ports"}
 
 
 class Remarks:
+    def chatty_idle(self, on: bool) -> None:
+        """Chatty test mode switched at runtime (robots.Robots.set_chatty): the idle line's wait."""
+        self._t = dataclasses.replace(self._t, idle_s=CHATTY_IDLE_S if on else self.idle_off_s)
+
+
     def __init__(self, on_due: Callable[..., None], mode: Callable[[], str],
                  timings: Timings = Timings(), clock: Callable[[], float] = time.monotonic,
                  log: Callable[[str], None] = print,
@@ -189,6 +195,7 @@ class Remarks:
                  openers=None, hour: Callable[[], int] = lambda: datetime.now().hour,
                  rng: random.Random | None = None):
         self._on_due, self._mode, self._t, self._clock, self._log = on_due, mode, timings, clock, log
+        self.idle_off_s = timings.idle_s  # the idle line's wait with chatty test mode off
         # presence.openers.OpenerClock (None: no openers, no event lines; APPY_OPENERS=0)
         self.openers, self._hour = openers, hour
         self._rng = rng or random.Random()

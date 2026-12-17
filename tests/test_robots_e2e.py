@@ -176,6 +176,50 @@ class DummyEndToEnd(unittest.TestCase):
         self.robots.tool_dummy_power(True)
         self.assertTrue(until(lambda: self.dummy.state().get("live"), 30))
 
+    def test_1b_live_off_holds_lines_and_debug_with_max_chatty(self):
+        # 14 Dec: Live off by hand is silent and holds Appy's lines; Dummy's page "No limits"
+        # (debug) with Appy's chatty max gives back-to-back reactions, each one answered
+        self.robots.tool_dummy_power(True)
+        self.assertTrue(until(lambda: self.dummy.state().get("live") and not self.dummy.state().get("busy"), 40))
+        self.assertTrue(until(lambda: self.dummy.link.live is True, 10))  # read on contact
+        self.addCleanup(lambda: (self.page_send({"type": "debug", "timing": False}),
+                                 self.robots.tool_dummy_power(True),
+                                 until(lambda: self.dummy.state().get("live")
+                                       and not self.dummy.state().get("busy"), 40)))
+        sent, say = [], self.dummy.link.say
+        self.dummy.link.say = lambda text, *a, **k: (sent.append((text, k.get("intent"))), say(text, *a, **k))[1]
+        self.page_send({"type": "live", "on": False})
+        self.assertTrue(until(lambda: self.dummy.link.live is False, 10), "no live event")
+        self.robots.turn_started("how's dummy", "voice")
+        self.robots.turn_done("Dummy? Still an overeager puppy, sir.")
+        time.sleep(1.5)
+        self.assertFalse([t for t in self.turns if "lost the link" in t], self.turns)  # by hand: silent
+        self.assertEqual(sent, [])  # the dig waited: Live is off
+        self.robots.tool_dummy_power(True)
+        self.assertTrue(until(lambda: self.dummy.link.live is True, 30))
+        if "debug" not in self.dummy.state():
+            self.skipTest("this Dummy has no debug switch (feat/life-debug)")
+        self.page_send({"type": "debug", "timing": True, "hand_check": False})
+        self.assertTrue(until(lambda: self.dummy.state().get("debug") is True, 5))
+        st = json.loads(self.robots.tool_robot_status("dummy"))["dummy"]
+        self.assertEqual((st.get("debug"), st.get("hand_check")), (True, False), st)
+        self.assertIn("max", self.robots.tool_robot_chatty("max"))
+        until(lambda: not self.dummy.state().get("busy"), 20)
+        before = len([t for t in self.turns if t.startswith("[robot] Dummy just")])
+        for line in ("Dummy? Still an overeager puppy, sir.", "Dummy, you clumsy toaster, sir."):
+            self.robots.turn_started("how's dummy", "voice")
+            self.robots.turn_done(line)
+            self.assertTrue(until(lambda: len([t for t in self.turns if t.startswith("[robot] Dummy just")])
+                                  > before, 25), self.turns)
+            before += 1
+            until(lambda: not self.dummy.state().get("moving"), 20)
+        answers = [t for t in self.turns if t.startswith("[robot] Dummy just")]
+        self.assertFalse([t for t in answers if "didn't come off" in t], answers)  # ran to the end
+        self.page_send({"type": "debug", "timing": False})
+        self.assertTrue(until(lambda: self.dummy.state().get("debug") is False
+                              and self.dummy.state().get("hand_check") is True, 5))
+        self.robots.tool_robot_chatty("off")
+
     def test_2_bedtime_parks_goes_limp_then_power_off(self):
         until(lambda: not self.dummy.state().get("busy"), 30)
         out = json.loads(self.robots.tool_dummy_power(False))

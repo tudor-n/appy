@@ -792,9 +792,19 @@ def main():
     # Dummy and the USB ports left on while he's away from the bench (4.4 PR 3): the strip is
     # read every few minutes, only while openers run
     devices_stop = threading.Event()
+    devices_wake = threading.Event()  # chatty switched (robot_chatty): the next read on the new beat
+    if presence.remarks is not None:
+        robots.on_chatty.append(lambda level: (presence.remarks.chatty_idle(level != "off"),
+                                               devices_wake.set()))
     if power_strip and presence.remarks is not None and presence.remarks.openers is not None:
         def watch_devices():
-            while not devices_stop.wait(CHATTY_DEVICES_EVERY_S if robots.chatty else DEVICES_EVERY_S):
+            while not devices_stop.is_set():
+                devices_wake.wait(CHATTY_DEVICES_EVERY_S if robots.chatty else DEVICES_EVERY_S)
+                if devices_stop.is_set():
+                    break
+                if devices_wake.is_set():
+                    devices_wake.clear()
+                    continue  # a new beat: wait it out (no read straight away)
                 try:
                     status_json = power_strip.status()
                     seen = {name: outlet_on(status_json, name) for name in ("dummy", "usb")}
@@ -1050,6 +1060,7 @@ def main():
         if alarms:
             alarms.stop()
         devices_stop.set()
+        devices_wake.set()
         if topics:
             topics.stop()
         log.end(reason=reason)
