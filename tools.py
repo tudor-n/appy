@@ -846,8 +846,8 @@ def dummy(say: str = "") -> str:
     return _robots.tool_dummy(say) if _robots else _NO_ROBOTS
 
 
-def dummy_power(on=True) -> str:
-    return _robots.tool_dummy_power(on) if _robots else _NO_ROBOTS
+def dummy_power(on=True, tudor_says_parked=False) -> str:
+    return _robots.tool_dummy_power(on, tudor_says_parked) if _robots else _NO_ROBOTS
 
 
 def robot_status(robot: str = "dummy") -> str:

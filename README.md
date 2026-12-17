@@ -265,7 +265,10 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
 - **Waking up and bedtime.** "Wake up Dummy" switches on the strip's `usb` and `dummy` outlets,
   waits for the arm, opens the DUMMY app, then Live on, the start pose and a stretch. "Put Dummy to
   bed" parks him, waits until he's limp, closes the app and switches his outlet off; power is
-  never cut from an arm holding itself up (the power strip tool refuses it too).
+  never cut from an arm holding itself up (the power strip tool refuses it too). A wake whose
+  arm never shows up (ESP32 unplugged) switches his outlet back off: nothing drove the motors.
+  With his app closed nobody can see whether he's limp, so bedtime cuts the power only on
+  Tudor's word (`dummy_power` with `tudor_says_parked`).
 - **Live is the gate.** Appy drives Dummy only while Live is on; switching it off by hand locks
   Appy out. Only the wake-up turns it on.
 - **Banter: Appy routes.** Everything said goes through Appy; he passes requests on with the

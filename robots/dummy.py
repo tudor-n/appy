@@ -32,6 +32,11 @@ DEFAULT_APP_CMD = "/usr/bin/python3 -I -S ~/.local/share/dummy/app/desktop/launc
 DEFAULT_CLOSE_CMD = "pkill -TERM -x dummy-desktop"  # the window quits like a close: it stops its server
 OUTLETS_ON = ("usb", "dummy")
 OUTLET_OFF = "dummy"
+# 16 Dec: refused, the model said "I'll cut it now" and then "I did": say what's still true, and the way out
+NO_APP_POWER_ON = ("Nothing was switched: his outlet is still on. Dummy's app isn't running, so I can't "
+                   "park him or see whether he's limp. If Tudor says he's parked or limp, call "
+                   "dummy_power again with on=false and tudor_says_parked=true; otherwise tell him "
+                   "the outlet is still on.")
 BED_CMD = "relax"  # the cmd of every /appy/sleep job (server.py appy_sleep)
 
 
@@ -193,8 +198,14 @@ class Dummy:
                 steps.append("power on")
         if down:
             if not self._wait(lambda: self.arm_present() or self.cancelled.is_set(), ARM_WAIT_S):
-                return fail(f"the arm didn't show up within {ARM_WAIT_S:.0f} s, on USB or Wi-Fi "
-                            "(is it plugged in?)")
+                why = f"the arm didn't show up within {ARM_WAIT_S:.0f} s, on USB or Wi-Fi (is it plugged in?)"
+                # nothing ever drove the motors, so his outlet can go off without dropping him (16 Dec:
+                # left on, nothing would cut it later with no app to say he's limp); USB stays, as at bedtime
+                if self.strip is not None:
+                    if err := _strip_error(self.strip.switch(OUTLET_OFF, False)):
+                        return fail(f"{why}; his outlet is still on: I couldn't switch it off: {err}")
+                    return fail(f"{why}; I switched his outlet back off")
+                return fail(why)
             steps.append("arm found")
         elif lost:  # on USB isn't enough: his app has to have reconnected to it
             if not self._wait(lambda: self.state().get("arm") == "up" or self.cancelled.is_set(),
@@ -222,18 +233,20 @@ class Dummy:
         return {"ok": True, "job": r.get("id"), "steps": steps}
 
     # ---------- going to bed ----------
-    def put_to_bed(self) -> dict:
+    def put_to_bed(self, tudor_says_parked: bool = False) -> dict:
         """Park, go limp, then (on the "done" event) close the app and cut his power.
         {"ok": True, "job": id} when the park has started; {"ok": True, "done": ...} when there was
-        nothing to park; {"error": why} otherwise (power left on)."""
+        nothing to park; {"error": why} otherwise (power left on). `tudor_says_parked` only counts
+        with his app closed, when nothing else can tell: an app that sees him holding outranks it."""
         if not self.lock.acquire(blocking=False):
             return {"error": "I'm already waking him up or putting him to bed"}
         try:
             st = self.state()
-            if "error" in st:  # no server: power off only if we just saw him limp
-                if self.last_state.get("limp") and self.clock() - self.last_state_at <= LIMP_FRESH_S:
+            if "error" in st:  # no server: power off only if we just saw him limp, or on Tudor's word
+                fresh = self.last_state.get("limp") and self.clock() - self.last_state_at <= LIMP_FRESH_S
+                if fresh or tudor_says_parked:
                     return {"ok": True, "done": self._power_off()}
-                return {"error": "Dummy's app isn't running, so I can't park him. I left his power on."}
+                return {"error": NO_APP_POWER_ON}
             if st.get("limp"):
                 return {"ok": True, "done": self._finish_bed()}
             if not st.get("live"):

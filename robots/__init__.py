@@ -23,7 +23,7 @@ from typing import Callable
 
 from robots.dummy import Dummy
 from robots.fifi import Fifi
-from robots.intents import is_cheer, robot_request, said_to_dummy
+from robots.intents import is_cheer, robot_request, said_to_dummy, says_parked
 from robots.link import EventPump
 from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, HINT, Banter
 from robots.router import Route, Router, names_robot, stop_target
@@ -68,6 +68,7 @@ def chatty_level(env) -> str:
     value = env.get(CHATTY_ENV, "").strip().lower()
     return "test" if value == "1" else "max" if value == "max" else "off"
 FOCUS_ERROR = "Focus mode: Tudor talks to Dummy himself (\"Dummy, ...\"); don't drive him now."
+TUDOR_SOURCES = ("voice", "text")  # a turn of Tudor's own words (main maps Dummy's mic to "voice")
 
 
 def _json(d: dict) -> str:
@@ -553,7 +554,11 @@ class Robots:
                 _schema("dummy_power", (
                     "Wake Dummy up (on=true: power, his app, Live on, start pose) or put him to bed "
                     "(on=false: park, go limp, power off). Only when Tudor asks."),
-                    {"on": {"type": "boolean"}}, ["on"]),
+                    {"on": {"type": "boolean"},
+                     "tudor_says_parked": {"type": "boolean", "description": (
+                         "Only with on=false, and only if Tudor himself just said Dummy is parked "
+                         "or limp: cuts his power even with his app closed. Never on your own guess.")}},
+                    ["on"]),
                 _schema("robot_status", (
                     "Is Dummy (or fifi) on, awake, busy, holding something? Call it every time you're "
                     "asked: earlier answers are out of date."),
@@ -611,10 +616,14 @@ class Robots:
                           "note": "He's doing it now: don't say it's done, you'll be told when he finishes."})
         return _json({"ok": True, "done": r.get("result")})
 
-    def tool_dummy_power(self, on=True) -> str:
+    def tool_dummy_power(self, on=True, tudor_says_parked=False) -> str:
         self._tudor_asked = True
         if isinstance(on, str):
             on = on.strip().lower() in ("true", "on", "1", "yes")
+        if isinstance(tudor_says_parked, str):
+            tudor_says_parked = tudor_says_parked.strip().lower() in ("true", "on", "1", "yes")
+        unheard = bool(tudor_says_parked) and not self._tudor_says_parked()
+        tudor_says_parked = bool(tudor_says_parked) and not unheard
         if self.mode() == "focus":
             return _json({"error": FOCUS_ERROR})
         if self.dummy is None:
@@ -628,10 +637,14 @@ class Robots:
             if r.get("already"):
                 return _json({"ok": True, "already": "Dummy is already awake and Live is on."})
             return _json({"error": r["error"]})
-        r = self._in_background(self.dummy.put_to_bed, self._bed_then)
+        r = self._in_background(lambda: self.dummy.put_to_bed(tudor_says_parked=tudor_says_parked),
+                                self._bed_then)
         if r is None:
             return _json({"ok": True, "going": "Putting Dummy to bed. You'll be told when it's done."})
         if "error" in r:
+            if unheard:
+                return _json({"error": r["error"] + " (tudor_says_parked only counts when Tudor himself "
+                                                    "says he's parked or limp, and he hasn't: ask him.)"})
             return _json({"error": r["error"]})
         if "done" in r:
             return _json({"ok": True, "done": r["done"]})
@@ -661,11 +674,20 @@ class Robots:
         st = self.dummy.state()
         if st.get("limp"):
             return None
-        if "error" in st:  # his app closed: he may still hold himself up, and nobody can tell
-            return ("Dummy's app isn't running, so I can't tell whether he's limp: cutting his power "
-                    "could drop the arm. Use dummy_power with on=false, or Tudor switches it himself.")
+        if "error" in st:  # his app closed: he may still hold himself up, and only Tudor can tell
+            if self._tudor_says_parked():
+                return None
+            return ("Nothing was switched: his outlet is still on. Dummy's app isn't running, so I "
+                    "can't tell whether he's limp: cutting his power could drop the arm. If Tudor says "
+                    "he's parked or limp, use dummy_power with on=false and tudor_says_parked=true; "
+                    "otherwise tell him the outlet is still on.")
         return ("Dummy is awake and holding himself up: cutting his power would drop the arm. "
                 "Use dummy_power with on=false: he parks and goes limp first.")
+
+    def _tudor_says_parked(self) -> bool:
+        """His word, not the model's: this message of Tudor's says Dummy is parked or limp."""
+        text, source = self._turn
+        return source in TUDOR_SOURCES and says_parked(text)
 
     def tool_robot_status(self, robot: str = "dummy") -> str:
         robot = str(robot or "dummy").strip().lower()
