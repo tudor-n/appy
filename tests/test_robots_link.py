@@ -96,6 +96,19 @@ class RobotLinkTests(unittest.TestCase):
         self.link.state()
         self.assertEqual(self.link.talk_intents, ())
 
+    def test_state_keeps_whether_live_is_on(self):
+        # 14 Dec: Live flapped off with the arm link; Appy holds its lines to him while it's off
+        self.assertIsNone(self.link.live)  # not known yet
+        self.robot.answers["/appy/state"] = {"live": False}
+        self.link.state()
+        self.assertIs(self.link.live, False)
+        self.robot.answers["/appy/state"] = {"live": True}
+        self.link.state()
+        self.assertIs(self.link.live, True)
+        self.robot.answers["/appy/state"] = {"awake": True}  # doesn't say: not known
+        self.link.state()
+        self.assertIsNone(self.link.live)
+
     def test_an_http_error_is_an_error_with_the_robots_words(self):
         self.robot.answers["/appy/wake"] = (403, {"ok": False, "result": "Appy only, from this computer"})
         self.assertEqual(self.link.wake(), {"error": "Appy only, from this computer"})
@@ -312,6 +325,15 @@ class EventPumpTests(unittest.TestCase):
         self.pump.poll_once()
         self.assertEqual(sum(r[1] == "/appy/state" for r in self.robot.requests), 2)
         self.assertEqual(self.pump.link.talk_intents, ())
+
+    def test_live_is_not_known_while_he_is_gone(self):
+        self.robot.answers["/appy/events"] = {"seq": 0, "events": []}
+        self.robot.answers["/appy/state"] = {"live": True}
+        self.pump.poll_once()
+        self.assertIs(self.pump.link.live, True)
+        self.robot.answers["/appy/events"] = (500, {})
+        self.pump.poll_once()
+        self.assertIsNone(self.pump.link.live)
 
     def test_a_new_boot_reads_what_he_takes_as_talk_again(self):
         # a quick close and reopen fails no poll: the new run (perhaps updated) is asked afresh

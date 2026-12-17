@@ -3,7 +3,7 @@ import json
 import unittest
 import unittest.mock
 
-from robots import Robots, report_text
+from robots import LIVE_LOST_GAP_S, Robots, report_text
 from robots.fifi import Fifi, OFFLINE
 
 
@@ -281,6 +281,7 @@ class FakeLink:
     def __init__(self):
         self.said, self.places = [], []
         self.talk_intents = ("appy_tease", "appy_praise", "appy_about")
+        self.live = None  # not known (RobotLink.live)
 
     def say(self, text, need_wake=False, intent="tudor_asked"):
         self.said.append((text, intent))
@@ -746,3 +747,68 @@ class DummyRestartTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveTests(unittest.TestCase):
+    """14 Dec: his arm link kept dropping, and with it Live (his app never turns it back on).
+    Appy's lines to him while Live is off only used up his reactions; a lost link is news."""
+
+    def test_no_lines_to_him_while_live_is_off(self):
+        r, dummy, _, _ = make_with_link()
+        r.on_dummy_event({"kind": "live", "on": False})
+        self.assertIs(dummy.link.live, False)
+        r.turn_started("how's dummy", "voice")
+        r.turn_done("Dummy? Still an overeager puppy, sir.")
+        self.assertEqual(dummy.link.said, [])
+        self.assertEqual(r.hint("how's dummy", "voice"), "")  # no dig invited that wouldn't reach him
+        r.on_dummy_event({"kind": "live", "on": True})
+        r.turn_started("how's dummy", "voice")
+        r.turn_done("Dummy? Still an overeager puppy, sir.")  # the dig held back used up no gap
+        self.assertEqual(dummy.link.said, [("Dummy? Still an overeager puppy, sir.", "appy_tease")])
+
+    def test_not_known_is_not_off(self):
+        r, dummy, _, _ = make_with_link()  # an older Dummy, or no state read yet
+        r.turn_started("how's dummy", "voice")
+        r.turn_done("Dummy? Still an overeager puppy, sir.")
+        self.assertEqual(len(dummy.link.said), 1)
+
+    def test_a_lost_arm_link_is_told_once_in_a_while(self):
+        r, dummy, turns, _ = make_with_link()
+        now = [1000.0]
+        r.clock = lambda: now[0]
+        r.on_dummy_event({"kind": "live", "on": False, "why": "link_lost"})
+        self.assertEqual(len(turns), 1)
+        self.assertIn("lost the link to his arm", turns[0])
+        self.assertIn("Live", turns[0])
+        r.on_dummy_event({"kind": "live", "on": True})
+        now[0] += 60
+        r.on_dummy_event({"kind": "live", "on": False, "why": "link_lost"})
+        self.assertEqual(len(turns), 1)  # flapping: not every drop
+        now[0] += LIVE_LOST_GAP_S
+        r.on_dummy_event({"kind": "live", "on": False, "why": "link_lost"})
+        self.assertEqual(len(turns), 2)
+
+    def test_live_off_by_hand_or_at_bedtime_says_nothing(self):
+        r, dummy, turns, _ = make_with_link()
+        r.on_dummy_event({"kind": "live", "on": False, "why": "page"})
+        dummy.st = {"live": False, "arm": "up"}
+        r.on_dummy_event({"kind": "live", "on": False})  # no why, his arm still there
+        self.assertEqual(turns, [])
+
+    def test_an_older_dummy_without_why_is_asked_about_the_arm(self):
+        r, dummy, turns, _ = make_with_link()
+        dummy.st = {"live": False, "arm": "lost"}
+        r.on_dummy_event({"kind": "live", "on": False})
+        self.assertEqual(len(turns), 1)
+
+    def test_only_in_banter(self):
+        r, dummy, turns, box = make_with_link("focus")
+        r.on_dummy_event({"kind": "live", "on": False, "why": "link_lost"})
+        self.assertEqual(turns, [])
+        self.assertIs(dummy.link.live, False)
+
+    def test_a_restart_forgets_it(self):
+        r, dummy, _, _ = make_with_link()
+        r.on_dummy_event({"kind": "live", "on": False})
+        r.dummy_restarted()
+        self.assertIsNone(dummy.link.live)
