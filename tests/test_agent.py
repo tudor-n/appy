@@ -1586,6 +1586,52 @@ class CacheFriendlyRequestTests(unittest.TestCase):
         self.assertEqual(len(client.calls), 2)
         self.assertEqual(" ".join(speaker.spoken), agent_mod.SKIPPED_FORCED_REPLY["memory_remember"])
 
+    def test_a_guess_skipped_twice_keeps_the_models_answer(self):
+        # live 16 Dec: a remark about fifi read as a spec; Gemma rightly didn't file it, twice,
+        # and its answer was thrown away for "That didn't get filed. Tell me again?"
+        ran = []
+        agent, client, speaker, ui = self._agent([
+            [text_chunk("[neutral] Waiting on parts is the worst. Nearly there, though.")],
+            [text_chunk("Hm.")],
+        ], ran)
+        run_quietly(agent, "fifi v1 is nearly done", force=ForcedCall("desk_add", None, guess=True))
+
+        self.assertEqual(ran, [])
+        self.assertEqual(len(client.calls), 2)  # still retried: "Fifi runs v2 firmware" is filed then
+        self.assertEqual(" ".join(speaker.spoken), "Waiting on parts is the worst. Nearly there, though.")
+        self.assertEqual(agent.messages[-1]["content"], "Waiting on parts is the worst. Nearly there, though.")
+
+    def test_a_skipped_guess_is_still_filed_by_the_retry(self):
+        ran = []
+        agent, client, speaker, _ = self._agent([
+            [text_chunk("V2 firmware, huh? Hopefully she behaves now.")],
+            [tool_chunk(0, "c1", "desk_add", '{"kind":"spec","project":"fifi","text":"Firmware: v2"}')],
+            [text_chunk("Filed.")],
+        ], ran)
+        run_quietly(agent, "Fifi runs v2 firmware", force=ForcedCall("desk_add", None, guess=True))
+        self.assertEqual([n for n, _ in ran], ["desk_add"])
+        self.assertEqual(speaker.spoken, ["Filed."])
+
+    def test_a_skipped_guess_that_claims_its_filed_says_it_wasnt(self):
+        # the reason desk_spec_call forces at all: "noted" with no call (live, 3 Dec)
+        for claim in ("Noted. I've added that to fifi's spec.", "Got it, I'll put that in the spec.",
+                      "Spec updated, sir.",
+                      # live 16 Dec replay, on "Fifi runs v2 firmware", with no call
+                      "I'll make a note of that. Fifi is officially running v2 firmware now."):
+            with self.subTest(claim):
+                ran = []
+                agent, client, speaker, _ = self._agent([[text_chunk(claim)], [text_chunk("Done.")]], ran)
+                run_quietly(agent, "fifi's amp is a MAX98357", force=ForcedCall("desk_add", None, guess=True))
+                self.assertEqual(ran, [])
+                self.assertEqual(" ".join(speaker.spoken), agent_mod.SKIPPED_FORCED_REPLY["desk_add"])
+
+    def test_an_empty_skipped_guess_says_it_wasnt_done(self):
+        ran = []
+        agent, client, speaker, _ = self._agent([[text_chunk("")], [text_chunk("Hm.")]], ran)
+        run_quietly(agent, "fifi's amp is a MAX98357", force=ForcedCall("desk_add", None, guess=True))
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(" ".join(speaker.spoken), agent_mod.SKIPPED_FORCED_REPLY["desk_add"])
+
     def test_the_forced_call_among_others_is_no_skip(self):
         ran = []
         agent, _, _, _ = self._agent([
