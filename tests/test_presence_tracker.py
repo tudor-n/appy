@@ -108,6 +108,29 @@ class TrackerTests(unittest.TestCase):
         tracks = self.tr.update([Person((0.82, 0.30, 0.95, 0.75), None)], 5.5)
         self.assertEqual(tracks[0].identity, "tudor")
 
+    def test_gone_out_of_view_at_the_side_a_lone_newcomer_in_the_doorway_is_not_him(self):
+        # live 18 Dec 2026: he was in the corner, at the right edge of the laptop's view and
+        # slipping in and out of it, when Gabi came in the door alone: Gabi got his name, and
+        # walking back out was his bye
+        corner_edge = (0.80, 0.44, 1.00, 0.99)
+        self.tr.update([Person(corner_edge, True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person((0.29, 0.54, 0.36, 0.84), None)], 3.0)
+        self.assertEqual(tracks[0].identity, "unknown")
+        self.assertIsNone(self.tr.tudor())
+
+    def test_gone_out_of_view_at_the_side_he_comes_back_from_that_side(self):
+        self.tr.update([Person((0.80, 0.44, 1.00, 0.99), True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person((0.93, 0.40, 1.00, 0.95), None)], 3.0)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_gone_out_of_view_at_the_left_the_right_edge_is_not_him(self):
+        self.tr.update([Person((0.00, 0.30, 0.15, 0.99), True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person((0.85, 0.40, 1.00, 0.95), None)], 3.0)
+        self.assertEqual(tracks[0].identity, "unknown")
+
     def test_long_after_losing_him_a_lone_person_is_not_him(self):
         self.tr.update([Person(DESK, True)], 0.0)
         self.tr.update([], 2.1)

@@ -40,6 +40,11 @@ SPLIT_BORN_IOU = 0.75 # ...and has moved off where it turned up
 OTHER_READS = 2
 REACQUIRE_S = 6.0     # a new person where he was lost, this soon after (or alone), is him: walk
                       # test 4 lost him 5 s between the desk and the door
+# ...but "alone" only counts anywhere when he was lost inside the view. Lost at the frame's side
+# (he walked out of it, into the corner), alone he's back only at that side: anyone else alone is
+# someone coming in (live 18 Dec 2026: from the corner's edge of the view, Gabi coming in the
+# door got his name, and Gabi walking out was his bye)
+SIDE_EDGE = 0.02
 
 
 def _area(b: Box) -> float:
@@ -68,6 +73,16 @@ def _near(a: Box, b: Box, margin: float = SPLIT_NEAR) -> bool:
     """Overlapping, or less than `margin` apart."""
     return (a[0] - margin < b[2] and b[0] - margin < a[2]
             and a[1] - margin < b[3] and b[1] - margin < a[3])
+
+
+def _side(b: Box) -> str | None:
+    """"left" or "right" when the box touches that side of the frame (walking in or out of
+    view there), else None."""
+    if b[0] <= SIDE_EDGE:
+        return "left"
+    if b[2] >= 1.0 - SIDE_EDGE:
+        return "right"
+    return None
 
 
 def inside(a: Box, area: Box) -> float:
@@ -198,8 +213,11 @@ class Tracker:
 
     def _reacquire(self, box: Box, now: float, alone: bool) -> str:
         """A new person right after he was lost is him: where he was lost, or anywhere if
-        they're the only one in view (walking off with his back turned, walk test)."""
+        they're the only one in view (walking off with his back turned, walk test). Lost at the
+        side of the frame, alone counts only at that side (see SIDE_EDGE)."""
         lost = self._lost_tudor
+        side = _side(lost.box) if lost else None
+        alone = alone and (side is None or _side(box) == side)
         if lost and now - lost.at <= REACQUIRE_S and (alone or iou(lost.box, box) >= MATCH_IOU) \
                 and self.tudor() is None:
             self._lost_tudor = None
