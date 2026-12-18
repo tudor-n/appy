@@ -143,13 +143,19 @@ class TagTests(unittest.TestCase):
                      "some precision any day.",
                      "He's just listening intently, as if he understands the conversation.",
                      "Dummy's nothing but a fancy desk lamp, sir.", "Dummy's not exactly a genius, sir.",
-                     "Dummy's pretending to follow along again."]:
+                     "Dummy's pretending to follow along again.",
+                     # live 18 Dec: rally answers that went as praise
+                     "Don't act like you understand me, Dummy. You're just a collection of servos and attitude.",
+                     "Fine, Dummy, you've got some personality. Just don't let it go to your head.",
+                     "Careful, boss, or he'll start thinking he's actually useful.",
+                     "Dummy's only a bunch of wires with opinions."]:
             self.assertEqual((self.b.tag(line, about_turn=True) or ("",))[0], "appy_tease", line)
             self.c.t += 1
         for line in ["Dummy's holding the cables for you, sir.", "He's got a lot of energy today, sir.",
                      "Dummy is mostly at his perch these days.", "He's just trying to be helpful, sir.",
                      "Dummy has a lot of personality, sir.", "He waved as if on cue.",
-                     "Dummy's listening, sir."]:
+                     "Dummy's listening, sir.", "He's actually useful today, sir.",
+                     "Dummy's sorting a collection of screws for you.", "He knows the way to your desk."]:
             self.assertNotEqual((self.b.tag(line, about_turn=True) or ("",))[0], "appy_tease", line)
 
     def test_a_robot_turn_sends_digs_and_praise_but_not_plain_talk(self):

@@ -141,6 +141,30 @@ class RallyTests(unittest.TestCase):
         answer(r, turns[-1], "He does that every time, sir.")
         self.assertEqual(dummy.link.said, [("He does that every time, sir.", "appy_about", 6)])
 
+    def test_a_roast_asked_as_praise_never_goes_as_praise(self):
+        # live 18 Dec: asked for a grudging compliment, Gemma roasted him, and the line went as
+        # appy_praise (he bounced, pleased). Praise goes only when the line reads as praise.
+        for line, intent in (
+                ("Don't act like you understand me, Dummy. You're just a collection of servos and attitude.",
+                 "appy_tease"),
+                ("Fine, Dummy, you've got some personality. Just don't let it go to your head.", "appy_tease"),
+                ("Careful, boss, or he'll start thinking he's actually useful.", "appy_tease"),
+                ("Well, Dummy, that was a move.", "appy_about"),  # nothing to read: neutral, not praise
+                ("Not bad, Dummy, I'll give you that.", "appy_praise")):
+            r, dummy, turns, _ = make()
+            r.rally_kinds = ("appy_praise",)
+            r.on_dummy_event(report(9, 1))
+            answer(r, turns[-1], line)
+            self.assertEqual(dummy.link.said, [(line, intent, 9)], line)
+
+    def test_unread_praise_is_dropped_for_a_dummy_without_plain_talk(self):
+        r, dummy, turns, _ = make()
+        dummy.link.talk_intents = ("appy_tease", "appy_praise")
+        r.rally_kinds = ("appy_praise",)
+        r.on_dummy_event(report(9, 1))
+        answer(r, turns[-1], "Well, Dummy, that was a move.")
+        self.assertEqual(dummy.link.said, [])
+
     def test_appy_about_only_to_a_dummy_who_takes_it(self):
         r, dummy, turns, _ = make()
         dummy.link.talk_intents = ("appy_tease", "appy_praise")

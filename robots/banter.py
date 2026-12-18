@@ -23,15 +23,20 @@ isn't sent: a head tilt at every finished job is noise. A line holding an order 
 (an order of Appy's too soon): it goes as an order, a dig or praise, or not at all. Nothing goes on
 a turn that passed a request of Tudor's on: what Appy says then is about Tudor's request.
 
-Found in code (Gemma doesn't tag its own lines). The wording is the model's; `hint()` is the
-framing it gets on turns that are about Dummy.
+Whether a line is a dig, praise, plain talk or not about him at all is judged by the model in a side
+call (robots/tone.py: `classify`), in the turn's context. The regexes below are only the fallback for
+when it doesn't answer, and the gate before it (a line that neither names him nor answers a turn about
+him is never sent, so it costs no call). An order of Appy's own is still found in code (gesture_order).
+The wording is the model's; `hint()` is the framing it gets on turns that are about Dummy.
 """
 import re
+import threading
 import time
 from typing import Callable
 
 from robots.intents import robot_request
 from robots.router import without_common_dummy
+from robots.tone import ABOUT, NOT_ABOUT, PRAISE, TEASE
 
 TEASE_GAP_S = 15 * 60.0
 OWN_GAP_S = 30 * 60.0
@@ -82,6 +87,16 @@ _TEASE = re.compile(
     r"(?:precision|accuracy|brains|sense|competence|skill)|"
     r"as\s+if\s+(?:he|you)\s+(?:actually\s+|really\s+)?(?:understands?|knows?|gets?|follows?|has\s+a\s+clue)|"
     r"pretend\w*\s+to\s+(?:understand|follow|listen|know)|"
+    # live 18 Dec, rally answers that went as praise: "don't act like you understand me", "just a
+    # collection of servos and attitude", "he'll start thinking he's actually useful", "don't let
+    # it go to your head"
+    r"(?:act|acts|acting|pretend\w*)\s+(?:like|as\s+if|as\s+though)\s+(?:you|he)\s+(?:actually\s+|really\s+)?"
+    r"(?:understands?|knows?|gets?|follows?)|"
+    r"(?:just|only|merely)\s+an?\s+(?:collection|bunch|pile|box|heap|handful|tangle|set)\s+of\s+(?:\w+\s+)?"
+    r"(?:servos|wires|parts|motors|gears|bolts|plastic|metal|scrap)|"
+    r"think\w*\s+(?:he's|he\s+is|you're|you\s+are)\s+(?:actually|really)\s+"
+    r"(?:useful|smart|clever|bright|helpful|competent|important|talented)|"
+    r"go(?:es|ing)?\s+to\s+(?:your|his)\s+head|"
     r"not\s+exactly\s+(?:a\s+)?(?:genius|brilliant|bright|subtle|graceful|precise)|"
     rf"{_NAME}\W+(?:sit|stay|fetch|heel|speak)(?=\W*(?:$|[.!?]))|(?:sit|stay|fetch|heel)\W+{_NAME})\b",
     re.IGNORECASE | re.MULTILINE)
@@ -118,8 +133,12 @@ def gesture_order(text: str) -> str | None:
 
 
 class Banter:
-    def __init__(self, clock: Callable[[], float] = time.monotonic, chatty: bool | str = False):
+    def __init__(self, clock: Callable[[], float] = time.monotonic, chatty: bool | str = False,
+                 classify: Callable[[str, str], str | None] | None = None):
         self.clock = clock
+        # the model's verdict on a line (robots/tone.IntentClassifier); None: the regexes only
+        self.classify = classify
+        self.lock = threading.Lock()  # tag() runs on Robots' send worker; hint() on the turn's thread
         self.set_level("test" if chatty is True else chatty or "off")
         never = float("-inf")
         self.last = {"appy_tease": never, "appy_own": never, "appy_praise": never}
@@ -131,9 +150,14 @@ class Banter:
 
     def report_came(self) -> None:
         """Dummy sent a "report": no tease for NO_TEASE_AFTER_REPORT_S (said or not)."""
-        self.last_report = self.clock()
+        with self.lock:
+            self.last_report = self.clock()
 
     def tease_ok(self) -> bool:
+        with self.lock:
+            return self._tease_ok()
+
+    def _tease_ok(self) -> bool:
         now = self.clock()
         return (now - self.last["appy_tease"] >= self.tease_gap
                 and now - self.last_report >= self.after_report)
@@ -143,43 +167,80 @@ class Banter:
         return HINT + (" A light dig at him is fine." if self.tease_ok() else
                        " Don't tease him this time.")
 
+    def judge(self, reply: str, context: str = "") -> str | None:
+        """The model's verdict on a line (TEASE, PRAISE, ABOUT or NOT_ABOUT), or None: no classifier,
+        or it didn't answer."""
+        if self.classify is None:
+            return None
+        try:
+            return self.classify(reply, context)
+        except Exception as e:  # a classifier must never cost the line
+            print(f"[robots] intent classifier crashed ({type(e).__name__}: {e}); using the patterns")
+            return None
+
     @staticmethod
-    def kind_of(reply: str) -> str | None:
-        """"appy_tease" or "appy_praise" for a line, else None; no gaps, nothing used up (a rally's
-        answer: robots.Robots._after_reply)."""
+    def pattern_kind(reply: str) -> str | None:
+        """The regexes' reading: "appy_tease" or "appy_praise", else None (the fallback)."""
         said = without_common_dummy((reply or "").replace("’", "'"))
-        return "appy_tease" if _TEASE.search(said) else "appy_praise" if _PRAISE.search(said) else None
+        return TEASE if _TEASE.search(said) else PRAISE if _PRAISE.search(said) else None
+
+    def kind_of(self, reply: str, context: str = "", verdict: str | None = None) -> str | None:
+        """"appy_tease" or "appy_praise" for a line, else None; no gaps, nothing used up (a rally's
+        answer: robots.Robots._after_reply). The model's verdict (`verdict`, else asked for here),
+        the regexes if it has none."""
+        verdict = verdict or self.judge(reply, context)
+        if verdict is None:
+            return self.pattern_kind(reply)
+        return verdict if verdict in (TEASE, PRAISE) else None
 
     def tag(self, reply: str, tudor_asked: bool = False, about_turn: bool = False,
-            robot_turn: bool = False) -> tuple[str, str] | None:
+            robot_turn: bool = False, context: str = "") -> tuple[str, str] | None:
         """(intent, text) for Dummy, or None: what Appy's line `reply` is to him.
         `tudor_asked`: this turn passed on a request of Tudor's: nothing (what Appy says of it is
         Tudor's request said back, "Told Dummy he's a good boy, sir.", not a dig of Appy's).
-        `about_turn`: Tudor's line was about Dummy, so "he" in the reply is him.
-        `robot_turn`: the turn answers a robot job's result (plain talk isn't sent)."""
+        `about_turn`: the turn was about Dummy (Tudor's line, or his job's result), so "he" in the
+        reply is him. `robot_turn`: the turn answers a robot job's result (plain talk isn't sent).
+        `context`: what Appy was answering, for the model's verdict."""
         reply = (reply or "").strip()
         if not reply or tudor_asked:
             return None
         said = without_common_dummy(reply.replace("’", "'"))
         named = bool(_DUMMY.search(said))
         if not (named or about_turn):
-            return None
-        now = self.clock()
-        if (order := gesture_order(said)) and now - self.last["appy_own"] >= self.own_gap:
-            self.last["appy_own"] = now
-            return "appy_own", order
-        if _TEASE.search(said):  # on a turn about him, a dig is about him, "he" or not
-            if now - self.last_report < self.after_report:
-                return None  # a dig in reply to his report: no bickering loop
-            self.last["appy_tease"] = now
-            return "appy_tease", reply
-        if not (named or _HE.search(said)):
+            return None  # neither names him nor answers a turn about him: no call for the verdict
+        order = gesture_order(said)
+        with self.lock:
+            if order and self.clock() - self.last["appy_own"] >= self.own_gap:
+                self.last["appy_own"] = self.clock()
+                return "appy_own", order
+        # an order of his own too soon is still judged: "Dummy, dance, you overeager puppy" is a dig
+        verdict = self.judge(reply, context)
+        if verdict is None:
+            verdict = self._pattern_verdict(said, named)
+        if verdict == NOT_ABOUT:
             return None  # an answer to Tudor ("Yes.", "Sunny, 12 degrees, sir."), not about him
-        if _PRAISE.search(said):
-            self.last["appy_praise"] = now
-            return "appy_praise", reply
+        with self.lock:
+            now = self.clock()
+            if verdict == TEASE:
+                if now - self.last_report < self.after_report:
+                    return None  # a dig in reply to his report: no bickering loop
+                self.last["appy_tease"] = now
+                return TEASE, reply
+            if verdict == PRAISE:
+                self.last["appy_praise"] = now
+                return PRAISE, reply
         # a job's result, or an order (Tudor's, or one of Appy's too soon): never plain talk. His
         # praise, thanks or a scold from Appy ("Thanks, Dummy.") isn't an order
         if robot_turn or any(robot_request(x, cheers=False) for x in _sentences(said)):
             return None
-        return "appy_about", reply
+        return ABOUT, reply
+
+    @staticmethod
+    def _pattern_verdict(said: str, named: bool) -> str:
+        """The regexes' verdict, as the model's would be (the fallback): on a turn about him, a dig is
+        about him, "he" or not; anything else needs his name or "he"."""
+        if _TEASE.search(said):
+            return TEASE
+        if not (named or _HE.search(said)):
+            return NOT_ABOUT
+        return PRAISE if _PRAISE.search(said) else ABOUT

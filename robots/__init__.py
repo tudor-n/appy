@@ -26,6 +26,7 @@ from robots.fifi import Fifi
 from robots.intents import is_cheer, robot_request, said_to_dummy, says_parked
 from robots.link import EventPump
 from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, HINT, Banter
+from robots.tone import ABOUT, PRAISE, TEASE
 from robots.router import Route, Router, names_robot, stop_target
 
 QUICK_ANSWER_S = 2.5  # a wake-up or bedtime that fails at once is answered in the tool result
@@ -144,7 +145,8 @@ def _report_head(ev: dict) -> str:
 class Robots:
     def __init__(self, dummy: Dummy | None, fifi: Fifi, mode: Callable[[], str],
                  queue_turn: Callable[[str], None], put_heard: Callable[[str], None] | None = None,
-                 clock: Callable[[], float] = time.monotonic, run=None, chatty: bool | str = False):
+                 clock: Callable[[], float] = time.monotonic, run=None, chatty: bool | str = False,
+                 classify: Callable[[str, str], str | None] | None = None):
         self.dummy, self.fifi = dummy, fifi
         # APPY_ROBOTS_CHATTY, or Tudor asking (robot_chatty): shorter gaps for testing, the same rules
         self.chatty_level = "test" if chatty is True else chatty or "off"
@@ -167,7 +169,8 @@ class Robots:
         if dummy is not None:
             dummy.on_bedtime = self._bedtime
             dummy.breaks = lambda: self.pump.breaks
-        self.banter = Banter(clock, self.chatty_level)  # Appy's own lines to Dummy (robots/banter.py)
+        # Appy's own lines to Dummy (robots/banter.py), judged by the model (robots/tone.py)
+        self.banter = Banter(clock, self.chatty_level, classify)
         self._turn = ("", "")  # the running turn's (text, source)
         self._tudor_asked = False  # the running turn passed a request of Tudor's on to Dummy
         # queued turns answering a Dummy "report", by text: two reports can read the same (QA 13 Dec)
@@ -181,7 +184,8 @@ class Robots:
         self._stop_beat = threading.Event()
 
     @classmethod
-    def build(cls, power_strip, mode, queue_turn, put_heard=None, env=os.environ) -> "Robots":
+    def build(cls, power_strip, mode, queue_turn, put_heard=None, env=os.environ,
+              classify=None) -> "Robots":
         dummy = Dummy.from_env(power_strip, env)
         fifi = Fifi.from_env(env)
         print(f"[robots] Dummy {'at ' + dummy.link.url if dummy else 'off'}; "
@@ -194,7 +198,7 @@ class Robots:
         elif level == "max":
             print(f"[robots] chatty test mode on at max ({CHATTY_ENV}=max): no gaps; the safety rules "
                   f"are unchanged")
-        return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=level)
+        return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=level, classify=classify)
 
     @property
     def chatty(self) -> bool:
@@ -275,24 +279,43 @@ class Robots:
             return
         if self._live_off():  # he'd only note it and skip it: nothing sent, no gap used up
             return
-        if rally is not None:  # answering him back: what it reads as, else the kind asked for
+        takes = getattr(self.dummy.link, "talk_intents", ())
+        if rally is not None:  # answering him back
             reply_to, kind_asked = rally
-            intent = self.banter.kind_of(reply) or kind_asked
-            if intent == "appy_about" and intent not in getattr(self.dummy.link, "talk_intents", ()):
+
+            def answer_back():
+                # what the model reads it as; it's said to him, so a line it finds plain (or not about
+                # him) is plain talk. Without the model, the patterns, else the kind asked for, but
+                # never praise unread (live 18 Dec: asked for a compliment, Gemma roasted him and he
+                # bounced, pleased)
+                verdict = self.banter.judge(reply, text)
+                if verdict is not None:
+                    intent, how = (verdict if verdict in (TEASE, PRAISE) else ABOUT), "model"
+                else:
+                    intent, how = self.banter.pattern_kind(reply), "patterns"
+                    intent = intent or (ABOUT if kind_asked == PRAISE else kind_asked)
+                if intent == ABOUT and intent not in takes:
+                    return
+                print(f"[robots] Dummy <- {intent} (reply to {reply_to}, by the {how}): {reply!r}")
+                self.dummy.link.say(reply, intent=intent, reply_to=reply_to)
+            self.run(answer_back)
+            return
+        # Tudor's line about him, or his job's result ("[robot] Dummy finished ...": "he" is him)
+        about = source in ("voice", "text", "robot") and names_robot(text or "") == "dummy"
+        tudor_asked = self._tudor_asked
+
+        def send():
+            # judged and sent here, off the turn's thread: the model's verdict is a side call
+            if not (tag := self.banter.tag(reply, tudor_asked=tudor_asked, about_turn=about,
+                                           robot_turn=source == "robot", context=text)):
                 return
-            print(f"[robots] Dummy <- {intent} (reply to {reply_to}): {reply!r}")
-            self.run(lambda: self.dummy.link.say(reply, intent=intent, reply_to=reply_to))
-            return
-        about = source in ("voice", "text") and names_robot(text or "") == "dummy"
-        if not (tag := self.banter.tag(reply, tudor_asked=self._tudor_asked, about_turn=about,
-                                       robot_turn=source == "robot")):
-            return
-        intent, line = tag
-        if intent == "appy_about" and intent not in getattr(self.dummy.link, "talk_intents", ()):
-            # QA 13 Dec: an older Dummy acts on a command phrase in it ("Dummy's up." moved the arm)
-            return
-        print(f"[robots] Dummy <- {intent}: {line!r}")
-        self.run(lambda: self.dummy.link.say(line, intent=intent))
+            intent, line = tag
+            if intent == ABOUT and intent not in takes:
+                # QA 13 Dec: an older Dummy acts on a command phrase in it ("Dummy's up." moved the arm)
+                return
+            print(f"[robots] Dummy <- {intent}: {line!r}")
+            self.dummy.link.say(line, intent=intent)
+        self.run(send)
 
     # ---------- what's heard ----------
     def route(self, text: str, source: str, at: float | None = None) -> Route:
