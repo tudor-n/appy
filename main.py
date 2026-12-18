@@ -920,9 +920,10 @@ def main():
                     now = datetime.now()
                     text, hint = greeting_seeds.split_note(user_input)  # the hello's seed
                     greeting = source in ("startup", "presence")  # a hello: always a title
-                    agent.run_turn(text, hint=address.join(hint, titles.pick(tools.current_mode(),
-                                                                             greeting),
-                                                           robots.hint(text, source)),
+                    # answering Dummy back: no "sir" note, its "him" would be Dummy
+                    title = ("" if robots.answers_dummy(text, source)
+                             else titles.pick(tools.current_mode(), greeting))
+                    agent.run_turn(text, hint=address.join(hint, title, robots.hint(text, source)),
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),

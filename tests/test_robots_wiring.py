@@ -496,6 +496,13 @@ class MainWiringSourceTests(unittest.TestCase):
         self.assertIn("presence.on_place(robots.place_changed)", src)
         self.assertIn("robots.place = presence.place", src)
 
+    def test_a_turn_answering_dummy_gets_no_title(self):
+        # live 18 Dec: the "call him 'sir'" note on a rally's turn read as Dummy ("..., sir.")
+        import inspect
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn('"" if robots.answers_dummy(text, source)', src)
+
     def test_ready_made_lines_open_dummys_echo_window_too(self):
         # QA 12 Dec: say_ready ("copy that", "pair the tablet") spoke without telling the robots,
         # so Dummy's mic took Appy's voice for Tudor's

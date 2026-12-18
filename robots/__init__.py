@@ -112,13 +112,19 @@ def report_text(kind: str, what: str, ev: dict) -> str:
             f"one short line what went wrong, in plain words. No greeting.")
 
 
+# A rally's answer goes to Dummy, so it's said to him: "sir" and "boss" are Tudor's (live 18 Dec:
+# "Don't give me that look, sir. You know you're just a glorified arm", "Careful, boss, or he'll
+# start thinking he's actually useful" as answers to Dummy)
+TO_DUMMY = "You're talking to Dummy here, not Tudor: no sir or boss."
+
+
 def rally_text(ev: dict, kind: str) -> str:
     """A rally's turn: answer his report back (sent to him with reply_to)."""
     if ev.get("ended"):
         return (f"[robot] {_report_head(ev)}, and that's him done with it. Have the last word in one "
-                f"short line: {RALLY_ASK[kind]}, by name. No greeting.")
+                f"short line: {RALLY_ASK[kind]}, said to him by name. {TO_DUMMY} No greeting.")
     return (f"[robot] {_report_head(ev)}. You two are going at it: answer him back in one short "
-            f"line, {RALLY_ASK[kind]}, said to him or about him by name. No greeting.")
+            f"line, {RALLY_ASK[kind]}, said to him by name. {TO_DUMMY} No greeting.")
 
 
 def _report_head(ev: dict) -> str:
@@ -263,6 +269,13 @@ class Robots:
                         or (source in ("voice", "text") and names_robot(text or "") == "dummy"))):
             return ""
         return self.banter.hint()
+
+    def answers_dummy(self, text: str, source: str) -> bool:
+        """A self-started turn that answers one of Dummy's reports (a rally's or not): Appy is
+        talking back to Dummy, so main.py gives it no "sir"/"boss" note (address.py's "call him
+        'sir'" read as Dummy there: "Dummy, you overeager toaster, sir."). A job's result is told
+        to Tudor and keeps it."""
+        return source == "robot" and bool(self.rally_turns.get(text) or self.report_turns[text] > 0)
 
     def _after_reply(self, reply: str) -> None:
         """What Appy just said about Dummy (a dig, a compliment, an order of his own, or plain talk)

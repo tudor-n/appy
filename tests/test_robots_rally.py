@@ -69,8 +69,8 @@ class RallyTests(unittest.TestCase):
         r.on_dummy_event(report(7, 1))
         self.assertEqual(len(turns), 1)
         self.assertIn("answer him back", turns[0].lower())
-        answer(r, turns[0], "Dummy, you overeager toaster, sir.")
-        self.assertEqual(dummy.link.said, [("Dummy, you overeager toaster, sir.", "appy_tease", 7)])
+        answer(r, turns[0], "Dummy, you overeager toaster.")
+        self.assertEqual(dummy.link.said, [("Dummy, you overeager toaster.", "appy_tease", 7)])
 
     def test_round_after_round_at_max(self):
         r, dummy, turns, _ = make()
@@ -171,6 +171,32 @@ class RallyTests(unittest.TestCase):
         r.rally_kinds = ("appy_about", "appy_tease")
         r.on_dummy_event(report(6, 1))
         self.assertEqual(r.rally_last, "appy_tease")
+
+    def test_answering_him_back_is_said_to_him_not_tudor(self):
+        # live 18 Dec: "Don't give me that look, sir. You know you're just a glorified arm" and
+        # "Careful, boss, or he'll start thinking he's actually useful" went to Dummy as answers
+        for ended in (False, True):
+            r, _, turns, _ = make()
+            r.on_dummy_event(report(7, 1, ended=ended))
+            self.assertIn("talking to Dummy here, not Tudor: no sir or boss", turns[-1])
+            self.assertIn("said to him by name", turns[-1])
+            self.assertNotIn("about him by name", turns[-1])
+
+    def test_turns_answering_him_get_no_title(self):
+        # main.py leaves out address.py's "call him 'sir'" note on these: "him" read as Dummy
+        r, _, turns, _ = make()
+        r.on_dummy_event(report(7, 1))  # a rally's turn
+        self.assertTrue(r.answers_dummy(turns[-1], "robot"))
+        self.assertFalse(r.answers_dummy(turns[-1], "voice"))
+        answer(r, turns[-1], "Dummy, you overeager toaster.")
+        self.assertFalse(r.answers_dummy(turns[-1], "robot"))  # answered: that turn is over
+        r, _, turns, _ = make(level="off", rolls=[0.99])  # a report answered, not as a rally
+        r.on_dummy_event(report(4, 1))
+        self.assertTrue(r.answers_dummy(turns[-1], "robot"))
+        answer(r, turns[-1], "Suit yourself.")
+        self.assertFalse(r.answers_dummy(turns[-1], "robot"))
+        # a job's result is told to Tudor: it keeps its "sir"
+        self.assertFalse(r.answers_dummy("[robot] Dummy finished what Tudor asked (wave): done.", "robot"))
 
     def test_status_and_the_link(self):
         from robots.link import RobotLink
