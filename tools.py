@@ -157,8 +157,9 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "music_control",
             "description": (
-                "Pause, resume, skip, go back, change the volume, shuffle, repeat the song or the "
-                "playlist (or turn repeat off), or check what's playing (now_playing: the song "
+                "Pause, resume, skip, go back, change the volume, shuffle, repeat or loop the song "
+                "(\"put it on loop\", \"keep it on repeat\": repeat_song) or the playlist "
+                "(repeat_all), turn repeat off, or check what's playing (now_playing: the song "
                 "now and the one before it, on Appy's player or Riff; call it whenever Tudor asks "
                 "what's or what was playing, never answer that from memory). next and previous "
                 "name the song that started. restart plays the song playing again from its start "

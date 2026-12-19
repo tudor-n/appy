@@ -5,8 +5,8 @@ it), or a line of text. Nothing is run: tool calls are only printed.
 
     .venv/bin/python dev/check_self_check.py LOG.jsonl dev/self_check_notes/2-facts.txt [REPS]
 
-A note can use {calls} (the calls made since Tudor's message, or "none") and {reply} (the
-reply checked). The system prompt is prompt.txt; the tools are the always-on schemas plus
+A note can use {calls} (the calls made since Tudor's message, or "none"), {reply} (the
+reply checked) and {user} (Tudor's message). The system prompt is prompt.txt; the tools are the always-on schemas plus
 stand-ins for the LED strip and Dummy, so the prompt is close to Appy's, not identical.
 """
 import collections
@@ -82,7 +82,7 @@ def main():
             r = client.chat.completions.create(
                 model=model, tools=schemas(), temperature=0.6, max_tokens=256,
                 reasoning_effort="none",
-                messages=history + [{"role": "user", "content": note.format(calls=calls, reply=reply)}])
+                messages=history + [{"role": "user", "content": note.format(calls=calls, reply=reply, user=user)}])
             m = r.choices[0].message
             if m.tool_calls:
                 outs["CALL " + " ".join(f"{c.function.name}{c.function.arguments}"
