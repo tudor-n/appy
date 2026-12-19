@@ -25,6 +25,41 @@ fn estimated_speaking_time(text: &str) -> Duration {
     Duration::from_millis((1600 + text.len() as u64 * 35).min(5500))
 }
 
+/// How a `transcript` shows. A message from the phone is only a bubble headed "from the
+/// phone": no "listening" face (he isn't talking to the laptop) and the input's draft is left
+/// alone (he may be half-way through typing something there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranscriptShown {
+    Phone,
+    /// What the mic heard: his bubble, the draft cleared.
+    Heard,
+    /// A live partial: shown in the input field.
+    Partial,
+}
+
+impl TranscriptShown {
+    fn of(is_final: bool, origin: Option<&str>) -> Self {
+        match (origin, is_final) {
+            (Some("phone"), _) => TranscriptShown::Phone,
+            (_, true) => TranscriptShown::Heard,
+            (_, false) => TranscriptShown::Partial,
+        }
+    }
+
+    fn listening(self) -> bool {
+        self != TranscriptShown::Phone
+    }
+
+    /// What the input field becomes: None leaves his draft as it is.
+    fn draft(self, text: &str) -> Option<&str> {
+        match self {
+            TranscriptShown::Phone => None,
+            TranscriptShown::Heard => Some(""),
+            TranscriptShown::Partial => Some(text),
+        }
+    }
+}
+
 impl App {
     pub fn on_backend(&self, ev: BackendEvent) {
         let now = Instant::now();
@@ -44,17 +79,20 @@ impl App {
                 s.state = AppyState::Listening;
             }
             BackendEvent::Transcript { text, is_final, origin } => {
-                s.state = AppyState::Listening;
-                if is_final {
-                    self.ui.input.buffer.set_text("");
-                    if origin.as_deref() == Some("phone") {
-                        self.ui.chat.push_phone_bubble(&text);
-                    } else {
-                        self.ui.chat.push_bubble(&text, true);
-                    }
+                let shown = TranscriptShown::of(is_final, origin.as_deref());
+                if shown.listening() {
+                    s.state = AppyState::Listening;
+                }
+                if let Some(draft) = shown.draft(&text) {
+                    self.ui.input.buffer.set_text(draft);
+                }
+                match shown {
+                    TranscriptShown::Phone => self.ui.chat.push_phone_bubble(&text),
+                    TranscriptShown::Heard => self.ui.chat.push_bubble(&text, true),
+                    TranscriptShown::Partial => {}
+                }
+                if shown != TranscriptShown::Partial {
                     s.message_count += 1;
-                } else {
-                    self.ui.input.buffer.set_text(&text);
                 }
             }
             BackendEvent::Status { state, label } => self.apply_status(&mut s, state, &label, now),
@@ -230,5 +268,32 @@ impl App {
             _ => {}
         }
         s.state = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_transcript_leaves_the_face_and_the_draft_alone() {
+        let shown = TranscriptShown::of(true, Some("phone"));
+        assert_eq!(shown, TranscriptShown::Phone);
+        assert!(!shown.listening());
+        assert_eq!(shown.draft("hi"), None);
+    }
+
+    #[test]
+    fn a_heard_transcript_still_listens() {
+        let heard = TranscriptShown::of(true, None);
+        assert_eq!(heard, TranscriptShown::Heard);
+        assert!(heard.listening());
+        assert_eq!(heard.draft("hi"), Some("")); // the draft cleared, as before
+        let partial = TranscriptShown::of(false, None);
+        assert_eq!(partial, TranscriptShown::Partial);
+        assert!(partial.listening());
+        assert_eq!(partial.draft("hi"), Some("hi"));
+        // an origin it doesn't know is shown as heard, like before the field existed
+        assert_eq!(TranscriptShown::of(true, Some("tablet")), TranscriptShown::Heard);
     }
 }

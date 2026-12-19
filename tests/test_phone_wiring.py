@@ -49,7 +49,7 @@ class WiringTests(unittest.TestCase):
         self.assertLess(self.src.index("board_job = whiteboard_pkg.build("),
                         self.src.index("phone_pkg.build("))
         self.has('turn_queue.put(("phone", t))', self.src)
-        self.has("phone.start(*phone.listen)", self.src)
+        self.has("if phone and not phone.start(*phone.listen):\n        phone = None", self.src)
         finally_part = self.src[self.src.rindex("finally:"):]
         self.has("phone.stop()", finally_part)
 

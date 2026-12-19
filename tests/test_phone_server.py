@@ -332,6 +332,17 @@ class TestBuild(unittest.TestCase):
             self.assertEqual((host, port), ("100.105.113.82", 8005))
             self.assertEqual(allowed, {"100.105.113.82", "yeyeye", "yeyeye.tail1.ts.net"})
 
+    def test_photos_folder_setting(self):
+        def photos(value):
+            env = {"APPY_PHONE_HOST": "127.0.0.1"}
+            if value is not None:
+                env["APPY_PHONE_PHOTOS"] = value
+            return phone.build(env, tailnet=lambda: None, **self.kw()).photos_dir
+        self.assertEqual(photos(None), phone.PHOTOS)
+        self.assertEqual(photos(""), phone.PHOTOS)
+        self.assertEqual(photos("   "), phone.PHOTOS)  # not a relative folder named "   "
+        self.assertEqual(photos(" /tmp/appy photos "), Path("/tmp/appy photos"))
+
     def test_unspecified_host_is_refused(self):
         for host in ("0.0.0.0", "::", "[::]"):
             with contextlib.redirect_stdout(io.StringIO()) as log:

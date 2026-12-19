@@ -56,7 +56,7 @@ def build(env=os.environ, *, tailnet=tailnet_self, **kwargs):
     from phone.hub import Phone
     from tablet.pairing import Pairing
     kwargs.setdefault("pairing", Pairing(PHONE_DEVICES))
-    kwargs.setdefault("photos_dir", Path(env.get("APPY_PHONE_PHOTOS") or PHOTOS))
+    kwargs.setdefault("photos_dir", Path((env.get("APPY_PHONE_PHOTOS") or "").strip() or PHOTOS))
     phone = Phone(**kwargs)
     phone.listen = (host, PORT, allowed)
     return phone

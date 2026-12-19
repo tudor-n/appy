@@ -725,8 +725,10 @@ def main():
     if tablet:  # after the agent: a note typed on the tablet goes to it
         tablet.set_appy_state(status.state)
         tablet.start(os.getenv("APPY_TABLET_HOST", "0.0.0.0").strip() or "0.0.0.0", tablet_pkg.PORT)
-    if phone:  # after the agent too: what the phone sends goes to it
-        phone.start(*phone.listen)
+    # after the agent too: what the phone sends goes to it. Couldn't listen: off, so "pair the
+    # phone" doesn't hand out a code for a server that isn't there
+    if phone and not phone.start(*phone.listen):
+        phone = None
 
     # Presence's bye: ready-made lines, their audio made now, so it plays the moment Tudor
     # steps through the door (the model was 1-11 s late, he was out of earshot)
