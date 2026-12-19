@@ -1,0 +1,430 @@
+package dev.tudor.appy.ui
+
+import dev.tudor.appy.api.ApiError
+import dev.tudor.appy.api.ApiPort
+import dev.tudor.appy.api.Message
+import dev.tudor.appy.api.Project
+import dev.tudor.appy.api.SendMeta
+import dev.tudor.appy.settings.Prefs
+import dev.tudor.appy.settings.SettingsStore
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FakeSettings(initial: Prefs) : SettingsStore {
+    val state = MutableStateFlow(initial)
+    override val prefs = state
+    override suspend fun update(f: (Prefs) -> Prefs) = state.update(f)
+}
+
+class FakeApi : ApiPort {
+    val sent = mutableListOf<Pair<SendMeta, ByteArray?>>()
+    var sendFails: ApiError? = null
+    val waits = mutableListOf<Long>()
+    val replies = Channel<Result<Pair<List<Message>, Long>>>(Channel.UNLIMITED)
+    var heard = ""
+    val audioAsked = mutableListOf<String>()
+    val uploaded = mutableListOf<String>()
+    val uploadFailsFor = mutableSetOf<String>()
+    var pairWith: Result<String> = Result.success("new-token")
+    val paired = mutableListOf<Pair<String, String>>()
+    var projectList: Result<List<Project>> = Result.success(listOf(Project(null, "General")))
+
+    override suspend fun pair(code: String, name: String): String {
+        paired += code to name
+        return pairWith.getOrThrow()
+    }
+
+    override suspend fun projects(): List<Project> = projectList.getOrThrow()
+    override suspend fun hear(wav: ByteArray): String = heard
+
+    override suspend fun send(meta: SendMeta, jpeg: ByteArray?): String {
+        sent += meta to jpeg
+        sendFails?.let { throw it }
+        return "id-${sent.size}"
+    }
+
+    override suspend fun wait(since: Long): Pair<List<Message>, Long> {
+        waits += since
+        return replies.receive().getOrThrow()
+    }
+
+    override suspend fun audio(path: String): ByteArray {
+        audioAsked += path
+        return byteArrayOf(7, 7)
+    }
+
+    override suspend fun upload(name: String, bytes: ByteArray): String {
+        uploaded += name
+        if (name in uploadFailsFor) throw ApiError.Unreachable
+        return name
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModelTest {
+    private val fake = FakeApi()
+    private val settings = FakeSettings(Prefs(address = "yeyeye:8005", token = "tok"))
+    private val played = mutableListOf<ByteArray>()
+
+    /** Which prefs each api() call saw, as production's `{ Api(vm.prefs.value...) }` would. */
+    private val apiBuiltWith = mutableListOf<Prefs>()
+    private val jpeg = byteArrayOf(1, 2, 3)
+
+    private fun TestScope.vm(): MainViewModel {
+        lateinit var vm: MainViewModel
+        vm = MainViewModel(
+            api = { apiBuiltWith += vm.prefs.value; fake },
+            settings = settings,
+            player = { played += it },
+            scope = backgroundScope,
+        )
+        runCurrent()
+        return vm
+    }
+
+    private fun msg(n: Long, thread: String, kind: String = "reply", text: String = "hi", audio: String? = null) =
+        Message(n = n, id = "m$n", thread = thread, kind = kind, text = text, audio = audio)
+
+    private fun mine(vm: MainViewModel) = vm.thread.value.filterIsInstance<ThreadItem.Mine>()
+    private fun appy(vm: MainViewModel) = vm.thread.value.filterIsInstance<ThreadItem.Appy>()
+
+    @Test
+    fun shootClearsThreadAndSendsInMode() = runTest {
+        settings.state.value = settings.state.value.copy(mode = "whiteboard", project = "fifi", voice = true)
+        val vm = vm()
+        vm.say("before")
+        runCurrent()
+        val before = fake.sent.single().first.thread
+
+        vm.shoot(jpeg, "")
+        runCurrent()
+
+        val (meta, photo) = fake.sent.last()
+        assertEquals(SendMeta("whiteboard", "fifi", "", true, meta.thread), meta)
+        assertNotEquals(before, meta.thread)
+        assertSame(jpeg, photo)
+        val item = vm.thread.value.single() as ThreadItem.Mine
+        assertSame(jpeg, item.thumb)
+        assertEquals(SendState.Sent, item.state)
+
+        vm.setMode("photo")
+        runCurrent()
+        vm.shoot(jpeg, "how's fifi?")
+        runCurrent()
+        val photoMeta = fake.sent.last().first
+        assertEquals("photo", photoMeta.mode)
+        assertNull(photoMeta.project)
+        assertEquals("how's fifi?", photoMeta.text)
+        assertNotEquals(meta.thread, photoMeta.thread)
+        assertEquals("how's fifi?", (vm.thread.value.single() as ThreadItem.Mine).text)
+    }
+
+    @Test
+    fun sayContinuesTheSameThread() = runTest {
+        val vm = vm()
+        vm.shoot(jpeg, "look")
+        runCurrent()
+        vm.say("and this?")
+        runCurrent()
+
+        val (first, second) = fake.sent
+        assertEquals(SendMeta("text", null, "and this?", false, first.first.thread), second.first)
+        assertNull(second.second)
+        assertEquals(listOf("look", "and this?"), mine(vm).map { it.text })
+        assertNull(mine(vm)[1].thumb)
+    }
+
+    @Test
+    fun sendFailureKeepsMessageForRetry() = runTest {
+        val vm = vm()
+        fake.sendFails = ApiError.Unreachable
+        vm.shoot(jpeg, "look")
+        runCurrent()
+        val failed = mine(vm).single()
+        assertEquals(SendState.NotSent, failed.state)
+
+        fake.sendFails = null
+        vm.retry(failed.localId)
+        runCurrent()
+
+        assertEquals(SendState.Sent, mine(vm).single().state)
+        assertEquals(2, fake.sent.size)
+        assertEquals(fake.sent[0].first, fake.sent[1].first)
+        assertArrayEquals(jpeg, fake.sent[1].second)
+    }
+
+    @Test
+    fun repliesForOtherThreadsAreIgnored() = runTest {
+        val vm = vm()
+        vm.shoot(jpeg, "look")
+        vm.onStart()
+        runCurrent()
+        val thread = fake.sent.single().first.thread
+
+        fake.replies.send(Result.success(listOf(msg(5, "old-thread", text = "stale"), msg(6, thread, text = "fresh")) to 6L))
+        runCurrent()
+
+        assertEquals(listOf(ThreadItem.Appy(6, "reply", "fresh", null)), appy(vm))
+    }
+
+    @Test
+    fun statusMakesWayForTheReply() = runTest {
+        val vm = vm()
+        vm.shoot(jpeg, "")
+        vm.onStart()
+        runCurrent()
+        val thread = fake.sent.single().first.thread
+
+        fake.replies.send(Result.success(listOf(msg(1, thread, kind = "status", text = "reading the board…")) to 1L))
+        runCurrent()
+        assertEquals(listOf("reading the board…"), appy(vm).map { it.text })
+
+        fake.replies.send(Result.success(listOf(msg(2, thread, text = "Filed under Fifi.")) to 2L))
+        runCurrent()
+        assertEquals(listOf("Filed under Fifi."), appy(vm).map { it.text })
+    }
+
+    @Test
+    fun voiceOnFetchesAndPlaysAudio() = runTest {
+        settings.state.value = settings.state.value.copy(voice = true)
+        val vm = vm()
+        vm.shoot(jpeg, "look")
+        vm.onStart()
+        runCurrent()
+        val thread = fake.sent.single().first.thread
+
+        fake.replies.send(Result.success(listOf(msg(1, thread, audio = "/api/phone/audio/m1.wav")) to 1L))
+        runCurrent()
+
+        assertEquals(listOf("/api/phone/audio/m1.wav"), fake.audioAsked)
+        assertArrayEquals(byteArrayOf(7, 7), played.single())
+    }
+
+    @Test
+    fun voiceOffDoesNot() = runTest {
+        val vm = vm()
+        vm.shoot(jpeg, "look")
+        vm.onStart()
+        runCurrent()
+        val thread = fake.sent.single().first.thread
+
+        fake.replies.send(Result.success(listOf(msg(1, thread, audio = "/api/phone/audio/m1.wav")) to 1L))
+        runCurrent()
+
+        assertTrue(fake.audioAsked.isEmpty())
+        assertTrue(played.isEmpty())
+        assertEquals(1, appy(vm).size)
+    }
+
+    @Test
+    fun unauthorizedGoesBackToPairing() = runTest {
+        val vm = vm()
+        assertFalse(vm.needsPairing.value)
+        vm.onStart()
+        runCurrent()
+
+        fake.replies.send(Result.failure(ApiError.Unauthorized))
+        runCurrent()
+
+        assertTrue(vm.needsPairing.value)
+        assertEquals(Prefs(address = "yeyeye:8005", token = null), settings.state.value)
+        assertEquals(1, fake.waits.size) // the loop stopped
+    }
+
+    @Test
+    fun unauthorizedFromASendGoesBackToPairingToo() = runTest {
+        val vm = vm()
+        fake.sendFails = ApiError.Unauthorized
+        vm.shoot(jpeg, "look")
+        runCurrent()
+
+        assertTrue(vm.needsPairing.value)
+        assertNull(settings.state.value.token)
+        assertEquals(SendState.NotSent, mine(vm).single().state)
+    }
+
+    @Test
+    fun emptyHearingSaysDidntCatchThat() = runTest {
+        val vm = vm()
+        val texts = mutableListOf<String>()
+        vm.heard(byteArrayOf(0), texts::add)
+        runCurrent()
+        assertEquals("Didn't catch that.", vm.notice.value)
+        assertTrue(texts.isEmpty())
+
+        fake.heard = "how's fifi"
+        vm.heard(byteArrayOf(0), texts::add)
+        runCurrent()
+        assertEquals(listOf("how's fifi"), texts)
+    }
+
+    @Test
+    fun resumeContinuesFromLastSeen() = runTest {
+        val vm = vm()
+        vm.onStart()
+        runCurrent()
+        fake.replies.send(Result.success(listOf(msg(1_734_000_000_004, "t")) to 1_734_000_000_004L))
+        runCurrent()
+        vm.onStop()
+        runCurrent()
+        val before = fake.waits.size
+
+        vm.onStart()
+        runCurrent()
+
+        assertEquals(before + 1, fake.waits.size)
+        assertEquals(1_734_000_000_004L, fake.waits.last())
+    }
+
+    @Test
+    fun onStartTwiceRunsOneLoop() = runTest {
+        val vm = vm()
+        vm.onStart()
+        vm.onStart()
+        runCurrent()
+        assertEquals(listOf(0L), fake.waits)
+    }
+
+    @Test
+    fun pollingBacksOffWhenUnreachable() = runTest {
+        val vm = vm()
+        repeat(4) { fake.replies.send(Result.failure(ApiError.Unreachable)) }
+        vm.onStart()
+        runCurrent()
+        assertEquals(1, fake.waits.size)
+
+        advanceTimeBy(1_999); runCurrent()
+        assertEquals(1, fake.waits.size)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(2, fake.waits.size) // after 2 s
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(3, fake.waits.size) // after 5 s more
+        advanceTimeBy(9_999); runCurrent()
+        assertEquals(3, fake.waits.size)
+        advanceTimeBy(1); runCurrent()
+        assertEquals(4, fake.waits.size) // after 10 s, the cap
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(5, fake.waits.size)
+
+        vm.onStop()
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(5, fake.waits.size)
+    }
+
+    @Test
+    fun togglesPersist() = runTest {
+        val vm = vm()
+        vm.setVoice(true)
+        vm.setHearing(true)
+        vm.setMode("whiteboard")
+        vm.setProject("fifi")
+        runCurrent()
+        assertEquals(
+            Prefs(address = "yeyeye:8005", token = "tok", hearing = true, voice = true, mode = "whiteboard", project = "fifi"),
+            settings.state.value,
+        )
+        assertEquals(settings.state.value, vm.prefs.value)
+    }
+
+    @Test
+    fun unpairClearsTokenKeepsAddress() = runTest {
+        val vm = vm()
+        vm.unpair()
+        runCurrent()
+        assertTrue(vm.needsPairing.value)
+        assertEquals(Prefs(address = "yeyeye:8005", token = null), settings.state.value)
+    }
+
+    @Test
+    fun pairStoresAddressAndToken() = runTest {
+        settings.state.value = Prefs(address = "old:8005", token = null)
+        val vm = vm()
+        assertTrue(vm.needsPairing.value)
+        vm.onStart()
+        runCurrent()
+        assertTrue(fake.waits.isEmpty()) // no polling while unpaired
+
+        vm.pair("yeyeye:8005", "123456", "Pixel")
+        runCurrent()
+
+        assertEquals(listOf("123456" to "Pixel"), fake.paired)
+        assertEquals(Prefs(address = "yeyeye:8005", token = null), apiBuiltWith.first()) // the new address, no token
+        assertEquals(Prefs(address = "yeyeye:8005", token = "new-token"), settings.state.value)
+        assertFalse(vm.needsPairing.value)
+        assertEquals(listOf(0L), fake.waits) // started, so polling begins
+        assertEquals(listOf(Project(null, "General")), vm.projects.value)
+    }
+
+    @Test
+    fun pairFailuresSaySo() = runTest {
+        settings.state.value = Prefs()
+        val vm = vm()
+        fake.pairWith = Result.failure(ApiError.Refused(403, "That code didn't work."))
+        vm.pair("yeyeye:8005", "000000", "Pixel")
+        runCurrent()
+        assertEquals("That code didn't work.", vm.notice.value)
+        assertTrue(vm.needsPairing.value)
+
+        fake.pairWith = Result.failure(ApiError.Unreachable)
+        vm.pair("yeyeye:8005", "000000", "Pixel")
+        runCurrent()
+        assertEquals("Can't reach Appy at yeyeye:8005.", vm.notice.value)
+        assertNull(settings.state.value.token)
+        assertEquals("yeyeye:8005", settings.state.value.address)
+    }
+
+    @Test
+    fun projectsLoadOnStartAndSurviveFailure() = runTest {
+        val vm = vm()
+        fake.projectList = Result.success(listOf(Project(null, "General"), Project("fifi", "Fifi")))
+        vm.onStart()
+        runCurrent()
+        assertEquals(listOf("General", "Fifi"), vm.projects.value.map { it.title })
+
+        fake.projectList = Result.failure(ApiError.Unreachable)
+        vm.refreshProjects()
+        runCurrent()
+        assertEquals(listOf("General", "Fifi"), vm.projects.value.map { it.title })
+    }
+
+    @Test
+    fun uploadSavesAllAndSaysSo() = runTest {
+        val vm = vm()
+        vm.upload(listOf("a.jpg" to byteArrayOf(1), "b.jpg" to byteArrayOf(2), "c.jpg" to byteArrayOf(3)))
+        runCurrent()
+        assertEquals(listOf("a.jpg", "b.jpg", "c.jpg"), fake.uploaded)
+        assertEquals(UploadState(done = 3, failed = emptyList(), total = 3), vm.uploads.value)
+        assertEquals("Saved 3 photos to the laptop", vm.notice.value)
+    }
+
+    @Test
+    fun uploadFailureRetriesOnlyTheFailed() = runTest {
+        val vm = vm()
+        fake.uploadFailsFor += "b.jpg"
+        vm.upload(listOf("a.jpg" to byteArrayOf(1), "b.jpg" to byteArrayOf(2), "c.jpg" to byteArrayOf(3)))
+        runCurrent()
+        assertEquals(UploadState(done = 2, failed = listOf("b.jpg"), total = 3), vm.uploads.value)
+        assertEquals("Saved 2 of 3. Tap to retry", vm.notice.value)
+
+        fake.uploadFailsFor.clear()
+        vm.retryUploads()
+        runCurrent()
+        assertEquals(listOf("a.jpg", "b.jpg", "c.jpg", "b.jpg"), fake.uploaded)
+        assertEquals(UploadState(done = 3, failed = emptyList(), total = 3), vm.uploads.value)
+        assertEquals("Saved 3 photos to the laptop", vm.notice.value)
+    }
+}
