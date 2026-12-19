@@ -18,7 +18,7 @@ Python and Rust lists of expressions, efforts or states drift apart.
 | `type`       | Fields                                   | Meaning |
 |--------------|------------------------------------------|---------|
 | `wake`       | —                                        | The mic heard speech start. The mascot switches to its listening face. |
-| `transcript` | `text`, `is_final` (bool)                | What the user said. `is_final: false` is reserved for live partial transcripts (shown in the input field); the backend currently only sends final ones. |
+| `transcript` | `text`, `is_final` (bool), `from` (optional) | What the user said. `is_final: false` is reserved for live partial transcripts (shown in the input field); the backend currently only sends final ones. `from: "phone"` marks a message sent from the phone app (his words, or `(photo)` for a photo sent without any): its bubble gets a small "from the phone" header. Absent for what the mic heard. |
 | `status`     | `state`, `label`                         | See states below. Busy states (`booting`, `thinking`, `compacting`) add an animated pill to the chat, e.g. "thinking..." → "thought for 3s". |
 | `response`   | `text`, `expression` (optional)          | A reply bubble. `expression` sets the mascot's face. |
 | `effort`     | `value`                                  | Current reasoning effort; sent on connect and after every change so all UIs agree. |
@@ -32,6 +32,8 @@ Python and Rust lists of expressions, efforts or states drift apart.
 | `desk_committed` | `kind` (`add`, `done`, `undone`, `change`, `delete`, `undo`), `summary`, `commit`, `what`, `detail`, `new_project` (all three optional) | A desk change, as a chat pill. `commit` lets its Undo name exactly that change. `what` (`task`, `reminder`, `note`, `journal`, `spec`, `project`) lets the pill count changes ("Filed 2 tasks", "Marked a task done · created a project"); `detail` is the change's line when the pill unfolds (else `summary`); `new_project` is the title of a project the change made. |
 | `widget` (`widget: "usage"`) | `five_hour`, `seven_day` (each `{pct, resets_at}` or null: `pct` is the percent used, null once that window has reset since the last reading; `resets_at` is Unix seconds), `updated_at` (Unix seconds or null: when the numbers came in), `sticky` (bool) | Claude's plan usage (`claude_usage.py`): two bars with their percentage and "resets 16:40" / "resets Mon 09:00", and "updated N min ago" when the numbers are over 10 minutes old. A bar turns warm from 80%. `sticky: false` (what the brain sends, for the `claude_usage` tool and for a running-hot warning): it flies back after ~14 s like the weather card. `sticky: true` (not sent since 19 Dec; the overlay still supports it): it stays until `usage_card_close` or a click, and is replayed to a UI that connects later; a non-sticky card doesn't take the stickiness away from one already up. It sits beside Appy clear of the weather/music column, the desk card and the chat. |
 | `usage_card_close` | — | The usage card was asked to close ("put it away"). Also sent on connect while no sticky usage card is up. |
+| `widget` (`widget: "whiteboard"`) | `title` (str), `photo` (absolute path of the cleaned JPEG), `md` (absolute path of the saved Markdown file, or null when nothing was saved), `todos` / `diagrams` / `unreadable` (counts), `project` (the desk's title, or null when not filed), `filed` (bool: filed on the desk), `unreadable_board` (bool), `at` (short date and time, "19 Dec 14:02") | The whiteboard result card: what Appy read off the board. Always sticky: it stays until `whiteboard_card_close` or a click, a newer card replaces it, and it is replayed to a UI that connects later. |
+| `whiteboard_card_close` | — | The whiteboard card was closed. Also sent on connect while no whiteboard card is up. |
 | `desk_card_close` | — | The desk card was asked to close. Also sent on connect while no card is open, so a card left by an earlier brain run closes. |
 | `desk_error` | `text` | A desk action failed (a click, an undo): shown in the chat. |
 | `note`       | `id`, `text`, `at` (`"14:02"`)            | A note typed on the workbench tablet. Shown on Appy's side as a "from the tablet · 14:02" bubble; clicking it copies `text` to the clipboard (the header says "copied" for 2 s). Not replayed to UIs that connect later. |
@@ -69,6 +71,7 @@ that connects mid-boot still shows "loading…" and the mascot's loading bar.
 | `desk_projects` | — | The project view's back button: the backend answers with the projects card. |
 | `desk_undo` | `commits` (optional: the changes to undo, newest first) | A desk pill's Undo: revert the newest desk change, or exactly `commits` (each as `expect`), stopping with a `desk_error` at the first that can't be undone. |
 | `usage_card_closed` | — | The usage card was clicked away, so the brain no longer takes "put it away" for it. |
+| `whiteboard_card_closed` | — | The whiteboard card was clicked away, so it is no longer replayed to a UI that connects later. |
 
 ## Tablet server (HTTP, port 8003)
 

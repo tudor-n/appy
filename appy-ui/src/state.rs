@@ -49,7 +49,7 @@ pub struct SharedState {
     pub blink: Blink,
     /// The pop-out cards while they're on screen, by `CardKind::index` (weather, music,
     /// desk).
-    pub cards: [Option<Card>; 4],
+    pub cards: [Option<Card>; 5],
     /// The memory service's auto-approve setting; None until the brain says.
     pub auto_approve: Option<bool>,
     /// Whether the memory panel sits above or below the chat.
@@ -118,7 +118,7 @@ impl SharedState {
             placement: Placement::default(),
             wobble: Wobble::default(),
             blink: Blink::new(now),
-            cards: [None, None, None, None],
+            cards: [None, None, None, None, None],
             auto_approve: None,
             memory_side: VSide::default(),
             memory_pos: None,
@@ -514,6 +514,27 @@ mod tests {
         assert!(!s.should_show_chat(true, t0));
         s.state = AppyState::Idle;
         assert!(s.should_show_chat(false, t0));
+    }
+
+    #[test]
+    fn whiteboard_card_replaces_in_place() {
+        // One slot of its own, and a newer card refreshes it: it comes back if it was
+        // leaving, and (not timing out) never expires on its own
+        assert_eq!(CardKind::ALL.iter().filter(|k| **k == CardKind::Whiteboard).count(), 1);
+        let slots: std::collections::HashSet<_> = CardKind::ALL.iter().map(|k| k.index()).collect();
+        assert_eq!(slots.len(), CardKind::ALL.len());
+        assert!(!CardKind::Whiteboard.times_out());
+
+        let t0 = Instant::now();
+        let mut s = SharedState::new(t0);
+        let slot = CardKind::Whiteboard.index();
+        s.cards[slot] = Some(Card::new((0.0, 0.0), t0));
+        s.cards[slot].as_mut().unwrap().dismiss(t0);
+        assert!(s.cards[slot].as_ref().unwrap().leaving_since.is_some());
+        // a second card while the first is on its way out: the same card, brought back
+        s.cards[slot].as_mut().unwrap().refresh(t0 + ms(500));
+        assert!(s.cards[slot].as_ref().unwrap().leaving_since.is_none());
+        assert_eq!(s.cards.iter().flatten().count(), 1);
     }
 
     #[test]

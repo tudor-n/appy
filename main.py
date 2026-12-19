@@ -33,8 +33,12 @@ import tablet as tablet_pkg
 from tablet.clipboard import Copyable, Klipper
 from tablet.mermaid import Diagrams, llm_fixer
 from tablet.voice import note_line, request_turn, route as tablet_route
+import phone as phone_pkg
+from phone.turns import PHOTO_PROMPT, his_words, run_phone_turn
+from phone.voice import route as phone_route
 import tools
 import whiteboard as whiteboard_pkg
+from whiteboard.close import route as whiteboard_close_route
 from whiteboard.frames import Camera as WhiteboardCamera
 from whiteboard.read import MAX_TOKENS as WHITEBOARD_MAX_TOKENS
 from agent import Agent, model_client
@@ -131,7 +135,8 @@ def self_started_waits(pending: list[str], talking_since: float | None, now: flo
     """Whether a never-stale turn should wait (it's put back on the queue): a turn of his is
     queued behind it, or he started talking and his turn isn't in yet (for at most
     TALKING_WAIT_MAX_S after it was queued)."""
-    if any(source in ("voice", "text", "dummy_ear") for source in pending):  # Dummy's mic: his too
+    # Dummy's mic and the phone: his too
+    if any(source in ("voice", "text", "dummy_ear", "phone") for source in pending):
         return True
     if queued_at is not None and now - queued_at > TALKING_WAIT_MAX_S:
         return False
@@ -659,8 +664,23 @@ def main():
         diagrams=tablet.diagrams if tablet else Diagrams(fix=llm_fixer(JsonLLM(client, model,
                                                                               max_tokens=1200))),
         tablet=tablet, desk=desk_view, copyable=copyable, queue=queue_self_started,
-        present=presence.is_present, mode=tools.current_mode)
+        present=presence.is_present, mode=tools.current_mode,
+        card=ui.whiteboard_card)
     tools.set_whiteboard(board_job)
+
+    # The phone app over Tailscale (phone/; APPY_PHONE=0 turns it off, and it's off without
+    # Tailscale): what he sends runs as a turn that isn't said aloud, the reply goes back to the
+    # phone; a whiteboard photo goes through the job above; every photo is kept in a folder
+    phone = phone_pkg.build(
+        submit=lambda t: turn_queue.put(("phone", t)),
+        recognize=ear.recognize,
+        describe=lambda jpeg: look_pkg.describe(client, model, jpeg, "photo", None,
+                                                prompt=PHOTO_PROMPT),
+        # Kokoro runs here and in the speaker's own worker at once: safe (onnxruntime's run is,
+        # and each phonemize loads its own copy of espeak), as presence's byes.warm already does
+        render=speaker.render,
+        whiteboard=board_job,
+        projects=desk_client.projects if desk_client else lambda: None)
 
     # Claude Code (4.5 piece 3): appy-hook posts to 127.0.0.1:8004; "needs you" / "finished"
     # lines (APPY_CLAUDE_WATCH=0 silences them), the tablet badge and the usage card
@@ -706,6 +726,10 @@ def main():
     if tablet:  # after the agent: a note typed on the tablet goes to it
         tablet.set_appy_state(status.state)
         tablet.start(os.getenv("APPY_TABLET_HOST", "0.0.0.0").strip() or "0.0.0.0", tablet_pkg.PORT)
+    # after the agent too: what the phone sends goes to it. Couldn't listen: off, so "pair the
+    # phone" doesn't hand out a code for a server that isn't there
+    if phone and not phone.start(*phone.listen):
+        phone = None
 
     # Presence's bye: ready-made lines, their audio made now, so it plays the moment Tudor
     # steps through the door (the model was 1-11 s late, he was out of earshot)
@@ -831,6 +855,40 @@ def main():
             if source == "compact":  # the UI's compact button; runs between turns
                 agent.maybe_compact(force=True)
                 agent.report_context()  # also when there was nothing to fold
+                continue
+            if source == "phone":  # from the phone app: never said aloud, the reply goes back
+                # Not a line heard in the room: it doesn't tell presence he's here, and no window
+                # hint, robots, hearing workaround or ready-made route. A whiteboard result only
+                # talks
+                turn = user_input  # a phone.turns.PhoneTurn
+                words = his_words(turn.text) if turn.kind == "user" else ""
+                if turn.kind == "user":
+                    ui.transcript(words, origin="phone")  # headed "from the phone"
+                    turn_times["user"] = time.monotonic()  # he spoke: older self-started lines wait
+                turn_started()
+                # a whiteboard read the model starts here answers the phone, not the laptop
+                tools.new_turn(words, result_to=(phone.results_for(turn)
+                                                 if turn.kind == "user" else None))
+                clock = tools.turn_time()
+                if memory:  # the Mac's consolidator yields to live chat
+                    threading.Thread(target=memory.activity, daemon=True).start()
+                status.begin_turn(queued=False)
+                try:
+                    run_phone_turn(
+                        turn, agent=agent,
+                        stamp=tools.turn_stamp(clock.strftime("%I:%M %p"),
+                                               clock.strftime("%a %-d %b %Y"),
+                                               presence.place_words()),
+                        hint=address.join(titles.pick(tools.current_mode(), False)),
+                        effort=effort_state["value"],
+                        force=(tools.forced_call(words, agent.recent_tools)
+                               if turn.kind == "user" else None),
+                        log_user=lambda text, kind: log.user(text=text, source=kind),
+                        reply=phone.reply)
+                finally:
+                    status.set_phase("idle")  # as say_ready's: never left "thinking"
+                    turn_done()
+                agent.maybe_compact()
                 continue
             if source == "bye":  # presence: he just walked out; said at once, no model
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
@@ -996,9 +1054,12 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
-            # "pair the tablet", "copy that", "put it away" (the usage card): done in code, said
-            # as a ready-made line ("show my usage" is a model turn: claude_usage, forced)
-            if (tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
+            # "pair the phone", "pair the tablet", "copy that", "put it away" (the usage card),
+            # "close the whiteboard" (its card): done in code, said as a ready-made line ("show my usage" is a model turn:
+            # claude_usage, forced)
+            if (phone and (ready := phone_route(user_input, phone))) or (
+                    tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
+                    ready := whiteboard_close_route(user_input, ui, tools.pinned_expression() or "neutral")) or (
                     ready := claude.route(user_input, tools.pinned_expression() or "neutral")):
                 turn_times["user"] = time.monotonic()
                 say_ready(user_input, *ready, source=source)
@@ -1081,6 +1142,8 @@ def main():
             desk_view.stop()
         if tablet:
             tablet.stop()
+        if phone:
+            phone.stop()
         if board_job:
             board_job.stop()
         claude.stop()

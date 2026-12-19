@@ -13,13 +13,18 @@ looking at the UI. MOCK_MUSIC=paused shows the now-playing card paused.
 the projects, a project's spec and tasks, a few desk pills, then closes it and opens the to-do list again to click
 around in. It answers the card's clicks (tick, un-tick, open a project or tab, a pill's
 Undo) and prints every desk_* event the overlay sends.
+`--whiteboard` sends one whiteboard result card on connect (a made-up JPEG and Markdown
+file in a temp dir), and replays it on reconnect until the overlay reports it clicked away.
 MOCK_PORT picks the port (default 8001); pair it with the overlay's APPY_WS_URL.
 """
 import asyncio
 import json
 import os
+import struct
 import sys
+import tempfile
 import urllib.request
+import zlib
 from typing import List, Dict
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -363,6 +368,49 @@ async def play_desk(ws: WebSocket, desk: MockDesk) -> None:
 MOCK_CONTEXT_LIMIT = 11000
 
 
+# --whiteboard: one result card pointing at real files (like whiteboard/job.py sends)
+WHITEBOARD_DEMO = "--whiteboard" in sys.argv
+WHITEBOARD = {"card": None, "closed": False}  # the card, built once; closed once clicked away
+
+
+def _board_jpeg(path: str) -> None:
+    """A small made-up board photo: PIL if it's there, else a PNG under a .jpg name
+    (GdkPixbuf sniffs the content)."""
+    try:
+        from PIL import Image, ImageDraw
+
+        img = Image.new("RGB", (480, 300), (245, 245, 240))
+        draw = ImageDraw.Draw(img)
+        for y in (60, 110, 160):
+            draw.line((40, y, 360, y), fill=(30, 30, 90), width=5)
+        draw.rectangle((300, 190, 440, 260), outline=(150, 40, 40), width=4)
+        img.save(path, "JPEG")
+    except ImportError:
+        w, h = 480, 300
+        raw = b"".join(b"\x00" + b"\xf5\xf5\xf0" * w for _ in range(h))
+
+        def chunk(tag: bytes, data: bytes) -> bytes:
+            body = tag + data
+            return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+        with open(path, "wb") as f:
+            f.write(png)
+
+
+def whiteboard_card() -> dict:
+    root = tempfile.mkdtemp(prefix="appy-mock-whiteboard-")
+    photo, md = os.path.join(root, "board-clean.jpg"), os.path.join(root, "board.md")
+    _board_jpeg(photo)
+    with open(md, "w") as f:
+        f.write("# Fifi wiring plan\n\n- [ ] buy heat-shrink\n- [ ] re-crimp the servo leads\n"
+                "- [ ] label the PSU rail\n")
+    return {"type": "widget", "widget": "whiteboard", "title": "Fifi wiring plan",
+            "photo": photo, "md": md, "todos": 3, "diagrams": 1, "project": "Fifi",
+            "filed": True, "unreadable": 0, "unreadable_board": False, "at": "19 Dec 14:02"}
+
+
 def context_event(history: List[Dict[str, str]]) -> dict:
     tokens = sum(450 + len(m["content"]) for m in history)
     return {"type": "context", "tokens": tokens, "limit": MOCK_CONTEXT_LIMIT}
@@ -425,6 +473,11 @@ async def websocket_endpoint(ws: WebSocket):
     desk = MockDesk()
     if DESK_DEMO:
         asyncio.create_task(play_desk(ws, desk))
+    if WHITEBOARD_DEMO:
+        if WHITEBOARD["card"] is None:
+            WHITEBOARD["card"] = whiteboard_card()
+        await ws.send_json({"type": "whiteboard_card_close"} if WHITEBOARD["closed"]
+                           else WHITEBOARD["card"])
     proposals = [dict(p) for p in SAMPLE_PROPOSALS] if MEMORY_DEMO else []
     if "--busy" in sys.argv:
         await ws.send_json({"type": "status", "state": "thinking", "label": "thinking"})
@@ -439,6 +492,11 @@ async def websocket_endpoint(ws: WebSocket):
         while True:
             raw_msg = await ws.receive_text()
             data = json.loads(raw_msg)
+
+            if data.get("type") == "whiteboard_card_closed":
+                print("[whiteboard] <- card clicked away")
+                WHITEBOARD["closed"] = True
+                continue
 
             if str(data.get("type", "")).startswith("desk_"):
                 print(f"[desk] <- {raw_msg}")

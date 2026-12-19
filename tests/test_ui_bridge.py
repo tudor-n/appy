@@ -215,6 +215,43 @@ class UiBridgeTests(unittest.TestCase):
         self.assertEqual(calls, ["closed"])
         self.assertFalse(bridge.usage_card_open())
 
+    def test_whiteboard_card_is_sent_and_replayed(self):
+        bridge = UiBridge()
+        card = {"title": "Plan", "photo": "/h/b-clean.jpg", "md": "/h/b.md", "todos": 2,
+                "diagrams": 1, "project": None, "filed": True, "unreadable": 0,
+                "unreadable_board": False, "at": "19 Dec 10:00"}
+        sent = []
+        bridge.emit = sent.append
+        bridge.whiteboard_card(card)
+        expected = {"type": "widget", "widget": "whiteboard", **card}
+        self.assertEqual(sent, [expected])
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            self.assertEqual(receive(ws), {"type": "desk_card_close"})
+            self.assertEqual(receive(ws), {"type": "usage_card_close"})
+            self.assertEqual(receive(ws), expected)
+
+    def test_a_new_whiteboard_card_replaces_the_old(self):
+        bridge = UiBridge()
+        bridge.emit = lambda payload: None
+        bridge.whiteboard_card({"title": "one"})
+        bridge.whiteboard_card({"title": "two"})
+        self.assertEqual(bridge.last_whiteboard["title"], "two")
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            receive(ws), receive(ws)
+            self.assertEqual(receive(ws), {"type": "widget", "widget": "whiteboard", "title": "two"})
+
+    def test_closed_whiteboard_card_isnt_replayed(self):
+        bridge = UiBridge()
+        bridge.emit = lambda payload: None
+        bridge.whiteboard_card({"title": "one"})
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            ws.send_json({"type": "whiteboard_card_closed"})
+            ws.send_json({"type": "user_text", "text": "  "})
+        self.assertIsNone(bridge.last_whiteboard)
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            receive(ws), receive(ws)
+            self.assertEqual(receive(ws), {"type": "whiteboard_card_close"})
+
     def test_desk_pill_and_error_events(self):
         bridge = UiBridge()
         sent = []

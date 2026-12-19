@@ -38,9 +38,13 @@ The Bambu A1 over local MQTT: `printer.py` (the connection, the summary, print e
 
 The workbench tablet as Appy's screen (`tablet/`): `hub.py` (the `Tablet`: what's shown, notes, requests, pairing codes, the long-poll), `server.py` (the stdlib HTTP server on 8003 and its LAN guard), `store.py` (SHOWN items, `add_image`/`add_text`), `markdown.py` (Markdown to blocks the page draws with text nodes), `mermaid.py` (`render_mermaid`, `Diagrams` with one model fix), `notes.py` (notes, measurement requests), `pairing.py`, `view.py` (the page's state), `clipboard.py` (Klipper), `voice.py` ("pair the tablet", "copy that", the note line, the request turn), `web/` (the page: ES5 only, text as text nodes, `node --test tablet/web/tablet.test.mjs`). `bin/appy-request` posts a measurement request. Tests never talk to the real tablet, Klipper or Chrome.
 
+## Phone
+
+The paired Android app over Tailscale (`phone/`, port 8005, bound only to this laptop's Tailscale address): `__init__.py` (the port, the Tailscale address, `APPY_PHONE`/`APPY_PHONE_HOST`/`APPY_PHONE_PHOTOS`, `build`), `hub.py` (`Phone`: pairing, the whiteboard/photo/text sends, replies with Kokoro's voice when asked, the outbox the app long-polls, the photo folder), `media.py` (WAV, JPEG, base64 and image sniffing), `server.py` (the stdlib HTTP server and its tailnet guard), `turns.py` (a `PhoneTurn`, the line a photo becomes, the silent turn), `voice.py` ("pair the phone", said at the laptop). Tests never touch the real Tailscale, Whisper, Kokoro or phone.
+
 ## Whiteboard
 
-Whiteboard capture (`whiteboard/`): `frames.py` (Dummy's full frame, else Appy's own camera borrowed from presence), `board.py` (OpenCV: sharpest frame, board check, corners, cleanup, crops), `read.py` (the Gemma side call, to-do rules, the Markdown), `job.py` (the background job: one at a time, desk filing, tablet, "copy that", the camera reminder), `lines.py` (the self-started turns, source `whiteboard`). `dev/check_whiteboard.py` is the live check. Tests never open a camera or call the Mac.
+Whiteboard capture (`whiteboard/`): `frames.py` (Dummy's full frame, else Appy's own camera borrowed from presence), `board.py` (OpenCV: sharpest frame, board check, corners, cleanup, crops), `read.py` (the Gemma side call, to-do rules, the Markdown), `job.py` (the background job: one at a time, desk filing, tablet, "copy that", the camera reminder, and the overlay's whiteboard card through its `card` callback: `ui_bridge.whiteboard_card`, `appy-ui/src/whiteboard.rs`), `lines.py` (the self-started turns, source `whiteboard`). `dev/check_whiteboard.py` is the live check. Tests never open a camera or call the Mac.
 
 ## Presence
 

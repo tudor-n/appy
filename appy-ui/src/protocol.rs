@@ -121,9 +121,12 @@ pub enum BackendEvent {
     /// The mic heard the start of speech.
     Wake,
     /// What the user said. `is_final: false` is reserved for live partial transcripts.
+    /// `origin` is `"phone"` for a message sent from the phone app (wire name `from`).
     Transcript {
         text: String,
         is_final: bool,
+        #[serde(default, rename = "from")]
+        origin: Option<String>,
     },
     Status {
         state: AppyState,
@@ -195,6 +198,8 @@ pub enum BackendEvent {
     DeskCardClose,
     /// The Claude usage card was asked to close ("put it away").
     UsageCardClose,
+    /// The whiteboard card was asked to close (also sent on connect when none is up).
+    WhiteboardCardClose,
     /// A desk action failed: shown in the chat.
     DeskError {
         text: String,
@@ -275,6 +280,39 @@ pub enum Widget {
     Desk(DeskCard),
     /// Claude's plan usage (claude_usage.py).
     Usage(UsageCard),
+    /// What Appy read off the whiteboard (whiteboard/job.py). Always sticky.
+    Whiteboard(WhiteboardCard),
+}
+
+/// The whiteboard result card: the cleaned photo, the notes file and a few counts.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct WhiteboardCard {
+    #[serde(default)]
+    pub title: String,
+    /// Absolute path of the cleaned board photo.
+    #[serde(default)]
+    pub photo: String,
+    /// Absolute path of the notes as Markdown; null when nothing was readable.
+    #[serde(default)]
+    pub md: Option<String>,
+    #[serde(default)]
+    pub todos: u32,
+    #[serde(default)]
+    pub diagrams: u32,
+    /// The desk project the tasks were filed under.
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub filed: bool,
+    /// How many parts of the board couldn't be read.
+    #[serde(default)]
+    pub unreadable: u32,
+    /// Most of the board couldn't be read.
+    #[serde(default)]
+    pub unreadable_board: bool,
+    /// When it was captured, short date and time ("19 Dec 14:02").
+    #[serde(default)]
+    pub at: String,
 }
 
 /// The Claude usage card: two windows, each with how much is used and when it resets.
@@ -520,6 +558,8 @@ pub enum ClientEvent {
     },
     /// The Claude usage card was clicked away, so the backend knows it's no longer up.
     UsageCardClosed,
+    /// The whiteboard card was clicked away, so it is no longer replayed on reconnect.
+    WhiteboardCardClosed,
 }
 
 /// Snapshot served to the panel pill at `GET /state`.
@@ -857,6 +897,19 @@ mod tests {
     }
 
     #[test]
+    fn parses_transcript_from_the_phone() {
+        let ev: BackendEvent = serde_json::from_str(
+            r#"{"type":"transcript","text":"hi","is_final":true,"from":"phone"}"#,
+        )
+        .unwrap();
+        assert!(matches!(ev, BackendEvent::Transcript { ref text, is_final: true, ref origin }
+            if text == "hi" && origin.as_deref() == Some("phone")));
+        let ev: BackendEvent =
+            serde_json::from_str(r#"{"type":"transcript","text":"hi","is_final":true}"#).unwrap();
+        assert!(matches!(ev, BackendEvent::Transcript { origin: None, .. }));
+    }
+
+    #[test]
     fn parses_memory_settings_and_auto_chips() {
         let ev: BackendEvent =
             serde_json::from_str(r#"{"type":"memory_settings","auto_approve":true}"#).unwrap();
@@ -1008,6 +1061,53 @@ mod tests {
         assert!(matches!(ev, BackendEvent::UsageCardClose));
         let json = serde_json::to_string(&ClientEvent::UsageCardClosed).unwrap();
         assert_eq!(json, r#"{"type":"usage_card_closed"}"#);
+    }
+
+    #[test]
+    fn parses_whiteboard_card() {
+        let json = r#"{"type":"widget","widget":"whiteboard","title":"Fifi wiring plan",
+            "photo":"/h/b-clean.jpg","md":"/h/b.md","todos":3,"diagrams":1,"project":"Fifi",
+            "filed":true,"unreadable":2,"unreadable_board":false,"at":"14:02"}"#;
+        let BackendEvent::Widget(Widget::Whiteboard(card)) = serde_json::from_str(json).unwrap()
+        else {
+            panic!("not a whiteboard card");
+        };
+        assert_eq!(
+            card,
+            WhiteboardCard {
+                title: "Fifi wiring plan".into(),
+                photo: "/h/b-clean.jpg".into(),
+                md: Some("/h/b.md".into()),
+                todos: 3,
+                diagrams: 1,
+                project: Some("Fifi".into()),
+                filed: true,
+                unreadable: 2,
+                unreadable_board: false,
+                at: "14:02".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn parses_unreadable_whiteboard_card() {
+        let json = r#"{"type":"widget","widget":"whiteboard","title":"","photo":"/x.jpg",
+            "md":null,"unreadable_board":true}"#;
+        let BackendEvent::Widget(Widget::Whiteboard(card)) = serde_json::from_str(json).unwrap()
+        else {
+            panic!("not a whiteboard card");
+        };
+        assert_eq!(card.md, None);
+        assert!(card.unreadable_board);
+        assert_eq!((card.todos, card.diagrams, card.project), (0, 0, None));
+    }
+
+    #[test]
+    fn whiteboard_close_round_trip() {
+        let ev: BackendEvent = serde_json::from_str(r#"{"type":"whiteboard_card_close"}"#).unwrap();
+        assert!(matches!(ev, BackendEvent::WhiteboardCardClose));
+        let json = serde_json::to_string(&ClientEvent::WhiteboardCardClosed).unwrap();
+        assert_eq!(json, r#"{"type":"whiteboard_card_closed"}"#);
     }
 
     #[test]

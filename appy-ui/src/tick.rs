@@ -203,6 +203,37 @@ impl App {
                     self.ui.memory_bounds(),
                 )
             }
+            CardKind::Whiteboard => {
+                // Clear of everything else that floats out: the weather/music column, the
+                // desk and usage cards (they don't mind where it goes) and the open chat
+                let mut keep_clear: Vec<Rect> = (music || weather)
+                    .then_some(Rect {
+                        x: column.0,
+                        y: column.1,
+                        w: column_size.0,
+                        h: column_size.1,
+                    })
+                    .into_iter()
+                    .collect();
+                for other in [CardKind::Desk, CardKind::Usage] {
+                    if let Some(card) = s.cards[other.index()].as_ref() {
+                        let (w, h) = self.ui.card_size(other);
+                        keep_clear.push(Rect { x: card.pos.0, y: card.pos.1, w, h });
+                    }
+                }
+                if s.chat_open && !s.locked {
+                    keep_clear.extend(self.ui.chat_bounds());
+                }
+                layout::desk_slot(
+                    body,
+                    clear_of,
+                    &keep_clear,
+                    self.ui.card_size(kind),
+                    self.ui.window_size(),
+                    s.placement.side,
+                    self.ui.memory_bounds(),
+                )
+            }
             CardKind::Desk => {
                 // Clear of the weather/music column, and of the open chat (in glass mode
                 // `clear_of` already is the whole panel)

@@ -147,6 +147,10 @@ scrollbar slider {
     font-weight: 600;
     margin-bottom: 2px;
 }
+/* A message sent from the phone app: his black bubble, so a lighter header */
+.bubble-user .bubble-head {
+    color: #aeaeb2;
+}
 .bubble-tablet.copied .bubble-head {
     color: #248a3d;
 }
@@ -352,6 +356,45 @@ button.effort-opt.active:hover {
 .usage-age {
     color: #8e8e93;
     font-size: 9px;
+    font-weight: 500;
+}
+
+/* The whiteboard card (whiteboard.rs): the cards' colours and pop-in, photo on top */
+.whiteboard-card {
+    padding: 12px 14px 10px 14px;
+}
+.whiteboard-head {
+    color: #636366;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    margin-bottom: 2px;
+}
+.whiteboard-photo {
+    border-radius: 8px;
+    background: #f2f2f7;
+}
+.whiteboard-title {
+    color: #000000;
+    font-family: "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    margin-top: 4px;
+}
+.whiteboard-lines {
+    color: #636366;
+    font-size: 11px;
+    font-weight: 500;
+}
+.whiteboard-button {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 10px;
+    min-height: 0;
+}
+.whiteboard-note {
+    color: #8e8e93;
+    font-size: 10px;
     font-weight: 500;
 }
 

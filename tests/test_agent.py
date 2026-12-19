@@ -827,6 +827,30 @@ class MemoryNoteTests(unittest.TestCase):
                          "[10:32 PM \u00b7 FOCUS] [Memory changed since your last reply: a]\n\n"
                          "[From your memory, note 'dummy-robot':\n- PCA9685]\n\ndummy?")
 
+    def test_a_lead_goes_right_before_his_words_and_isnt_matched(self):
+        # a phone turn's "[from his phone] ": a note or spec keyed "phone" mustn't attach
+        class Attacher:
+            seen = []
+
+            def attach(self, text):
+                self.seen.append(text)
+                return ("[From your memory, note 'dummy-robot':\n- PCA9685]", ["dummy-robot"])
+
+            def release(self, slugs):
+                pass
+
+        att = Attacher()
+        agent, client, _, _ = make_agent([[text_chunk("ok")], [text_chunk("ok")]],
+                                         note_attacher=att)
+        run_quietly(agent, "dummy?", stamp="[10:32 PM]", lead="[from his phone] ")
+        self.assertEqual(att.seen, ["dummy?"])
+        self.assertEqual(self.user_contents(client)[0],
+                         "[10:32 PM] [From your memory, note 'dummy-robot':\n- PCA9685]\n\n"
+                         "[from his phone] dummy?")
+        att.attach = lambda text: ("", [])
+        run_quietly(agent, "hi")
+        self.assertEqual(self.user_contents(client)[1], "hi")  # a laptop turn: no lead
+
     def test_memory_notes_survive_a_failed_turn(self):
         agent, client, _, _ = make_agent([ConnectionError("down"), [text_chunk("ok")]])
         agent.note_memory_change("a")

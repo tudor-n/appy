@@ -10,6 +10,7 @@ stays in terse focus mode until you tell him to relax.
  typed text ────────┘     │        │                   └─  appy-pill  taskbar pill (Plasma QML) ─ http:8002 ─▶ appy-ui
                           ▼        ▼
                        LLM API   voice.py ─▶ speakers
+ phone app ─ Tailscale ─▶ phone/ ─ http:8005 ─▶ main.py   (its turns are not said aloud)
 ```
 
 - **Brain** (Python): `hearing.py` does voice detection (Silero), end-of-turn detection
@@ -21,6 +22,9 @@ stays in terse focus mode until you tell him to relax.
   see the chat, double right-click to pin it open, double left-click to hide it.
 - **Pill** (`appy-pill/`): a Plasma panel applet that shows Appy's state and
   toggles the overlay.
+- **Phone app** (`phone-app/`): the Android app that sends Appy photos and words over
+  Tailscale (whiteboards, questions, saves to the laptop); build, install and pairing in
+  [phone-app/README.md](phone-app/README.md).
 
 The messages between them are documented in [PROTOCOL.md](PROTOCOL.md).
 

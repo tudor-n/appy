@@ -1098,6 +1098,8 @@ def whiteboard(project: str | None = None) -> str:
         return json.dumps({"error": "He didn't ask for the whiteboard, and a capture files it on "
                                     "the desk: answer without it. You can't see through Dummy's "
                                     "camera otherwise."})
+    if (result_to := _turn["result_to"]) is not None:  # a phone turn: the result goes back there
+        return _whiteboard.start(project_slug(project), done=result_to)
     return _whiteboard.start(project_slug(project))
 
 
@@ -2805,17 +2807,23 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 
 # Tudor's words for the current turn, when it began, his message before ("remind me in a
 # minute" ... "yes please"), what desk_add filed this turn with its remind time dropped, and
-# the tools called this turn and the turn before, in order (a look follow-up: look_call)
+# the tools called this turn and the turn before, in order (a look follow-up: look_call), and
+# where a background job's result goes when the turn came from the phone (None: the laptop)
 _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
-         "tools": [], "tools_before": (), "tablet_look": None, "look_failed": None}
+         "tools": [], "tools_before": (), "tablet_look": None, "look_failed": None,
+         "result_to": None}
 
 
-def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
+def new_turn(user_text: str = "", now: datetime.datetime | None = None,
+             result_to: Callable[[str], None] | None = None) -> None:
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
-    just before it stamps the message with the time (`now`: that time, for tests)."""
+    just before it stamps the message with the time (`now`: that time, for tests).
+    `result_to`: the turn came from the phone, and a background job's line (the whiteboard
+    tool's) goes there (phone.Phone.results_for) instead of being said on the laptop."""
     if _turn["text"]:  # a presence turn has no words: his last message stays the one before
         _turn["before"], _turn["before_at"] = _turn["text"], _turn["at"]
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
+    _turn["result_to"] = result_to
     _turn["no_time"] = {}
     _turn["tools_before"], _turn["tools"] = tuple(_turn["tools"]), []
     _turn["tablet_look"] = None  # the look show_on_tablet took this turn, its result

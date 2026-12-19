@@ -1,6 +1,7 @@
 """The whiteboard job: "grab the whiteboard" starts it and returns at once; it runs in the
 background (a good run is ~15-30 s, a bad one over a minute), one at a time, and ends with one
-self-started turn (source "whiteboard") whatever happened.
+self-started turn (source "whiteboard") whatever happened; one started from the phone (its photo,
+or the tool in a phone turn) hands that line back to the phone instead.
 
 The steps: frames (whiteboard/frames.py) -> the sharpest -> where's the board? -> straighten (or
 cut out) and clean (board.py) -> Gemma reads it (read.py) -> to-dos -> diagrams drawn
@@ -21,7 +22,7 @@ import json
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
@@ -113,12 +114,15 @@ class Whiteboard:
                  mode: Callable[[], str] = lambda: "banter",
                  clock: Callable[[], float] = time.monotonic,
                  today: Callable[[], date] = date.today,
+                 now: Callable[[], datetime] = datetime.now,
+                 card: Callable[[dict], None] | None = None,
                  run: Callable = _thread, timer: Callable = _timer):
         self.camera, self.llm, self.diagrams = camera, llm, diagrams
         self.store_dir = Path(store_dir)
         self.tablet, self.desk, self.copyable = tablet, desk, copyable
         self._queue = queue or (lambda source, text: None)
         self._present, self._mode, self._clock, self._today = present, mode, clock, today
+        self._now, self._card = now, card
         self._run, self._timer = run, timer
         self._lock = threading.Lock()
         self._busy = False
@@ -130,25 +134,45 @@ class Whiteboard:
         with self._lock:
             return self._busy
 
-    def start(self, project: str | None = None) -> str:
-        """The tool: starts the job (`project`: a desk slug, None for General) and returns."""
+    def start(self, project: str | None = None,
+              done: Callable[[str], None] | None = None) -> str:
+        """The tool: starts the job (`project`: a desk slug, None for General) and returns.
+        `done`: the tool ran in a phone turn, so the turn's line goes there (back to the phone),
+        as start_with's does, instead of a self-started turn said on the laptop."""
         with self._lock:
             if self._busy:
                 return json.dumps(BUSY)
             self._busy = True
         print(f"[whiteboard] capture started (project: {project or 'general'})")
-        self._run(self._job, project)
+        if done is None:
+            self._run(self._job, project)
+        else:
+            self._run(self._job, project, None, done)
         return json.dumps(STARTED)
+
+    def start_with(self, frame: np.ndarray, project: str | None,
+                   done: Callable[[str], None]) -> bool:
+        """A photo that didn't come from the camera (the phone's): the same job on `[frame]`, the
+        turn's line goes to `done` instead of a self-started turn, and no "camera's still on the
+        board" reminder. False (nothing started) when a job is running."""
+        with self._lock:
+            if self._busy:
+                return False
+            self._busy = True
+        print(f"[whiteboard] phone photo (project: {project or 'general'})")
+        self._run(self._job, project, [frame], done)
+        return True
 
     def stop(self) -> None:
         with self._lock:
             self._stopped = True
             self._cancel_watch()
 
-    def _job(self, project: str | None) -> None:
+    def _job(self, project: str | None, frames: list[np.ndarray] | None = None,
+             done: Callable[[str], None] | None = None) -> None:
         started = self._clock()
         try:
-            turn = self._capture(project)
+            turn = self._capture(project, frames)
         except Exception as exc:  # a bug must still end in a line, never silence
             print(f"[whiteboard] failed: {type(exc).__name__}: {exc}")
             turn = problem_turn("Something went wrong while I was reading the board.")
@@ -156,23 +180,28 @@ class Whiteboard:
             with self._lock:
                 self._busy = False
         print(f"[whiteboard] done in {self._clock() - started:.1f} s")
-        self._queue(SOURCE, turn)
+        if done is not None:
+            done(turn)
+        else:
+            self._queue(SOURCE, turn)
 
     # -- the steps ---------------------------------------------------------------------------
-    def _capture(self, project: str | None) -> str:
-        try:
-            frames = self.camera.grab()
-        except CaptureError as exc:
-            return problem_turn(str(exc))
+    def _capture(self, project: str | None, frames: list[np.ndarray] | None = None) -> str:
+        watch = frames is None   # only a camera capture leaves the camera pointing at the board
+        if frames is None:
+            try:
+                frames = self.camera.grab()
+            except CaptureError as exc:
+                return problem_turn(str(exc))
         try:
             cap = self.process(frames)
         except NotABoard:
             return problem_turn(NOT_A_BOARD)
         except ReadFailed as exc:
-            photo = self._keep(exc.frame)
+            photo, _ = self._keep(exc.frame)
             return problem_turn(f"I couldn't read the board ({exc}). The photo is kept at "
                                 f"{_home(photo)}.")
-        return self.deliver(cap, project)
+        return self.deliver(cap, project, watch)
 
     def process(self, frames: list[np.ndarray], crop_from_model: bool = False) -> Capture:
         """Frames -> the read board, its to-dos and drawn diagrams. Raises NotABoard,
@@ -252,21 +281,44 @@ class Whiteboard:
             timings["read"] = timings.get("read", 0.0) + time.monotonic() - t
         return straight, clean, reading
 
-    def _keep(self, frame: np.ndarray) -> Path:
+    def _keep(self, frame: np.ndarray,
+              clean: np.ndarray | None = None) -> tuple[Path, Path | None]:
         """The photo on the laptop, outside every repo: <date>-<hash>.jpg (its Markdown goes
-        beside it as .md)."""
+        beside it as .md, the cleaned board as -clean.jpg). Returns (photo, cleaned photo or
+        None when there was no cleaned board)."""
         data = board.to_jpeg(frame, 92)
         name = f"{self._today().isoformat()}-{hashlib.sha1(data).hexdigest()[:6]}"
         self.store_dir.mkdir(parents=True, exist_ok=True)
         photo = self.store_dir / f"{name}.jpg"
         photo.write_bytes(data)
-        return photo
+        clean_path = None
+        if clean is not None:
+            clean_path = photo.with_name(f"{name}-clean.jpg")
+            clean_path.write_bytes(board.to_jpeg(clean, 90))
+        return photo, clean_path
 
-    def deliver(self, cap: Capture, project: str | None) -> str:
+    def _send_card(self, cap: Capture, clean_photo: Path | None, md: Path | None, filed: dict,
+                   unreadable_board: bool) -> None:
+        """One card for the overlay per delivered capture; it never stops the turn."""
+        if self._card is None:
+            return
+        r = cap.reading
+        try:
+            self._card({
+                "title": r["title"], "photo": str(clean_photo.resolve()) if clean_photo else "",
+                "md": str(md.resolve()) if md else None, "todos": len(cap.todos),
+                "diagrams": len(cap.diagrams),
+                "project": filed.get("where") if filed.get("filed") else None,
+                "filed": bool(filed.get("filed")), "unreadable": len(r["unreadable"]),
+                "unreadable_board": unreadable_board, "at": self._now().strftime("%-d %b %H:%M")})
+        except Exception as exc:
+            print(f"[whiteboard] card failed: {type(exc).__name__}: {exc}")
+
+    def deliver(self, cap: Capture, project: str | None, watch: bool = True) -> str:
         if cap.unreadable_board:
-            return self._deliver_unreadable(cap)
+            return self._deliver_unreadable(cap, watch)
         day = self._today()
-        photo = self._keep(cap.frame)
+        photo, clean_photo = self._keep(cap.frame, cap.clean)
         md = markdown(cap.reading, cap.todos, cap.diagrams, day, _home(photo))
         saved = photo.with_suffix(".md")
         saved.write_text(md, encoding="utf-8")
@@ -274,7 +326,9 @@ class Whiteboard:
         shown = self._show(cap, day, photo.stem)  # {"shown": bool, "unshown": why not}
         if self.copyable is not None:
             self.copyable.offer(md, "whiteboard")
-        self._watch_board(cap.frame)
+        if watch:
+            self._watch_board(cap.frame)
+        self._send_card(cap, clean_photo, saved, filed, False)
         r = cap.reading
         return result_turn({
             "title": r["title"], "lines": r["lines"], "todos": len(cap.todos),
@@ -283,15 +337,17 @@ class Whiteboard:
             "unread": sum(bool(d.get("unreadable")) for d in cap.diagrams),
             "unreadable": len(r["unreadable"]), "saved": _home(saved), **shown, **filed})
 
-    def _deliver_unreadable(self, cap: Capture) -> str:
+    def _deliver_unreadable(self, cap: Capture, watch: bool = True) -> str:
         """Most of it couldn't be read (T1: the board too small in the picture): no note full
         of [?] on the desk, no tasks, nothing to copy; the photo is kept and shown, so he can
         see what Appy saw, and the line says why."""
-        photo = self._keep(cap.frame)
+        photo, clean_photo = self._keep(cap.frame, cap.clean)
         width = cap.found.size[0]
         print(f"[whiteboard] couldn't read most of it (the board is {width} px wide): not filed")
         shown = self._show_photo(cap, photo.stem)
-        self._watch_board(cap.frame)
+        if watch:
+            self._watch_board(cap.frame)
+        self._send_card(cap, clean_photo, None, {}, True)
         return unreadable_turn({"width": width, "small": width < SMALL_BOARD_PX,
                                 "photo": _home(photo), **shown})
 
