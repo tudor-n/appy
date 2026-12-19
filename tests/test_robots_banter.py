@@ -24,6 +24,38 @@ class GestureOrderTests(unittest.TestCase):
             self.assertIsNone(gesture_order(line), line)
 
 
+class OwnOrderHintTests(unittest.TestCase):
+    """Appy's own orders only go when its reply holds one, and nothing asked for one, so it never
+    bossed him (19 Dec: none in Dummy's whole log). The hint now offers one when its gap is open."""
+
+    def setUp(self):
+        self.c = Clock()
+        self.b = Banter(self.c)
+
+    def test_the_hint_offers_a_trick_when_the_gap_is_open(self):
+        h = self.b.hint()
+        self.assertIn("Dummy, wave", h)
+        self.assertIn("Dummy, take a bow", h)
+        self.assertIn("Dummy, dance", h)
+        self.assertIn("not with the dummy tool", h)  # the tool goes as Tudor's request: never refused
+
+    def test_the_offered_phrases_are_orders_tag_finds(self):
+        for line in ["Dummy, wave.", "Dummy, take a bow.", "Dummy, dance."]:
+            self.assertEqual(Banter(self.c).tag(line)[0], "appy_own", line)
+
+    def test_no_offer_inside_the_gap(self):
+        self.assertEqual(self.b.tag("Dummy, give us a wave, good boy."), ("appy_own", "Dummy, wave"))
+        self.assertNotIn("Dummy, wave", self.b.hint())
+        self.c.t += OWN_GAP_S + 1
+        self.assertIn("Dummy, wave", self.b.hint())
+
+    def test_the_offer_and_the_dig_are_separate(self):
+        self.b.tag("Dummy, you overeager puppy.")  # a dig: the tease window shuts, the order's stays open
+        h = self.b.hint()
+        self.assertIn("Don't tease", h)
+        self.assertIn("Dummy, wave", h)
+
+
 class TagTests(unittest.TestCase):
     def setUp(self):
         self.c = Clock()
