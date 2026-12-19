@@ -205,7 +205,8 @@ class OutboxTests(Case):
         p = self.make()
         for i in range(3):
             p._post("t", "status", str(i))
-        self.assertEqual([m["n"] for m in p.wait(1)], [2, 3])
+        first = p.wait(0, 0)[0]["n"]
+        self.assertEqual([m["n"] for m in p.wait(first)], [first + 1, first + 2])
 
     def test_wait_times_out_empty(self):
         self.assertEqual(self.make().wait(0, 0.05), [])
@@ -220,12 +221,22 @@ class OutboxTests(Case):
         p._post("t", "status", "hi")
         self.assertEqual([m["text"] for m in p.wait(99, 0)], ["hi"])
 
+    def test_a_restarted_hub_is_never_hidden_by_an_old_since(self):
+        old = self.make(wall=lambda: 1000.0)
+        for _ in range(5):
+            old._post("t", "status", "old")
+        since = old.wait(0, 0)[-1]["n"]
+        new = self.make(wall=lambda: 2000.0)
+        for i in range(7):
+            new._post("t", "status", str(i))
+            self.assertEqual(len(new.wait(since, 0)), i + 1)
+
     def test_outbox_keeps_50(self):
         p = self.make()
         for i in range(60):
             p._post("t", "status", str(i))
         got = p.wait(0, 0)
-        self.assertEqual((len(got), got[0]["n"], got[-1]["n"]), (50, 11, 60))
+        self.assertEqual((len(got), got[-1]["n"] - got[0]["n"]), (50, 49))
 
 
 class MiscTests(Case):

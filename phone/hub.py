@@ -38,6 +38,7 @@ class Phone:
                  whiteboard=None,
                  projects: Callable[[], list[dict] | None] = lambda: None,
                  photos_dir: Path, run: Callable = _thread, clock=time.monotonic,
+                 wall: Callable[[], float] = time.time,
                  now: Callable[[], datetime] = datetime.now):
         self.pairing = pairing
         self._submit = submit
@@ -52,7 +53,9 @@ class Phone:
         self._now = now
         self._cond = threading.Condition()
         self._outbox: list[dict] = []
-        self._n = 0
+        # Seeded from the wall clock: after an Appy restart every number is larger than any an
+        # earlier run handed out, so a phone's old `since` never hides new messages
+        self._n = int(wall() * 1000)
         self._audio: dict[str, tuple[bytes, float]] = {}
         self._files = threading.Lock()
         self._server = None
