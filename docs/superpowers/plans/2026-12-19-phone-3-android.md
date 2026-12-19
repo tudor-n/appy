@@ -66,7 +66,7 @@ Everything testable without a device is plain Kotlin with fakes, run by `./gradl
   ```kotlin
   sealed class ApiError : Exception() { object Unreachable; object Unauthorized; data class Refused(val code: Int, val msg: String) }
   @Serializable data class Project(val slug: String?, val title: String)
-  @Serializable data class Message(val n: Int, val id: String, val thread: String,
+  @Serializable data class Message(val n: Long,  /* wall-clock-seeded, > Int range */ val id: String, val thread: String,
                                    val kind: String /* status|reply|error */, val text: String, val audio: String? = null)
   @Serializable data class SendMeta(val mode: String /* whiteboard|photo|text */, val project: String?,
                                     val text: String, val voice: Boolean, val thread: String)
@@ -76,7 +76,7 @@ Everything testable without a device is plain Kotlin with fakes, run by `./gradl
       suspend fun projects(): List<Project>
       suspend fun hear(wav: ByteArray): String
       suspend fun send(meta: SendMeta, jpeg: ByteArray?): String     // message id
-      suspend fun wait(since: Int): Pair<List<Message>, Int>         // messages, last
+      suspend fun wait(since: Long): Pair<List<Message>, Long>       // messages, last (Long: the hub seeds n from wall-clock ms)
       suspend fun audio(path: String): ByteArray
       suspend fun upload(name: String, bytes: ByteArray): String      // the saved name
   }
@@ -97,7 +97,7 @@ Everything testable without a device is plain Kotlin with fakes, run by `./gradl
 
 **Interfaces:**
 - Produces: `data class Prefs(val address: String = "", val token: String? = null, val hearing: Boolean = false, val voice: Boolean = false, val mode: String = "photo", val project: String? = null)`. `interface SettingsStore { val prefs: Flow<Prefs>; suspend fun update(f: (Prefs) -> Prefs) }`.
-- Produces: `sealed interface ThreadItem { data class Mine(val localId: Long, val text: String, val thumb: ByteArray?, val state: SendState /* Sending|Sent|NotSent */) ; data class Appy(val n: Int, val kind: String, val text: String, val audio: String?) }`.
+- Produces: `sealed interface ThreadItem { data class Mine(val localId: Long, val text: String, val thumb: ByteArray?, val state: SendState /* Sending|Sent|NotSent */) ; data class Appy(val n: Long, val kind: String, val text: String, val audio: String?) }`.
 - Produces: `class MainViewModel(api: () -> ApiPort, settings: SettingsStore, player: (ByteArray) -> Unit, scope: CoroutineScope)` with:
   - `val thread: StateFlow<List<ThreadItem>>`, `val needsPairing: StateFlow<Boolean>`, `val notice: StateFlow<String?>`;
   - `fun shoot(jpeg: ByteArray, words: String)`: a new thread id (UUID), the thread cleared, then send in the current mode;
@@ -113,7 +113,7 @@ Everything testable without a device is plain Kotlin with fakes, run by `./gradl
   - `Unauthorized` from anything sets `needsPairing` and clears the token, keeping the address.
   - `hear` returning `""` sets `notice = "Didn't catch that."` and doesn't call `onText`.
 
-- [ ] **Step 1: Write the failing tests:** `shootClearsThreadAndSendsInMode`, `sayContinuesTheSameThread`, `sendFailureKeepsMessageForRetry` (`Unreachable` → `NotSent`, `retry` → `Sent`, same bytes sent), `repliesForOtherThreadsAreIgnored`, `voiceOnFetchesAndPlaysAudio` / `voiceOffDoesNot`, `unauthorizedGoesBackToPairing`, `emptyHearingSaysDidntCatchThat`, `resumeContinuesFromLastSeen` (`onStop` after n=4, `onStart` → the next `wait(since = 4)`), `togglesPersist` (`setVoice(true)` → `FakeSettings` holds it), `unpairClearsTokenKeepsAddress`, `uploadSavesAllAndSaysSo`, `uploadFailureRetriesOnlyTheFailed`.
+- [ ] **Step 1: Write the failing tests:** `shootClearsThreadAndSendsInMode`, `sayContinuesTheSameThread`, `sendFailureKeepsMessageForRetry` (`Unreachable` → `NotSent`, `retry` → `Sent`, same bytes sent), `repliesForOtherThreadsAreIgnored`, `voiceOnFetchesAndPlaysAudio` / `voiceOffDoesNot`, `unauthorizedGoesBackToPairing`, `emptyHearingSaysDidntCatchThat`, `resumeContinuesFromLastSeen` (`onStop` after n=1_734_000_000_004, `onStart` → the next `wait(since = 1_734_000_000_004)`: n is a Long), `togglesPersist` (`setVoice(true)` → `FakeSettings` holds it), `unpairClearsTokenKeepsAddress`, `uploadSavesAllAndSaysSo`, `uploadFailureRetriesOnlyTheFailed`.
 - [ ] **Step 2: Run** `./gradlew testDebugUnitTest --tests '*MainViewModelTest*'`. Expected: FAIL.
 - [ ] **Step 3: Implement** `Settings.kt` and `MainViewModel`. `DataStoreSettings` isn't unit-tested; it's a thin adapter.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
