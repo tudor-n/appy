@@ -40,6 +40,20 @@ SPLIT_BORN_IOU = 0.75 # ...and has moved off where it turned up
 OTHER_READS = 2
 REACQUIRE_S = 6.0     # a new person where he was lost, this soon after (or alone), is him: walk
                       # test 4 lost him 5 s between the desk and the door
+# The laptop at the desk faces the door and sees the whole room but the printer/whiteboard corner,
+# past the right edge of its view (Tudor, 19 Dec 2026). Lost at that edge, he went into the
+# corner: whoever steps out of it is him, however long he was in there, and a lone newcomer
+# elsewhere isn't (live 18 Dec 2026: Gabi came in the door alone while he was in the corner, got
+# his name, and walking back out was his bye). His box at the desk fills the frame, touching an
+# edge; one going into the corner starts past CORNER_X1.
+CORNER_EDGE = 0.95    # the box reaches this far right...
+CORNER_X1 = 0.6       # ...and starts past this
+# Someone else lost with a box reaching this far right may have gone into the corner (a close,
+# wide box can start left of CORNER_X1): if he goes in after them, whoever comes out first could
+# be them (review, 19 Dec 2026: showing someone the whiteboard, their walk to the door was his
+# bye). Each one counts until someone steps out, or for CORNER_VISIT_S at most.
+CORNER_NEAR = 0.9
+CORNER_VISIT_S = 600.0
 
 
 def _area(b: Box) -> float:
@@ -70,6 +84,11 @@ def _near(a: Box, b: Box, margin: float = SPLIT_NEAR) -> bool:
             and a[1] - margin < b[3] and b[1] - margin < a[3])
 
 
+def at_corner(b: Box) -> bool:
+    """At the right edge of the laptop's view, going into or out of the corner."""
+    return b[2] >= CORNER_EDGE and b[0] >= CORNER_X1
+
+
 def inside(a: Box, area: Box) -> float:
     """The share of a's area that lies inside `area` (0..1)."""
     size = _area(a)
@@ -97,12 +116,21 @@ class Track:
     split_at: float | None = None       # turned up next to his box (see SPLIT_S)
     born_box: Box | None = None
     doubts: int = 0                     # "someone else" readings in a row on his track
+    # how the track got his name: "face", "follow" (from his track: where he was lost, getting
+    # up), "corner" (stepping out of the corner he went into) or "alone" (the only one in view
+    # after he was lost). A name from being alone is a guess: it isn't passed on when lost (16:56
+    # log, 18 Dec 2026: the visitor who got it was picked up again, a second wrong bye). One other
+    # face ends it, and a name from the corner, which has no time limit, the same
+    named_by: str = ""
 
 
 @dataclass
 class _Lost:
     box: Box
     at: float  # when it counts as lost: last_seen + LOST_S
+    corner: bool = False   # lost going into the corner (see CORNER_EDGE)
+    crowded: bool = False  # ...and someone else went in after him: who comes out is anyone
+    other_lost_at: float | None = None  # someone else lost since: they may turn up at the corner
 
 
 class Tracker:
@@ -110,12 +138,15 @@ class Tracker:
         self._tracks: list[Track] = []
         self._ids = count(1)
         self._lost_tudor: _Lost | None = None
+        self._corner_others: list[float] = []   # when someone else went into the corner
         self._last_tudor_box: Box | None = None
 
-    def update(self, people: list[Person], now: float) -> list[Track]:
-        """One frame's people; returns the tracks seen in it."""
+    def update(self, people: list[Person], now: float, elsewhere: bool = False) -> list[Track]:
+        """One frame's people; returns the tracks seen in it. `elsewhere`: another camera has
+        him right now (the bench), so nobody new here is him. Only for this frame: one flaky
+        frame there mustn't wipe where he was lost."""
         before = {id(t): t.box for t in self._tracks}   # new tracks have no "before"
-        seen = self._match(people, now)
+        seen = self._match(people, now, elsewhere)
         self._drop_lost(now, {id(t) for t, _ in seen})
         for track, person in seen:
             if iou(track.box, person.box) < STILL_IOU:
@@ -125,14 +156,20 @@ class Tracker:
                 track.moving_frames = 0
             track.box, track.last_seen = person.box, now
             if person.face is False and track.identity == "tudor" \
+                    and track.named_by not in ("alone", "corner") \
                     and track.doubts + 1 < OTHER_READS:
                 track.doubts += 1   # look again in FACE_RECHECK_OTHER_S, not FACE_RECHECK_S
                 track.face_checked_at = now - (FACE_RECHECK_S - FACE_RECHECK_OTHER_S)
             elif person.face is not None:
                 track.identity = "tudor" if person.face else "other"
                 track.face_checked_at, track.doubts = now, 0
+                track.named_by = "face" if person.face else ""
                 track.picked_up_at = None
             elif track.identity == "tudor" and track.picked_up_at is not None:
+                if track.named_by == "corner" and at_corner(track.box):
+                    # half in view at the whiteboard, standing still: no chair stands there.
+                    # The clock starts once he steps away from the edge
+                    track.picked_up_at, track.picked_up_box, track.moved = now, track.box, False
                 held = now - track.picked_up_at
                 track.moved = track.moved or iou(track.box, track.picked_up_box) < STILL_IOU
                 if held >= PICKED_UP_S or (held >= STILL_S and not track.moved):
@@ -159,6 +196,7 @@ class Tracker:
         tudor = self.tudor()
         if tudor is not None:
             self._last_tudor_box = tudor.box
+            self._lost_tudor = None   # he's here: wherever he was lost no longer counts
         return [t for t, _ in seen]
 
     def _hand_over_on_split(self, seen: list[Track], now: float) -> None:
@@ -172,9 +210,11 @@ class Tracker:
             walker = max(walkers, key=lambda t: t.moving_frames)
             walker.identity, walker.picked_up_at, walker.picked_up_box = "tudor", now, walker.box
             walker.moved, walker.split_at = True, None
+            walker.named_by = "alone" if him.named_by == "alone" else "follow"  # a guess stays one
             him.identity, him.face_checked_at, him.picked_up_at = "unknown", None, None
 
-    def _match(self, people: list[Person], now: float) -> list[tuple[Track, Person]]:
+    def _match(self, people: list[Person], now: float,
+               elsewhere: bool = False) -> list[tuple[Track, Person]]:
         pairs = sorted(((iou(t.box, p.box), ti, pi) for ti, t in enumerate(self._tracks)
                         for pi, p in enumerate(people)), reverse=True)
         used_t, used_p, seen = set(), set(), []
@@ -183,10 +223,15 @@ class Tracker:
                 continue
             used_t.add(ti), used_p.add(pi)
             seen.append((self._tracks[ti], people[pi]))
+        missing = len(used_t) < len(self._tracks)  # someone not seen this frame
         for pi, person in enumerate(people):
             if pi not in used_p:
-                name = self._reacquire(person.box, now, alone=len(people) == 1)
-                track = Track(next(self._ids), person.box, name, now, still_since=now)
+                name, by = ("unknown", "") if elsewhere else self._reacquire(
+                    person.box, now, alone=len(people) == 1, missing=missing)
+                track = Track(next(self._ids), person.box, name, now, still_since=now,
+                              named_by=by)
+                if name != "tudor" and at_corner(person.box) and self._corner_others:
+                    self._corner_others.pop(0)   # someone else stepped out of the corner
                 if name == "tudor" and person.face is None:
                     track.picked_up_at, track.picked_up_box = now, person.box
                 him = self.tudor()
@@ -196,23 +241,50 @@ class Tracker:
                 seen.append((track, person))
         return seen
 
-    def _reacquire(self, box: Box, now: float, alone: bool) -> str:
+    def _reacquire(self, box: Box, now: float, alone: bool, missing: bool) -> tuple[str, str]:
         """A new person right after he was lost is him: where he was lost, or anywhere if
-        they're the only one in view (walking off with his back turned, walk test)."""
+        they're the only one in view (walking off with his back turned, walk test 4). Lost going
+        into the corner, only someone stepping out of it is him (see CORNER_EDGE), and not
+        while someone else is missing or was just lost: that may be them, turning up there.
+        Returns the name and how it was given (Track.named_by)."""
         lost = self._lost_tudor
-        if lost and now - lost.at <= REACQUIRE_S and (alone or iou(lost.box, box) >= MATCH_IOU) \
-                and self.tudor() is None:
+        if lost is None or self.tudor() is not None:
+            return "unknown", ""
+        if lost.corner:
+            just_lost = lost.other_lost_at is not None and now - lost.other_lost_at <= REACQUIRE_S
+            if lost.crowded or missing or just_lost or not at_corner(box):
+                return "unknown", ""
             self._lost_tudor = None
-            return "tudor"
-        return "unknown"
+            return "tudor", "corner"
+        if now - lost.at > REACQUIRE_S:
+            return "unknown", ""
+        if iou(lost.box, box) >= MATCH_IOU:
+            self._lost_tudor = None
+            return "tudor", "follow"
+        if alone:
+            self._lost_tudor = None
+            return "tudor", "alone"
+        return "unknown", ""
 
     def _drop_lost(self, now: float, seen: set[int]) -> None:
-        keep = []
+        self._corner_others = [at for at in self._corner_others if now - at <= CORNER_VISIT_S]
+        keep, his = [], None
         for t in self._tracks:
             if id(t) in seen or now - t.last_seen <= LOST_S:
                 keep.append(t)
             elif t.identity == "tudor":
-                self._lost_tudor = _Lost(t.box, t.last_seen + LOST_S)
+                if t.named_by != "alone":
+                    his = t
+            else:
+                if t.box[2] >= CORNER_NEAR:
+                    self._corner_others.append(t.last_seen + LOST_S)
+                if self._lost_tudor is not None and self._lost_tudor.corner:
+                    self._lost_tudor.other_lost_at = t.last_seen + LOST_S
+        # his after the others: lost in the same frame, they may have gone in first
+        if his is not None:
+            self._lost_tudor = _Lost(his.box, his.last_seen + LOST_S, corner=at_corner(his.box))
+        if self._lost_tudor is not None and self._lost_tudor.corner and self._corner_others:
+            self._lost_tudor.crowded = True
         self._tracks = keep
 
     def visible(self, now: float) -> int:
