@@ -1,7 +1,7 @@
 import unittest
 
-from robots.banter import (NO_TEASE_AFTER_REPORT_S, OWN_GAP_S, PRAISE_GAP_S, TEASE_GAP_S, Banter,
-                           gesture_order)
+from robots.banter import (NO_TEASE_AFTER_REPORT_S, OWN_GAP_S, OWN_OFFER_CHANCE, PRAISE_GAP_S,
+                           TEASE_GAP_S, Banter, gesture_order)
 
 
 class Clock:
@@ -24,20 +24,50 @@ class GestureOrderTests(unittest.TestCase):
             self.assertIsNone(gesture_order(line), line)
 
 
+class Rolls:
+    """random() from a list (then 0.0); choice() the first allowed."""
+
+    def __init__(self, rolls=()):
+        self.rolls = list(rolls)
+
+    def random(self):
+        return self.rolls.pop(0) if self.rolls else 0.0
+
+    def choice(self, seq):
+        return seq[0]
+
+
+TRICKS = ("Dummy, wave", "Dummy, take a bow", "Dummy, dance")
+
+
 class OwnOrderHintTests(unittest.TestCase):
     """Appy's own orders only go when its reply holds one, and nothing asked for one, so it never
-    bossed him (19 Dec: none in Dummy's whole log). The hint now offers one when its gap is open."""
+    bossed him (19 Dec: none in Dummy's whole log). The hint offers one when its gap is open: one
+    trick at a time, never the last one offered, and only on some turns (live 19 Dec, offered all
+    three on every turn: "Dummy, since you're such a good boy, take a bow!" on reply after reply)."""
 
     def setUp(self):
         self.c = Clock()
-        self.b = Banter(self.c)
+        self.b = Banter(self.c, rng=Rolls())
 
-    def test_the_hint_offers_a_trick_when_the_gap_is_open(self):
+    def offered(self, h):
+        return [t for t in TRICKS if t in h]
+
+    def test_the_hint_offers_one_trick_when_the_gap_is_open(self):
         h = self.b.hint()
-        self.assertIn("Dummy, wave", h)
-        self.assertIn("Dummy, take a bow", h)
-        self.assertIn("Dummy, dance", h)
+        self.assertEqual(len(self.offered(h)), 1, h)
         self.assertIn("not with the dummy tool", h)  # the tool goes as Tudor's request: never refused
+
+    def test_never_the_same_trick_twice_running(self):
+        first = self.offered(self.b.hint())
+        second = self.offered(self.b.hint())
+        self.assertNotEqual(first, second)
+
+    def test_only_on_some_turns(self):
+        self.assertGreater(OWN_OFFER_CHANCE, 0.0)
+        self.assertLess(OWN_OFFER_CHANCE, 0.5)
+        b = Banter(self.c, rng=Rolls([OWN_OFFER_CHANCE + 0.01]))  # the roll misses
+        self.assertEqual(self.offered(b.hint()), [])
 
     def test_the_offered_phrases_are_orders_tag_finds(self):
         for line in ["Dummy, wave.", "Dummy, take a bow.", "Dummy, dance."]:
@@ -45,15 +75,15 @@ class OwnOrderHintTests(unittest.TestCase):
 
     def test_no_offer_inside_the_gap(self):
         self.assertEqual(self.b.tag("Dummy, give us a wave, good boy."), ("appy_own", "Dummy, wave"))
-        self.assertNotIn("Dummy, wave", self.b.hint())
+        self.assertEqual(self.offered(self.b.hint()), [])
         self.c.t += OWN_GAP_S + 1
-        self.assertIn("Dummy, wave", self.b.hint())
+        self.assertEqual(len(self.offered(self.b.hint())), 1)
 
     def test_the_offer_and_the_dig_are_separate(self):
         self.b.tag("Dummy, you overeager puppy.")  # a dig: the tease window shuts, the order's stays open
         h = self.b.hint()
         self.assertIn("Don't tease", h)
-        self.assertIn("Dummy, wave", h)
+        self.assertEqual(len(self.offered(h)), 1)
 
 
 class TagTests(unittest.TestCase):
