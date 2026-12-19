@@ -38,6 +38,7 @@ from phone.turns import PHOTO_PROMPT, his_words, run_phone_turn
 from phone.voice import route as phone_route
 import tools
 import whiteboard as whiteboard_pkg
+from whiteboard.close import route as whiteboard_close_route
 from whiteboard.frames import Camera as WhiteboardCamera
 from whiteboard.read import MAX_TOKENS as WHITEBOARD_MAX_TOKENS
 from agent import Agent, model_client
@@ -1053,11 +1054,12 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
-            # "pair the phone", "pair the tablet", "copy that", "put it away" (the usage card):
-            # done in code, said as a ready-made line ("show my usage" is a model turn:
+            # "pair the phone", "pair the tablet", "copy that", "put it away" (the usage card),
+            # "close the whiteboard" (its card): done in code, said as a ready-made line ("show my usage" is a model turn:
             # claude_usage, forced)
             if (phone and (ready := phone_route(user_input, phone))) or (
                     tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
+                    ready := whiteboard_close_route(user_input, ui, tools.pinned_expression() or "neutral")) or (
                     ready := claude.route(user_input, tools.pinned_expression() or "neutral")):
                 turn_times["user"] = time.monotonic()
                 say_ready(user_input, *ready, source=source)

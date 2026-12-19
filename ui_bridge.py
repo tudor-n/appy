@@ -274,6 +274,15 @@ class UiBridge:
         self.last_whiteboard = {"type": "widget", "widget": "whiteboard", **card}
         self.emit(self.last_whiteboard)
 
+    def whiteboard_card_close(self):
+        """Take the whiteboard card down (by voice) and forget it, so it isn't replayed."""
+        self.last_whiteboard = None
+        self.emit({"type": "whiteboard_card_close"})
+
+    def whiteboard_card_open(self) -> bool:
+        """Whether the whiteboard card is up as far as the brain knows (for "close the whiteboard")."""
+        return self.last_whiteboard is not None
+
     def usage_card_open(self) -> bool:
         """Whether the usage card is up as far as the brain knows (for "put it away")."""
         return self._clock() < self._usage_until
