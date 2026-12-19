@@ -7,6 +7,7 @@ import dev.tudor.appy.api.Project
 import dev.tudor.appy.api.SendMeta
 import dev.tudor.appy.settings.Prefs
 import dev.tudor.appy.settings.SettingsStore
+import dev.tudor.appy.share.TooBig
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,10 +22,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** "Save to laptop": [done] of [total] saved so far; [failed] are the names that didn't make it. */
-data class UploadState(val done: Int, val failed: List<String>, val total: Int)
+/**
+ * "Save to laptop": [done] of [total] saved so far; [failed] are the names that didn't make it (and
+ * can be retried); [tooBig] the ones over the limit (left out for good).
+ */
+data class UploadState(val done: Int, val failed: List<String>, val total: Int, val tooBig: List<String> = emptyList()) {
+    /** Every file has been tried (saved, failed or too big). */
+    val finished get() = done + failed.size + tooBig.size >= total
+}
 
-/** A file for "Save to laptop": its [name], and [read] to fetch its bytes when it's its turn. */
+/**
+ * A file for "Save to laptop": its [name], and [read] to fetch its bytes when it's its turn. [read]
+ * throws [TooBig] for a file over the limit: it's named, and not retried.
+ */
 class Outgoing(val name: String, val read: suspend () -> ByteArray)
 
 /**
@@ -58,6 +68,9 @@ class MainViewModel(
     /** False until the store's first read, then "there's no token". */
     val needsPairing: StateFlow<Boolean> = _needsPairing.asStateFlow()
     val notice: StateFlow<String?> = _notice.asStateFlow()
+    private val _noticeRetries = MutableStateFlow(false)
+    /** The current [notice] is an upload's "Tap to retry": [retryUploads] is what tapping does. */
+    val noticeRetries: StateFlow<Boolean> = _noticeRetries.asStateFlow()
     val projects: StateFlow<List<Project>> = _projects.asStateFlow()
     val uploads: StateFlow<UploadState?> = _uploads.asStateFlow()
     /** True once the store's first read is in: until then [needsPairing] means nothing yet. */
@@ -131,7 +144,7 @@ class MainViewModel(
     private fun deliver(localId: Long, meta: SendMeta, jpeg: ByteArray?) {
         scope.launch {
             val ok = guard({ it.send(meta, jpeg); true }) { e ->
-                if (e is ApiError.Refused) _notice.value = e.msg
+                if (e is ApiError.Refused) setNotice(e.msg)
                 false
             }
             setState(localId, if (ok) SendState.Sent else SendState.NotSent)
@@ -225,10 +238,10 @@ class MainViewModel(
     fun heard(wav: ByteArray, onText: (String) -> Unit) {
         scope.launch {
             val text = guard({ it.hear(wav).trim() }) { e ->
-                trouble(e)?.let { _notice.value = it }
+                trouble(e)?.let { setNotice(it) }
                 null
             } ?: return@launch
-            if (text.isEmpty()) _notice.value = "Didn't catch that." else onText(text)
+            if (text.isEmpty()) setNotice("Didn't catch that.") else onText(text)
         }
     }
 
@@ -240,7 +253,7 @@ class MainViewModel(
     fun setVoice(on: Boolean) = save { it.copy(voice = on) }
 
     private fun save(f: (Prefs) -> Prefs) {
-        scope.launch { if (!store(f)) _notice.value = SAVE_FAILED }
+        scope.launch { if (!store(f)) setNotice(SAVE_FAILED) }
     }
 
     /** Writes the settings; false when the store couldn't (a full or broken disk). */
@@ -253,8 +266,12 @@ class MainViewModel(
         false
     }
 
-    fun clearNotice() {
-        _notice.value = null
+    fun clearNotice() = setNotice(null)
+
+    /** Every notice goes through here, so "Tap to retry" never sticks to a later, unrelated one. */
+    private fun setNotice(text: String?, retries: Boolean = false) {
+        _noticeRetries.value = retries
+        _notice.value = text
     }
 
     // --- pairing ----------------------------------------------------------------------------
@@ -265,22 +282,22 @@ class MainViewModel(
         stopPolling()
         scope.launch {
             if (!store { it.copy(address = addr, token = null) }) {
-                _notice.value = SAVE_FAILED
+                setNotice(SAVE_FAILED)
                 return@launch
             }
             _prefs.first { it.address == addr && it.token == null } // so api() is built for it
             val token = try {
                 api().pair(code.trim(), name)
             } catch (e: ApiError) {
-                _notice.value = if (e is ApiError.Unreachable) "Can't reach Appy at $addr." else e.message
+                setNotice(if (e is ApiError.Unreachable) "Can't reach Appy at $addr." else e.message)
                 return@launch
             }
             if (!store { it.copy(token = token) }) {
-                _notice.value = SAVE_FAILED
+                setNotice(SAVE_FAILED)
                 return@launch
             }
             _prefs.first { it.token == token }
-            _notice.value = null
+            setNotice(null)
             if (started) {
                 startPolling()
                 refreshProjects()
@@ -339,36 +356,45 @@ class MainViewModel(
 
     private suspend fun sendFiles(files: List<Outgoing>) {
         val failed = mutableListOf<Outgoing>()
+        val tooBig = mutableListOf<String>()
         var unpaired = false
         for (file in files) {
             if (unpaired) { // the rest would be refused too
                 failed += file
                 continue
             }
-            val bytes = readOrNull(file)
-            val ok = bytes != null && guard({ it.upload(file.name, bytes); true }) { e ->
+            val bytes = try {
+                file.read()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TooBig) {
+                tooBig += file.name
+                continue
+            } catch (e: Throwable) { // gone, unreadable, OutOfMemoryError: this file fails, the rest go on
+                failed += file
+                continue
+            }
+            val ok = guard({ it.upload(file.name, bytes); true }) { e ->
                 unpaired = e is ApiError.Unauthorized
                 false
             }
             if (ok) _uploads.update { it?.copy(done = it.done + 1) } else failed += file
         }
         unsaved = failed
-        val state = _uploads.value!!.copy(failed = failed.map { it.name })
+        val before = _uploads.value!!
+        val state = before.copy(failed = failed.map { it.name }, tooBig = before.tooBig + tooBig)
         _uploads.value = state
-        _notice.value = when {
-            failed.isNotEmpty() -> "Saved ${state.done} of ${state.total}. Tap to retry"
-            state.total == 1 -> "Saved 1 photo to the laptop"
-            else -> "Saved ${state.total} photos to the laptop"
+        val retry = failed.isNotEmpty()
+        val text = when {
+            !retry && state.tooBig.isEmpty() ->
+                if (state.total == 1) "Saved 1 photo to the laptop" else "Saved ${state.total} photos to the laptop"
+            else -> buildString {
+                append("Saved ${state.done} of ${state.total}.")
+                if (state.tooBig.isNotEmpty()) append(" ${state.tooBig.size} too big.")
+                if (retry) append(" Tap to retry")
+            }
         }
-    }
-
-    /** The file's bytes, or null when it can't be read (gone, unreadable, too big for memory). */
-    private suspend fun readOrNull(file: Outgoing): ByteArray? = try {
-        file.read()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Throwable) { // OutOfMemoryError included: that one file fails, the rest go on
-        null
+        setNotice(text, retries = retry)
     }
 
     // --- errors -----------------------------------------------------------------------------

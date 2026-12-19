@@ -33,8 +33,8 @@ fun AppRoot(app: AppViewModel, deviceName: String) {
 
     LaunchedEffect(notice) {
         val text = notice ?: return@LaunchedEffect
-        // Some photos weren't saved: the snackbar's Retry sends the ones that failed.
-        val retry = vm.uploads.value?.failed?.isNotEmpty() == true
+        // An upload's "Tap to retry": the snackbar's Retry sends the ones that failed.
+        val retry = vm.noticeRetries.value
         val result = snackbar.showSnackbar(
             text,
             actionLabel = if (retry) "Retry" else null,

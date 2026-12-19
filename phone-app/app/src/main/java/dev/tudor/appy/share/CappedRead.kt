@@ -1,6 +1,10 @@
 package dev.tudor.appy.share
 
+import java.io.IOException
 import java.io.InputStream
+
+/** Over the size limit once actually read (the stated size was missing or wrong). */
+class TooBig : IOException("too big")
 
 /**
  * All of [input], or null when it holds more than [cap] bytes. [expected] is the stated size, or

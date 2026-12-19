@@ -21,9 +21,6 @@ const val MAX_UPLOAD_BYTES = 25_000_000L
  */
 class Incoming(val uri: Uri, val name: String, val size: Long, val problem: String?)
 
-/** Over [MAX_UPLOAD_BYTES] once actually read (the stated size was missing or wrong). */
-class TooBig : IOException("too big")
-
 /** The image URIs of a Share (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`); empty for any other intent. */
 fun sharedImages(intent: Intent?): List<Uri> {
     if (intent == null || intent.type?.startsWith("image/") != true) return emptyList()

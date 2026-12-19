@@ -631,4 +631,82 @@ class MainViewModelTest {
         assertEquals(listOf("a.jpg", "b.jpg", "c.jpg"), fake.uploaded)
         assertEquals(UploadState(done = 3, failed = emptyList(), total = 3), vm.uploads.value)
     }
+
+    @Test
+    fun onlyTheUploadsOwnNoticeOffersRetry() = runTest {
+        val vm = vm()
+        fake.uploadFails["b.jpg"] = ApiError.Unreachable
+        vm.upload(files("a.jpg", "b.jpg"))
+        runCurrent()
+        assertEquals("Saved 1 of 2. Tap to retry", vm.notice.value)
+        assertTrue(vm.noticeRetries.value)
+
+        vm.clearNotice()
+        assertFalse(vm.noticeRetries.value)
+
+        fake.heard = "" // an unrelated notice while a failed upload is still on record
+        vm.heard(byteArrayOf(0)) {}
+        runCurrent()
+        assertEquals("Didn't catch that.", vm.notice.value)
+        assertFalse(vm.noticeRetries.value)
+    }
+
+    @Test
+    fun aNewNoticeReplacesTheRetryableOne() = runTest {
+        val vm = vm()
+        fake.uploadFails["a.jpg"] = ApiError.Unreachable
+        vm.upload(files("a.jpg"))
+        runCurrent()
+        assertTrue(vm.noticeRetries.value)
+
+        fake.heard = ""
+        vm.heard(byteArrayOf(0)) {}
+        runCurrent()
+        assertFalse(vm.noticeRetries.value)
+    }
+
+    @Test
+    fun aFileTooBigOnReadingIsNamedAndNotRetried() = runTest {
+        val vm = vm()
+        var bigReads = 0
+        vm.upload(listOf(
+            Outgoing("a.jpg") { byteArrayOf(1) },
+            Outgoing("big.jpg") { bigReads++; throw dev.tudor.appy.share.TooBig() },
+            Outgoing("c.jpg") { byteArrayOf(3) },
+        ))
+        runCurrent()
+        assertEquals(listOf("a.jpg", "c.jpg"), fake.uploaded)
+        assertEquals(UploadState(done = 2, failed = emptyList(), total = 3, tooBig = listOf("big.jpg")), vm.uploads.value)
+        assertEquals("Saved 2 of 3. 1 too big.", vm.notice.value)
+        assertFalse(vm.noticeRetries.value)
+
+        vm.retryUploads()
+        runCurrent()
+        assertEquals(1, bigReads)
+        assertEquals(listOf("a.jpg", "c.jpg"), fake.uploaded)
+    }
+
+    @Test
+    fun tooBigAndAFailureTogetherRetryOnlyTheFailure() = runTest {
+        val vm = vm()
+        var bigReads = 0
+        fake.uploadFails["c.jpg"] = ApiError.Unreachable
+        vm.upload(listOf(
+            Outgoing("a.jpg") { byteArrayOf(1) },
+            Outgoing("big.jpg") { bigReads++; throw dev.tudor.appy.share.TooBig() },
+            Outgoing("c.jpg") { byteArrayOf(3) },
+        ))
+        runCurrent()
+        assertEquals("Saved 1 of 3. 1 too big. Tap to retry", vm.notice.value)
+        assertTrue(vm.noticeRetries.value)
+
+        fake.uploadFails.clear()
+        vm.retryUploads()
+        runCurrent()
+        assertEquals(1, bigReads)
+        assertEquals(listOf("a.jpg", "c.jpg", "c.jpg"), fake.uploaded)
+        assertEquals(UploadState(done = 2, failed = emptyList(), total = 3, tooBig = listOf("big.jpg")), vm.uploads.value)
+        assertEquals("Saved 2 of 3. 1 too big.", vm.notice.value)
+        assertFalse(vm.noticeRetries.value)
+    }
 }

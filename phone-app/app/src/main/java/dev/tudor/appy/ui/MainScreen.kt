@@ -156,7 +156,7 @@ fun MainScreen(app: AppViewModel) {
                 },
             )
             uploads?.let { u ->
-                if (u.done + u.failed.size < u.total) {
+                if (!u.finished) {
                     Text("Saving to the laptop… ${u.done} of ${u.total}", style = MaterialTheme.typography.labelMedium)
                     LinearProgressIndicator(progress = { u.done / u.total.toFloat() }, modifier = Modifier.fillMaxWidth())
                 }
