@@ -129,7 +129,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(json.loads(watch.usage_tool())["five_hour_window"]["used"], "42%")
         self.assertEqual(self.ui.cards, [])  # the result alone shows nothing: show_tool_card does
         watch.tool_card()
-        self.assertTrue(self.ui.cards[-1]["sticky"])
+        self.assertFalse(self.ui.cards[-1]["sticky"])  # it fades, like the weather card
         self.assertEqual(self.ui.cards[-1]["five_hour"]["pct"], 42.0)
         self.assertEqual(watch.route("put it away"), ("Put away.", "neutral"))
         self.assertEqual(self.ui.closed, 1)
@@ -175,7 +175,7 @@ class WatchTests(unittest.TestCase):
             "five_hour": {"used_percentage": 90, "resets_at": RESET}}})
         self.assertTrue(watch.asks("show my usage"))
         watch.tool_card()
-        self.assertTrue(self.ui.cards[-1]["sticky"])
+        self.assertFalse(self.ui.cards[-1]["sticky"])
 
     def test_hot_card_is_announced_not_sticky(self):
         watch = self.build()
@@ -396,7 +396,7 @@ class UsageToolTests(unittest.TestCase):
         result = client.calls[1]["messages"][-1]["content"]
         self.assertIn('"used": "42%"', result)
         self.assertEqual(shown, ["claude_usage"])
-        self.assertTrue(self.ui.cards[-1]["sticky"])
+        self.assertFalse(self.ui.cards[-1]["sticky"])  # comes up, then fades
         self.assertEqual(speaker.spoken, ["You're at 42% of the five-hour window, sir."])
         # stale like the weather: the next ask can't be answered from this one's numbers
         self.assertFalse(any(m.get("role") == "tool" or m.get("tool_calls") for m in agent.messages))
@@ -427,7 +427,7 @@ class MainWiringTests(unittest.TestCase):
         self.assertIn("claude.route(user_input", src)  # "put it away": a ready line
         self.assertIn("tools.set_claude(claude)", src)  # "show my usage": claude_usage, forced
         self.assertIn("tools.CLAUDE_TOOL_SCHEMAS", src)
-        self.assertIn('if name == "claude_usage":', src)  # show_tool_card: the sticky card
+        self.assertIn('if name == "claude_usage":', src)  # show_tool_card: the card, which fades
         self.assertIn("claude.tool_card()", src)
         self.assertIn("claude.hint(user_input)", src)  # old numbers: the turn's hint says so
         self.assertIn("claude_news.result(False)", src)

@@ -637,9 +637,10 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
   they are when they're over 10 minutes old (the turn's hint tells him: from the tool's result
   alone he left it out). With no numbers yet there's no card and he says why; a window with none
   yet he says he doesn't have. The tool's result is dropped from the history after the
-  turn, so a later ask gets fresh numbers. The card stays until "close the usage card" or a click
-  (said as a ready-made "Put away."); a bare "put it away" / "close it" counts only within 2 minutes
-  of the card coming up or being talked about. Only asks that name Claude, "my usage", the usage
+  turn, so a later ask gets fresh numbers. Like the weather and music cards, the card flies back
+  by itself after ~14 s (hovering keeps it up; a click sends it back sooner). While it's up, "close
+  the usage card" closes it (said as a ready-made "Put away."), and so does a bare "put it away" /
+  "close it" within 2 minutes of the card coming up or being talked about. Only asks that name Claude, "my usage", the usage
   limits, the plan usage or the card bring it up ("what's the limit?", "the CPU usage" or "my usage
   of the printer" are left to the model); a bare "how's the usage", or a follow-up on one window
   ("and the weekly one?", "when does it reset?"), only while the card is up or within those 2

@@ -504,7 +504,7 @@ def main():
         """Pop a card out next to Appy for tools that have one."""
         if name == "get_weather" and (card := tools.weather_card(result)):
             ui.widget(card)
-        if name == "claude_usage":  # the usage card, sticky ("put it away" closes it)
+        if name == "claude_usage":  # the usage card: comes up, then fades like the weather
             claude.tool_card()
         if card := dj.music_card(name, result):
             ui.widget(card)

@@ -117,11 +117,13 @@ class ClaudeWatch:
         return usage_result(self.usage)
 
     def tool_card(self) -> None:
-        """claude_usage ran (main's show_tool_card): the card comes up and stays (none without
-        numbers yet), and a bare "put it away" is its for RECENT_S."""
+        """claude_usage ran (main's show_tool_card): the card comes up and flies back by itself,
+        like the weather and music cards (none without numbers yet). A sticky one outlived "close
+        all cards": the model can't close it (Tudor, 19 Dec). A bare "put it away" is its for
+        RECENT_S while it's still up."""
         self._card_at = self.clock()
         if self.usage.has_data():
-            self.ui.usage_card(card(self.usage, sticky=True))
+            self.ui.usage_card(card(self.usage, sticky=False))
 
     def show_hot_card(self) -> None:
         """Running hot: the card comes up with the line, and flies back by itself."""
