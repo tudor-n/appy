@@ -187,6 +187,22 @@ class RobotsWithTheModelTests(unittest.TestCase):
             "Want me to open up any of the project notes, like Fifi or Dummy?")
         self.assertEqual(dummy.link.said, [])
 
+    def test_only_turns_that_get_the_dummy_hint_are_judged(self):
+        # review of #92 (live): on turns without the hint the model sent 8 of 20 lines naming him that
+        # weren't about him ("open the notes for Fifi or Dummy"); like the hint, Appy's own openers,
+        # news lines and Tudor's turns that don't name him aren't banter
+        for turn, source in (("[presence] Tudor is back at the desk", "presence"),
+                             ("[proactive] Something on the bench is still on", "proactive"),
+                             ("turn chatty mode on", "voice"), ("what's on at the bench?", "text")):
+            r, dummy, _, v = make(default=TEASE)
+            say(r, turn, source, "Dummy's still on, sir, glaring at the wall like an overeager puppy.")
+            self.assertEqual((dummy.link.said, v.calls), ([], []), turn)
+        # his job's result (a robot turn) and Tudor's turns naming him still are
+        r, dummy, _, v = make(default=TEASE)
+        say(r, "[robot] Dummy finished: going to the start pose", "robot", "He looks like he wants a treat.")
+        say(r, "is dummy ok?", "voice", "Dummy? Still an overeager puppy, sir.")
+        self.assertEqual(len(v.calls), 2)
+
     def test_the_verdict_is_off_the_turns_thread(self):
         later = []
         r, dummy, _, v = make(default=TEASE, run=later.append)

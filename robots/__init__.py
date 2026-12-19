@@ -264,11 +264,16 @@ class Robots:
         if source == "robot" and self.rally_turns.get(text) and self.mode() == "banter":
             return HINT + " You two are going at it: answer him back, in character."
         if (self.mode() != "banter" or self.dummy is None or self.pump is None or not self.pump.up
-                or self._live_off()
-                or not (source == "robot"
-                        or (source in ("voice", "text") and names_robot(text or "") == "dummy"))):
+                or self._live_off() or not self._dummy_turn(text, source)):
             return ""
         return self.banter.hint()
+
+    @staticmethod
+    def _dummy_turn(text: str, source: str) -> bool:
+        """A robot's turn, or Tudor's naming Dummy: the turns that get the banter framing, and the only
+        ones whose lines of Appy's go to him (review of #92, live: on other turns 8 of 20 lines named
+        him without being about him, "the notes for Fifi or Dummy")."""
+        return source == "robot" or (source in ("voice", "text") and names_robot(text or "") == "dummy")
 
     def answers_dummy(self, text: str, source: str) -> bool:
         """A self-started turn that answers one of Dummy's reports (a rally's or not): Appy is
@@ -313,8 +318,10 @@ class Robots:
                 self.dummy.link.say(reply, intent=intent, reply_to=reply_to)
             self.run(answer_back)
             return
+        if not self._dummy_turn(text, source):  # an opener, news line or other turn: not banter
+            return
         # Tudor's line about him, or his job's result ("[robot] Dummy finished ...": "he" is him)
-        about = source in ("voice", "text", "robot") and names_robot(text or "") == "dummy"
+        about = names_robot(text or "") == "dummy"
         tudor_asked = self._tudor_asked
 
         def send():
