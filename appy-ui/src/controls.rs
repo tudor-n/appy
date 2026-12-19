@@ -296,4 +296,18 @@ fn connect_card(app: &'static App) {
         motion.connect_leave(move |_| update_card(|card| card.hovered = false));
         root.add_controller(motion);
     }
+
+    // The whiteboard card doesn't time out, so it isn't in the loop above: a click on the
+    // card (outside its photo and buttons, which take their own) puts it away.
+    let root = &app.ui.card_shell(CardKind::Whiteboard).root;
+    let click = GestureClick::new();
+    click.connect_released(move |_, _, _, _| {
+        app.with_state(|s| {
+            if let Some(card) = s.cards[CardKind::Whiteboard.index()].as_mut() {
+                card.dismiss(Instant::now());
+            }
+        });
+        let _ = app.sender().send(ClientEvent::WhiteboardCardClosed);
+    });
+    root.add_controller(click);
 }

@@ -18,11 +18,18 @@ pub enum CardKind {
     Desk,
     /// Claude's plan usage (usage.rs): sticky when asked for, flies back when announced.
     Usage,
+    /// The whiteboard result card (whiteboard.rs): stays until clicked away or closed.
+    Whiteboard,
 }
 
 impl CardKind {
-    pub const ALL: [CardKind; 4] =
-        [CardKind::Weather, CardKind::Music, CardKind::Desk, CardKind::Usage];
+    pub const ALL: [CardKind; 5] = [
+        CardKind::Weather,
+        CardKind::Music,
+        CardKind::Desk,
+        CardKind::Usage,
+        CardKind::Whiteboard,
+    ];
 
     pub fn index(self) -> usize {
         match self {
@@ -30,14 +37,16 @@ impl CardKind {
             CardKind::Music => 1,
             CardKind::Desk => 2,
             CardKind::Usage => 3,
+            CardKind::Whiteboard => 4,
         }
     }
 
     /// Flies back on its own after a while (and on a click). The desk card only goes
-    /// when the backend closes it; a usage card asked for (`Card::sticky`) only on a click
-    /// or when the backend closes it.
+    /// when the backend closes it, and so does the whiteboard card (it takes its own
+    /// click); a usage card asked for (`Card::sticky`) only on a click or when the backend
+    /// closes it.
     pub fn times_out(self) -> bool {
-        self != CardKind::Desk
+        !matches!(self, CardKind::Desk | CardKind::Whiteboard)
     }
 }
 

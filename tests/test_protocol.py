@@ -132,6 +132,38 @@ class ProtocolDriftTests(unittest.TestCase):
         self.assertEqual(set(payload), rust_struct_fields("UsageCard"))
         self.assertEqual(set(payload["five_hour"]), rust_struct_fields("UsageWindow"))
 
+    def test_whiteboard_card_matches_rust_widget(self):
+        # a real card from the whiteboard job (test_whiteboard_job's fakes), as the bridge sends it
+        from tests.test_whiteboard_job import JobTests
+        from ui_bridge import UiBridge
+
+        case = JobTests("test_a_good_board_sends_one_card")
+        case.setUp()
+        try:
+            case.make().start("fifi")
+            (card,) = case.cards
+        finally:
+            case.doCleanups()
+        sent = []
+        bridge = UiBridge()
+        bridge.emit = sent.append
+        bridge.whiteboard_card(card)
+        (payload,) = sent
+        self.assertEqual(payload.pop("type"), "widget")
+        self.assertEqual(payload.pop("widget"), snake("Whiteboard"))
+        self.assertEqual(set(payload), rust_struct_fields("WhiteboardCard"))
+
+    def test_whiteboard_card_close_messages_are_known_to_ui(self):
+        import inspect
+
+        import ui_bridge
+
+        src = PROTOCOL_RS.read_text()
+        self.assertIn("\n    WhiteboardCardClose,", src)  # BackendEvent
+        self.assertIn("\n    WhiteboardCardClosed,", src)  # ClientEvent: clicked away
+        self.assertIn('"whiteboard_card_closed"', inspect.getsource(ui_bridge))
+        self.assertIn('"whiteboard_card_close"', inspect.getsource(ui_bridge))
+
     def test_usage_card_close_messages_are_known_to_ui(self):
         from ui_bridge import UiBridge
 

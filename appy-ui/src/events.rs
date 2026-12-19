@@ -118,6 +118,16 @@ impl App {
                     shown.sticky = card.sticky || kept_up;
                 }
             }
+            // Always sticky (card.rs: it doesn't time out); a newer card replaces it in place
+            BackendEvent::Widget(Widget::Whiteboard(card)) => {
+                self.ui.whiteboard.set(&card);
+                self.show_card(&mut s, CardKind::Whiteboard, now);
+            }
+            BackendEvent::WhiteboardCardClose => {
+                if let Some(card) = s.cards[CardKind::Whiteboard.index()].as_mut() {
+                    card.dismiss(now);
+                }
+            }
             BackendEvent::UsageCardClose => {
                 if let Some(card) = s.cards[CardKind::Usage.index()].as_mut() {
                     card.dismiss(now);

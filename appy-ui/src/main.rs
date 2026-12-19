@@ -34,6 +34,7 @@ mod tick;
 mod usage;
 mod ui;
 mod weather;
+mod whiteboard;
 
 use gtk4::prelude::*;
 use gtk4::{Application, glib};
