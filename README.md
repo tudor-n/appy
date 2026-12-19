@@ -302,6 +302,12 @@ and Appy says so when asked. Only the gaps change: stops, gestures-only orders o
 guard, Live and focus work exactly as without it (`tests/test_robots_chatty.py`). Every dig and
 every compliment Appy says goes to Dummy, chatty or not: the gaps only decide whether Appy is invited
 to tease, and Dummy's own brake (one comeback a minute) limits his reactions.
+In chatty mode Appy also starts things himself: after 60-90 s of quiet (20-30 s at `max`; no line
+either way, no turn, no job of Tudor's running), with Live on, in banter and Tudor not out, he opens a
+spar with Dummy (a dig, a grudging compliment or, to a Dummy that takes plain talk, a dry remark),
+one at a time; the log says `[robots] spar: Appy starts something with Dummy`. A rally report whose
+roll misses is left unanswered in chatty mode (answered the plain way, the line never reached him),
+so the next spar starts after the quiet spell (`tests/test_robots_spar.py`).
 
 ## 3D printer
 
