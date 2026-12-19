@@ -63,7 +63,7 @@ RALLY_ASK = {"appy_tease": "a light dig at him", "appy_praise": "a real complime
 SPAR_QUIET_S = {"test": (60.0, 90.0), "max": (20.0, 30.0)}
 SPAR_TICK_S = 5.0
 SPAR_STALE_S = 150.0
-SAID_KEEP = 6  # Appy's last lines to Dummy, listed on turns about him: not these again
+SAID_KEEP = 10  # Appy's last lines to Dummy, listed on turns about him (6 let the stock lines back in)
 SAID_CHARS = 160  # each cut to this
 CHATTY_ENV = "APPY_ROBOTS_CHATTY"
 CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you and Dummy spar every "

@@ -9,18 +9,30 @@ Live, 19 Dec (logs/2026-12-19_135831.jsonl): the copying feeds itself. From seq 
 the hardware in this lab." or "I'll admit, his logic is actually pretty sharp for a glorified
 paperweight.". A replay from an empty history doesn't show it: start once the loop has formed.
 
-    .venv/bin/python dev/check_dummy_repeats.py LOG [--upto 65] [--runs 3]
+    .venv/bin/python dev/check_dummy_repeats.py LOG [--upto 65 80] [--keep 6 10] [--runs 3]
+    .venv/bin/python dev/check_dummy_repeats.py LOG --tricks [--runs 3]
+
+--keep: the list's length (SAID_KEEP) to try. "to him": the share of lines said to Dummy ("you",
+"Dummy,"), not about him: the list mustn't turn the spar into talk about him.
+
+--tricks: the trick offer instead. Each of Tudor's banter turns naming Dummy is asked again on its
+own, on the history as it was: with #95's offer (all three tricks, every turn) and no list, then with
+the new one (one trick, never the last, on OWN_OFFER_CHANCE of turns) and the list. Counts replies
+that boss him into a trick, and the most common trick sentence.
 
 Uses .env and prompt.txt here, else ~/dev/appy-main. Talks to the same LM Studio as a running Appy.
 """
 import argparse
+import collections
 import difflib
 import io
 import json
 import os
 import re
 import sys
+import random
 import time
+from collections import deque
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -31,8 +43,8 @@ MAIN = Path.home() / "dev" / "appy-main"
 from dotenv import load_dotenv  # noqa: E402
 
 from agent import model_client  # noqa: E402
-from robots import Robots  # noqa: E402
-from robots.banter import HINT  # noqa: E402
+from robots import SAID_KEEP, Robots  # noqa: E402
+from robots.banter import HINT, Banter, gesture_order  # noqa: E402
 from robots.fifi import Fifi  # noqa: E402
 from robots.router import names_robot  # noqa: E402
 from streaming import HiddenChannelFilter  # noqa: E402
@@ -45,6 +57,12 @@ SPAR = "[robot] It's gone quiet between you and Dummy"
 FRAMING = {RALLY: " You two are going at it: answer him back, in character.",
            SPAR: " It's gone quiet between you two: start something with him, in character."}
 _TAG = re.compile(r"^\s*\[[a-z]+\]\s*", re.IGNORECASE)
+_TO_HIM = re.compile(r"\b(?:you|your|you're|yourself)\b|^dummy\b|\bdummy[,!?]", re.IGNORECASE)
+# robots/banter.py's OWN_HINT before fix/dummy-repeats (#95): all three tricks, on every turn
+OLD_OWN_HINT = (" If it fits, boss him into a trick, as a joke, said to him in your reply: \"Dummy, wave\", "
+                "\"Dummy, take a bow\" or \"Dummy, dance\" (not with the dummy tool). He may refuse if he's "
+                "sulking.")
+TUDOR_BANTER = (34, 38, 42, 50, 56, 64, 72)  # 19 Dec's turns naming Dummy that weren't a request to him
 
 
 def kind(text: str) -> str | None:
@@ -95,9 +113,10 @@ def repeat_of(line: str, earlier: list[str]) -> str:
     return ""
 
 
-def session(client, model, system, lines, upto: int, listed: bool) -> list[tuple[str, str]]:
+def session(client, model, system, lines, upto: int, listed: bool, keep: int = SAID_KEEP) -> list[tuple[str, str]]:
     history, said, last_user = [], [], ("", "")
     r = Robots(None, Fifi(None), lambda: "banter", lambda t: None)
+    r.said = deque(maxlen=keep)  # --keep, else SAID_KEEP
     asked = []
     for seq, role, text, source in lines:
         if seq <= upto:
@@ -123,11 +142,45 @@ def session(client, model, system, lines, upto: int, listed: bool) -> list[tuple
     return out
 
 
+def tricks(client, model, system, lines, runs: int) -> None:
+    """--tricks: #95's offer against the new one, on Tudor's banter turns about Dummy."""
+    stats = {}
+    for new in (False, True):
+        got = []
+        for run in range(runs):
+            banter = Banter(rng=random.Random(run))
+            r = Robots(None, Fifi(None), lambda: "banter", lambda t: None)
+            for seq in TUDOR_BANTER:
+                history = [{"role": ro, "content": t} for q, ro, t, _ in lines if q < seq]
+                text = next(t for q, ro, t, _ in lines if q == seq and ro == "user")
+                if new:
+                    hint = banter.hint() + r._not_these()
+                else:
+                    hint = HINT + " A light dig at him is fine." + OLD_OWN_HINT
+                line = reply(client, model, system, history, text, hint)
+                got.append(line)
+                r._remember(line)
+        name = "new offer + list" if new else "#95's offer"
+        print(f"\n=== {name}: {len(got)} replies")
+        for line in got:
+            print(f"  {'TRICK ' if gesture_order(line) else '      '}{line}")
+        sentences = collections.Counter(
+            key(sent) for line in got for sent in re.split(r"(?<=[.!?])\s+", line) if gesture_order(sent))
+        stats[new] = (len(got), sum(bool(gesture_order(x)) for x in got), sentences.most_common(1))
+    print("\n=== tricks")
+    for new in (False, True):
+        n, with_trick, top = stats[new]
+        common = f'most common: "{top[0][0]}" x{top[0][1]}' if top else "none"
+        print(f"  {'new offer + list' if new else '#95 offer       '}: {with_trick}/{n} replies boss him; {common}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("log", type=Path)
-    ap.add_argument("--upto", type=int, default=65, help="the history as it was up to this seq")
+    ap.add_argument("--upto", type=int, nargs="+", default=[65], help="the history as it was up to this seq")
+    ap.add_argument("--keep", type=int, nargs="+", default=[SAID_KEEP], help="the list's length")
     ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--tricks", action="store_true", help="the trick offer instead")
     a = ap.parse_args()
     load_dotenv(ROOT / ".env" if (ROOT / ".env").exists() else MAIN / ".env")
     prompt = ROOT / "prompt.txt" if (ROOT / "prompt.txt").exists() else MAIN / "prompt.txt"
@@ -136,24 +189,29 @@ def main() -> None:
                           os.getenv("API_KEY") or "lm-studio")
     model = os.getenv("MODEL", "")
     lines = load(a.log)
-    totals = {False: [0, 0, 0], True: [0, 0, 0]}  # lines, same, near
-    for run in range(a.runs):
-        for listed in (False, True):
-            t0 = time.monotonic()
-            got = session(client, model, system, lines, a.upto, listed)
-            name = "with the list" if listed else "before the fix"
-            print(f"\n=== run {run + 1}, {name}: {len(got)} lines, {time.monotonic() - t0:.0f} s")
-            for line, rep in got:
-                print(f"  {rep or '':5}{line}")
-            t = totals[listed]
-            t[0] += len(got)
-            t[1] += sum(rep == "SAME" for _, rep in got)
-            t[2] += sum(rep == "NEAR" for _, rep in got)
-    print(f"\n=== totals over {a.runs} run(s), history up to seq {a.upto}")
-    for listed in (False, True):
-        n, same, near = totals[listed]
-        print(f"  {'with the list ' if listed else 'before the fix'}: {n} lines, {same} said again word for "
-              f"word, {near} nearly ({(same + near) / max(n, 1):.0%} repeats)")
+    if a.tricks:
+        tricks(client, model, system, lines, a.runs)
+        return
+    arms = [("before the fix", 0)] + [(f"list of {k}", k) for k in a.keep]
+    totals = {(u, name): [0, 0, 0, 0] for u in a.upto for name, _ in arms}  # lines, same, near, to him
+    for upto in a.upto:
+        for run in range(a.runs):
+            for name, k in arms:
+                t0 = time.monotonic()
+                got = session(client, model, system, lines, upto, listed=k > 0, keep=k or SAID_KEEP)
+                print(f"\n=== from seq {upto}, run {run + 1}, {name}: {len(got)} lines, "
+                      f"{time.monotonic() - t0:.0f} s")
+                for line, rep in got:
+                    print(f"  {rep or '':5}{line}")
+                t = totals[(upto, name)]
+                t[0] += len(got)
+                t[1] += sum(rep == "SAME" for _, rep in got)
+                t[2] += sum(rep == "NEAR" for _, rep in got)
+                t[3] += sum(bool(_TO_HIM.search(line)) for line, _ in got)
+    print(f"\n=== totals over {a.runs} run(s) each")
+    for (upto, name), (n, same, near, to_him) in totals.items():
+        print(f"  from seq {upto}, {name:15}: {n} lines, {same} word for word, {near} nearly "
+              f"({(same + near) / max(n, 1):.0%} repeats); {to_him / max(n, 1):.0%} said to him")
 
 
 if __name__ == "__main__":
