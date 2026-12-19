@@ -66,7 +66,7 @@ from taste.discovery import Discovery
 from taste.history import History
 from taste.library import Library
 from taste.llm import JsonLLM
-from robots.tone import MAX_TOKENS as INTENT_MAX_TOKENS, IntentClassifier
+from robots.tone import IntentClassifier
 from taste.maintenance import Maintenance
 from taste.match import Matcher
 from taste.picker import Picker
@@ -450,8 +450,7 @@ def main():
         power_strip, tools.current_mode,
         queue_turn=lambda text: queue_self_started("robot", text),
         put_heard=lambda text: on_dummy_heard(text),
-        classify=IntentClassifier(JsonLLM(client, os.getenv("MODEL", "google/gemma-4-26b-a4b"),
-                                          max_tokens=INTENT_MAX_TOKENS)))
+        classify=IntentClassifier.build(client, os.getenv("MODEL", "google/gemma-4-26b-a4b")))
 
     def on_dummy_heard(text: str):
         """A line from Dummy's mic, the moment it's heard: a stop goes out now; if it isn't Appy's

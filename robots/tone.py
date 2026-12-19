@@ -11,6 +11,8 @@ never holds a turn up.
 """
 from typing import Callable
 
+from taste.llm import JsonLLM
+
 TIMEOUT_S = 8.0
 MAX_TOKENS = 60
 
@@ -60,6 +62,12 @@ class IntentClassifier:
 
     def __init__(self, llm, timeout: float = TIMEOUT_S, log: Callable[[str], None] = print):
         self.llm, self.timeout, self.log = llm, timeout, log
+
+    @classmethod
+    def build(cls, client, model: str) -> "IntentClassifier":
+        """On `client` (main.py's OpenAI client), asked once: its 2 retries made the 8 s timeout ~25 s
+        live (look.py does the same)."""
+        return cls(JsonLLM(client.with_options(max_retries=0), model, max_tokens=MAX_TOKENS))
 
     def __call__(self, line: str, context: str = "") -> str | None:
         line = (line or "").strip()

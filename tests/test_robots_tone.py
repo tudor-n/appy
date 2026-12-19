@@ -7,7 +7,7 @@ import unittest
 from robots import Robots
 from robots.banter import Banter
 from robots.fifi import Fifi
-from robots.tone import ABOUT, NOT_ABOUT, PRAISE, SCHEMA, TEASE, IntentClassifier
+from robots.tone import ABOUT, MAX_TOKENS, NOT_ABOUT, PRAISE, SCHEMA, TEASE, IntentClassifier
 from tests.test_robots_rally import Link, Rng, report
 from tests.test_robots_wiring import FakeDummy
 
@@ -72,6 +72,17 @@ class IntentClassifierTests(unittest.TestCase):
         self.assertEqual((schema, timeout), (SCHEMA, 5.0))
         IntentClassifier(llm)("Dummy, hi.")
         self.assertNotIn("What Appy was answering", llm.calls[1][0])
+
+    def test_built_on_a_client_that_doesnt_retry(self):
+        # review: the shared client retries twice, so the 8 s timeout was ~25 s live (one call: 25.5 s)
+        class Client:
+            def with_options(self, **kw):
+                self.options = kw
+                return "side"
+        client = Client()
+        c = IntentClassifier.build(client, "gemma")
+        self.assertEqual(client.options, {"max_retries": 0})
+        self.assertEqual((c.llm._client, c.llm._model, c.llm._max_tokens), ("side", "gemma", MAX_TOKENS))
 
 
 class BanterWithTheModelTests(unittest.TestCase):
