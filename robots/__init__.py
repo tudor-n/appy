@@ -54,6 +54,15 @@ LAST_WORD_CHANCE = {"off": 0.15, "test": 0.4, "max": 0.7}
 RALLY_KINDS = ("appy_tease", "appy_praise", "appy_tease", "appy_about")
 RALLY_ASK = {"appy_tease": "a light dig at him", "appy_praise": "a real compliment, grudging in tone, no jab",
              "appy_about": "a dry remark about him, no dig"}
+# Chatty test mode starts things (live 19 Dec: with both chatty switches on, nothing happened for
+# five minutes until Tudor said "talk with dummy": Appy only answered Tudor's turns about Dummy, and
+# Dummy only reports his reactions to Appy). After a quiet spell drawn from SPAR_QUIET_S[level]
+# (since the last line either way, the last turn, or chatty switched on), Appy opens one himself.
+# Dummy keeps his own brake (a reaction a minute, his life.py). SPAR_STALE_S: a spar main never said
+# (it drops a robot turn waiting over 120 s) is forgotten.
+SPAR_QUIET_S = {"test": (60.0, 90.0), "max": (20.0, 30.0)}
+SPAR_TICK_S = 5.0
+SPAR_STALE_S = 150.0
 CHATTY_ENV = "APPY_ROBOTS_CHATTY"
 CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you and Dummy spar every "
                  "minute or so instead of every quarter to full hour. If Tudor asks about it, or why "
@@ -127,6 +136,12 @@ def rally_text(ev: dict, kind: str) -> str:
             f"line, {RALLY_ASK[kind]}, {TO_WHOM}. No greeting.")
 
 
+def spar_text(kind: str) -> str:
+    """Chatty test mode, a quiet spell: Appy starts something with him (sent to him, no reply_to)."""
+    return (f"[robot] It's gone quiet between you and Dummy (chatty test mode is on). Start something "
+            f"with him in one short line: {RALLY_ASK[kind]}, {TO_WHOM}. No greeting.")
+
+
 def _report_head(ev: dict) -> str:
     """ "Dummy just shook his head at you (you teased him) (he's sleepy)" """
     if True:  # (kept indented as it was in report_text)
@@ -188,6 +203,12 @@ class Robots:
         self.rng = random.Random()
         self.place: Callable[[], str] | None = None  # where Tudor is (presence), for the heartbeat
         self._stop_beat = threading.Event()
+        # chatty test mode's spars (spar_tick): queued ones by text, the one not said yet (text, when)
+        self.spar_turns: Counter = Counter()
+        self._spar_pending: tuple[str, float] | None = None
+        self._turn_running = False
+        self.quiet_since = clock()  # the last line either way, turn, or chatty switch
+        self._spar_wait: float | None = None  # this quiet spell's length, drawn when first needed
 
     @classmethod
     def build(cls, power_strip, mode, queue_turn, put_heard=None, env=os.environ,
@@ -198,9 +219,11 @@ class Robots:
               f"fifi {'at ' + fifi.link.url if fifi.online else 'not online yet'}")
         level = chatty_level(env)
         if level == "test":
+            quiet = SPAR_QUIET_S["test"]
             print(f"[robots] chatty test mode on ({CHATTY_ENV}=1): Appy is invited to tease every "
                   f"{CHATTY_TEASE_GAP_S:.0f} s, his own orders every {CHATTY_OWN_GAP_S:.0f} s, "
-                  f"Dummy's reports every {CHATTY_REPORT_GAP_S:.0f} s; the safety rules are unchanged")
+                  f"Dummy's reports every {CHATTY_REPORT_GAP_S:.0f} s, and starts a spar after "
+                  f"{quiet[0]:.0f}-{quiet[1]:.0f} s of quiet; the safety rules are unchanged")
         elif level == "max":
             print(f"[robots] chatty test mode on at max ({CHATTY_ENV}=max): no gaps; the safety rules "
                   f"are unchanged")
@@ -215,6 +238,7 @@ class Robots:
         self.chatty_level = level
         self.report_gap = REPORT_GAPS[level]
         self.banter.set_level(level)
+        self._quiet()  # a spar waits a quiet spell from now, at the new level's pace
         print(f"[robots] chatty: {level}")
         for listener in self.on_chatty:
             try:
@@ -226,6 +250,7 @@ class Robots:
         if self.pump:
             self.pump.start()
             threading.Thread(target=self._heartbeat, daemon=True, name="dummy-presence").start()
+            threading.Thread(target=self._spar_loop, daemon=True, name="dummy-spar").start()
 
     def close(self) -> None:
         self._stop_beat.set()
@@ -256,9 +281,79 @@ class Robots:
                 except Exception as e:  # a presence hiccup never ends the beat
                     print(f"[robots] presence heartbeat: {type(e).__name__}: {e}")
 
+    # ---------- chatty test mode: Appy starts a spar ----------
+    def _quiet(self) -> None:
+        """Something happened between them (or a turn, or the chatty switch): the quiet spell restarts."""
+        self.quiet_since, self._spar_wait = self.clock(), None
+
+    def _spar_loop(self) -> None:
+        while not self._stop_beat.wait(SPAR_TICK_S):
+            try:
+                self.spar_tick()
+            except Exception as e:  # a hiccup never ends the loop
+                print(f"[robots] spar: {type(e).__name__}: {e}")
+
+    def spar_tick(self) -> None:
+        """Chatty test mode: after a quiet spell (SPAR_QUIET_S), Appy opens a spar with Dummy. Only in
+        banter, with Dummy's app up and Live on, no job of Tudor's running, no turn running, Tudor
+        not out, and one at a time."""
+        if not self.chatty:
+            return
+        now = self.clock()
+        with self.lock:
+            if self._spar_pending is not None:
+                if now - self._spar_pending[1] < SPAR_STALE_S:
+                    return
+                self._forget_spar(self._spar_pending[0])
+            if self._spar_wait is None:
+                self._spar_wait = self.rng.uniform(*SPAR_QUIET_S[self.chatty_level])
+            if self._turn_running or self.jobs or now - self.quiet_since < self._spar_wait:
+                return
+        if (self.mode() != "banter" or self.dummy is None or self.pump is None or not self.pump.up
+                or self._live_off()):
+            return
+        try:
+            place = self.place() if self.place is not None else None
+        except Exception:
+            place = None  # not known: in the room, as presence's blind camera is
+        if place == "out":
+            return
+        kind = self._pick_kind()
+        text = spar_text(kind)
+        with self.lock:
+            self.rally_turns.setdefault(text, []).append((None, kind))
+            self.spar_turns[text] += 1
+            self._spar_pending = (text, now)
+        self._quiet()
+        print(f"[robots] spar: Appy starts something with Dummy ({kind})")
+        self.queue_turn(text)
+
+    def _forget_spar(self, text: str) -> None:
+        """A spar main never said (stale): its queued entries go. Under self.lock."""
+        self._spar_pending = None
+        if self.spar_turns[text] > 0:
+            self.spar_turns[text] -= 1
+            self.spar_turns += Counter()  # drops the ones at 0
+            entries = self.rally_turns.get(text, [])
+            if (spar := next((e for e in entries if e[0] is None), None)) is not None:
+                entries.remove(spar)
+            if not entries:
+                self.rally_turns.pop(text, None)
+
+    def _pick_kind(self) -> str:
+        """The kind of line asked for (RALLY_KINDS): plain talk only to a Dummy who takes it as talk,
+        never the same kind twice running."""
+        takes = getattr(self.dummy.link, "talk_intents", ())
+        kinds = [k for k in self.rally_kinds if k != "appy_about" or k in takes] or ["appy_tease"]
+        kind = self.rng.choice([k for k in kinds if k != self.rally_last] or kinds)
+        self.rally_last = kind
+        return kind
+
     # ---------- Appy's own lines, for Dummy ----------
     def hint(self, text: str, source: str) -> str:
         """The framing for a turn about Dummy (banter, while he's there), else ""."""
+        if source == "robot" and self.spar_turns.get(text) and self.mode() == "banter":
+            return HINT + " It's gone quiet between you two: start something with him, in character."
         # only his turns and Dummy's reports: an opener or a news line of Appy's own that names
         # Dummy ("Dummy and the USB ports are still on") isn't banter (QA 12 Dec)
         if source == "robot" and self.rally_turns.get(text) and self.mode() == "banter":
@@ -315,6 +410,7 @@ class Robots:
                 if intent == ABOUT and intent not in takes:
                     return
                 print(f"[robots] Dummy <- {intent} (reply to {reply_to}, by the {how}): {reply!r}")
+                self._quiet()
                 self.dummy.link.say(reply, intent=intent, reply_to=reply_to)
             self.run(answer_back)
             return
@@ -334,6 +430,7 @@ class Robots:
                 # QA 13 Dec: an older Dummy acts on a command phrase in it ("Dummy's up." moved the arm)
                 return
             print(f"[robots] Dummy <- {intent}: {line!r}")
+            self._quiet()
             self.dummy.link.say(line, intent=intent)
         self.run(send)
 
@@ -354,6 +451,8 @@ class Robots:
         """Appy starts talking: the router's echo window, and Dummy's ear ignores what it hears
         (his voice) until turn_done, a stop apart."""
         self._turn, self._tudor_asked = (text or "", source or ""), False
+        self._turn_running = True
+        self._quiet()
         self.router.turn_started()
         self._talking(True)
 
@@ -361,9 +460,16 @@ class Robots:
         """Appy has finished talking; `reply` is what he said (for Dummy, robots/banter.py)."""
         self.router.turn_done()
         self._talking(False)
+        self._turn_running = False
+        self._quiet()
         try:
             self._after_reply(reply)
         finally:
+            if self._turn[1] == "robot" and self.spar_turns[self._turn[0]] > 0:
+                with self.lock:
+                    self.spar_turns[self._turn[0]] -= 1
+                    self.spar_turns += Counter()
+                    self._spar_pending = None
             if self._turn[1] == "robot" and self.report_turns[self._turn[0]] > 0:
                 self.report_turns[self._turn[0]] -= 1
                 self.report_turns += Counter()  # drops the ones at 0
@@ -437,12 +543,16 @@ class Robots:
             self._live_changed(ev)
         elif kind == "report":
             self.banter.report_came()  # no dig at him for 2 min, answered or not
+            self._quiet()
             now = self.clock()
             if self.mode() == "banter" and (rally := self._rally(ev)) is not None:
                 text, reply_to, kind_asked = rally
                 self.last_report = now
                 self.rally_turns.setdefault(text, []).append((reply_to, kind_asked))
                 self.queue_turn(text)
+            elif self.mode() == "banter" and self.chatty and "round" in ev and ev.get("at") == "appy":
+                pass  # chatty: a rally whose roll missed ends quietly. Answered the plain way, the line
+                # never reaches him (live 19 Dec: "Fine, have it your way..." said to the room)
             elif self.mode() == "banter" and now - self.last_report >= self.report_gap:
                 self.last_report = now
                 text = report_text("report", "", ev)
@@ -462,10 +572,7 @@ class Robots:
             chance, reply_to = (chances[n - 1] if 1 <= n <= len(chances) else 0.0), ev.get("seq")
         if self.rng.random() >= chance:
             return None
-        takes = getattr(self.dummy.link, "talk_intents", ())
-        kinds = [k for k in self.rally_kinds if k != "appy_about" or k in takes] or ["appy_tease"]
-        kind = self.rng.choice([k for k in kinds if k != self.rally_last] or kinds)
-        self.rally_last = kind
+        kind = self._pick_kind()
         return rally_text(ev, kind), reply_to, kind
 
     def _live_changed(self, ev: dict) -> None:
