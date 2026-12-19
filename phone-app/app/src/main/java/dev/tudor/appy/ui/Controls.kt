@@ -2,7 +2,8 @@ package dev.tudor.appy.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -116,7 +117,7 @@ fun WordsBox(
     }
 }
 
-/** 🎤 held down records; letting go sends it to be transcribed. */
+/** 🎤 held down records; lifting the finger sends it to be transcribed. */
 @Composable
 private fun TalkButton(recording: Boolean, onStart: () -> Unit, onEnd: () -> Unit) {
     val start by rememberUpdatedState(onStart)
@@ -129,10 +130,19 @@ private fun TalkButton(recording: Boolean, onStart: () -> Unit, onEnd: () -> Uni
             .background(if (recording) colors.errorContainer else colors.secondaryContainer)
             .semantics { contentDescription = "Hold to talk" }
             .pointerInput(Unit) {
-                detectTapGestures(onPress = {
+                // Recording lasts until the finger lifts (or the gesture is cancelled), even if it
+                // slides off the button mid-sentence.
+                awaitEachGesture {
+                    awaitFirstDown()
                     start()
-                    try { tryAwaitRelease() } finally { end() }
-                })
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        end()
+                    }
+                }
             },
         contentAlignment = Alignment.Center,
     ) { Text("🎤") }

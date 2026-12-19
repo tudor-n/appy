@@ -18,8 +18,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // Photos shared into a cold start; a rotation's re-creation has already offered them.
-        if (savedInstanceState == null) app.offer(sharedImages(intent))
+        // Photos shared into a cold start. Not on a rotation's re-creation (already offered), nor
+        // when Recents relaunches the app with the old Share intent.
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromRecents) app.offer(sharedImages(intent))
         setContent {
             AppyTheme { AppRoot(app, deviceName = Build.MODEL) }
         }

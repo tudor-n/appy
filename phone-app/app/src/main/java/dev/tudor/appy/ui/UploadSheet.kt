@@ -34,7 +34,7 @@ import dev.tudor.appy.share.Incoming
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UploadSheet(photos: List<Incoming>, onSave: () -> Unit, onSendToAppy: () -> Unit, onDismiss: () -> Unit) {
-    val usable = photos.count { it.bytes != null }
+    val usable = photos.count { it.problem == null }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp).navigationBarsPadding(),
@@ -60,8 +60,8 @@ fun UploadSheet(photos: List<Incoming>, onSave: () -> Unit, onSendToAppy: () -> 
 @Composable
 private fun PhotoTile(photo: Incoming) {
     Column(Modifier.width(96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (photo.bytes != null) {
-            Thumb(photo.bytes, 96.dp)
+        if (photo.problem == null) {
+            Thumb(photo.uri, 96.dp)
         } else {
             Box(
                 Modifier.size(96.dp).clip(RoundedCornerShape(8)).background(MaterialTheme.colorScheme.surfaceVariant),

@@ -24,6 +24,9 @@ import kotlinx.coroutines.sync.withLock
 /** "Save to laptop": [done] of [total] saved so far; [failed] are the names that didn't make it. */
 data class UploadState(val done: Int, val failed: List<String>, val total: Int)
 
+/** A file for "Save to laptop": its [name], and [read] to fetch its bytes when it's its turn. */
+class Outgoing(val name: String, val read: suspend () -> ByteArray)
+
 /**
  * The phone's side of a conversation with Appy: the thread, sending and retrying, the long-poll
  * loop, hearing, voice playback, uploads and pairing.
@@ -69,7 +72,7 @@ class MainViewModel(
     private var lastN = 0L
 
     private val uploading = Mutex()
-    private var unsaved: List<Pair<String, ByteArray>> = emptyList()
+    private var unsaved: List<Outgoing> = emptyList()
 
     init {
         scope.launch {
@@ -309,8 +312,11 @@ class MainViewModel(
 
     // --- uploads ----------------------------------------------------------------------------
 
-    /** "Save to laptop": each file as it is, one request each, in order. */
-    fun upload(files: List<Pair<String, ByteArray>>) {
+    /**
+     * "Save to laptop": each file as it is, one request each, in order. Each is read only when it's
+     * sent and let go after, so a big batch never sits in memory at once.
+     */
+    fun upload(files: List<Outgoing>) {
         scope.launch {
             uploading.withLock {
                 _uploads.value = UploadState(0, emptyList(), files.size)
@@ -331,28 +337,38 @@ class MainViewModel(
         }
     }
 
-    private suspend fun sendFiles(files: List<Pair<String, ByteArray>>) {
-        val failed = mutableListOf<Pair<String, ByteArray>>()
+    private suspend fun sendFiles(files: List<Outgoing>) {
+        val failed = mutableListOf<Outgoing>()
         var unpaired = false
         for (file in files) {
             if (unpaired) { // the rest would be refused too
                 failed += file
                 continue
             }
-            val ok = guard({ it.upload(file.first, file.second); true }) { e ->
+            val bytes = readOrNull(file)
+            val ok = bytes != null && guard({ it.upload(file.name, bytes); true }) { e ->
                 unpaired = e is ApiError.Unauthorized
                 false
             }
             if (ok) _uploads.update { it?.copy(done = it.done + 1) } else failed += file
         }
         unsaved = failed
-        val state = _uploads.value!!.copy(failed = failed.map { it.first })
+        val state = _uploads.value!!.copy(failed = failed.map { it.name })
         _uploads.value = state
         _notice.value = when {
             failed.isNotEmpty() -> "Saved ${state.done} of ${state.total}. Tap to retry"
             state.total == 1 -> "Saved 1 photo to the laptop"
             else -> "Saved ${state.total} photos to the laptop"
         }
+    }
+
+    /** The file's bytes, or null when it can't be read (gone, unreadable, too big for memory). */
+    private suspend fun readOrNull(file: Outgoing): ByteArray? = try {
+        file.read()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) { // OutOfMemoryError included: that one file fails, the rest go on
+        null
     }
 
     // --- errors -----------------------------------------------------------------------------

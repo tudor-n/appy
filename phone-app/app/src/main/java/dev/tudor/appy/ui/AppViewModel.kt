@@ -9,7 +9,10 @@ import dev.tudor.appy.audio.Player
 import dev.tudor.appy.camera.fileForAppy
 import dev.tudor.appy.settings.DataStoreSettings
 import dev.tudor.appy.share.Incoming
-import dev.tudor.appy.share.readImages
+import dev.tudor.appy.share.TooBig
+import dev.tudor.appy.share.describeImages
+import dev.tudor.appy.share.readImage
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,7 +26,7 @@ import okhttp3.OkHttpClient
  * waiting in the upload sheet.
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
-    val player = Player(app)
+    val player = Player()
     private val http = OkHttpClient() // one pool for every request; Api tunes timeouts per call
 
     val main: MainViewModel = MainViewModel(
@@ -38,33 +41,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The photos the upload sheet shows; null when it's closed. */
     val sheet: StateFlow<List<Incoming>?> = _sheet.asStateFlow()
 
-    /** Photos picked or shared: read them, then open the sheet. Nothing is sent from here. */
+    private val resolver get() = getApplication<Application>().contentResolver
+
+    /** Photos picked or shared: the sheet opens with their names and sizes. Nothing is read or sent. */
     fun offer(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
-            _sheet.value = readImages(getApplication<Application>().contentResolver, uris)
-        }
+        viewModelScope.launch { _sheet.value = describeImages(resolver, uris) }
     }
 
     fun closeSheet() {
         _sheet.value = null
     }
 
-    /** "Save to laptop": every photo that could be read, as it is. */
+    /** "Save to laptop": every photo not left out, as it is, each read only when its turn comes. */
     fun saveToLaptop() {
-        val files = _sheet.value.orEmpty().mapNotNull { f -> f.bytes?.let { f.name to it } }
+        val files = _sheet.value.orEmpty().filter { it.problem == null }.map { p ->
+            Outgoing(p.name) { readImage(resolver, p) }
+        }
         closeSheet()
         if (files.isNotEmpty()) main.upload(files)
     }
 
     /** "Send to Appy": the one photo, scaled like a camera shot, through the current mode. */
     fun sendToAppy(words: String) {
-        val bytes = _sheet.value?.singleOrNull()?.bytes ?: return
+        val photo = _sheet.value?.singleOrNull()?.takeIf { it.problem == null } ?: return
         closeSheet()
         player.stop()
         viewModelScope.launch {
-            val jpeg = withContext(Dispatchers.Default) { runCatching { fileForAppy(bytes) }.getOrNull() }
-            if (jpeg == null) notify("That photo can't be opened.") else main.shoot(jpeg, words)
+            val jpeg = try {
+                val bytes = readImage(resolver, photo)
+                withContext(Dispatchers.Default) { fileForAppy(bytes) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: TooBig) {
+                notify("That photo is too big.")
+                return@launch
+            } catch (e: Throwable) { // gone, not an image, or out of memory
+                notify("That photo can't be opened.")
+                return@launch
+            }
+            main.shoot(jpeg, words)
         }
     }
 

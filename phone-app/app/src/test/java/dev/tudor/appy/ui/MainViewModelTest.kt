@@ -112,6 +112,10 @@ class MainViewModelTest {
     private fun msg(n: Long, thread: String, kind: String = "reply", text: String = "hi", audio: String? = null) =
         Message(n = n, id = "m$n", thread = thread, kind = kind, text = text, audio = audio)
 
+    /** Files for "Save to laptop"; [reads] counts each read, by name. */
+    private val reads = mutableListOf<String>()
+    private fun files(vararg names: String) = names.map { n -> Outgoing(n) { reads += n; byteArrayOf(1) } }
+
     private fun mine(vm: MainViewModel) = vm.thread.value.filterIsInstance<ThreadItem.Mine>()
     private fun appy(vm: MainViewModel) = vm.thread.value.filterIsInstance<ThreadItem.Appy>()
 
@@ -417,7 +421,7 @@ class MainViewModelTest {
     @Test
     fun uploadSavesAllAndSaysSo() = runTest {
         val vm = vm()
-        vm.upload(listOf("a.jpg" to byteArrayOf(1), "b.jpg" to byteArrayOf(2), "c.jpg" to byteArrayOf(3)))
+        vm.upload(files("a.jpg", "b.jpg", "c.jpg"))
         runCurrent()
         assertEquals(listOf("a.jpg", "b.jpg", "c.jpg"), fake.uploaded)
         assertEquals(UploadState(done = 3, failed = emptyList(), total = 3), vm.uploads.value)
@@ -428,7 +432,7 @@ class MainViewModelTest {
     fun uploadFailureRetriesOnlyTheFailed() = runTest {
         val vm = vm()
         fake.uploadFails["b.jpg"] = ApiError.Unreachable
-        vm.upload(listOf("a.jpg" to byteArrayOf(1), "b.jpg" to byteArrayOf(2), "c.jpg" to byteArrayOf(3)))
+        vm.upload(files("a.jpg", "b.jpg", "c.jpg"))
         runCurrent()
         assertEquals(UploadState(done = 2, failed = listOf("b.jpg"), total = 3), vm.uploads.value)
         assertEquals("Saved 2 of 3. Tap to retry", vm.notice.value)
@@ -552,7 +556,7 @@ class MainViewModelTest {
     fun unauthorizedKeepsAnUnrelatedNotice() = runTest {
         val vm = vm()
         fake.uploadFails["b.jpg"] = ApiError.Unreachable
-        vm.upload(listOf("a.jpg" to byteArrayOf(1), "b.jpg" to byteArrayOf(2)))
+        vm.upload(files("a.jpg", "b.jpg"))
         runCurrent()
         assertEquals("Saved 1 of 2. Tap to retry", vm.notice.value)
 
@@ -567,7 +571,7 @@ class MainViewModelTest {
     fun uploadsStopAtUnauthorized() = runTest {
         val vm = vm()
         fake.uploadFails["a.jpg"] = ApiError.Unauthorized
-        vm.upload(listOf("a.jpg" to byteArrayOf(1), "b.jpg" to byteArrayOf(2), "c.jpg" to byteArrayOf(3)))
+        vm.upload(files("a.jpg", "b.jpg", "c.jpg"))
         runCurrent()
         assertEquals(listOf("a.jpg"), fake.uploaded)
         assertEquals(UploadState(done = 0, failed = listOf("a.jpg", "b.jpg", "c.jpg"), total = 3), vm.uploads.value)
@@ -590,5 +594,41 @@ class MainViewModelTest {
         runCurrent()
         assertTrue(vm.loaded.value)
         assertTrue(vm.needsPairing.value)
+    }
+
+    @Test
+    fun eachFileIsReadOnlyWhenItsSentAndAgainOnRetry() = runTest {
+        val vm = vm()
+        fake.uploadFails["b.jpg"] = ApiError.Unreachable
+        vm.upload(files("a.jpg", "b.jpg", "c.jpg"))
+        runCurrent()
+        assertEquals(listOf("a.jpg", "b.jpg", "c.jpg"), reads)
+
+        fake.uploadFails.clear()
+        vm.retryUploads()
+        runCurrent()
+        assertEquals(listOf("a.jpg", "b.jpg", "c.jpg", "b.jpg"), reads)
+    }
+
+    @Test
+    fun aFileThatCantBeReadFailsAndTheRestGoOn() = runTest {
+        val vm = vm()
+        var bOk = false
+        var cReads = 0
+        vm.upload(listOf(
+            Outgoing("a.jpg") { byteArrayOf(1) },
+            Outgoing("b.jpg") { if (bOk) byteArrayOf(2) else throw java.io.IOException("gone") },
+            Outgoing("c.jpg") { if (cReads++ == 0) throw OutOfMemoryError("huge") else byteArrayOf(3) },
+        ))
+        runCurrent()
+        assertEquals(listOf("a.jpg"), fake.uploaded)
+        assertEquals(UploadState(done = 1, failed = listOf("b.jpg", "c.jpg"), total = 3), vm.uploads.value)
+        assertEquals("Saved 1 of 3. Tap to retry", vm.notice.value)
+
+        bOk = true
+        vm.retryUploads()
+        runCurrent()
+        assertEquals(listOf("a.jpg", "b.jpg", "c.jpg"), fake.uploaded)
+        assertEquals(UploadState(done = 3, failed = emptyList(), total = 3), vm.uploads.value)
     }
 }

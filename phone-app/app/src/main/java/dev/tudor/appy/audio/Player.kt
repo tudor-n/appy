@@ -1,19 +1,18 @@
 package dev.tudor.appy.audio
 
-import android.content.Context
 import android.media.AudioAttributes
+import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
-import java.io.File
 
 /**
  * Plays Appy's spoken replies, one at a time: a new clip stops the one playing. Safe from any
- * thread; everything happens on the main thread, in call order.
+ * thread; every player call happens on the main thread, in call order, and none of them waits on
+ * the clip (it's prepared in the background, straight from memory).
  */
-class Player(context: Context) {
+class Player {
     private val main = Handler(Looper.getMainLooper())
-    private val file = File(context.cacheDir, "reply.wav")
     private var current: MediaPlayer? = null
 
     fun play(wav: ByteArray) {
@@ -29,19 +28,20 @@ class Player(context: Context) {
         val mp = MediaPlayer()
         current = mp
         try {
-            file.writeBytes(wav)
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
-            mp.setDataSource(file.path)
+            mp.setDataSource(Clip(wav))
+            // Callbacks come back on the main thread (the player was made here); a stopped or
+            // replaced clip is ignored.
+            mp.setOnPreparedListener { if (current === it) it.start() }
             mp.setOnCompletionListener { if (current === it) release() }
             mp.setOnErrorListener { p, _, _ -> if (current === p) release(); true }
-            mp.prepare() // a local WAV: quick
-            mp.start()
-        } catch (e: Exception) { // a bad clip or a full disk: no sound this time
+            mp.prepareAsync()
+        } catch (e: Exception) { // a bad clip: no sound this time
             release()
         }
     }
@@ -49,6 +49,19 @@ class Player(context: Context) {
     private fun release() {
         current?.release()
         current = null
-        file.delete()
+    }
+
+    /** The WAV bytes as a data source, read by the media framework on its own thread. */
+    private class Clip(private val bytes: ByteArray) : MediaDataSource() {
+        override fun getSize() = bytes.size.toLong()
+
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (position >= bytes.size) return -1
+            val n = minOf(size.toLong(), bytes.size - position).toInt()
+            System.arraycopy(bytes, position.toInt(), buffer, offset, n)
+            return n
+        }
+
+        override fun close() {}
     }
 }
