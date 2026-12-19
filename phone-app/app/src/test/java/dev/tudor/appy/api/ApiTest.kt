@@ -1,6 +1,7 @@
 package dev.tudor.appy.api
 
 import java.util.Base64
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -165,5 +166,46 @@ class ApiTest {
         assertEquals("http://yeyeye:8005", normalizeBaseUrl("yeyeye:8005"))
         assertEquals("http://100.105.113.82:8005", normalizeBaseUrl(" http://100.105.113.82:8005/ "))
         assertEquals("http://yeyeye:8005", normalizeBaseUrl("HTTP://yeyeye:8005//"))
+    }
+
+    @Test fun badAddressIsRefusedNotThrown() = runBlocking {
+        for (bad in listOf("", "http://", "yeyeye:80 05")) {
+            try { Api(bad, "t").projects(); fail(bad) } catch (e: ApiError.Refused) {
+                assertEquals(0, e.code); assertEquals("That address doesn't look right.", e.msg)
+            }
+        }
+    }
+
+    @Test fun oddBodiesAreRefused() = runBlocking {
+        for (body in listOf("<html>portal</html>", "{}", """{"projects":"x"}""")) {
+            server.enqueue(json(body))
+            try { api().projects(); fail(body) } catch (e: ApiError.Refused) {
+                assertEquals(200, e.code); assertEquals("Appy sent something odd.", e.msg)
+            }
+        }
+        server.enqueue(json("{}"))
+        try { api().wait(0); fail() } catch (e: ApiError.Refused) { assertEquals(200, e.code) }
+    }
+
+    @Test fun cancelAbortsHalfReadBody() = runBlocking {
+        server.enqueue(MockResponse().setBody(okio.Buffer().write(ByteArray(2000))).throttleBody(10, 100, java.util.concurrent.TimeUnit.MILLISECONDS))
+        val job = async(kotlinx.coroutines.Dispatchers.Default) { api().audio("/api/phone/audio/a.wav") }
+        server.takeRequest()
+        kotlinx.coroutines.delay(500)
+        val t0 = System.nanoTime()
+        job.cancel()
+        try { job.await(); fail() } catch (e: kotlinx.coroutines.CancellationException) {}
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 2000)
+    }
+
+    @Test fun uploadNameIsJsonEscaped() = runBlocking {
+        server.enqueue(json("""{"saved":"x"}"""))
+        val name = "a\"b\\c é 日本.txt"
+        api().upload(name, ByteArray(100_001) { it.toByte() })
+        val r = server.takeRequest()
+        assertEquals("application/json", r.getHeader("Content-Type"))
+        val b = bodyOf(r)
+        assertEquals(name, b["name"]!!.jsonPrimitive.content)
+        assertEquals(100_001, Base64.getDecoder().decode(b["data"]!!.jsonPrimitive.content).size)
     }
 }
