@@ -307,7 +307,7 @@ pub struct WhiteboardCard {
     /// Most of the board couldn't be read.
     #[serde(default)]
     pub unreadable_board: bool,
-    /// When it was captured ("14:02").
+    /// When it was captured, short date and time ("19 Dec 14:02").
     #[serde(default)]
     pub at: String,
 }

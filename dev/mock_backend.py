@@ -408,7 +408,7 @@ def whiteboard_card() -> dict:
                 "- [ ] label the PSU rail\n")
     return {"type": "widget", "widget": "whiteboard", "title": "Fifi wiring plan",
             "photo": photo, "md": md, "todos": 3, "diagrams": 1, "project": "Fifi",
-            "filed": True, "unreadable": 0, "unreadable_board": False, "at": "14:02"}
+            "filed": True, "unreadable": 0, "unreadable_board": False, "at": "19 Dec 14:02"}
 
 
 def context_event(history: List[Dict[str, str]]) -> dict:

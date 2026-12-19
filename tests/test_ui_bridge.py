@@ -217,9 +217,9 @@ class UiBridgeTests(unittest.TestCase):
 
     def test_whiteboard_card_is_sent_and_replayed(self):
         bridge = UiBridge()
-        card = {"title": "Plan", "photo": "p.jpg", "md": "# Plan", "todos": [], "diagrams": [],
-                "project": None, "filed": 0, "unreadable": 0, "unreadable_board": False,
-                "at": "2026-12-19T10:00:00"}
+        card = {"title": "Plan", "photo": "/h/b-clean.jpg", "md": "/h/b.md", "todos": 2,
+                "diagrams": 1, "project": None, "filed": True, "unreadable": 0,
+                "unreadable_board": False, "at": "19 Dec 10:00"}
         sent = []
         bridge.emit = sent.append
         bridge.whiteboard_card(card)

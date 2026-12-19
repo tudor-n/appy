@@ -3,7 +3,7 @@
 //! sticky: it stays until it's clicked away or the backend closes it.
 //!
 //! ```text
-//! ┌ ▣ Whiteboard · 14:02 ──────────┐
+//! ┌ ▣ Whiteboard · 19 Dec 14:02 ───┐
 //! │ ┌────────────────────────────┐ │
 //! │ │     cleaned board photo    │ │  click: open the photo
 //! │ └────────────────────────────┘ │
@@ -17,6 +17,7 @@
 use std::time::Duration;
 
 use gtk4::gdk::Texture;
+use gtk4::gdk_pixbuf::Pixbuf;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use gtk4::{Align, Box as GtkBox, Button, ContentFit, GestureClick, Label, Orientation, Picture};
@@ -74,6 +75,8 @@ impl WhiteboardCardUi {
         let copy = Button::with_label("copy");
         for b in [&open, &copy] {
             b.add_css_class("whiteboard-button");
+            // a click must not pull focus out of the chat input
+            b.set_focus_on_click(false);
         }
         let note = Label::new(None);
         note.add_css_class("whiteboard-note");
@@ -103,7 +106,7 @@ impl WhiteboardCardUi {
             let photo = photo.clone();
             move |gesture, _, _, _| {
                 gesture.set_state(gtk4::EventSequenceState::Claimed);
-                launch(&photo.borrow());
+                let _ = launch(&photo.borrow());
             }
         });
         picture.add_controller(click);
@@ -112,9 +115,12 @@ impl WhiteboardCardUi {
         ui.open.connect_clicked({
             let (md, note) = (ui.md.clone(), ui.note.clone());
             move |_| {
-                let ok = md.borrow().as_deref().is_some_and(launch);
-                if !ok {
-                    say(&note, "file's gone");
+                let result = match md.borrow().as_deref() {
+                    Some(path) => launch(path),
+                    None => Launch::Missing,
+                };
+                if let Some(text) = launch_note(result) {
+                    say(&note, text);
                 }
             }
         });
@@ -140,15 +146,15 @@ impl WhiteboardCardUi {
         *self.photo.borrow_mut() = card.photo.clone();
         *self.md.borrow_mut() = card.md.clone();
 
-        match Texture::from_filename(&card.photo) {
-            Ok(texture) => {
+        match load_thumbnail(&card.photo) {
+            Some(texture) => {
                 let (w, h) = (texture.width().max(1), texture.height().max(1));
                 let height = (PHOTO_W * h / w).clamp(1, PHOTO_MAX_H);
                 self.picture.set_paintable(Some(&texture));
                 self.picture.set_size_request(PHOTO_W, height);
                 self.picture.set_visible(true);
             }
-            Err(_) => {
+            None => {
                 self.picture.set_paintable(None::<&Texture>);
                 self.picture.set_visible(false);
             }
@@ -176,11 +182,45 @@ fn say(note: &Label, text: &str) {
     });
 }
 
-/// Open a file in its default app; false if it's gone or nothing opens it.
-fn launch(path: &str) -> bool {
+/// How opening a file went.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Launch {
+    Opened,
+    /// The file isn't there any more.
+    Missing,
+    /// It's there, but nothing could open it.
+    Failed,
+}
+
+/// Open a file in its default app.
+fn launch(path: &str) -> Launch {
     let file = gio::File::for_path(path);
-    file.query_exists(gio::Cancellable::NONE)
-        && gio::AppInfo::launch_default_for_uri(&file.uri(), gio::AppLaunchContext::NONE).is_ok()
+    if !file.query_exists(gio::Cancellable::NONE) {
+        return Launch::Missing;
+    }
+    launch_result(
+        gio::AppInfo::launch_default_for_uri(&file.uri(), gio::AppLaunchContext::NONE).is_ok(),
+    )
+}
+
+fn launch_result(launched: bool) -> Launch {
+    if launched { Launch::Opened } else { Launch::Failed }
+}
+
+/// What the footer says about a launch; nothing when it worked.
+fn launch_note(result: Launch) -> Option<&'static str> {
+    match result {
+        Launch::Opened => None,
+        Launch::Missing => Some("file's gone"),
+        Launch::Failed => Some("can't open it"),
+    }
+}
+
+/// The photo decoded at thumbnail size (phone photos can be ~12 MP); None if it's gone or
+/// not an image.
+fn load_thumbnail(path: &str) -> Option<Texture> {
+    let pixbuf = Pixbuf::from_file_at_scale(path, 480, 400, true).ok()?;
+    Some(Texture::for_pixbuf(&pixbuf))
 }
 
 /// The card's text lines under the title: what was found and where it went.
@@ -243,6 +283,15 @@ mod tests {
         assert_eq!(summary(&one_part), ["1 part unreadable"]);
         let blank = WhiteboardCard { unreadable_board: true, todos: 3, ..card() };
         assert_eq!(summary(&blank), ["couldn't read most of it"]);
+    }
+
+    #[test]
+    fn launch_notes_tell_gone_from_failed() {
+        assert_eq!(launch_note(Launch::Opened), None);
+        assert_eq!(launch_note(Launch::Missing), Some("file's gone"));
+        assert_eq!(launch_note(launch_result(false)), Some("can't open it"));
+        assert_eq!(launch_note(launch_result(true)), None);
+        assert_eq!(launch("/nonexistent.md"), Launch::Missing);
     }
 
     #[test]

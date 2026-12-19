@@ -390,7 +390,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(card["project"], "Fifi")      # FakeDesk's title for "fifi"
         self.assertTrue(card["filed"])
         self.assertFalse(card["unreadable_board"])
-        self.assertEqual(card["at"], "09:05")
+        self.assertEqual(card["at"], "12 Dec 09:05")
         self.assertTrue(card["photo"].endswith("-clean.jpg"))
         self.assertTrue(Path(card["photo"]).is_absolute())
         self.assertTrue(Path(card["photo"]).exists())
