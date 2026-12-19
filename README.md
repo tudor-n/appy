@@ -10,6 +10,7 @@ stays in terse focus mode until you tell him to relax.
  typed text ────────┘     │        │                   └─  appy-pill  taskbar pill (Plasma QML) ─ http:8002 ─▶ appy-ui
                           ▼        ▼
                        LLM API   voice.py ─▶ speakers
+ phone app ─ Tailscale ─▶ phone/ ─ http:8005 ─▶ main.py   (its turns are not said aloud)
 ```
 
 - **Brain** (Python): `hearing.py` does voice detection (Silero), end-of-turn detection
