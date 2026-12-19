@@ -93,13 +93,22 @@ class SendTests(Case):
         self.assertEqual(self.turns[0].text, photo_message(None, "hm"))
         self.assertIn("couldn't be made out", self.turns[0].text)
 
-    def test_submit_failing_does_not_raise(self):
+    def test_text_submit_failing_raises(self):
+        def boom(t):
+            raise RuntimeError("x")
+        p = self.make(submit=boom)
+        with self.assertRaises(RuntimeError):
+            p.send(self.meta(), None)
+
+    def test_photo_submit_failing_posts_an_error(self):
         def boom(t):
             raise RuntimeError("x")
         p = self.make(submit=boom)
         with contextlib.redirect_stdout(io.StringIO()):
             p.send(self.meta(mode="photo"), jpeg())
-        self.assertEqual(len(self.msgs(p)), 1)
+        m = self.msgs(p)[-1]
+        self.assertEqual((m["kind"], m["text"], m["thread"]),
+                         ("error", "Appy couldn't answer that.", "t1"))
 
     def test_whiteboard_mode_starts_the_job(self):
         p = self.make()
@@ -119,6 +128,8 @@ class SendTests(Case):
         p.send(self.meta(mode="whiteboard"), jpeg())
         with contextlib.redirect_stdout(io.StringIO()):
             self.board.calls[0][2]("line")  # must not raise
+        m = self.msgs(p)[-1]
+        self.assertEqual((m["kind"], m["thread"]), ("error", "t1"))
 
     def test_whiteboard_busy(self):
         self.board.busy = True
@@ -203,6 +214,11 @@ class OutboxTests(Case):
         p = self.make()
         threading.Timer(0.05, p._post, ("t", "status", "x")).start()
         self.assertEqual(len(p.wait(0, 5)), 1)
+
+    def test_wait_after_a_restart_returns_what_is_kept(self):
+        p = self.make()
+        p._post("t", "status", "hi")
+        self.assertEqual([m["text"] for m in p.wait(99, 0)], ["hi"])
 
     def test_outbox_keeps_50(self):
         p = self.make()

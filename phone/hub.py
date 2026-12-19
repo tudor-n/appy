@@ -91,7 +91,7 @@ class Phone:
         if mode == "text":
             if not text.strip():
                 raise ValueError("text mode needs text")
-            self._deliver(turn)
+            self._submit(turn)  # raises: the server answers 5xx and the app says "not sent"
             return msg_id
         if not photo:
             raise ValueError(f"{mode} mode needs a photo")
@@ -106,11 +106,13 @@ class Phone:
         return msg_id
 
     def _deliver(self, turn: PhoneTurn) -> None:
-        """Hand a turn to Appy; never raises (the whiteboard worker calls this unguarded)."""
+        """Hand a turn to Appy from a worker thread; never raises (the whiteboard worker calls
+        this unguarded). A failed submit tells the phone, so it isn't left waiting."""
         try:
             self._submit(turn)
         except Exception as exc:
             print(f"[phone] couldn't submit a turn: {type(exc).__name__}: {exc}")
+            self._post(turn.thread, "error", NO_ANSWER)
 
     def _photo_turn(self, photo: bytes, turn: PhoneTurn) -> None:
         try:
@@ -173,6 +175,8 @@ class Phone:
         """Messages after `since`; waits up to `timeout` s for one when there are none."""
         deadline = time.monotonic() + timeout
         with self._cond:
+            if since > self._n:  # the phone's count is from before an Appy restart
+                since = 0
             while True:
                 fresh = [dict(m) for m in self._outbox if m["n"] > since]
                 left = deadline - time.monotonic()
