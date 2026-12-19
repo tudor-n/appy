@@ -71,6 +71,14 @@ class _TooBig(Exception):
     pass
 
 
+class _NotFound(Exception):
+    pass
+
+
+class _BadRequest(Exception):
+    """A request the phone got wrong (bad JSON, bad fields): answered 400."""
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "AppyPhone"
     phone = None  # set per server by serve()
@@ -105,7 +113,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _body(self, path: str) -> dict:
         raw_length = (self.headers.get("Content-Length") or "0").strip()
         if not (raw_length.isascii() and raw_length.isdigit()):  # a negative length reads forever
-            raise ValueError("bad Content-Length")
+            raise _BadRequest("bad Content-Length")
         length = int(raw_length)
         if length > BODY_CAPS[path]:
             self._drain(length)
@@ -114,10 +122,19 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             data = json.loads(raw.decode("utf-8") or "{}")
         except (UnicodeDecodeError, ValueError):
-            raise ValueError("the body isn't JSON") from None
+            raise _BadRequest("the body isn't JSON") from None
         if not isinstance(data, dict):
-            raise ValueError("the body must be a JSON object")
+            raise _BadRequest("the body must be a JSON object")
         return data
+
+    def _drain_refused(self, path: str, trusted: bool) -> None:
+        raw = (self.headers.get("Content-Length") or "0").strip()
+        length = int(raw) if raw.isascii() and raw.isdigit() else 0
+        cap = BODY_CAPS.get(path, 0) if trusted else BODY_CAPS["/api/phone/pair"]
+        if length > cap:
+            self.close_connection = True
+        else:
+            self._drain(length)
 
     def _drain(self, length: int) -> None:
         """Read and drop an oversized body so the client sees our 413, not a broken pipe."""
@@ -140,6 +157,8 @@ class _Handler(BaseHTTPRequestHandler):
                             self.headers.get("Host", ""), self.allowed_hosts,
                             self.headers.get("Content-Type"), authed)
             if refused:
+                if self.command == "POST":  # unread, the reset would hide the 401 from the app
+                    self._drain_refused(path, authed and refused[0] != 403)
                 return self._error(*refused)
             self._route(path, query)
         except _TooBig:
@@ -148,9 +167,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(403, str(exc))
         except MediaError as exc:
             self._error(413 if "too large" in str(exc) else 400, str(exc))
-        except ValueError as exc:
+        except _BadRequest as exc:
             self._error(400, str(exc))
-        except KeyError:
+        except _NotFound:
             self._error(404, "not found")
         except (BrokenPipeError, ConnectionResetError):
             pass  # the phone gave up on a long-poll
@@ -178,17 +197,17 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 since = int(query.get("since", [""])[0])
             except ValueError:
-                raise ValueError("since must be a number") from None
+                raise _BadRequest("since must be a number") from None
             messages = p.wait(since, WAIT_S)
             return self._json(200, {"messages": messages,
                                     "last": max([m["n"] for m in messages], default=since)})
         if get and (m := re.fullmatch(r"/api/phone/audio/([\w-]+)\.wav", path)):
             wav = p.audio(m.group(1))
             if wav is None:
-                raise KeyError(path)
+                raise _NotFound
             return self._send(200, wav, "audio/wav")
         if self.command != "POST" or path not in BODY_CAPS:
-            raise KeyError(path)
+            raise _NotFound
         body = self._body(path)
         if path == "/api/phone/pair":
             return self._json(200, {"token": p.pair(body.get("code"), body.get("name"))})
@@ -197,7 +216,14 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/phone/send":
             photo = body.get("photo")
             meta = {k: v for k, v in body.items() if k != "photo"}
-            return self._json(200, {"id": p.send(meta, b64(photo, PHOTO_MAX) if photo else None)})
+            data = b64(photo, PHOTO_MAX) if photo else None
+            try:
+                return self._json(200, {"id": p.send(meta, data)})
+            except MediaError:
+                raise
+            except ValueError as exc:  # the hub's "bad meta" (a submit's own ValueError is logged)
+                print(f"[phone] send refused: {exc}")
+                raise _BadRequest(str(exc)) from None
         return self._json(200, {"saved": p.upload(body.get("name") or "",
                                                   b64(body.get("data"), UPLOAD_MAX))})
 

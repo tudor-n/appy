@@ -198,7 +198,8 @@ class TestServer(ServerCase):
 
     def test_failures_keep_the_server_serving(self):
         self.fake.boom = ValueError("mode must be whiteboard, photo or text")
-        self.assertEqual(self.call("POST", "/api/phone/send", {"mode": "x"})[0], 400)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.call("POST", "/api/phone/send", {"mode": "x"})[0], 400)
         self.fake.boom = RuntimeError("model down")
         with contextlib.redirect_stdout(io.StringIO()) as log:
             status, body = self.call("POST", "/api/phone/send", {"mode": "text", "text": "a"})
@@ -211,6 +212,27 @@ class TestServer(ServerCase):
         self.assertEqual((status, body), (500, {"error": "Couldn't save it on the laptop."}))
         self.fake.boom = None
         self.assertEqual(self.call("GET", "/api/phone/projects")[0], 200)
+
+    def test_unexpected_errors_are_500_not_404(self):
+        self.fake.boom = KeyError("x")
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            status, body = self.call("POST", "/api/phone/send", {"mode": "text", "text": "a"})
+        self.assertEqual((status, body), (500, {"error": "Appy hit a problem."}))
+        self.assertIn("KeyError", log.getvalue())
+        self.fake.boom = ValueError("bad meta")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.call("POST", "/api/phone/send", {"mode": "x"})[0], 400)
+        self.assertEqual(self.call("GET", "/api/phone/nope")[0], 404)
+
+    def test_refused_post_with_a_body_still_gets_its_401(self):
+        body = {"mode": "text", "text": "x" * 1_000_000}
+        status, answer = self.call("POST", "/api/phone/send", body, token=None)
+        self.assertEqual(status, 401)
+        self.assertIn("error", answer)
+        self.assertEqual(self.call("POST", "/api/phone/send", body, ctype="text/plain")[0], 415)
+        # unauthenticated and over the pair cap: answered, then closed
+        self.assertEqual(self.call("POST", "/api/phone/send", {"t": "x" * 10_000},
+                                   token=None)[0], 401)
 
     def test_audio_needs_the_token_and_404s_when_gone(self):
         status, body = self.call("GET", "/api/phone/audio/abc.wav")
@@ -301,6 +323,13 @@ class TestBuild(unittest.TestCase):
             host, port, allowed = p.listen
             self.assertEqual((host, port), ("100.105.113.82", 8005))
             self.assertEqual(allowed, {"100.105.113.82", "yeyeye", "yeyeye.tail1.ts.net"})
+
+    def test_unspecified_host_is_refused(self):
+        for host in ("0.0.0.0", "::", "[::]"):
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                self.assertIsNone(phone.build({"APPY_PHONE_HOST": host},
+                                              tailnet=lambda: None, **self.kw()), host)
+            self.assertEqual(len(log.getvalue().strip().splitlines()), 1)
 
     def test_host_override(self):
         with tempfile.TemporaryDirectory() as d:

@@ -39,6 +39,13 @@ def build(env=os.environ, *, tailnet=tailnet_self, **kwargs):
         return None
     override = (env.get("APPY_PHONE_HOST") or "").strip()
     if override:
+        try:
+            unspecified = ipaddress.ip_address(override.strip("[]")).is_unspecified
+        except ValueError:
+            unspecified = False
+        if unspecified:
+            print(f"[phone] off: APPY_PHONE_HOST={override} would listen on every network")
+            return None
         host, allowed = override, {override}
     else:
         me = tailnet()
