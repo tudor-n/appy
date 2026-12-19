@@ -172,8 +172,8 @@ class UsageStore:
 
 
 def card(store: UsageStore, sticky: bool) -> dict:
-    """The overlay's `usage` widget (PROTOCOL.md). `sticky`: asked for, it stays until put away;
-    announced, it fades like the weather card."""
+    """The overlay's `usage` widget (PROTOCOL.md). Not `sticky`, it fades like the weather card
+    (claude_watch always sends that); `sticky`, it would stay until put away."""
     w = store.windows()
     return {"widget": "usage", "five_hour": w["five_hour"], "seven_day": w["seven_day"],
             "updated_at": None if store.updated_at is None else int(store.updated_at),
