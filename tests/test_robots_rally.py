@@ -69,8 +69,8 @@ class RallyTests(unittest.TestCase):
         r.on_dummy_event(report(7, 1))
         self.assertEqual(len(turns), 1)
         self.assertIn("answer him back", turns[0].lower())
-        answer(r, turns[0], "Dummy, you overeager toaster, sir.")
-        self.assertEqual(dummy.link.said, [("Dummy, you overeager toaster, sir.", "appy_tease", 7)])
+        answer(r, turns[0], "Dummy, you overeager toaster.")
+        self.assertEqual(dummy.link.said, [("Dummy, you overeager toaster.", "appy_tease", 7)])
 
     def test_round_after_round_at_max(self):
         r, dummy, turns, _ = make()
@@ -141,12 +141,71 @@ class RallyTests(unittest.TestCase):
         answer(r, turns[-1], "He does that every time, sir.")
         self.assertEqual(dummy.link.said, [("He does that every time, sir.", "appy_about", 6)])
 
+    def test_a_roast_asked_as_praise_never_goes_as_praise(self):
+        # live 18 Dec: asked for a grudging compliment, Gemma roasted him, and the line went as
+        # appy_praise (he bounced, pleased). Praise goes only when the line reads as praise.
+        for line, intent in (
+                ("Don't act like you understand me, Dummy. You're just a collection of servos and attitude.",
+                 "appy_tease"),
+                # a grudging tone around real praise isn't a dig (Tudor, 19 Dec); unread: plain talk
+                ("Fine, Dummy, you've got some personality. Just don't let it go to your head.", "appy_about"),
+                ("Careful, boss, or he'll start thinking he's actually useful.", "appy_tease"),
+                ("Well, Dummy, that was a move.", "appy_about"),  # nothing to read: neutral, not praise
+                ("Not bad, Dummy, I'll give you that.", "appy_praise")):
+            r, dummy, turns, _ = make()
+            r.rally_kinds = ("appy_praise",)
+            r.on_dummy_event(report(9, 1))
+            answer(r, turns[-1], line)
+            self.assertEqual(dummy.link.said, [(line, intent, 9)], line)
+
+    def test_unread_praise_is_dropped_for_a_dummy_without_plain_talk(self):
+        r, dummy, turns, _ = make()
+        dummy.link.talk_intents = ("appy_tease", "appy_praise")
+        r.rally_kinds = ("appy_praise",)
+        r.on_dummy_event(report(9, 1))
+        answer(r, turns[-1], "Well, Dummy, that was a move.")
+        self.assertEqual(dummy.link.said, [])
+
     def test_appy_about_only_to_a_dummy_who_takes_it(self):
         r, dummy, turns, _ = make()
         dummy.link.talk_intents = ("appy_tease", "appy_praise")
         r.rally_kinds = ("appy_about", "appy_tease")
         r.on_dummy_event(report(6, 1))
         self.assertEqual(r.rally_last, "appy_tease")
+
+    def test_answering_him_back_may_be_an_aside_to_tudor(self):
+        # Tudor, review of #92: an aside ("Careful, or he'll start thinking he's actually useful") is
+        # fine. Live (exp/intent-tag): no title note on these turns is what keeps "sir" off Dummy
+        # (0/58), with no "no sir or boss" line; asides to Tudor still came in 13-30%
+        for ended in (False, True):
+            r, _, turns, _ = make()
+            r.on_dummy_event(report(7, 1, ended=ended))
+            self.assertIn("said to him, or to Tudor about him", turns[-1])
+            self.assertNotIn("sir or boss", turns[-1])
+            self.assertNotIn("by name", turns[-1])
+
+    def test_praise_is_asked_for_as_a_real_compliment(self):
+        # live (exp/intent-tag): "a grudging compliment" got real ones on 33% of lines, this 48%
+        r, _, turns, _ = make()
+        r.rally_kinds = ("appy_praise",)
+        r.on_dummy_event(report(7, 1))
+        self.assertIn("a real compliment, grudging in tone, no jab", turns[-1])
+
+    def test_turns_answering_him_get_no_title(self):
+        # main.py leaves out address.py's "call him 'sir'" note on these: "him" read as Dummy
+        r, _, turns, _ = make()
+        r.on_dummy_event(report(7, 1))  # a rally's turn
+        self.assertTrue(r.answers_dummy(turns[-1], "robot"))
+        self.assertFalse(r.answers_dummy(turns[-1], "voice"))
+        answer(r, turns[-1], "Dummy, you overeager toaster.")
+        self.assertFalse(r.answers_dummy(turns[-1], "robot"))  # answered: that turn is over
+        r, _, turns, _ = make(level="off", rolls=[0.99])  # a report answered, not as a rally
+        r.on_dummy_event(report(4, 1))
+        self.assertTrue(r.answers_dummy(turns[-1], "robot"))
+        answer(r, turns[-1], "Suit yourself.")
+        self.assertFalse(r.answers_dummy(turns[-1], "robot"))
+        # a job's result is told to Tudor: it keeps its "sir"
+        self.assertFalse(r.answers_dummy("[robot] Dummy finished what Tudor asked (wave): done.", "robot"))
 
     def test_status_and_the_link(self):
         from robots.link import RobotLink
