@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -148,8 +148,10 @@ class JobTests(unittest.TestCase):
         self.now = [0.0]
         self.present, self.mode = True, "banter"
         self.runs = []
+        self.cards = []
 
-    def make(self, camera=None, llm=None, desk="default", tablet=True, run=None, diagrams=None):
+    def make(self, camera=None, llm=None, desk="default", tablet=True, run=None, diagrams=None,
+             card="default"):
         return Whiteboard(camera or FakeCamera(), llm or FakeLLM(), diagrams or FakeDiagrams(),
                           store_dir=self.root / "wb",
                           tablet=SimpleNamespace(store=self.store) if tablet else None,
@@ -157,6 +159,8 @@ class JobTests(unittest.TestCase):
                           queue=lambda source, text: self.queued.append((source, text)),
                           present=lambda: self.present, mode=lambda: self.mode,
                           clock=lambda: self.now[0], today=lambda: date(2026, 12, 12),
+                          now=lambda: datetime(2026, 12, 12, 9, 5),
+                          card=self.cards.append if card == "default" else card,
                           run=run or (lambda fn, *a: fn(*a)), timer=self.timers)
 
     def test_a_good_board_end_to_end(self):
@@ -174,7 +178,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual([t["text"] for t in self.desk.tasks], ["order PLA", "fix wrist"])
         self.assertEqual({t["project"] for t in self.desk.tasks}, {"fifi"})
         # kept on the laptop
-        photos = list((self.root / "wb").glob("2026-12-12-*.jpg"))
+        photos = list((self.root / "wb").glob("2026-12-12-*[0-9a-f].jpg"))
         self.assertEqual(len(photos), 1)
         self.assertRegex(photos[0].name, r"^2026-12-12-[0-9a-f]{6}\.jpg$")
         self.assertTrue(photos[0].with_suffix(".md").read_text().startswith("# Whiteboard, 12 Dec"))
@@ -368,13 +372,58 @@ class JobTests(unittest.TestCase):
         shown = self.store.shown()
         self.assertEqual([i["type"] for i in shown], ["image"])  # the photo, so he can see it
         self.assertIn("couldn't read most of it", shown[0]["caption"])
-        self.assertEqual(len(list((self.root / "wb").glob("*.jpg"))), 1)
+        self.assertEqual(len(list((self.root / "wb").glob("*[0-9a-f].jpg"))), 1)
         (source, turn), = self.queued
         for words in ("could see the board but couldn't read most of it", f"{width} px wide",
                       "too far", "closer", "not filed", "on the tablet"):
             self.assertIn(words, turn)
         self.assertNotIn("[?]", turn)
         self.assertEqual(len(self.timers.pending), 1)  # still reminds him about the camera
+
+    # -- the card for the overlay ------------------------------------------------------------
+    def test_a_good_board_sends_one_card(self):
+        self.make().start("fifi")
+        (card,) = self.cards
+        self.assertEqual(card["title"], "Fifi plan")
+        self.assertEqual(card["todos"], 2)
+        self.assertEqual(card["diagrams"], 2)
+        self.assertEqual(card["project"], "Fifi")      # FakeDesk's title for "fifi"
+        self.assertTrue(card["filed"])
+        self.assertFalse(card["unreadable_board"])
+        self.assertEqual(card["at"], "09:05")
+        self.assertTrue(card["photo"].endswith("-clean.jpg"))
+        self.assertTrue(Path(card["photo"]).is_absolute())
+        self.assertTrue(Path(card["photo"]).exists())
+        self.assertTrue(Path(card["md"]).read_text().startswith("# Whiteboard, 12 Dec"))
+
+    def test_unreadable_card(self):
+        reading = dict(T1_READING, diagrams=T1_READING["diagrams"] + READING["diagrams"][:1])
+        self.make(llm=FakeLLM(reading)).start("fifi")
+        (card,) = self.cards
+        self.assertTrue(card["unreadable_board"])
+        self.assertIsNone(card["md"])
+        self.assertFalse(card["filed"])
+        self.assertIsNone(card["project"])
+        self.assertTrue(Path(card["photo"]).exists())
+
+    def test_card_when_not_filed(self):
+        self.make(desk=None).start("fifi")
+        (card,) = self.cards
+        self.assertFalse(card["filed"])
+        self.assertIsNone(card["project"])
+
+    def test_no_card_for_not_a_board_or_a_capture_error(self):
+        self.make(camera=FakeCamera(frames=[clutter()])).start()
+        self.make(llm=FakeLLM(dict(READING, is_whiteboard=False))).start()
+        self.make(camera=FakeCamera(error="no camera")).start()
+        self.make(llm=FakeLLM(error=LLMError("timed out"))).start()
+        self.assertEqual(len(self.queued), 4)
+        self.assertEqual(self.cards, [])
+
+    def test_a_failing_card_callback_doesnt_stop_the_line(self):
+        self.make(card=lambda c: 1 / 0).start("fifi")
+        self.assertEqual(len(self.queued), 1)
+        self.assertIn("[whiteboard] card failed", self.out.getvalue())
 
     def test_a_large_unreadable_board_gives_another_reason(self):
         import cv2

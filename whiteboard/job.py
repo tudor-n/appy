@@ -21,7 +21,7 @@ import json
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
@@ -113,12 +113,15 @@ class Whiteboard:
                  mode: Callable[[], str] = lambda: "banter",
                  clock: Callable[[], float] = time.monotonic,
                  today: Callable[[], date] = date.today,
+                 now: Callable[[], datetime] = datetime.now,
+                 card: Callable[[dict], None] | None = None,
                  run: Callable = _thread, timer: Callable = _timer):
         self.camera, self.llm, self.diagrams = camera, llm, diagrams
         self.store_dir = Path(store_dir)
         self.tablet, self.desk, self.copyable = tablet, desk, copyable
         self._queue = queue or (lambda source, text: None)
         self._present, self._mode, self._clock, self._today = present, mode, clock, today
+        self._now, self._card = now, card
         self._run, self._timer = run, timer
         self._lock = threading.Lock()
         self._busy = False
@@ -252,21 +255,40 @@ class Whiteboard:
             timings["read"] = timings.get("read", 0.0) + time.monotonic() - t
         return straight, clean, reading
 
-    def _keep(self, frame: np.ndarray) -> Path:
+    def _keep(self, frame: np.ndarray, clean: np.ndarray | None = None) -> Path:
         """The photo on the laptop, outside every repo: <date>-<hash>.jpg (its Markdown goes
-        beside it as .md)."""
+        beside it as .md, the cleaned board as -clean.jpg)."""
         data = board.to_jpeg(frame, 92)
         name = f"{self._today().isoformat()}-{hashlib.sha1(data).hexdigest()[:6]}"
         self.store_dir.mkdir(parents=True, exist_ok=True)
         photo = self.store_dir / f"{name}.jpg"
         photo.write_bytes(data)
+        if clean is not None:
+            photo.with_name(f"{name}-clean.jpg").write_bytes(board.to_jpeg(clean, 90))
         return photo
+
+    def _send_card(self, cap: Capture, photo: Path, md: Path | None, filed: dict,
+                   unreadable_board: bool) -> None:
+        """One card for the overlay per delivered capture; it never stops the turn."""
+        if self._card is None:
+            return
+        r = cap.reading
+        try:
+            self._card({
+                "title": r["title"], "photo": str(photo.with_name(f"{photo.stem}-clean.jpg").resolve()),
+                "md": str(md.resolve()) if md else None, "todos": len(cap.todos),
+                "diagrams": len(cap.diagrams),
+                "project": filed.get("where") if filed.get("filed") else None,
+                "filed": bool(filed.get("filed")), "unreadable": len(r["unreadable"]),
+                "unreadable_board": unreadable_board, "at": self._now().strftime("%H:%M")})
+        except Exception as exc:
+            print(f"[whiteboard] card failed: {type(exc).__name__}: {exc}")
 
     def deliver(self, cap: Capture, project: str | None) -> str:
         if cap.unreadable_board:
             return self._deliver_unreadable(cap)
         day = self._today()
-        photo = self._keep(cap.frame)
+        photo = self._keep(cap.frame, cap.clean)
         md = markdown(cap.reading, cap.todos, cap.diagrams, day, _home(photo))
         saved = photo.with_suffix(".md")
         saved.write_text(md, encoding="utf-8")
@@ -275,6 +297,7 @@ class Whiteboard:
         if self.copyable is not None:
             self.copyable.offer(md, "whiteboard")
         self._watch_board(cap.frame)
+        self._send_card(cap, photo, saved, filed, False)
         r = cap.reading
         return result_turn({
             "title": r["title"], "lines": r["lines"], "todos": len(cap.todos),
@@ -287,11 +310,12 @@ class Whiteboard:
         """Most of it couldn't be read (T1: the board too small in the picture): no note full
         of [?] on the desk, no tasks, nothing to copy; the photo is kept and shown, so he can
         see what Appy saw, and the line says why."""
-        photo = self._keep(cap.frame)
+        photo = self._keep(cap.frame, cap.clean)
         width = cap.found.size[0]
         print(f"[whiteboard] couldn't read most of it (the board is {width} px wide): not filed")
         shown = self._show_photo(cap, photo.stem)
         self._watch_board(cap.frame)
+        self._send_card(cap, photo, None, {}, True)
         return unreadable_turn({"width": width, "small": width < SMALL_BOARD_PX,
                                 "photo": _home(photo), **shown})
 
