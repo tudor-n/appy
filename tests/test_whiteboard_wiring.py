@@ -41,6 +41,7 @@ class SourceTests(unittest.TestCase):
         self.assertIn("self_started_waits(", src)
         self.assertIn("tools.set_whiteboard(", src)
         self.assertIn("tools.WHITEBOARD_TOOL_SCHEMAS if board_job else []", src)
+        self.assertIn("card=ui.whiteboard_card", src)  # the overlay's result card
         self.assertIn("board_job.stop()", src)
         self.assertIn("bench=presence.bench_camera", src)
         self.assertIn('dummy=os.getenv("DUMMY_URL", "")', src)  # the one setting for Dummy (QA 12 Dec)

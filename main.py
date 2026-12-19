@@ -659,7 +659,8 @@ def main():
         diagrams=tablet.diagrams if tablet else Diagrams(fix=llm_fixer(JsonLLM(client, model,
                                                                               max_tokens=1200))),
         tablet=tablet, desk=desk_view, copyable=copyable, queue=queue_self_started,
-        present=presence.is_present, mode=tools.current_mode)
+        present=presence.is_present, mode=tools.current_mode,
+        card=ui.whiteboard_card)
     tools.set_whiteboard(board_job)
 
     # Claude Code (4.5 piece 3): appy-hook posts to 127.0.0.1:8004; "needs you" / "finished"

@@ -55,6 +55,8 @@ class UiBridge:
         # announced one isn't, it fades. `_usage_until`: when it's gone (inf: until closed)
         self.last_usage: Optional[dict] = None
         self._usage_until = 0.0
+        # The whiteboard result card: always sticky, replayed until closed or replaced
+        self.last_whiteboard: Optional[dict] = None
         # The auto-approve setting, replayed too (the panel pill's menu shows it)
         self.last_settings: Optional[dict] = None
         # The review card's list, replayed (like the status) to clients that connect later
@@ -89,6 +91,7 @@ class UiBridge:
                 # card left up by an earlier run would otherwise linger
                 await ws.send_json(self.last_desk or {"type": "desk_card_close"})
                 await ws.send_json(self.last_usage or {"type": "usage_card_close"})
+                await ws.send_json(self.last_whiteboard or {"type": "whiteboard_card_close"})
                 if self.last_context:
                     await ws.send_json(self.last_context)
                 while True:
@@ -153,6 +156,8 @@ class UiBridge:
                         self.last_usage, self._usage_until = None, 0.0
                         if self.on_usage_card_closed:
                             self.on_usage_card_closed()
+                    elif kind == "whiteboard_card_closed":
+                        self.last_whiteboard = None
                     elif kind == "set_effort" and self.on_set_effort:
                         value = data.get("effort")
                         if value in VALID_EFFORTS:
@@ -258,6 +263,12 @@ class UiBridge:
     def usage_card_close(self):
         self.last_usage, self._usage_until = None, 0.0
         self.emit({"type": "usage_card_close"})
+
+    def whiteboard_card(self, card: dict):
+        """Show the whiteboard result card (whiteboard job's `card`). It stays, and is
+        replayed to clients that connect later, until a click or a newer card."""
+        self.last_whiteboard = {"type": "widget", "widget": "whiteboard", **card}
+        self.emit(self.last_whiteboard)
 
     def usage_card_open(self) -> bool:
         """Whether the usage card is up as far as the brain knows (for "put it away")."""
