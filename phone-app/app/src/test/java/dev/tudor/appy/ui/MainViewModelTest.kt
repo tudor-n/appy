@@ -7,6 +7,7 @@ import dev.tudor.appy.api.Project
 import dev.tudor.appy.api.SendMeta
 import dev.tudor.appy.settings.Prefs
 import dev.tudor.appy.settings.SettingsStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,19 +27,26 @@ import org.junit.Test
 
 class FakeSettings(initial: Prefs) : SettingsStore {
     val state = MutableStateFlow(initial)
+    var failWrites = false
     override val prefs = state
-    override suspend fun update(f: (Prefs) -> Prefs) = state.update(f)
+    override suspend fun update(f: (Prefs) -> Prefs) {
+        if (failWrites) throw java.io.IOException("disk full")
+        state.update(f)
+    }
 }
 
 class FakeApi : ApiPort {
     val sent = mutableListOf<Pair<SendMeta, ByteArray?>>()
     var sendFails: ApiError? = null
+    var sendGate: CompletableDeferred<Unit>? = null
     val waits = mutableListOf<Long>()
     val replies = Channel<Result<Pair<List<Message>, Long>>>(Channel.UNLIMITED)
     var heard = ""
+    var hearFails: ApiError? = null
+    var audioGate: CompletableDeferred<ByteArray>? = null
     val audioAsked = mutableListOf<String>()
     val uploaded = mutableListOf<String>()
-    val uploadFailsFor = mutableSetOf<String>()
+    val uploadFails = mutableMapOf<String, ApiError>()
     var pairWith: Result<String> = Result.success("new-token")
     val paired = mutableListOf<Pair<String, String>>()
     var projectList: Result<List<Project>> = Result.success(listOf(Project(null, "General")))
@@ -49,10 +57,14 @@ class FakeApi : ApiPort {
     }
 
     override suspend fun projects(): List<Project> = projectList.getOrThrow()
-    override suspend fun hear(wav: ByteArray): String = heard
+    override suspend fun hear(wav: ByteArray): String {
+        hearFails?.let { throw it }
+        return heard
+    }
 
     override suspend fun send(meta: SendMeta, jpeg: ByteArray?): String {
         sent += meta to jpeg
+        sendGate?.await()
         sendFails?.let { throw it }
         return "id-${sent.size}"
     }
@@ -64,12 +76,12 @@ class FakeApi : ApiPort {
 
     override suspend fun audio(path: String): ByteArray {
         audioAsked += path
-        return byteArrayOf(7, 7)
+        return audioGate?.await() ?: byteArrayOf(7, 7)
     }
 
     override suspend fun upload(name: String, bytes: ByteArray): String {
         uploaded += name
-        if (name in uploadFailsFor) throw ApiError.Unreachable
+        uploadFails[name]?.let { throw it }
         return name
     }
 }
@@ -79,6 +91,7 @@ class MainViewModelTest {
     private val fake = FakeApi()
     private val settings = FakeSettings(Prefs(address = "yeyeye:8005", token = "tok"))
     private val played = mutableListOf<ByteArray>()
+    private var playerThrows = false
 
     /** Which prefs each api() call saw, as production's `{ Api(vm.prefs.value...) }` would. */
     private val apiBuiltWith = mutableListOf<Prefs>()
@@ -89,7 +102,7 @@ class MainViewModelTest {
         vm = MainViewModel(
             api = { apiBuiltWith += vm.prefs.value; fake },
             settings = settings,
-            player = { played += it },
+            player = { if (playerThrows) error("no audio device"); played += it },
             scope = backgroundScope,
         )
         runCurrent()
@@ -414,17 +427,150 @@ class MainViewModelTest {
     @Test
     fun uploadFailureRetriesOnlyTheFailed() = runTest {
         val vm = vm()
-        fake.uploadFailsFor += "b.jpg"
+        fake.uploadFails["b.jpg"] = ApiError.Unreachable
         vm.upload(listOf("a.jpg" to byteArrayOf(1), "b.jpg" to byteArrayOf(2), "c.jpg" to byteArrayOf(3)))
         runCurrent()
         assertEquals(UploadState(done = 2, failed = listOf("b.jpg"), total = 3), vm.uploads.value)
         assertEquals("Saved 2 of 3. Tap to retry", vm.notice.value)
 
-        fake.uploadFailsFor.clear()
+        fake.uploadFails.clear()
         vm.retryUploads()
         runCurrent()
         assertEquals(listOf("a.jpg", "b.jpg", "c.jpg", "b.jpg"), fake.uploaded)
         assertEquals(UploadState(done = 3, failed = emptyList(), total = 3), vm.uploads.value)
         assertEquals("Saved 3 photos to the laptop", vm.notice.value)
+    }
+
+    // --- fix round 1 ---
+
+    private fun TestScope.voiceReplyFetching(): Pair<MainViewModel, CompletableDeferred<ByteArray>> {
+        settings.state.value = settings.state.value.copy(voice = true)
+        val vm = vm()
+        vm.shoot(jpeg, "look")
+        vm.onStart()
+        runCurrent()
+        val gate = CompletableDeferred<ByteArray>().also { fake.audioGate = it }
+        val thread = fake.sent.single().first.thread
+        fake.replies.trySend(Result.success(listOf(msg(1, thread, audio = "/api/phone/audio/m1.wav")) to 1L))
+        runCurrent()
+        assertEquals(1, fake.audioAsked.size)
+        return vm to gate
+    }
+
+    @Test
+    fun voiceOffDuringTheDownloadPlaysNothing() = runTest {
+        val (vm, gate) = voiceReplyFetching()
+        vm.setVoice(false)
+        runCurrent()
+        gate.complete(byteArrayOf(7, 7))
+        runCurrent()
+        assertTrue(played.isEmpty())
+    }
+
+    @Test
+    fun aNewShotDuringTheDownloadPlaysNothing() = runTest {
+        val (vm, gate) = voiceReplyFetching()
+        vm.shoot(jpeg, "another")
+        runCurrent()
+        gate.complete(byteArrayOf(7, 7))
+        runCurrent()
+        assertTrue(played.isEmpty())
+    }
+
+    @Test
+    fun aFailingPlayerIsIgnored() = runTest {
+        playerThrows = true
+        val (vm, gate) = voiceReplyFetching()
+        gate.complete(byteArrayOf(7, 7))
+        runCurrent() // runTest fails if the exception escapes into the scope
+        assertEquals(1, appy(vm).size)
+    }
+
+    @Test
+    fun aSettingThatCantBeSavedSaysSo() = runTest {
+        val vm = vm()
+        settings.failWrites = true
+        vm.setVoice(true)
+        runCurrent()
+        assertEquals("Couldn't save that setting.", vm.notice.value)
+        assertFalse(vm.prefs.value.voice)
+    }
+
+    @Test
+    fun threadAndLastSeenSurviveARestart() = runTest {
+        val first = vm()
+        first.shoot(jpeg, "")
+        first.onStart()
+        runCurrent()
+        val thread = fake.sent.single().first.thread
+        fake.replies.send(Result.success(listOf(msg(50, thread, kind = "status", text = "reading the board…")) to 50L))
+        runCurrent()
+        first.onStop()
+        runCurrent()
+        assertEquals(thread, settings.state.value.thread)
+        assertEquals(50L, settings.state.value.lastN)
+
+        val second = vm() // the process was killed; a new one over the same store
+        second.onStart()
+        runCurrent()
+        assertEquals(50L, fake.waits.last())
+        fake.replies.send(Result.success(listOf(msg(51, thread, text = "Filed under Fifi.")) to 51L))
+        runCurrent()
+        assertEquals(listOf("Filed under Fifi."), appy(second).map { it.text })
+    }
+
+    @Test
+    fun aLateUnauthorizedDoesNotWipeANewToken() = runTest {
+        val vm = vm()
+        val gate = CompletableDeferred<Unit>().also { fake.sendGate = it }
+        vm.shoot(jpeg, "look") // in flight with "tok"
+        runCurrent()
+        settings.state.value = settings.state.value.copy(token = "newer") // re-paired meanwhile
+        runCurrent()
+
+        fake.sendFails = ApiError.Unauthorized
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals("newer", settings.state.value.token)
+        assertFalse(vm.needsPairing.value)
+    }
+
+    @Test
+    fun unpairStopsThePollLoop() = runTest {
+        val vm = vm()
+        vm.onStart()
+        runCurrent()
+        assertEquals(1, fake.waits.size)
+        vm.unpair()
+        fake.replies.send(Result.success(emptyList<Message>() to 3L))
+        runCurrent()
+        assertEquals(1, fake.waits.size)
+    }
+
+    @Test
+    fun unauthorizedKeepsAnUnrelatedNotice() = runTest {
+        val vm = vm()
+        fake.uploadFails["b.jpg"] = ApiError.Unreachable
+        vm.upload(listOf("a.jpg" to byteArrayOf(1), "b.jpg" to byteArrayOf(2)))
+        runCurrent()
+        assertEquals("Saved 1 of 2. Tap to retry", vm.notice.value)
+
+        fake.hearFails = ApiError.Unauthorized
+        vm.heard(byteArrayOf(0)) {}
+        runCurrent()
+        assertTrue(vm.needsPairing.value)
+        assertEquals("Saved 1 of 2. Tap to retry", vm.notice.value)
+    }
+
+    @Test
+    fun uploadsStopAtUnauthorized() = runTest {
+        val vm = vm()
+        fake.uploadFails["a.jpg"] = ApiError.Unauthorized
+        vm.upload(listOf("a.jpg" to byteArrayOf(1), "b.jpg" to byteArrayOf(2), "c.jpg" to byteArrayOf(3)))
+        runCurrent()
+        assertEquals(listOf("a.jpg"), fake.uploaded)
+        assertEquals(UploadState(done = 0, failed = listOf("a.jpg", "b.jpg", "c.jpg"), total = 3), vm.uploads.value)
+        assertTrue(vm.needsPairing.value)
     }
 }

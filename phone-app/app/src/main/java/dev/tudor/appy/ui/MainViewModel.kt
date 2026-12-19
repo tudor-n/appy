@@ -8,6 +8,7 @@ import dev.tudor.appy.api.SendMeta
 import dev.tudor.appy.settings.Prefs
 import dev.tudor.appy.settings.SettingsStore
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -73,6 +74,10 @@ class MainViewModel(
     init {
         scope.launch {
             settings.prefs.collect {
+                if (!loaded.isCompleted) { // where the conversation was when the app last ran
+                    if (threadId == null) threadId = it.thread
+                    if (lastN == 0L) lastN = it.lastN
+                }
                 _prefs.value = it
                 _needsPairing.value = it.token == null
                 loaded.complete(Unit)
@@ -84,8 +89,7 @@ class MainViewModel(
 
     /** A new photo: a new thread, cleared on the phone, sent in the current mode. */
     fun shoot(jpeg: ByteArray, words: String) {
-        val id = UUID.randomUUID().toString()
-        threadId = id
+        val id = newThread()
         outgoing.clear()
         _thread.value = emptyList()
         val p = _prefs.value
@@ -95,7 +99,7 @@ class MainViewModel(
 
     /** A plain turn in the same thread (a new thread if nothing was shot yet). */
     fun say(words: String) {
-        val id = threadId ?: UUID.randomUUID().toString().also { threadId = it }
+        val id = threadId ?: newThread()
         post(SendMeta("text", null, words, _prefs.value.voice, id), null)
     }
 
@@ -107,6 +111,13 @@ class MainViewModel(
         deliver(localId, meta, jpeg)
     }
 
+    private fun newThread(): String {
+        val id = UUID.randomUUID().toString()
+        threadId = id
+        scope.launch { store { it.copy(thread = id) } }
+        return id
+    }
+
     private fun post(meta: SendMeta, jpeg: ByteArray?) {
         val localId = nextLocalId++
         outgoing[localId] = meta to jpeg
@@ -116,7 +127,7 @@ class MainViewModel(
 
     private fun deliver(localId: Long, meta: SendMeta, jpeg: ByteArray?) {
         scope.launch {
-            val ok = guard({ api().send(meta, jpeg); true }) { e ->
+            val ok = guard({ it.send(meta, jpeg); true }) { e ->
                 if (e is ApiError.Refused) _notice.value = e.msg
                 false
             }
@@ -157,14 +168,17 @@ class MainViewModel(
         poller = scope.launch {
             var failures = 0
             while (true) {
+                val token = _prefs.value.token
                 try {
                     val (messages, last) = api().wait(lastN)
                     failures = 0
-                    lastN = last
                     messages.forEach(::receive)
+                    if (last != lastN) {
+                        lastN = last
+                        store { it.copy(lastN = last) }
+                    }
                 } catch (e: ApiError.Unauthorized) {
-                    lostPairing()
-                    return@launch
+                    if (lostPairing(token)) return@launch
                 } catch (e: ApiError) {
                     delay(BACKOFF_MS[minOf(failures++, BACKOFF_MS.lastIndex)])
                 }
@@ -186,7 +200,19 @@ class MainViewModel(
             kept + item
         }
         if (m.kind == "reply" && m.audio != null && _prefs.value.voice) {
-            scope.launch { guard({ player(api().audio(m.audio)) }) {} }
+            scope.launch {
+                val wav = guard({ it.audio(m.audio) }) { null } ?: return@launch
+                // The download takes a while: a new shot or 🔊 off since then means silence.
+                if (m.thread == threadId && _prefs.value.voice) play(wav)
+            }
+        }
+    }
+
+    private fun play(wav: ByteArray) {
+        try {
+            player(wav)
+        } catch (e: Exception) {
+            // No sound this time; the reply is still in the thread.
         }
     }
 
@@ -195,8 +221,8 @@ class MainViewModel(
     /** Transcribes a hold-to-talk recording on the laptop; the text goes to [onText]. */
     fun heard(wav: ByteArray, onText: (String) -> Unit) {
         scope.launch {
-            val text = guard({ api().hear(wav).trim() }) { e ->
-                _notice.value = trouble(e)
+            val text = guard({ it.hear(wav).trim() }) { e ->
+                trouble(e)?.let { _notice.value = it }
                 null
             } ?: return@launch
             if (text.isEmpty()) _notice.value = "Didn't catch that." else onText(text)
@@ -211,7 +237,17 @@ class MainViewModel(
     fun setVoice(on: Boolean) = save { it.copy(voice = on) }
 
     private fun save(f: (Prefs) -> Prefs) {
-        scope.launch { settings.update(f) }
+        scope.launch { if (!store(f)) _notice.value = SAVE_FAILED }
+    }
+
+    /** Writes the settings; false when the store couldn't (a full or broken disk). */
+    private suspend fun store(f: (Prefs) -> Prefs): Boolean = try {
+        settings.update(f)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
     }
 
     fun clearNotice() {
@@ -223,8 +259,12 @@ class MainViewModel(
     /** Pairs with Appy at [address] using the code Appy gave; the address is kept either way. */
     fun pair(address: String, code: String, name: String) {
         val addr = address.trim()
+        stopPolling()
         scope.launch {
-            settings.update { it.copy(address = addr, token = null) }
+            if (!store { it.copy(address = addr, token = null) }) {
+                _notice.value = SAVE_FAILED
+                return@launch
+            }
             _prefs.first { it.address == addr && it.token == null } // so api() is built for it
             val token = try {
                 api().pair(code.trim(), name)
@@ -232,7 +272,10 @@ class MainViewModel(
                 _notice.value = if (e is ApiError.Unreachable) "Can't reach Appy at $addr." else e.message
                 return@launch
             }
-            settings.update { it.copy(token = token) }
+            if (!store { it.copy(token = token) }) {
+                _notice.value = SAVE_FAILED
+                return@launch
+            }
             _prefs.first { it.token == token }
             _notice.value = null
             if (started) {
@@ -243,17 +286,25 @@ class MainViewModel(
     }
 
     /** Forgets the token, keeps the address: back to the pairing screen. */
-    fun unpair() = lostPairing()
+    fun unpair() {
+        lostPairing(_prefs.value.token)
+    }
 
-    private fun lostPairing() {
+    /**
+     * A request made with [usedToken] got a 401: back to pairing. Does nothing (false) when the token
+     * has changed since, so a late 401 from before a re-pair can't wipe the new token.
+     */
+    private fun lostPairing(usedToken: String?): Boolean {
+        if (usedToken != _prefs.value.token) return false
         _needsPairing.value = true
         stopPolling()
-        scope.launch { settings.update { it.copy(token = null) } }
+        scope.launch { store { if (it.token == usedToken) it.copy(token = null) else it } }
+        return true
     }
 
     /** The desk's projects for Whiteboard mode; a failure keeps the list as it was. */
     fun refreshProjects() {
-        scope.launch { guard({ _projects.value = api().projects() }) {} }
+        scope.launch { guard({ _projects.value = it.projects() }) {} }
     }
 
     // --- uploads ----------------------------------------------------------------------------
@@ -282,8 +333,16 @@ class MainViewModel(
 
     private suspend fun sendFiles(files: List<Pair<String, ByteArray>>) {
         val failed = mutableListOf<Pair<String, ByteArray>>()
+        var unpaired = false
         for (file in files) {
-            val ok = guard({ api().upload(file.first, file.second); true }) { false }
+            if (unpaired) { // the rest would be refused too
+                failed += file
+                continue
+            }
+            val ok = guard({ it.upload(file.first, file.second); true }) { e ->
+                unpaired = e is ApiError.Unauthorized
+                false
+            }
             if (ok) _uploads.update { it?.copy(done = it.done + 1) } else failed += file
         }
         unsaved = failed
@@ -298,12 +357,18 @@ class MainViewModel(
 
     // --- errors -----------------------------------------------------------------------------
 
-    /** Runs [block]; on an [ApiError] returns [fallback]'s value. Unauthorized also goes back to pairing. */
-    private inline fun <T> guard(block: () -> T, fallback: (ApiError) -> T): T = try {
-        block()
-    } catch (e: ApiError) {
-        if (e is ApiError.Unauthorized) lostPairing()
-        fallback(e)
+    /**
+     * Runs [block] with a fresh [api]; on an [ApiError] returns [fallback]'s value. Unauthorized also
+     * goes back to pairing, if the token it was made with is still the stored one.
+     */
+    private inline fun <T> guard(block: (ApiPort) -> T, fallback: (ApiError) -> T): T {
+        val token = _prefs.value.token
+        return try {
+            block(api())
+        } catch (e: ApiError) {
+            if (e is ApiError.Unauthorized) lostPairing(token)
+            fallback(e)
+        }
     }
 
     private fun trouble(e: ApiError): String? = when (e) {
@@ -314,5 +379,6 @@ class MainViewModel(
 
     private companion object {
         val BACKOFF_MS = longArrayOf(2_000, 5_000, 10_000)
+        const val SAVE_FAILED = "Couldn't save that setting."
     }
 }
