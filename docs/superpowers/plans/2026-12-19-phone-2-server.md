@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A paired phone on the tailnet can send Appy a photo (whiteboard or anything) with words, have its speech transcribed by the laptop's Whisper, and get Appy's reply back as text and, optionally, his Kokoro voice. The laptop doesn't speak.
+**Goal:** A paired phone on the tailnet can send Appy a photo (whiteboard or anything) with words, have its speech transcribed by the laptop's Whisper, and get Appy's reply back as text and, optionally, his Kokoro voice. The laptop doesn't speak. Every photo, and every original uploaded AirDrop-style, is saved in `~/Pictures/Appy/`.
 
 **Architecture:** A new package `phone/`. `media.py` handles the WAV and JPEG bytes. `hub.py` (`Phone`) holds pairing, the outbox and long-poll, the audio store, and the three send modes. `server.py` is a stdlib HTTP server on the tailnet address, port 8005, with a guard. `turns.py` defines `PhoneTurn` and runs one turn silently. `voice.py` is the "pair the phone" route. `main.py` builds it, starts it, and handles a new `phone` source on `turn_queue`. `whiteboard/job.py` gets `start_with(frame, …)` for a photo that didn't come from a camera. `hearing.Ear` gets a locked public `recognize`. `look.describe` gets a `prompt` parameter. The overlay marks phone lines with a `from: "phone"` transcript field.
 
@@ -15,9 +15,10 @@
 - Port **8005**. Bound **only** to the laptop's Tailscale IPv4 (from `tailscale status --json`), or to `APPY_PHONE_HOST` when set. Never `0.0.0.0`. `APPY_PHONE=0` turns it off. No Tailscale → off, logged once, Appy runs on.
 - Every route but `POST /api/phone/pair` needs `Authorization: Bearer <token>`, the audio route included. Tokens come from `tablet.pairing.Pairing` with `~/.local/share/appy/phone-devices.json`.
 - `Host` must be the tailnet IP, the MagicDNS host name or its full DNS name, with or without `:8005`. Peers must be in `100.64.0.0/10` (Tailscale) or loopback.
-- Body caps: `send` 8 MB, `hear` 2 MB, `pair` 4 KB. Every POST is `application/json`. The photo and audio travel base64 inside it (**plan decision**, replacing the spec's multipart: one parser, the tablet's JSON-only rule).
+- Body caps (the JSON body, base64 included): `send` 8 MB, `hear` 2 MB, `upload` 35 MB (a 25 MB file), `pair` 4 KB. Every POST is `application/json`. The photo and audio travel base64 inside it (**plan decision**, replacing the spec's multipart: one parser, the tablet's JSON-only rule).
 - Hearing input: 16 kHz mono 16-bit PCM WAV, at most 30 s. Voice output: 24 kHz mono 16-bit WAV, kept 10 min.
 - Long-poll waits 25 s. The outbox keeps the last 50 messages.
+- **Every photo from the phone is saved in `~/Pictures/Appy/` (`APPY_PHONE_PHOTOS` overrides), and Appy never deletes from it.** Camera shots (whiteboard and photo modes) are saved as `YYYY-MM-DD HH.MM.SS.jpg`. Uploads keep their own cleaned name. A taken name gets ` (2)`, ` (3)`… Uploads run no turn and say nothing.
 - A phone turn: `speak_aloud=False`, no `presence.heard()`, no `activity.hint()`, no robots router, no hearing workaround, no ready-made code routes. Every tool is allowed (`act=True`, normal `forced_call`). A whiteboard result turn is `act=False` like today's.
 - Version `jv4.6.1`. PROTOCOL.md documents the transcript's `from` field. CLAUDE.md gets a "Phone" paragraph.
 - Tests never touch the real Tailscale, Whisper, Kokoro, model, camera or Mac.
@@ -29,6 +30,7 @@
 3. **A bad body** (not JSON, bad base64, a WAV at 44.1 kHz or stereo, over the cap): 400 or 413, with the server still serving. → Task 4 `test_bad_bodies`.
 4. **The model failing on a phone turn:** the phone gets an `error` message ("Appy couldn't answer that"), never silence. → Task 5 `test_a_failed_turn_tells_the_phone`.
 5. **A whiteboard photo while a job is running:** the phone gets "Still reading the last one." at once. → Task 3 `test_whiteboard_busy`.
+6. **An upload named like a path or a taken name** (`../../.bashrc.jpg`, two `IMG_0001.jpg`): saved inside the folder under a safe name and never overwriting. → Task 3 `test_upload_names`.
 
 ---
 
@@ -90,8 +92,9 @@ def test_start_with_not_a_board(self):
 - Produces: `decode_jpeg(data: bytes) -> np.ndarray`: BGR. It raises `MediaError` for anything `cv2.imdecode` can't read.
 - Produces: `b64(field: object, cap: int) -> bytes`. It raises `MediaError` for a non-string, bad base64 or a decoded size over `cap`.
 - Produces: `is_silent(audio: np.ndarray) -> bool`: mean absolute value < 0.004 (the ear's own threshold).
+- Produces: `image_kind(data: bytes) -> str | None`: `"jpg"`, `"png"`, `"heic"`, `"webp"`, `"gif"` from the magic bytes, else None.
 
-- [ ] **Step 1: Write the failing tests:** `test_wav_round_trip` (encode at 16 kHz, decode back within 1/32768), `test_wav_wrong_format` (44100 Hz, stereo and 8-bit each raise `MediaError`), `test_wav_too_long` (30.5 s raises), `test_jpeg_garbage`, `test_b64_cap_and_garbage`, `test_hear_silence_is_empty` (zeros → `is_silent` True).
+- [ ] **Step 1: Write the failing tests:** `test_wav_round_trip` (encode at 16 kHz, decode back within 1/32768), `test_wav_wrong_format` (44100 Hz, stereo and 8-bit each raise `MediaError`), `test_wav_too_long` (30.5 s raises), `test_jpeg_garbage`, `test_b64_cap_and_garbage`, `test_hear_silence_is_empty` (zeros → `is_silent` True), `test_image_kind` (a JPEG, a PNG, an `ftypheic` box, a RIFF/WEBP header, GIF89a → each kind; text bytes → None).
 - [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_phone_media -v`. Expected: FAIL (no module).
 - [ ] **Step 3: Implement** with stdlib `wave`, `base64.b64decode(validate=True)` and `cv2.imdecode`.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
@@ -119,7 +122,8 @@ def test_start_with_not_a_board(self):
                    render: Callable[[str], np.ndarray] | None, # Kokoro, 24 kHz float32
                    whiteboard=None,                            # has start_with (Task 1)
                    projects: Callable[[], list[dict] | None] = lambda: None,
-                   photos_dir: Path, run: Callable = _thread, clock=time.monotonic)
+                   photos_dir: Path, run: Callable = _thread, clock=time.monotonic,
+                   now: Callable[[], datetime] = datetime.now)
       def new_pairing_code(self) -> str
       def pair(self, code, name) -> str                       # token; PairingError
       def device(self, token) -> dict | None
@@ -129,13 +133,20 @@ def test_start_with_not_a_board(self):
       def wait(self, since: int, timeout: float = 25.0) -> list[dict]
       def audio(self, msg_id: str) -> bytes | None
       def project_list(self) -> list[dict]                    # [{"slug": None, "title": "General"}, ...]
+      def upload(self, name: str, data: bytes) -> str         # the saved file name; MediaError when it isn't an image
       def start(self, host: str, port: int) -> bool
       def stop(self) -> None
   ```
 - Outbox message: `{"n": int, "id": str, "thread": str, "kind": "status" | "reply" | "error", "text": str, "audio": str | None}`. `audio` is `/api/phone/audio/<id>.wav` when a voice was rendered.
 - `send` meta: `{"mode": "whiteboard" | "photo" | "text", "project": str | None, "text": str, "voice": bool, "thread": str}`.
   - **whiteboard:** needs a photo. Posts status "Reading the board…". Then `whiteboard.start_with(frame, project, done)`, where `done` submits `PhoneTurn("result", turn, …)`. When busy, it posts status "Still reading the last one." and nothing else. With no whiteboard, it posts error "The whiteboard reader is off."
-  - **photo:** needs a photo. Posts status "Looking…". On a `run` thread: keeps the JPEG under `photos_dir` (the newest 50), `describe` (on exception, `None`), then submits `PhoneTurn("user", photo_message(desc, text), …)`.
+  - **photo:** needs a photo. Posts status "Looking…". On a `run` thread: `describe` (on exception, `None`), then submits `PhoneTurn("user", photo_message(desc, text), …)`.
+  - **whiteboard and photo:** the JPEG is saved in `photos_dir` first, as `YYYY-MM-DD HH.MM.SS.jpg` from `now()`.
+- `upload`:
+  - The name is cleaned to its base name. Only `[A-Za-z0-9 ._()-]` is kept, at most 100 characters, and a leading dot is dropped.
+  - The name must end in `.jpg`, `.jpeg`, `.png`, `.heic`, `.heif`, `.webp` or `.gif`, any case. Otherwise the extension comes from the magic bytes. Bytes that are none of those raise `MediaError`.
+  - An empty name becomes the timestamp. A taken name gets ` (2)`.
+  - The write goes to a `.part` file and is then renamed.
   - **text:** needs non-empty text. Submits `PhoneTurn("user", text, …)`.
 - `reply`: on a `run` thread. When `turn.voice` and `render` are set, it renders, `encode_wav`s and stores the audio for 10 min, then posts `reply`. Render failing still posts the text, with `audio: None`.
 
@@ -160,6 +171,11 @@ def test_outbox_keeps_50(self)
 def test_audio_expires_after_10_minutes(self)   # clock moved 601 s -> audio(id) is None
 def test_hear(self):  # recognize gets the decoded array; None -> ""; silence -> "" without calling recognize
 def test_project_list(self):  # projects() [{slug:"fifi",title:"Fifi",...}] -> General first; None -> just General
+def test_camera_shots_are_saved_in_the_folder(self):  # photo and whiteboard modes -> "2026-12-19 14.02.05.jpg" in photos_dir
+def test_upload_saves_the_original(self):  # bytes unchanged; name kept; no turn submitted, no outbox message
+def test_upload_names(self):  # "../../etc/x.jpg" -> "x.jpg"; ".hidden.png" -> "hidden.png"; "" -> timestamp + kind; taken -> "x (2).jpg"
+def test_upload_not_an_image(self):  # b"hello" named "a.txt" -> MediaError, nothing written
+def test_nothing_is_ever_pruned(self):  # 60 shots -> 60 files
 ```
 
 - [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_phone_hub -v`. Expected: FAIL.
@@ -187,6 +203,7 @@ def test_project_list(self):  # projects() [{slug:"fifi",title:"Fifi",...}] -> G
 | `POST /api/phone/send` | meta fields + `photo: b64 JPEG \| null` | `{id}` |
 | `GET /api/phone/wait?since=N` | — | `{messages: [...], last: N}` |
 | `GET /api/phone/audio/<id>.wav` | — | `audio/wav` / 404 |
+| `POST /api/phone/upload` | `{name, data: b64}` | `{saved}` / 400 not an image / 413 |
 
 - [ ] **Step 1: Write the failing tests:** `guard` as a pure function, then a real server on `127.0.0.1:0` with a fake `Phone`.
 
@@ -200,6 +217,7 @@ def test_pair_then_use_the_token(self)
 def test_wrong_token_is_401(self)
 def test_bad_bodies(self):  # not JSON, bad base64, a 44.1 kHz WAV -> 400; 9 MB send -> 413; then a good request still works
 def test_audio_needs_the_token_and_404s_when_gone(self)
+def test_upload_route(self):  # a 1 MB PNG -> {saved}; 36 MB body -> 413; not an image -> 400
 def test_wait_long_polls(self)  # a message posted 0.1 s after the request starts comes back in that response
 def test_build_off_without_tailscale(self):  # tailnet_self -> None and no APPY_PHONE_HOST -> build(...) is None, one log line
 def test_build_off_switch(self)              # APPY_PHONE=0 -> None
@@ -228,7 +246,7 @@ def test_tailnet_self_parses_status_json(self)  # fixture JSON -> ip and both na
   - `result`: `log_user(turn.text, "presence")`, `agent.run_turn(turn.text, hint=hint, stamp=stamp, effort=effort, force=None, act=False, speak_aloud=False)`.
   - Then `reply(turn, agent.last_reply() if agent.last_turn_ok else "")`. An exception from `run_turn` also replies `""`.
 - `main.py`:
-  - Build the phone after the whiteboard: `phone_pkg.build(pairing=Pairing(PHONE_DEVICES), submit=lambda t: turn_queue.put(("phone", t)), recognize=ear.recognize, describe=lambda jpeg: look_pkg.describe(client, model, jpeg, "photo", None, prompt=PHOTO_PROMPT), render=speaker.render, whiteboard=board_job, projects=desk_client.projects if desk_client else lambda: None)`. Start it where the tablet starts. Stop it in the `finally`.
+  - Build the phone after the whiteboard: `phone_pkg.build(pairing=Pairing(PHONE_DEVICES), submit=lambda t: turn_queue.put(("phone", t)), recognize=ear.recognize, describe=lambda jpeg: look_pkg.describe(client, model, jpeg, "photo", None, prompt=PHOTO_PROMPT), render=speaker.render, whiteboard=board_job, photos_dir=Path(os.getenv("APPY_PHONE_PHOTOS", "").strip() or Path.home() / "Pictures/Appy"), projects=desk_client.projects if desk_client else lambda: None)`. Start it where the tablet starts. Stop it in the `finally`.
   - At the top of the loop, `if source == "phone":`
     - `ui.transcript(<his words, or "(photo)">, origin="phone")` for `user` turns;
     - `turn_times["user"]` is set for `user` turns only;
@@ -265,7 +283,7 @@ def test_transcript_from_field(self):  # protocol.rs's Transcript variant has `r
 
 ### Task 6: Version and notes
 
-**Files:** `VERSION` (`jv4.6.1`), `WHATS_NEW.md`, `CLAUDE.md` (a "Phone" paragraph listing `phone/`'s files like the Tablet paragraph does, and "Tests never touch the real Tailscale, Whisper, Kokoro or phone"), `.env.example` (`APPY_PHONE`, `APPY_PHONE_HOST` with one comment line each), `README.md` (the diagram gains the phone → `phone/` :8005 arrow).
+**Files:** `VERSION` (`jv4.6.1`), `WHATS_NEW.md`, `CLAUDE.md` (a "Phone" paragraph listing `phone/`'s files like the Tablet paragraph does, and "Tests never touch the real Tailscale, Whisper, Kokoro or phone"), `.env.example` (`APPY_PHONE`, `APPY_PHONE_HOST`, `APPY_PHONE_PHOTOS` with one comment line each), `README.md` (the diagram gains the phone → `phone/` :8005 arrow).
 
 - [ ] **Step 1:** Edit them. Run `.venv/bin/python -m unittest tests.test_startup tests.test_launcher -v`. Expected: PASS.
 - [ ] **Step 2: Commit** `git commit -am "chore: jv4.6.1, Appy on the phone (server side)"`.

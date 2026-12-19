@@ -30,13 +30,19 @@ result should also be viewable on the laptop, not only on the tablet (**Tudor**)
    result, from the phone or from Dummy's camera, pops out as a card next to Appy, like the
    weather, desk and usage cards.
 7. **Works at home and out of the house (agreed):** over Tailscale.
+8. **Uploading photos, like AirDrop (Tudor, added 19 Dec):** pick one or more photos from the
+   gallery, or Share → Appy from any app. *Save to laptop* puts the originals, at full quality,
+   in a folder on the laptop. For a single photo, *Send to Appy* runs it through Whiteboard or
+   Photo mode as if it had just been taken.
+9. **Every photo is kept in a folder (Tudor):** everything the phone sends (camera shots and
+   uploads) is saved in `~/Pictures/Appy/` on the laptop. Appy never deletes from it.
 
 ## Non-goals (v1)
 
 - Talking to Appy from the phone without a photo, and filing tasks or projects from the phone
   (**Tudor**: later).
-- Notifications (Claude Code "needs you", alarms, the printer), sharing into Appy from other
-  apps, answering `appy-request` measurement checklists on the phone, today's desk tasks on the
+- Notifications (Claude Code "needs you", alarms, the printer), sharing anything but images
+  into Appy (links, text, files), answering `appy-request` measurement checklists on the phone, today's desk tasks on the
   phone (ideas raised, left for later).
 - Working when Appy isn't running on the laptop. The app says it can't reach him.
 - Play Store distribution. The APK is installed by hand.
@@ -140,6 +146,22 @@ FIRST RUN (pairing)              MAIN
 - **Foreground only (my call):** the app polls for replies only while it's open. A reply that
   comes while it's closed shows the next time it's opened. No notifications in v1.
 
+## Uploads (AirDrop-style)
+
+- **In the app:** a gallery button beside the shutter opens Android's photo picker (several
+  photos at once). The app is also a Share target for images (`ACTION_SEND` and
+  `ACTION_SEND_MULTIPLE`, `image/*`). Either way a sheet asks: **Save to laptop** (all of them)
+  or, for one photo, **Send to Appy** (it goes through the current mode, scaled like a camera
+  shot).
+- **Save to laptop** uploads each original file unchanged, one request per file, at most 25 MB
+  each. The app shows "Saved 3 photos to the laptop" or which ones failed, with a retry.
+- **On the laptop:** saved in `~/Pictures/Appy/` under their own (cleaned) file name, or a
+  timestamp when there's none. A name that's taken gets " (2)", " (3)". Appy doesn't say
+  anything and no turn runs (my call: it's a file transfer).
+- **Camera shots too:** every photo sent in Whiteboard or Photo mode is also saved in
+  `~/Pictures/Appy/`, as `YYYY-MM-DD HH.MM.SS.jpg` (Tudor: "saved in a folder so I can access
+  them").
+
 ## The laptop side: `phone/`
 
 **Server (my call).** `phone/server.py`: a stdlib `ThreadingHTTPServer` like `tablet/server.py`,
@@ -165,6 +187,7 @@ in a `phone_route` beside it.
 | `POST /api/phone/send` | multipart: `photo` (JPEG, optional), `meta` JSON `{mode: "whiteboard"\|"photo"\|"text", project?, text?, voice: bool, thread}` | `{id}` at once |
 | `GET /api/phone/wait?since=<n>` | — | long-poll (25 s like the tablet): `[{n, thread, kind: "reply"\|"status"\|"error", text, audio?: url}]` |
 | `GET /api/phone/audio/<id>.wav` | — | the reply's Kokoro audio, kept for 10 min |
+| `POST /api/phone/upload` | one file: its name and bytes | `{saved: "<file name>"}` |
 
 Body cap: 8 MB for `send`, 2 MB for `hear`.
 

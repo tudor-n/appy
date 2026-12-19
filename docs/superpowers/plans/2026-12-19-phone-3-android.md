@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A native Android app for Tudor's Galaxy A36 that pairs with Appy over Tailscale. It takes a photo in Whiteboard or Photo mode, with typed or spoken words, sends it, and shows Appy's reply in a short thread. It plays his voice when 🔊 is on.
+**Goal:** A native Android app for Tudor's Galaxy A36 that pairs with Appy over Tailscale. It takes a photo in Whiteboard or Photo mode, with typed or spoken words, sends it, and shows Appy's reply in a short thread. It plays his voice when 🔊 is on. Photos from the gallery, or shared from any app, can be saved to the laptop at full quality (AirDrop-style), or one of them sent to Appy.
 
 **Architecture:** One-activity Kotlin app with Jetpack Compose. The parts:
 - `api/` (OkHttp + kotlinx.serialization): the PR 2 HTTP API.
@@ -78,11 +78,12 @@ Everything testable without a device is plain Kotlin with fakes, run by `./gradl
       suspend fun send(meta: SendMeta, jpeg: ByteArray?): String     // message id
       suspend fun wait(since: Int): Pair<List<Message>, Int>         // messages, last
       suspend fun audio(path: String): ByteArray
+      suspend fun upload(name: String, bytes: ByteArray): String      // the saved name
   }
   ```
   An IOException becomes `Unreachable`. 401 becomes `Unauthorized`, and other 4xx/5xx become `Refused`. `wait` uses a 35 s read timeout (the server holds it 25 s). The others use 15 s, and `send` 60 s.
 
-- [ ] **Step 1: Write the failing tests** with MockWebServer: `pairPostsCodeAndReturnsToken`, `bearerHeaderOnEveryCallButPair`, `sendPutsPhotoAsBase64InJson` (decode the recorded body and assert the `photo` bytes and `mode`), `waitParsesMessagesAndLast`, `unauthorizedMapsTo401Error`, `connectionRefusedIsUnreachable`, `audioFetchesBytes`.
+- [ ] **Step 1: Write the failing tests** with MockWebServer: `pairPostsCodeAndReturnsToken`, `bearerHeaderOnEveryCallButPair`, `sendPutsPhotoAsBase64InJson` (decode the recorded body and assert the `photo` bytes and `mode`), `waitParsesMessagesAndLast`, `unauthorizedMapsTo401Error`, `connectionRefusedIsUnreachable`, `audioFetchesBytes`, `uploadSendsNameAndBase64` (a 3 MB body is sent unchanged, with a 120 s timeout).
 - [ ] **Step 2: Run** `cd phone-app && ./gradlew testDebugUnitTest --tests '*ApiTest*'`. Expected: FAIL.
 - [ ] **Step 3: Implement** `Api` and `Models`.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
@@ -104,14 +105,15 @@ Everything testable without a device is plain Kotlin with fakes, run by `./gradl
   - `fun retry(localId: Long)`;
   - `fun heard(wav: ByteArray, onText: (String) -> Unit)`;
   - `fun onStart()` / `fun onStop()`: the poll loop;
-  - `fun setMode(...)`, `setProject(...)`, `setHearing(...)`, `setVoice(...)`.
+  - `fun setMode(...)`, `setProject(...)`, `setHearing(...)`, `setVoice(...)`;
+  - `fun upload(files: List<Pair<String, ByteArray>>)`: one `Api.upload` per file, in order. `val uploads: StateFlow<UploadState?>` (`done`, `failed: List<String>`, `total`). `retryUploads()` resends only the failed ones. The notice reads "Saved 3 photos to the laptop" or "Saved 2 of 3. Tap to retry".
 - Rules:
   - Polling keeps `lastN`, and only messages whose `thread` is the current one are shown.
   - A `reply` with `audio`, when voice is on, is fetched and handed to `player`.
   - `Unauthorized` from anything sets `needsPairing` and clears the token, keeping the address.
   - `hear` returning `""` sets `notice = "Didn't catch that."` and doesn't call `onText`.
 
-- [ ] **Step 1: Write the failing tests:** `shootClearsThreadAndSendsInMode`, `sayContinuesTheSameThread`, `sendFailureKeepsMessageForRetry` (`Unreachable` → `NotSent`, `retry` → `Sent`, same bytes sent), `repliesForOtherThreadsAreIgnored`, `voiceOnFetchesAndPlaysAudio` / `voiceOffDoesNot`, `unauthorizedGoesBackToPairing`, `emptyHearingSaysDidntCatchThat`, `resumeContinuesFromLastSeen` (`onStop` after n=4, `onStart` → the next `wait(since = 4)`), `togglesPersist` (`setVoice(true)` → `FakeSettings` holds it), `unpairClearsTokenKeepsAddress`.
+- [ ] **Step 1: Write the failing tests:** `shootClearsThreadAndSendsInMode`, `sayContinuesTheSameThread`, `sendFailureKeepsMessageForRetry` (`Unreachable` → `NotSent`, `retry` → `Sent`, same bytes sent), `repliesForOtherThreadsAreIgnored`, `voiceOnFetchesAndPlaysAudio` / `voiceOffDoesNot`, `unauthorizedGoesBackToPairing`, `emptyHearingSaysDidntCatchThat`, `resumeContinuesFromLastSeen` (`onStop` after n=4, `onStart` → the next `wait(since = 4)`), `togglesPersist` (`setVoice(true)` → `FakeSettings` holds it), `unpairClearsTokenKeepsAddress`, `uploadSavesAllAndSaysSo`, `uploadFailureRetriesOnlyTheFailed`.
 - [ ] **Step 2: Run** `./gradlew testDebugUnitTest --tests '*MainViewModelTest*'`. Expected: FAIL.
 - [ ] **Step 3: Implement** `Settings.kt` and `MainViewModel`. `DataStoreSettings` isn't unit-tested; it's a thin adapter.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
@@ -120,6 +122,7 @@ Everything testable without a device is plain Kotlin with fakes, run by `./gradl
 ### Task 4: Camera, audio and the screens
 
 **Files:**
+- Create: `share/Incoming.kt` (reads `ACTION_SEND` / `ACTION_SEND_MULTIPLE` image URIs and the photo picker's URIs into `(displayName, bytes)` through `ContentResolver`), `ui/UploadSheet.kt`
 - Create: `camera/Shrink.kt` (`fun fitLongSide(w: Int, h: Int, max: Int = 3000): Pair<Int, Int>`, `fun toJpeg(bitmap: Bitmap): ByteArray` at q90), `camera/CameraPane.kt` (CameraX `Preview` + `ImageCapture`, tap to focus), `audio/Wav.kt` (`fun wav(pcm: ShortArray, rate: Int = 16000): ByteArray`), `audio/Recorder.kt` (hold-to-talk `AudioRecord`, auto-stop at 30 s), `audio/Player.kt` (`MediaPlayer` from a temp file; `stop()`), `ui/PairScreen.kt`, `ui/MainScreen.kt`
 - Modify: `MainActivity.kt` (wiring, runtime permissions: camera at start, microphone when 🎤 is first turned on)
 - Test: `camera/ShrinkTest.kt`, `audio/WavTest.kt`
@@ -146,6 +149,11 @@ Everything testable without a device is plain Kotlin with fakes, run by `./gradl
 - After the first reply, the box sends with `say` (a reply in the thread). The shutter always starts a new thread.
 - The pair screen: address (default `yeyeye:8005`), a 6-digit code, PAIR, and the hint "Say "pair the phone" to Appy for a code."
 - A new shutter press, or 🔊 turned off, calls `Player.stop()`.
+- **Uploads (AirDrop-style):**
+  - A gallery button beside the shutter opens the photo picker (`PickMultipleVisualMedia`, images only).
+  - The manifest's intent filters make the app a Share target for `image/*` (`SEND` and `SEND_MULTIPLE`).
+  - Both open the **upload sheet**, which shows the thumbnails and **Save to laptop** (all, as originals through `MainViewModel.upload`). With exactly one photo it also offers **Send to Appy**, which decodes it, scales it with `fitLongSide`/`toJpeg` and calls `shoot` in the current mode.
+  - A file over 25 MB is left out, with "too big" beside it.
 - A ⋮ menu shows the address and **Unpair**, which clears the token and goes to the pair screen (`MainViewModel.unpair()`, tested in Task 3 as `unpairClearsTokenKeepsAddress`).
 
 - [ ] **Step 1: Write the failing tests:** `fitLongSide(4080, 3060)` gives `(3000, 2250)`; `(2000, 1500)` stays the same; portrait `(3060, 4080)` gives `(2250, 3000)`. `wavHeaderIsValid`: 44-byte RIFF header, 16000 Hz, mono, 16-bit, the data size right; parse it back with `javax.sound.sampled.AudioSystem`.
@@ -169,4 +177,7 @@ Everything testable without a device is plain Kotlin with fakes, run by `./gradl
   7. On mobile data (Wi-Fi off), 3 and 6 again.
   8. Appy stopped → "not sent", then retry after a restart.
   9. The toggles survive closing the app.
+  10. Gallery → 3 photos → Save to laptop: the originals are in `~/Pictures/Appy/`, byte for byte (`sha256sum` on both).
+  11. Share → Appy from Google Photos with one photo → Send to Appy in Photo mode: Appy answers it.
+  12. Camera shots from checks 2 and 3 are in `~/Pictures/Appy/` too.
 - [ ] **Step 3: Commit** `git commit -m "docs(phone-app): build, install and pair"`.
