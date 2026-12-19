@@ -187,6 +187,30 @@ class EventTests(Base):
         ev.update(s("FINISH", job="J1"))  # baseline: an untold finish
         self.assertEqual(self.kinds(ev, s("PREPARE", job="J2")), ["started"])
 
+    def test_a_new_job_over_the_old_finish_is_no_finish(self):
+        # 2026-12-19: the A1 sent the new print's id while still FINISH from the last print;
+        # Appy said the new print had finished, and so stayed quiet at its real finish
+        self.told.add("J1", "finished")
+        ev = PrintEvents(self.told)
+        ev.update(s("FINISH", job="J1"))
+        got = self.kinds(ev, s("FINISH", job="J2"), s("FINISH", job="J2"), s("PREPARE", job="J2"),
+                         s("RUNNING", job="J2"), s("FINISH", job="J2"))
+        self.assertEqual(got, ["started", "finished"])
+        self.assertFalse(self.told.has("J2", "finished"))
+
+    def test_a_new_job_over_an_old_failure_is_no_failure(self):
+        self.told.add("J1", "failed")
+        ev = PrintEvents(self.told)
+        ev.update(s("FAILED", job="J1", error=1))
+        got = self.kinds(ev, s("FAILED", job="J2", error=1), s("RUNNING", job="J2"))
+        self.assertEqual(got, ["started"])
+
+    def test_a_finish_after_running_is_still_news_with_a_new_job(self):
+        # off mid-print, back to another print's finish: that one wasn't seen, it's news
+        ev = PrintEvents(self.told)
+        ev.update(s("RUNNING", job="J1"))
+        self.assertEqual(self.kinds(ev, summarize(None), s("FINISH", job="J2")), ["finished"])
+
 
 
 class FakeClient:
@@ -245,6 +269,22 @@ class PrinterTests(Base):
         p._on_report({"print": {"mc_percent": 12}})
         p._on_report({"print": report("RUNNING", percent=12)})
         self.assertEqual(self.events, [])                      # a print already running: no start
+
+    def test_the_next_print_starting_is_no_finish(self):
+        # 2026-12-19, as the A1 sent it: the new print's id and name came while still FINISH
+        self.told.add("J1", "finished")
+        p = self.make()
+        p._on_report({"print": report("FINISH", job="J1", file="magnifier_SIZE_TEST",
+                                      percent=100)})
+        p._on_report({"print": {"task_id": "J2", "subtask_id": "J2-sub",
+                                "subtask_name": "magnifier_plate", "mc_percent": 0}})
+        self.assertFalse(p.summary()["news"])        # no corner remark says it finished either
+        p._on_report({"print": {"gcode_state": "PREPARE"}})
+        p._on_report({"print": {"gcode_state": "RUNNING", "mc_percent": 3}})
+        p._on_report({"print": {"gcode_state": "FINISH", "mc_percent": 100}})
+        self.assertEqual([(e.kind, e.job) for e in self.events],
+                         [("started", "J2"), ("finished", "J2")])
+        self.assertTrue(p.summary()["news"])         # the real finish is news
 
     def test_disconnect_is_off(self):
         p = self.make()
