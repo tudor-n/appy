@@ -573,4 +573,22 @@ class MainViewModelTest {
         assertEquals(UploadState(done = 0, failed = listOf("a.jpg", "b.jpg", "c.jpg"), total = 3), vm.uploads.value)
         assertTrue(vm.needsPairing.value)
     }
+
+    @Test
+    fun loadedOnlyAfterTheFirstRead() = runTest {
+        val gate = CompletableDeferred<Prefs>()
+        val slow = object : SettingsStore {
+            override val prefs = kotlinx.coroutines.flow.flow { emit(gate.await()) }
+            override suspend fun update(f: (Prefs) -> Prefs) {}
+        }
+        val vm = MainViewModel({ fake }, slow, {}, backgroundScope)
+        runCurrent()
+        assertFalse(vm.loaded.value)
+        assertFalse(vm.needsPairing.value)
+
+        gate.complete(Prefs())
+        runCurrent()
+        assertTrue(vm.loaded.value)
+        assertTrue(vm.needsPairing.value)
+    }
 }

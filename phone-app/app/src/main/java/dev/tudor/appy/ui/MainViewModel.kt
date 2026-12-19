@@ -9,7 +9,6 @@ import dev.tudor.appy.settings.Prefs
 import dev.tudor.appy.settings.SettingsStore
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -48,6 +47,7 @@ class MainViewModel(
     private val _notice = MutableStateFlow<String?>(null)
     private val _projects = MutableStateFlow<List<Project>>(emptyList())
     private val _uploads = MutableStateFlow<UploadState?>(null)
+    private val _loaded = MutableStateFlow(false)
 
     /** The stored settings, mirrored. Defaults until the store's first read. */
     val prefs: StateFlow<Prefs> = _prefs.asStateFlow()
@@ -57,8 +57,8 @@ class MainViewModel(
     val notice: StateFlow<String?> = _notice.asStateFlow()
     val projects: StateFlow<List<Project>> = _projects.asStateFlow()
     val uploads: StateFlow<UploadState?> = _uploads.asStateFlow()
-
-    private val loaded = CompletableDeferred<Unit>()
+    /** True once the store's first read is in: until then [needsPairing] means nothing yet. */
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
     private var threadId: String? = null
     private var nextLocalId = 1L
@@ -74,13 +74,13 @@ class MainViewModel(
     init {
         scope.launch {
             settings.prefs.collect {
-                if (!loaded.isCompleted) { // where the conversation was when the app last ran
+                if (!_loaded.value) { // where the conversation was when the app last ran
                     if (threadId == null) threadId = it.thread
                     if (lastN == 0L) lastN = it.lastN
                 }
                 _prefs.value = it
                 _needsPairing.value = it.token == null
-                loaded.complete(Unit)
+                _loaded.value = true
             }
         }
     }
@@ -149,7 +149,7 @@ class MainViewModel(
     fun onStart() {
         started = true
         scope.launch {
-            loaded.await()
+            _loaded.first { it }
             if (started && !_needsPairing.value) {
                 startPolling()
                 refreshProjects()

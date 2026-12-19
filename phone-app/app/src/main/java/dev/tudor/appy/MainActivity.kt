@@ -1,24 +1,45 @@
 package dev.tudor.appy
 
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import dev.tudor.appy.share.sharedImages
+import dev.tudor.appy.ui.AppRoot
+import dev.tudor.appy.ui.AppViewModel
+import dev.tudor.appy.ui.AppyTheme
 
 class MainActivity : ComponentActivity() {
+    private val app: AppViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Photos shared into a cold start; a rotation's re-creation has already offered them.
+        if (savedInstanceState == null) app.offer(sharedImages(intent))
         setContent {
-            MaterialTheme {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Appy", style = MaterialTheme.typography.headlineLarge)
-                }
-            }
+            AppyTheme { AppRoot(app, deviceName = Build.MODEL) }
         }
+    }
+
+    // singleTask: a Share while the app is running lands here.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        app.offer(sharedImages(intent))
+    }
+
+    // Long-poll only while the app is in front.
+    override fun onStart() {
+        super.onStart()
+        app.main.onStart()
+    }
+
+    override fun onStop() {
+        app.main.onStop()
+        super.onStop()
     }
 }
