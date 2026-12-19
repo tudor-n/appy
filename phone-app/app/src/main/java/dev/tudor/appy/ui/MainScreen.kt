@@ -129,6 +129,7 @@ fun MainScreen(app: AppViewModel) {
                         context,
                         onJpeg = { jpeg ->
                             shooting = false
+                            // vm.shoot stops the voice again: an old reply may have started meanwhile.
                             vm.shoot(jpeg, if (photoMode) words.trim() else "")
                             if (photoMode) words = ""
                         },
@@ -159,6 +160,8 @@ fun MainScreen(app: AppViewModel) {
                 if (!u.finished) {
                     Text("Saving to the laptop… ${u.done} of ${u.total}", style = MaterialTheme.typography.labelMedium)
                     LinearProgressIndicator(progress = { u.done / u.total.toFloat() }, modifier = Modifier.fillMaxWidth())
+                } else if (u.failed.isNotEmpty()) {
+                    RetryUploadsChip(u.failed.size, vm::retryUploads)
                 }
             }
         }

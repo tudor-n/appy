@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
@@ -46,7 +48,7 @@ import dev.tudor.appy.api.Project
 const val PHOTO = "photo"
 const val WHITEBOARD = "whiteboard"
 
-/** [Whiteboard] [Photo] chips, and the ⋮ menu (the address, Unpair) at the end. */
+/** [Whiteboard] [Photo] chips, and the ⋮ menu (the address, Unpair, asked first) at the end. */
 @Composable
 fun ModeRow(mode: String, onMode: (String) -> Unit, address: String, onUnpair: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -54,16 +56,31 @@ fun ModeRow(mode: String, onMode: (String) -> Unit, address: String, onUnpair: (
         FilterChip(selected = mode == PHOTO, onClick = { onMode(PHOTO) }, label = { Text("Photo") })
         Spacer(Modifier.weight(1f))
         var open by remember { mutableStateOf(false) }
+        var confirming by remember { mutableStateOf(false) }
         Box {
             IconButton(onClick = { open = true }, modifier = Modifier.semantics { contentDescription = "More" }) {
                 Text("⋮", style = MaterialTheme.typography.titleLarge)
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 DropdownMenuItem(text = { Text(address) }, onClick = {}, enabled = false)
-                DropdownMenuItem(text = { Text("Unpair") }, onClick = { open = false; onUnpair() })
+                DropdownMenuItem(text = { Text("Unpair") }, onClick = { open = false; confirming = true })
             }
         }
+        if (confirming) {
+            AlertDialog(
+                onDismissRequest = { confirming = false },
+                text = { Text("Unpair? You'll need a new code from Appy.") },
+                confirmButton = { TextButton(onClick = { confirming = false; onUnpair() }) { Text("Unpair") } },
+                dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+            )
+        }
     }
+}
+
+/** "Retry N" under the upload line, for as long as some files didn't make it (the snackbar may go). */
+@Composable
+fun RetryUploadsChip(failed: Int, onRetry: () -> Unit) {
+    AssistChip(onClick = onRetry, label = { Text("Retry $failed") })
 }
 
 /** "project: Fifi ▾": where a whiteboard photo is filed. [project] null is General. */

@@ -25,11 +25,30 @@ fun sampleSizeFor(long: Int, target: Int): Int {
     return s
 }
 
-/** [bitmap] as a JPEG at quality 90, the quality every photo goes to Appy at. */
-fun toJpeg(bitmap: Bitmap): ByteArray {
+/**
+ * The biggest JPEG sent to Appy. The laptop takes at most 8,000,000 bytes of JSON for a photo turn,
+ * and base64 makes the photo a third bigger: 5.5 MB leaves room for the rest.
+ */
+const val MAX_JPEG_BYTES = 5_500_000
+
+/**
+ * [encode]d at quality 90, the quality every photo goes to Appy at; a very detailed one over
+ * [MAX_JPEG_BYTES] is done again at 80, then 70 (kept even if still over: the laptop says so).
+ */
+fun jpegUnderCap(encode: (quality: Int) -> ByteArray): ByteArray {
+    var jpeg = encode(90)
+    for (q in intArrayOf(80, 70)) {
+        if (jpeg.size <= MAX_JPEG_BYTES) break
+        jpeg = encode(q)
+    }
+    return jpeg
+}
+
+/** [bitmap] as a JPEG at quality 90, or less if that's over [MAX_JPEG_BYTES] ([jpegUnderCap]). */
+fun toJpeg(bitmap: Bitmap): ByteArray = jpegUnderCap { q ->
     val out = ByteArrayOutputStream(2 shl 20)
-    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
-    return out.toByteArray()
+    bitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
+    out.toByteArray()
 }
 
 /**
@@ -46,7 +65,7 @@ fun shotForAppy(jpeg: ByteArray, rotation: Int): ByteArray {
     return shotForAppy(raw, rotation)
 }
 
-/** [raw] turned by [rotation] degrees, scaled to fit 3000 px, as JPEG q90. Recycles [raw]. */
+/** [raw] turned by [rotation] degrees, scaled to fit 3000 px, as JPEG ([toJpeg]). Recycles [raw]. */
 fun shotForAppy(raw: Bitmap, rotation: Int): ByteArray {
     val (w, h) = fitLongSide(raw.width, raw.height)
     val m = Matrix().apply {
@@ -60,7 +79,7 @@ fun shotForAppy(raw: Bitmap, rotation: Int): ByteArray {
 
 /**
  * A photo file (JPEG, HEIC, PNG…) as Appy gets it, like a camera shot: upright (EXIF honoured), the
- * long side at most 3000 px, JPEG q90. Throws when it isn't an image Android can read.
+ * long side at most 3000 px, JPEG ([toJpeg]). Throws when it isn't an image Android can read.
  */
 fun fileForAppy(bytes: ByteArray): ByteArray {
     val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { d, info, _ ->

@@ -1,10 +1,13 @@
 package dev.tudor.appy.api
 
 import java.io.IOException
+import java.net.UnknownServiceException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -46,9 +49,9 @@ class Api(
     private val b64 = Base64.getEncoder()
 
     override suspend fun pair(code: String, name: String): String = guard {
-        post("/api/phone/pair", 15, auth = false, body = buildJsonObject {
-            put("code", code); put("name", name)
-        })["token"]!!.jsonPrimitive.content
+        post("/api/phone/pair", 15, auth = false) {
+            buildJsonObject { put("code", code); put("name", name) }
+        }["token"]!!.jsonPrimitive.content
     }
 
     override suspend fun projects(): List<Project> = guard {
@@ -56,19 +59,21 @@ class Api(
     }
 
     override suspend fun hear(wav: ByteArray): String = guard {
-        post("/api/phone/hear", 15, body = buildJsonObject { put("audio", b64.encodeToString(wav)) })["text"]!!
+        post("/api/phone/hear", 15) { buildJsonObject { put("audio", b64.encodeToString(wav)) } }["text"]!!
             .jsonPrimitive.content
     }
 
     override suspend fun send(meta: SendMeta, jpeg: ByteArray?): String = guard {
-        post("/api/phone/send", 60, body = buildJsonObject {
-            put("mode", meta.mode)
-            put("project", meta.project?.let { JsonPrimitive(it) } ?: JsonNull)
-            put("text", meta.text)
-            put("voice", meta.voice)
-            put("thread", meta.thread)
-            if (jpeg != null) put("photo", b64.encodeToString(jpeg))
-        })["id"]!!.jsonPrimitive.content
+        post("/api/phone/send", 60) {
+            buildJsonObject {
+                put("mode", meta.mode)
+                put("project", meta.project?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("text", meta.text)
+                put("voice", meta.voice)
+                put("thread", meta.thread)
+                if (jpeg != null) put("photo", b64.encodeToString(jpeg))
+            }
+        }["id"]!!.jsonPrimitive.content
     }
 
     override suspend fun wait(since: Long): Pair<List<Message>, Long> = guard {
@@ -108,11 +113,12 @@ class Api(
 
     private suspend fun get(path: String, readSecs: Long): JsonObject = parse(call(request(path).get().build(), readSecs))
 
-    private suspend fun post(path: String, readSecs: Long, auth: Boolean = true, body: JsonObject): JsonObject =
-        parse(call(
-            request(path, auth).post(body.toString().toRequestBody("application/json".toMediaType())).build(),
-            readSecs,
-        ))
+    /** [body] (a photo's or a recording's base64, megabytes of it) is built off the main thread. */
+    private suspend fun post(path: String, readSecs: Long, auth: Boolean = true, body: () -> JsonObject): JsonObject {
+        val req = request(path, auth)
+        val payload = withContext(Dispatchers.Default) { body().toString().toRequestBody(JSON.toMediaType()) }
+        return parse(call(req.post(payload).build(), readSecs))
+    }
 
     private class Reply(val bytes: ByteArray)
 
@@ -126,7 +132,10 @@ class Api(
         val call = client.newBuilder().readTimeout(readSecs, TimeUnit.SECONDS).build().newCall(req)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = cont.resumeWith(Result.failure(ApiError.Unreachable))
+            override fun onFailure(call: Call, e: IOException) = cont.resumeWith(Result.failure(
+                // Android won't send plain HTTP to a host the network security config doesn't list.
+                if (e is UnknownServiceException) ApiError.Refused(0, CLEARTEXT_HOSTS) else ApiError.Unreachable,
+            ))
             override fun onResponse(call: Call, response: Response) {
                 val r = try {
                     response.use {
@@ -153,6 +162,9 @@ class Api(
 }
 
 private const val JSON = "application/json"
+
+/** For an address Android won't talk plain HTTP to (the full MagicDNS name, say). */
+private const val CLEARTEXT_HOSTS = "Use yeyeye:8005 or 100.105.113.82:8005."
 
 /** `{"name":<escaped>,"data":"<base64 of bytes>"}`, written in chunks straight to the socket. */
 private class Base64JsonBody(name: String, private val bytes: ByteArray) : RequestBody() {

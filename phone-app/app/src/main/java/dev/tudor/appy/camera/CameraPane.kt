@@ -52,8 +52,8 @@ fun CameraPane(controller: LifecycleCameraController, modifier: Modifier = Modif
 }
 
 /**
- * Takes a still and makes it ready for Appy (upright, ≤ 3000 px, JPEG q90) off the main thread.
- * [onJpeg] or [onFail] runs on the main thread. Call on the main thread.
+ * Takes a still and makes it ready for Appy (upright, ≤ 3000 px, JPEG q90, less if huge) off the
+ * main thread. [onJpeg] or [onFail] runs on the main thread. Call on the main thread.
  */
 fun LifecycleCameraController.shoot(context: Context, onJpeg: (ByteArray) -> Unit, onFail: () -> Unit) {
     val main = ContextCompat.getMainExecutor(context)

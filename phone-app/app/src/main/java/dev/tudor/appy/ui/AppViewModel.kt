@@ -33,6 +33,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         api = { main.prefs.value.let { Api(it.address, it.token, http) } },
         settings = DataStoreSettings(app),
         player = player::play,
+        stopVoice = player::stop,
         scope = viewModelScope,
     )
 

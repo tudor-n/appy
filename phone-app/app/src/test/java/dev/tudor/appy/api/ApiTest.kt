@@ -208,4 +208,18 @@ class ApiTest {
         assertEquals(name, b["name"]!!.jsonPrimitive.content)
         assertEquals(100_001, Base64.getDecoder().decode(b["data"]!!.jsonPrimitive.content).size)
     }
+
+    @Test fun aHostAndroidWontTalkPlainHttpToNamesTheAddressesThatWork() = runBlocking {
+        // Android refuses cleartext to a host the network security config doesn't list (the full
+        // MagicDNS name, say) with UnknownServiceException; the JVM never does, so it's thrown here.
+        val blocked = OkHttpClient.Builder().addInterceptor(Interceptor {
+            throw java.net.UnknownServiceException("CLEARTEXT communication to yeyeye.tail1234.ts.net not permitted")
+        }).build()
+        try { api(client = blocked).projects(); fail() } catch (e: ApiError.Refused) {
+            assertEquals(0, e.code); assertEquals("Use yeyeye:8005 or 100.105.113.82:8005.", e.msg)
+        }
+        try { api(token = null, client = blocked).pair("123456", "A36"); fail() } catch (e: ApiError.Refused) {
+            assertEquals("Use yeyeye:8005 or 100.105.113.82:8005.", e.msg)
+        }
+    }
 }

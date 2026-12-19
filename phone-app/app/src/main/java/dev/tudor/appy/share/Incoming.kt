@@ -21,16 +21,20 @@ const val MAX_UPLOAD_BYTES = 25_000_000L
  */
 class Incoming(val uri: Uri, val name: String, val size: Long, val problem: String?)
 
-/** The image URIs of a Share (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`); empty for any other intent. */
+/**
+ * The image URIs of a Share (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`); empty for any other intent.
+ * Only `content://` ones: a `file://` URI could point at the app's own files.
+ */
 fun sharedImages(intent: Intent?): List<Uri> {
     if (intent == null || intent.type?.startsWith("image/") != true) return emptyList()
-    return when (intent.action) {
+    val uris = when (intent.action) {
         Intent.ACTION_SEND ->
             listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
         Intent.ACTION_SEND_MULTIPLE ->
             IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         else -> emptyList()
     }
+    return uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
 }
 
 /** Each URI's name and stated size, off the main thread. Nothing is read. */

@@ -91,6 +91,7 @@ class MainViewModelTest {
     private val fake = FakeApi()
     private val settings = FakeSettings(Prefs(address = "yeyeye:8005", token = "tok"))
     private val played = mutableListOf<ByteArray>()
+    private var stops = 0
     private var playerThrows = false
 
     /** Which prefs each api() call saw, as production's `{ Api(vm.prefs.value...) }` would. */
@@ -103,6 +104,7 @@ class MainViewModelTest {
             api = { apiBuiltWith += vm.prefs.value; fake },
             settings = settings,
             player = { if (playerThrows) error("no audio device"); played += it },
+            stopVoice = { stops++ },
             scope = backgroundScope,
         )
         runCurrent()
@@ -435,7 +437,7 @@ class MainViewModelTest {
         vm.upload(files("a.jpg", "b.jpg", "c.jpg"))
         runCurrent()
         assertEquals(UploadState(done = 2, failed = listOf("b.jpg"), total = 3), vm.uploads.value)
-        assertEquals("Saved 2 of 3. Tap to retry", vm.notice.value)
+        assertEquals("Saved 2 of 3. Not saved: b.jpg. Tap to retry", vm.notice.value)
 
         fake.uploadFails.clear()
         vm.retryUploads()
@@ -558,13 +560,13 @@ class MainViewModelTest {
         fake.uploadFails["b.jpg"] = ApiError.Unreachable
         vm.upload(files("a.jpg", "b.jpg"))
         runCurrent()
-        assertEquals("Saved 1 of 2. Tap to retry", vm.notice.value)
+        assertEquals("Saved 1 of 2. Not saved: b.jpg. Tap to retry", vm.notice.value)
 
         fake.hearFails = ApiError.Unauthorized
         vm.heard(byteArrayOf(0)) {}
         runCurrent()
         assertTrue(vm.needsPairing.value)
-        assertEquals("Saved 1 of 2. Tap to retry", vm.notice.value)
+        assertEquals("Saved 1 of 2. Not saved: b.jpg. Tap to retry", vm.notice.value)
     }
 
     @Test
@@ -585,7 +587,7 @@ class MainViewModelTest {
             override val prefs = kotlinx.coroutines.flow.flow { emit(gate.await()) }
             override suspend fun update(f: (Prefs) -> Prefs) {}
         }
-        val vm = MainViewModel({ fake }, slow, {}, backgroundScope)
+        val vm = MainViewModel({ fake }, slow, {}, {}, backgroundScope)
         runCurrent()
         assertFalse(vm.loaded.value)
         assertFalse(vm.needsPairing.value)
@@ -623,7 +625,7 @@ class MainViewModelTest {
         runCurrent()
         assertEquals(listOf("a.jpg"), fake.uploaded)
         assertEquals(UploadState(done = 1, failed = listOf("b.jpg", "c.jpg"), total = 3), vm.uploads.value)
-        assertEquals("Saved 1 of 3. Tap to retry", vm.notice.value)
+        assertEquals("Saved 1 of 3. Not saved: b.jpg, c.jpg. Tap to retry", vm.notice.value)
 
         bOk = true
         vm.retryUploads()
@@ -638,7 +640,7 @@ class MainViewModelTest {
         fake.uploadFails["b.jpg"] = ApiError.Unreachable
         vm.upload(files("a.jpg", "b.jpg"))
         runCurrent()
-        assertEquals("Saved 1 of 2. Tap to retry", vm.notice.value)
+        assertEquals("Saved 1 of 2. Not saved: b.jpg. Tap to retry", vm.notice.value)
         assertTrue(vm.noticeRetries.value)
 
         vm.clearNotice()
@@ -697,7 +699,7 @@ class MainViewModelTest {
             Outgoing("c.jpg") { byteArrayOf(3) },
         ))
         runCurrent()
-        assertEquals("Saved 1 of 3. 1 too big. Tap to retry", vm.notice.value)
+        assertEquals("Saved 1 of 3. 1 too big. Not saved: c.jpg. Tap to retry", vm.notice.value)
         assertTrue(vm.noticeRetries.value)
 
         fake.uploadFails.clear()
@@ -708,5 +710,98 @@ class MainViewModelTest {
         assertEquals(UploadState(done = 2, failed = emptyList(), total = 3, tooBig = listOf("big.jpg")), vm.uploads.value)
         assertEquals("Saved 2 of 3. 1 too big.", vm.notice.value)
         assertFalse(vm.noticeRetries.value)
+    }
+
+    // --- final fix wave ---
+
+    @Test
+    fun aNewShotStopsAReplyAlreadyPlaying() = runTest {
+        // The old reply's download can land between the shutter press and the shot being ready.
+        val (vm, gate) = voiceReplyFetching()
+        gate.complete(byteArrayOf(7, 7))
+        runCurrent()
+        assertEquals(1, played.size)
+        val before = stops // the first shot's own stop
+
+        vm.shoot(jpeg, "another")
+        assertEquals(before + 1, stops)
+
+        vm.say("and a reply") // a plain turn leaves the voice alone
+        assertEquals(before + 1, stops)
+    }
+
+    @Test
+    fun theNoticeNamesUpToThreeFailedFiles() = runTest {
+        val vm = vm()
+        listOf("b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg").forEach { fake.uploadFails[it] = ApiError.Unreachable }
+        vm.upload(files("a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"))
+        runCurrent()
+        assertEquals("Saved 1 of 6. Not saved: b.jpg, c.jpg, d.jpg and 2 more. Tap to retry", vm.notice.value)
+
+        fake.uploadFails.remove("e.jpg")
+        fake.uploadFails.remove("f.jpg")
+        vm.retryUploads()
+        runCurrent()
+        assertEquals("Saved 3 of 6. Not saved: b.jpg, c.jpg, d.jpg. Tap to retry", vm.notice.value)
+    }
+
+    @Test
+    fun aFailedFileWithNoNameIsStillCounted() = runTest {
+        val vm = vm()
+        fake.uploadFails[""] = ApiError.Unreachable
+        vm.upload(files("a.jpg", ""))
+        runCurrent()
+        assertEquals("Saved 1 of 2. Not saved: a photo with no name. Tap to retry", vm.notice.value)
+    }
+
+    @Test
+    fun aSendThatGetsThroughWakesTheBackedOffPoller() = runTest {
+        val vm = vm()
+        repeat(2) { fake.replies.send(Result.failure(ApiError.Unreachable)) }
+        vm.onStart()
+        runCurrent()
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals(2, fake.waits.size) // failed twice: 5 s to the next try
+
+        advanceTimeBy(1_000); runCurrent()
+        vm.say("are you back?")
+        runCurrent()
+        assertEquals(3, fake.waits.size) // at once, not 4 s later
+
+        val thread = fake.sent.single().first.thread
+        fake.replies.send(Result.success(listOf(msg(7, thread, text = "I'm back.")) to 7L))
+        runCurrent()
+        assertEquals(listOf("I'm back."), appy(vm).map { it.text })
+        assertEquals(listOf(0L, 0L, 0L, 7L), fake.waits) // one loop, carrying on
+        advanceTimeBy(30_000); runCurrent()
+        assertEquals(4, fake.waits.size)
+    }
+
+    @Test
+    fun aSendLeavesAHealthyOrStoppedPollerAlone() = runTest {
+        val vm = vm()
+        vm.say("not started")
+        runCurrent()
+        assertTrue(fake.waits.isEmpty())
+
+        vm.onStart()
+        runCurrent()
+        vm.say("while it waits")
+        runCurrent()
+        assertEquals(1, fake.waits.size)
+    }
+
+    @Test
+    fun aFailedSendDoesNotWakeThePoller() = runTest {
+        val vm = vm()
+        fake.replies.send(Result.failure(ApiError.Unreachable))
+        vm.onStart()
+        runCurrent()
+        fake.sendFails = ApiError.Unreachable
+        vm.say("still away?")
+        runCurrent()
+        assertEquals(1, fake.waits.size)
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals(2, fake.waits.size)
     }
 }

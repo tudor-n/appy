@@ -39,7 +39,7 @@ class Outgoing(val name: String, val read: suspend () -> ByteArray)
 
 /**
  * The phone's side of a conversation with Appy: the thread, sending and retrying, the long-poll
- * loop, hearing, voice playback, uploads and pairing.
+ * loop, hearing, voice playback ([player] plays a reply, [stopVoice] stops it), uploads and pairing.
  *
  * A plain class: no Android types, everything runs in [scope]. Its public functions and [scope]
  * are expected on one thread (Main in the app, the test dispatcher in tests).
@@ -52,6 +52,7 @@ class MainViewModel(
     private val api: () -> ApiPort,
     private val settings: SettingsStore,
     private val player: (ByteArray) -> Unit,
+    private val stopVoice: () -> Unit,
     private val scope: CoroutineScope,
 ) {
     private val _prefs = MutableStateFlow(Prefs())
@@ -82,6 +83,8 @@ class MainViewModel(
 
     private var started = false
     private var poller: Job? = null
+    /** The poller is sitting out a failure ([BACKOFF_MS]) rather than waiting on the laptop. */
+    private var backingOff = false
     private var lastN = 0L
 
     private val uploading = Mutex()
@@ -103,8 +106,12 @@ class MainViewModel(
 
     // --- the thread -------------------------------------------------------------------------
 
-    /** A new photo: a new thread, cleared on the phone, sent in the current mode. */
+    /**
+     * A new photo: a new thread, cleared on the phone, sent in the current mode. The last reply's
+     * voice stops, even one whose download landed while the shot was being made.
+     */
     fun shoot(jpeg: ByteArray, words: String) {
+        stopVoice()
         val id = newThread()
         outgoing.clear()
         _thread.value = emptyList()
@@ -148,6 +155,7 @@ class MainViewModel(
                 false
             }
             setState(localId, if (ok) SendState.Sent else SendState.NotSent)
+            if (ok) laptopIsBack()
         }
     }
 
@@ -196,7 +204,9 @@ class MainViewModel(
                 } catch (e: ApiError.Unauthorized) {
                     if (lostPairing(token)) return@launch
                 } catch (e: ApiError) {
+                    backingOff = true // cleared here, or by stopPolling if it's cancelled meanwhile
                     delay(BACKOFF_MS[minOf(failures++, BACKOFF_MS.lastIndex)])
+                    backingOff = false
                 }
             }
         }
@@ -205,6 +215,14 @@ class MainViewModel(
     private fun stopPolling() {
         poller?.cancel()
         poller = null
+        backingOff = false
+    }
+
+    /** A request just got through: a poller sitting out a failure polls again now, not up to 10 s later. */
+    private fun laptopIsBack() {
+        if (!backingOff || poller?.isActive != true) return
+        stopPolling()
+        startPolling()
     }
 
     private fun receive(m: Message) {
@@ -391,10 +409,16 @@ class MainViewModel(
             else -> buildString {
                 append("Saved ${state.done} of ${state.total}.")
                 if (state.tooBig.isNotEmpty()) append(" ${state.tooBig.size} too big.")
-                if (retry) append(" Tap to retry")
+                if (retry) append(" Not saved: ${listed(state.failed)}. Tap to retry")
             }
         }
         setNotice(text, retries = retry)
+    }
+
+    /** The first three [names], then "and N more"; a file with no name is "a photo with no name". */
+    private fun listed(names: List<String>): String {
+        val shown = names.take(3).joinToString(", ") { it.ifBlank { "a photo with no name" } }
+        return if (names.size > 3) "$shown and ${names.size - 3} more" else shown
     }
 
     // --- errors -----------------------------------------------------------------------------
