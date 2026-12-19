@@ -11,3 +11,9 @@ __pycache__/
 appy-ui/target/
 prompt1.txt
 tablet/mermaid/node_modules/
+
+phone-app/.gradle/
+phone-app/build/
+phone-app/app/build/
+phone-app/local.properties
+*.apk
