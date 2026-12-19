@@ -115,6 +115,12 @@ _SENTENCE = re.compile(r"[^.!?]+[.!?]*")
 HINT = ("About Dummy, the robot arm on the workbench: honestly, you'd rather have another robot. You "
         "find him an overeager puppy (a golden retriever with servos) and you underestimate him, but "
         "underneath you're fond of him: teasing friends.")
+# Appy's own order is found in its reply (tag), so the model has to be asked for one: without this it
+# never bossed him (19 Dec, none in Dummy's whole log). Said, not sent with the dummy tool: the tool
+# goes as Tudor's request, which Dummy never refuses.
+OWN_HINT = (" If it fits, boss him into a trick, as a joke, said to him in your reply: \"Dummy, wave\", "
+            "\"Dummy, take a bow\" or \"Dummy, dance\" (not with the dummy tool). He may refuse if he's "
+            "sulking.")
 
 
 def _sentences(text: str) -> list[str]:
@@ -156,15 +162,21 @@ class Banter:
         with self.lock:
             return self._tease_ok()
 
+    def own_ok(self) -> bool:
+        """Whether Appy's own order would go now (its gap is open): only then is one offered."""
+        with self.lock:
+            return self.clock() - self.last["appy_own"] >= self.own_gap
+
     def _tease_ok(self) -> bool:
         now = self.clock()
         return (now - self.last["appy_tease"] >= self.tease_gap
                 and now - self.last_report >= self.after_report)
 
     def hint(self) -> str:
-        """The framing for a turn about Dummy, with whether a dig is welcome right now."""
+        """The framing for a turn about Dummy, with whether a dig is welcome right now, and a trick to
+        boss him into when Appy's own order would go."""
         return HINT + (" A light dig at him is fine." if self.tease_ok() else
-                       " Don't tease him this time.")
+                       " Don't tease him this time.") + (OWN_HINT if self.own_ok() else "")
 
     def judge(self, reply: str, context: str = "") -> str | None:
         """The model's verdict on a line (TEASE, PRAISE, ABOUT or NOT_ABOUT), or None: no classifier,
