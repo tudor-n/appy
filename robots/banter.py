@@ -88,15 +88,14 @@ _TEASE = re.compile(
     r"as\s+if\s+(?:he|you)\s+(?:actually\s+|really\s+)?(?:understands?|knows?|gets?|follows?|has\s+a\s+clue)|"
     r"pretend\w*\s+to\s+(?:understand|follow|listen|know)|"
     # live 18 Dec, rally answers that went as praise: "don't act like you understand me", "just a
-    # collection of servos and attitude", "he'll start thinking he's actually useful", "don't let
-    # it go to your head"
+    # collection of servos and attitude", "he'll start thinking he's actually useful". Not "don't let
+    # it go to your head": that's a grudging tone around real praise, not a dig (Tudor, 19 Dec)
     r"(?:act|acts|acting|pretend\w*)\s+(?:like|as\s+if|as\s+though)\s+(?:you|he)\s+(?:actually\s+|really\s+)?"
     r"(?:understands?|knows?|gets?|follows?)|"
     r"(?:just|only|merely)\s+an?\s+(?:collection|bunch|pile|box|heap|handful|tangle|set)\s+of\s+(?:\w+\s+)?"
     r"(?:servos|wires|parts|motors|gears|bolts|plastic|metal|scrap)|"
     r"think\w*\s+(?:he's|he\s+is|you're|you\s+are)\s+(?:actually|really)\s+"
     r"(?:useful|smart|clever|bright|helpful|competent|important|talented)|"
-    r"go(?:es|ing)?\s+to\s+(?:your|his)\s+head|"
     r"not\s+exactly\s+(?:a\s+)?(?:genius|brilliant|bright|subtle|graceful|precise)|"
     rf"{_NAME}\W+(?:sit|stay|fetch|heel|speak)(?=\W*(?:$|[.!?]))|(?:sit|stay|fetch|heel)\W+{_NAME})\b",
     re.IGNORECASE | re.MULTILINE)

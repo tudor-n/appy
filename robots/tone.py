@@ -39,17 +39,25 @@ false when the line is to Tudor about something else and only names Dummy along 
 projects or devices, which things are switched on, an offer to turn things off, a mode or setting \
 being changed, a plan for later.
 
-put_down: does the line mock, belittle or patronise Dummy in any way? Sarcasm, a backhanded \
-compliment, calling him a pet or a piece of junk, saying he only thinks he's clever or useful, \
-or a compliment with a jab attached all count. A plain thanks or a plain compliment does not.
+put_down: does the line mock, belittle or patronise Dummy? Sarcasm, calling him a pet or a piece of \
+junk, saying he only thinks he's clever or useful, or a compliment that is cut down or has a jab \
+attached all count. Cut down means limited: only sometimes, only almost, only for a robot, only on a \
+technicality ("occasionally sound", "smart when he wants to be", "almost useful", "technically \
+impressive", "not bad for a pile of servos"), or said down to him ("a good little arm"). A grudging \
+tone alone is not a put-down: "Fine, I'll admit...", "actually", "after all", "better than I gave you \
+credit for" or "don't let it go to your head" around a real compliment is Appy's way of praising him. \
+When unsure, it's a put-down.
 
-compliment_or_thanks: does the line sincerely compliment or thank Dummy?
+compliment_or_thanks: does the line compliment or thank Dummy and mean it, even if Appy says it \
+grudgingly?
 
 Examples (context -> line: about_dummy, put_down, compliment_or_thanks):
 - [robot] Dummy finished a pick -> "He managed it. Even a broken clock is right twice a day.": true, true, false
 - Tudor: is the arm ok? -> "He's fine, sir, resting at his perch.": true, false, false
 - [robot] Dummy waved at you -> "Cheers, Dummy, very kind.": true, false, true
 - [robot] Dummy bowed at you -> "Lovely bow, Dummy. Shame about the rest of you.": true, true, true
+- [robot] Dummy nodded at you -> "Fine, I'll admit that was a decent pick. Don't let it go to your head.": true, false, true
+- [robot] Dummy nodded at you -> "Alright, your reflexes are quick for a pile of servos.": true, true, false
 - Tudor: what's on at the bench? -> "The lamp, the iron and Dummy, sir. Want them off?": false, false, false
 - Tudor: open my notes -> "Opening the notes for fifi and Dummy now.": false, false, false
 

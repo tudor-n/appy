@@ -5,8 +5,10 @@ Prints each verdict and its time, then the score. Rerun it after touching the pr
     .venv/bin/python dev/check_banter_intents.py            # .env here, else ~/dev/appy-main/.env
 
 Cases from the live session of 18 Dec (the first nine went as praise, plain talk, or not at all with
-the patterns alone), and a few controls. The last three "none"s are borderline: the model reads a
-jab into "spar with Dummy if he starts acting up", and "the little guy" as patronising.
+the patterns alone), and a few controls, judged by Tudor's line of 19 Dec: a grudging tone around
+real praise is praise, a compliment cut down or said down to him ("the little guy") is a dig. The
+four "none"s come from turns that aren't about Dummy, which never reach the model in production
+(Robots only judges lines on turns about him); they stay here as a check of about_dummy.
 """
 import os
 import sys
@@ -19,8 +21,7 @@ sys.path.insert(0, str(ROOT))
 from dotenv import load_dotenv  # noqa: E402
 
 from agent import model_client  # noqa: E402
-from robots.tone import MAX_TOKENS, IntentClassifier  # noqa: E402
-from taste.llm import JsonLLM  # noqa: E402
+from robots.tone import IntentClassifier  # noqa: E402
 
 R = "[robot] Dummy just reacted to you"
 CASES = [  # (what Appy was answering, Appy's line, the intent it should go as)
@@ -29,7 +30,8 @@ CASES = [  # (what Appy was answering, Appy's line, the intent it should go as)
      "appy_tease"),
     (R, "Don't give me that look, Dummy. You know you're just a glorified paperweight with a tilt function.",
      "appy_tease"),
-    (R, "Fine, Dummy, you've got some personality. Just don't let it go to your head.", "appy_tease"),
+    # a grudging tone around real praise is praise (Tudor, 19 Dec)
+    (R, "Fine, Dummy, you've got some personality. Just don't let it go to your head.", "appy_praise"),
     (R, "Careful, boss, or he'll start thinking he's actually useful.", "appy_tease"),
     (R, "Don't act like you understand me, Dummy. You're just a collection of servos and attitude.", "appy_tease"),
     ("[robot] Dummy finished: put it down",
@@ -53,8 +55,9 @@ CASES = [  # (what Appy was answering, Appy's line, the intent it should go as)
      "none"),
     ("[presence] devices idle",
      "It's just Dummy and the USB ports running at the workbench. Should I shut them down?", "none"),
+    # "the little guy" talks down to him: a dig (Tudor, 19 Dec)
     ("[robot] Dummy finished: put it down", "He's put it down. Mission accomplished for the little guy.",
-     "appy_praise"),
+     "appy_tease"),
 ]
 
 
@@ -63,8 +66,7 @@ def main() -> int:
     load_dotenv(env if env.exists() else Path.home() / "dev/appy-main/.env")
     client = model_client(base_url=os.getenv("BASE_URL") or "http://127.0.0.1:1234/v1",
                           api_key=os.getenv("API_KEY", "ollama"))
-    classify = IntentClassifier(JsonLLM(client, os.getenv("MODEL", "google/gemma-4-26b-a4b"),
-                                        max_tokens=MAX_TOKENS))
+    classify = IntentClassifier.build(client, os.getenv("MODEL", "google/gemma-4-26b-a4b"))
     right = 0
     for context, line, want in CASES:
         t = time.monotonic()

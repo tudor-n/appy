@@ -147,7 +147,8 @@ class RallyTests(unittest.TestCase):
         for line, intent in (
                 ("Don't act like you understand me, Dummy. You're just a collection of servos and attitude.",
                  "appy_tease"),
-                ("Fine, Dummy, you've got some personality. Just don't let it go to your head.", "appy_tease"),
+                # a grudging tone around real praise isn't a dig (Tudor, 19 Dec); unread: plain talk
+                ("Fine, Dummy, you've got some personality. Just don't let it go to your head.", "appy_about"),
                 ("Careful, boss, or he'll start thinking he's actually useful.", "appy_tease"),
                 ("Well, Dummy, that was a move.", "appy_about"),  # nothing to read: neutral, not praise
                 ("Not bad, Dummy, I'll give you that.", "appy_praise")):
