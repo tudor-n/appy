@@ -249,6 +249,27 @@ class WatcherTests(unittest.TestCase):
         self.assertTrue(bench.matches(self.BENCH_CHAIR))
         self.assertEqual(laptop.boxes(), [])
 
+    def test_while_the_bench_camera_has_him_a_lone_newcomer_is_not_him(self):
+        # the laptop loses him as he sits down at the bench; someone comes in the door
+        w = self.bench()
+        self.detector.boxes, self.faces.result = [HIM], [(FACE, True)]
+        w.step("laptop")
+        self.assertEqual(self.places.seen[-1], ("laptop", HIM))
+        self.detector.boxes, self.faces.result = [(0.10, 0.20, 0.40, 0.90)], []
+        for t in (0.5, 1.0, 1.5, 2.0):
+            self.clock.t = t
+            w.step("bench")
+        self.detector.boxes = []
+        self.clock.t = 2.1
+        w.step("laptop")
+        self.detector.boxes = [(0.10, 0.20, 0.40, 0.90)]
+        self.clock.t = 2.5
+        w.step("bench")
+        self.detector.boxes = [(0.29, 0.54, 0.36, 0.84)]
+        self.clock.t = 3.0
+        w.step("laptop")
+        self.assertEqual(self.places.seen[-1], ("laptop", None))
+
     def test_a_face_is_never_furniture(self):
         # someone sitting still at the desk while he's out, facing the camera
         furniture = Furniture([])

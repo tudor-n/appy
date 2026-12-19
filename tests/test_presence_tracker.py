@@ -4,6 +4,10 @@ from presence.tracker import Person, Tracker, inside, iou, merge_nested
 
 DESK = (0.30, 0.20, 0.60, 1.00)
 LEFT = (0.05, 0.20, 0.30, 1.00)
+AT_DESK = (0.00, 0.41, 0.80, 0.99)       # sitting at the desk, right in front of the laptop
+DOORWAY = (0.29, 0.54, 0.36, 0.84)       # Gabi in the doorway, 18 Dec 2026
+CORNER_EDGE = (0.80, 0.44, 1.00, 0.99)   # him at the right edge, on his way into the corner
+CORNER_EXIT = (0.93, 0.40, 1.00, 0.95)   # someone stepping out of the corner
 
 
 def moved(box, dx):
@@ -108,34 +112,117 @@ class TrackerTests(unittest.TestCase):
         tracks = self.tr.update([Person((0.82, 0.30, 0.95, 0.75), None)], 5.5)
         self.assertEqual(tracks[0].identity, "tudor")
 
-    def test_gone_out_of_view_at_the_side_a_lone_newcomer_in_the_doorway_is_not_him(self):
-        # live 18 Dec 2026: he was in the corner, at the right edge of the laptop's view and
-        # slipping in and out of it, when Gabi came in the door alone: Gabi got his name, and
-        # walking back out was his bye
-        corner_edge = (0.80, 0.44, 1.00, 0.99)
-        self.tr.update([Person(corner_edge, True)], 0.0)
-        self.tr.update([], 2.1)
-        tracks = self.tr.update([Person((0.29, 0.54, 0.36, 0.84), None)], 3.0)
-        self.assertEqual(tracks[0].identity, "unknown")
-        self.assertIsNone(self.tr.tudor())
-
-    def test_gone_out_of_view_at_the_side_he_comes_back_from_that_side(self):
-        self.tr.update([Person((0.80, 0.44, 1.00, 0.99), True)], 0.0)
-        self.tr.update([], 2.1)
-        tracks = self.tr.update([Person((0.93, 0.40, 1.00, 0.95), None)], 3.0)
-        self.assertEqual(tracks[0].identity, "tudor")
-
-    def test_gone_out_of_view_at_the_left_the_right_edge_is_not_him(self):
-        self.tr.update([Person((0.00, 0.30, 0.15, 0.99), True)], 0.0)
-        self.tr.update([], 2.1)
-        tracks = self.tr.update([Person((0.85, 0.40, 1.00, 0.95), None)], 3.0)
-        self.assertEqual(tracks[0].identity, "unknown")
-
     def test_long_after_losing_him_a_lone_person_is_not_him(self):
         self.tr.update([Person(DESK, True)], 0.0)
         self.tr.update([], 2.1)
         tracks = self.tr.update([Person((0.82, 0.30, 0.95, 0.75), None)], 9.0)
         self.assertEqual(tracks[0].identity, "unknown")
+
+    # The room, seen from the laptop at the desk, facing the door: the doorway in the middle,
+    # the workbench at the left of the view, and the printer/whiteboard corner past its right
+    # edge, the one place it can't see. Real boxes from the debug logs, 18 Dec 2026.
+
+    def test_lost_at_the_desk_a_lone_person_in_the_doorway_is_him(self):
+        # at the desk his box fills the frame and touches its left edge: that's no way out
+        self.tr.update([Person(AT_DESK, True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person(DOORWAY, None)], 4.0)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_lost_leaning_to_the_right_is_not_the_corner(self):
+        self.tr.update([Person((0.20, 0.30, 1.00, 0.99), True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person(DOORWAY, None)], 4.0)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_gone_into_the_corner_a_lone_newcomer_in_the_doorway_is_not_him(self):
+        # live 18 Dec 2026: he was in the corner, slipping in and out of the right edge of the
+        # view, when Gabi came in the door alone: Gabi got his name, and walking back out was
+        # his bye
+        self.into_the_corner()
+        tracks = self.tr.update([Person(DOORWAY, None)], 3.0)
+        self.assertEqual(tracks[0].identity, "unknown")
+        self.assertIsNone(self.tr.tudor())
+
+    def test_out_of_the_corner_is_him_however_long_he_was_in_it(self):
+        self.into_the_corner()
+        tracks = self.tr.update([Person(CORNER_EXIT, None)], 600.0)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_out_of_the_corner_is_him_with_a_visitor_in_the_room(self):
+        self.into_the_corner()
+        self.tr.update([Person(DOORWAY, None)], 3.0)
+        tracks = self.tr.update([Person(DOORWAY, None), Person(CORNER_EXIT, None)], 30.0)
+        names = {t.box: t.identity for t in tracks}
+        self.assertEqual(names, {DOORWAY: "unknown", CORNER_EXIT: "tudor"})
+
+    def test_someone_else_into_the_corner_too_then_whoever_comes_out_is_not_named(self):
+        self.into_the_corner()
+        t, box = 3.0, DOORWAY
+        while box[2] < 1.0:                      # the visitor walks over...
+            self.assertEqual(self.tr.update([Person(box, None)], t)[0].identity, "unknown")
+            t, box = t + 0.2, moved(box, min(0.02, 1.0 - box[2]))
+        self.tr.update([Person(box, None)], t)
+        self.tr.update([], t + 2.1)              # ...and into the corner
+        tracks = self.tr.update([Person(CORNER_EXIT, None)], 30.0)
+        self.assertEqual(tracks[0].identity, "unknown")
+
+    def test_while_someone_is_missing_a_box_at_the_corner_is_not_named(self):
+        # the visitor dropped by the detector on the way to the corner, picked up again there
+        self.into_the_corner()
+        self.tr.update([Person(DOORWAY, None)], 3.0)
+        tracks = self.tr.update([Person(CORNER_EXIT, None)], 3.4)
+        self.assertEqual(tracks[0].identity, "unknown")
+        self.tr.update([], 5.5)
+        tracks = self.tr.update([Person(CORNER_EXIT, None)], 7.0)   # ...or after losing them
+        self.assertEqual(tracks[0].identity, "unknown")
+
+    def test_his_face_anywhere_ends_the_corner(self):
+        self.into_the_corner()
+        self.tr.update([Person(AT_DESK, True)], 30.0)   # he got past the camera unseen
+        self.tr.update([], 32.1)
+        self.tr.update([Person(CORNER_EXIT, None)], 300.0)
+        self.assertIsNone(self.tr.tudor())
+
+    def test_a_name_from_being_alone_is_not_passed_on(self):
+        # 16:56 log, 18 Dec 2026: the visitor who got his name was lost and picked up again,
+        # a second wrong bye
+        self.lose_him()
+        self.assertEqual(self.tr.update([Person(DOORWAY, None)], 3.0)[0].identity, "tudor")
+        self.tr.update([], 5.1)
+        tracks = self.tr.update([Person(DOORWAY, None)], 6.0)
+        self.assertEqual(tracks[0].identity, "unknown")
+
+    def test_a_name_followed_from_where_he_was_lost_is_passed_on(self):
+        self.lose_him()
+        self.tr.update([Person(DESK, None)], 3.0)      # back where he was lost
+        self.tr.update([], 5.1)
+        tracks = self.tr.update([Person(DOORWAY, None)], 6.0)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_a_name_from_getting_up_is_passed_on(self):
+        # walk test 4: the box that walks off from the desk takes his name, and is lost on the
+        # way to the door
+        self.test_getting_up_when_his_box_vanishes_the_walker_is_him()
+        self.tr.update([], 4.1)
+        tracks = self.tr.update([Person(DOORWAY, None)], 6.0)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_one_other_face_renames_a_name_from_being_alone(self):
+        self.lose_him()
+        self.tr.update([Person(DOORWAY, None)], 3.0)
+        tracks = self.tr.update([Person(DOORWAY, False)], 3.2)
+        self.assertEqual(tracks[0].identity, "other")
+
+    def test_while_he_is_at_the_bench_a_lone_newcomer_is_not_him(self):
+        # the bench camera only sees him sitting right at the bench
+        self.lose_him()
+        tracks = self.tr.update([Person(DOORWAY, None)], 3.0, elsewhere=True)
+        self.assertEqual(tracks[0].identity, "unknown")
+
+    def into_the_corner(self):
+        self.tr.update([Person(CORNER_EDGE, True)], 0.0)
+        self.tr.update([], 2.1)
 
     def lose_him(self):
         self.tr.update([Person(DESK, True)], 0.0)

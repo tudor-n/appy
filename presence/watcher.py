@@ -87,7 +87,13 @@ class Watcher:
                              if not any(inside(f, b) >= 0.5 for f, _ in faces)], now)
         elif furniture is not None:
             furniture.stop_learning()
-        seen = tracker.update(attach_faces(boxes, faces), now)
+        # the bench camera only sees him sitting right at the bench: while it sees someone, a
+        # newcomer in the laptop's view isn't him (the bench is in that view too, but the laptop
+        # can lose him there)
+        bench = self._trackers.get("bench") if camera == "laptop" else None
+        elsewhere = bench is not None and any(t.identity != "other"
+                                              for t in bench.visible_tracks(now))
+        seen = tracker.update(attach_faces(boxes, faces), now, elsewhere=elsewhere)
         tudor = tracker.tudor()
         box = tudor.box if tudor and tudor.last_seen == now else None
         # Coming in needs his face: a name picked up without it (a lone box right after he was
