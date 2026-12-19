@@ -47,7 +47,10 @@ def encode_wav(samples: np.ndarray, rate: int = 24000) -> bytes:
 
 def decode_jpeg(data: bytes) -> np.ndarray:
     """Image bytes -> BGR array; MediaError if cv2 can't read it."""
-    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    try:
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+    except cv2.error as e:
+        raise MediaError(f"unreadable image: {e}") from e
     if img is None:
         raise MediaError("unreadable image")
     return img

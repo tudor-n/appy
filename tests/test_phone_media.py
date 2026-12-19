@@ -52,6 +52,8 @@ class TestPhoneMedia(unittest.TestCase):
         self.assertEqual(media.decode_jpeg(buf.tobytes()).shape, (8, 8, 3))
         with self.assertRaises(MediaError):
             media.decode_jpeg(b"garbage")
+        with self.assertRaises(MediaError):
+            media.decode_jpeg(b"")
 
     def test_b64_cap_and_garbage(self):
         self.assertEqual(media.b64(base64.b64encode(b"hello").decode(), 10), b"hello")
