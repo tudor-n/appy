@@ -18,6 +18,7 @@ CONF = {"laptop": 0.45, "bench": 0.20}
 CPU_FPS = 2.0       # without CUDA, both cameras at this rate
 HOUSEKEEPING_S = 0.5
 JOIN_S = 1.0        # how long stop() waits for each thread
+BENCH_NOW_S = 1.0   # the bench camera (2 fps) "sees him now": a sighting this recent
 # Where he surely isn't in front of the camera, so what it sees is furniture. The bench camera
 # has a chair too (live 2026-12-12: the empty one scored 0.39-0.58 against its 0.20 bar, so he
 # was "at the workbench" whenever the laptop lost him at the whiteboard corner)
@@ -87,11 +88,11 @@ class Watcher:
                              if not any(inside(f, b) >= 0.5 for f, _ in faces)], now)
         elif furniture is not None:
             furniture.stop_learning()
-        # the bench camera only sees him sitting right at the bench: while it sees someone, a
-        # newcomer in the laptop's view isn't him (the bench is in that view too, but the laptop
-        # can lose him there)
+        # the bench camera only sees him sitting right at the bench: while it sees someone (no
+        # face check there), a newcomer in the laptop's view isn't him. The bench is in that view
+        # too, but the laptop can lose him there. Seen just now, not a track lingering LOST_S
         bench = self._trackers.get("bench") if camera == "laptop" else None
-        elsewhere = bench is not None and any(t.identity != "other"
+        elsewhere = bench is not None and any(now - t.last_seen <= BENCH_NOW_S
                                               for t in bench.visible_tracks(now))
         seen = tracker.update(attach_faces(boxes, faces), now, elsewhere=elsewhere)
         tudor = tracker.tudor()

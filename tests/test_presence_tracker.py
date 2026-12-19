@@ -10,6 +10,11 @@ CORNER_EDGE = (0.80, 0.44, 1.00, 0.99)   # him at the right edge, on his way int
 CORNER_EXIT = (0.93, 0.40, 1.00, 0.95)   # someone stepping out of the corner
 
 
+def walk(a, b, n):
+    """n steps from box a to box b."""
+    return [tuple(a[i] + (b[i] - a[i]) * k / n for i in range(4)) for k in range(n + 1)]
+
+
 def moved(box, dx):
     return (box[0] + dx, box[1], box[2] + dx, box[3])
 
@@ -151,8 +156,11 @@ class TrackerTests(unittest.TestCase):
 
     def test_out_of_the_corner_is_him_with_a_visitor_in_the_room(self):
         self.into_the_corner()
-        self.tr.update([Person(DOORWAY, None)], 3.0)
-        tracks = self.tr.update([Person(DOORWAY, None), Person(CORNER_EXIT, None)], 30.0)
+        t = 3.0
+        while t < 30.0:                          # the visitor waits in the doorway, 5 fps
+            self.tr.update([Person(DOORWAY, None)], t)
+            t += 0.2
+        tracks = self.tr.update([Person(DOORWAY, None), Person(CORNER_EXIT, None)], t)
         names = {t.box: t.identity for t in tracks}
         self.assertEqual(names, {DOORWAY: "unknown", CORNER_EXIT: "tudor"})
 
@@ -175,6 +183,60 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(tracks[0].identity, "unknown")
         self.tr.update([], 5.5)
         tracks = self.tr.update([Person(CORNER_EXIT, None)], 7.0)   # ...or after losing them
+        self.assertEqual(tracks[0].identity, "unknown")
+
+    def test_someone_who_went_into_the_corner_before_him_is_not_him_coming_out(self):
+        # showing someone the whiteboard: the visitor goes in first, he follows, and the visitor
+        # steps out first (review, 19 Dec 2026: their walk to the door was his bye)
+        visitor = walk((0.62, 0.45, 0.77, 0.95), (0.86, 0.45, 1.00, 0.95), 6)
+        t = 0.0
+        self.tr.update([Person(AT_DESK, True), Person(visitor[0], False)], t)
+        for box in visitor[1:]:
+            t += 0.2
+            self.tr.update([Person(AT_DESK, None), Person(box, None)], t)
+        for _ in range(15):                      # the visitor is lost in there
+            t += 0.2
+            self.tr.update([Person(AT_DESK, None)], t)
+        for box in walk(AT_DESK, CORNER_EDGE, 12)[1:]:
+            t += 0.2
+            self.tr.update([Person(box, None)], t)
+        self.tr.update([], t + 2.1)
+        tracks = self.tr.update([Person(CORNER_EXIT, None)], 30.0)
+        self.assertEqual(tracks[0].identity, "unknown")
+
+    def test_out_of_the_corner_one_other_face_renames_at_once(self):
+        self.into_the_corner()
+        self.tr.update([Person(CORNER_EXIT, None)], 30.0)
+        tracks = self.tr.update([Person(CORNER_EXIT, False)], 30.2)
+        self.assertEqual(tracks[0].identity, "other")
+
+    def test_at_the_whiteboard_half_in_view_he_keeps_his_name(self):
+        # standing at the corner's edge writing, not moving: a chair doesn't stand there
+        self.into_the_corner()
+        t = 20.0
+        while t < 40.0:
+            self.assertEqual(self.tr.update([Person(CORNER_EXIT, None)], t)[0].identity, "tudor")
+            t += 0.2
+        for box in walk(CORNER_EXIT, DOORWAY, 20)[1:]:
+            t += 0.2
+            tracks = self.tr.update([Person(box, None)], t)
+        self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_lost_just_short_of_the_edge_is_the_corner_too(self):
+        self.tr.update([Person((0.78, 0.44, 0.96, 0.99), True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person(DOORWAY, None)], 3.0)
+        self.assertEqual(tracks[0].identity, "unknown")
+
+    def test_his_name_lost_to_a_visitor_walking_into_him_ends_the_corner(self):
+        self.into_the_corner()
+        self.tr.update([Person(AT_DESK, True), Person((0.82, 0.40, 0.94, 0.99), None)], 30.0)
+        self.tr.update([Person(AT_DESK, None), Person((0.76, 0.40, 0.90, 0.99), None)], 30.2)
+        tracks = self.tr.update([Person(AT_DESK, None), Person((0.70, 0.40, 0.84, 0.99), None)],
+                                30.4)
+        self.assertEqual({t.identity for t in tracks}, {"unknown"})   # names dropped: overlap
+        self.tr.update([], 32.5)
+        tracks = self.tr.update([Person(CORNER_EXIT, None)], 300.0)
         self.assertEqual(tracks[0].identity, "unknown")
 
     def test_his_face_anywhere_ends_the_corner(self):
@@ -207,6 +269,25 @@ class TrackerTests(unittest.TestCase):
         self.tr.update([], 4.1)
         tracks = self.tr.update([Person(DOORWAY, None)], 6.0)
         self.assertEqual(tracks[0].identity, "tudor")
+
+    def test_a_name_from_being_alone_stays_a_guess_when_the_box_splits(self):
+        # the alone-named box "gets up": the walker inherits a guess, not a name to pass on
+        self.tr.update([Person(DOORWAY, True)], 0.0)
+        self.tr.update([], 2.1)
+        tracks = self.tr.update([Person((0.00, 0.41, 0.80, 0.99), None)], 3.0)
+        self.assertEqual((tracks[0].identity, tracks[0].named_by), ("tudor", "alone"))
+        chair = (0.30, 0.47, 0.74, 0.99)
+        tracks, t = self.run_frames([
+            [(0.03, 0.39, 0.80, 0.99)],
+            [(0.14, 0.47, 0.89, 0.99), (0.46, 0.48, 0.72, 0.77)],
+            [(0.14, 0.47, 0.89, 0.99), chair, (0.03, 0.11, 0.37, 0.99)],
+            [chair, (0.06, 0.20, 0.33, 0.99)], [chair, (0.09, 0.28, 0.30, 0.99)],
+            [(0.17, 0.33, 0.35, 0.96)], [(0.24, 0.38, 0.38, 0.94)],
+            [(0.30, 0.43, 0.40, 0.84)], [(0.33, 0.45, 0.42, 0.77)]], start=3.2)
+        self.assertEqual(tracks[0].identity, "tudor")
+        self.tr.update([], t + 2.1)
+        tracks = self.tr.update([Person(DOORWAY, None)], t + 3.0)
+        self.assertEqual(tracks[0].identity, "unknown")
 
     def test_one_other_face_renames_a_name_from_being_alone(self):
         self.lose_him()
