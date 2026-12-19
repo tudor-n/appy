@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.6.0
+- When you read the whiteboard, the result now also pops out as a card next to you on the laptop: the photo, what you found, where it's filed, and buttons to open or copy it.
+
 ## jv4.5.5
 - You work with Dummy, the arm: you wake him up, put him to bed, and in banter mode pass on what Tudor wants him to do. In focus mode "Dummy, ..." goes straight to him.
 

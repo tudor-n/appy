@@ -40,7 +40,7 @@ The workbench tablet as Appy's screen (`tablet/`): `hub.py` (the `Tablet`: what'
 
 ## Whiteboard
 
-Whiteboard capture (`whiteboard/`): `frames.py` (Dummy's full frame, else Appy's own camera borrowed from presence), `board.py` (OpenCV: sharpest frame, board check, corners, cleanup, crops), `read.py` (the Gemma side call, to-do rules, the Markdown), `job.py` (the background job: one at a time, desk filing, tablet, "copy that", the camera reminder), `lines.py` (the self-started turns, source `whiteboard`). `dev/check_whiteboard.py` is the live check. Tests never open a camera or call the Mac.
+Whiteboard capture (`whiteboard/`): `frames.py` (Dummy's full frame, else Appy's own camera borrowed from presence), `board.py` (OpenCV: sharpest frame, board check, corners, cleanup, crops), `read.py` (the Gemma side call, to-do rules, the Markdown), `job.py` (the background job: one at a time, desk filing, tablet, "copy that", the camera reminder, and the overlay's whiteboard card through its `card` callback: `ui_bridge.whiteboard_card`, `appy-ui/src/whiteboard.rs`), `lines.py` (the self-started turns, source `whiteboard`). `dev/check_whiteboard.py` is the live check. Tests never open a camera or call the Mac.
 
 ## Presence
 
