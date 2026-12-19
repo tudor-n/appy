@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import phone
-from phone.hub import Phone
+from phone.hub import BadMeta, Phone
 from phone.media import MediaError, decode_wav
 from phone.server import guard, serve
 from tablet.pairing import Pairing, PairingError
@@ -197,9 +197,8 @@ class TestServer(ServerCase):
         self.assertIsNone(self.fake.sent[-1][1])
 
     def test_failures_keep_the_server_serving(self):
-        self.fake.boom = ValueError("mode must be whiteboard, photo or text")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(self.call("POST", "/api/phone/send", {"mode": "x"})[0], 400)
+        self.fake.boom = BadMeta("mode must be whiteboard, photo or text")
+        self.assertEqual(self.call("POST", "/api/phone/send", {"mode": "x"})[0], 400)
         self.fake.boom = RuntimeError("model down")
         with contextlib.redirect_stdout(io.StringIO()) as log:
             status, body = self.call("POST", "/api/phone/send", {"mode": "text", "text": "a"})
@@ -219,9 +218,12 @@ class TestServer(ServerCase):
             status, body = self.call("POST", "/api/phone/send", {"mode": "text", "text": "a"})
         self.assertEqual((status, body), (500, {"error": "Appy hit a problem."}))
         self.assertIn("KeyError", log.getvalue())
-        self.fake.boom = ValueError("bad meta")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(self.call("POST", "/api/phone/send", {"mode": "x"})[0], 400)
+        self.fake.boom = ValueError("plain")
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(self.call("POST", "/api/phone/send", {"mode": "x"})[0], 500)
+        self.assertIn("ValueError", log.getvalue())
+        self.fake.boom = BadMeta("bad meta")
+        self.assertEqual(self.call("POST", "/api/phone/send", {"mode": "x"})[0], 400)
         self.assertEqual(self.call("GET", "/api/phone/nope")[0], 404)
 
     def test_refused_post_with_a_body_still_gets_its_401(self):
@@ -285,6 +287,12 @@ def fake_run(data=STATUS, fail=None):
         assert cmd[:2] == ["tailscale", "status"]
         return SimpleNamespace(stdout=json.dumps(data), returncode=0)
     return run
+
+
+class TestServe(unittest.TestCase):
+    def test_refuses_to_bind_every_interface(self):
+        with self.assertRaises(OSError):
+            serve(None, "0", 0, {"0"})
 
 
 class TestBuild(unittest.TestCase):

@@ -30,6 +30,10 @@ def _thread(fn, *args) -> None:
     threading.Thread(target=fn, args=args, daemon=True, name="phone").start()
 
 
+class BadMeta(ValueError):
+    """The phone's send metadata is wrong (the server answers 400)."""
+
+
 class Phone:
     def __init__(self, *, pairing: Pairing, submit: Callable[[PhoneTurn], None],
                  recognize: Callable[[np.ndarray], str | None],
@@ -79,25 +83,25 @@ class Phone:
 
     def send(self, meta: dict, photo: bytes | None) -> str:
         if not isinstance(meta, dict):
-            raise ValueError("meta must be an object")
+            raise BadMeta("meta must be an object")
         mode = meta.get("mode")
         if mode not in MODES:
-            raise ValueError("mode must be whiteboard, photo or text")
+            raise BadMeta("mode must be whiteboard, photo or text")
         text = meta.get("text") or ""
         project = meta.get("project") or None
         voice = bool(meta.get("voice"))
         thread = str(meta.get("thread") or "")
         if not isinstance(text, str) or (project is not None and not isinstance(project, str)):
-            raise ValueError("text and project must be strings")
+            raise BadMeta("text and project must be strings")
         msg_id = uuid.uuid4().hex
         turn = PhoneTurn("user", text, msg_id, thread, voice)
         if mode == "text":
             if not text.strip():
-                raise ValueError("text mode needs text")
+                raise BadMeta("text mode needs text")
             self._submit(turn)  # raises: the server answers 5xx and the app says "not sent"
             return msg_id
         if not photo:
-            raise ValueError(f"{mode} mode needs a photo")
+            raise BadMeta(f"{mode} mode needs a photo")
         if mode == "whiteboard":
             frame = decode_jpeg(photo)  # MediaError is a ValueError: refused before it's saved
             self._save_shot(photo)

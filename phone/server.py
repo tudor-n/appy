@@ -12,9 +12,12 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import socket
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from phone.hub import BadMeta
 from phone.media import MediaError, b64
 from tablet.pairing import PairingError
 
@@ -24,6 +27,7 @@ TAILNET = ipaddress.ip_network("100.64.0.0/10")
 BODY_CAPS = {"/api/phone/pair": 4 * 1024, "/api/phone/send": 8_000_000,
              "/api/phone/hear": 2_000_000, "/api/phone/upload": 35_000_000}
 PHOTO_MAX, WAV_MAX, UPLOAD_MAX = 6_000_000, 1_000_000, 25_000_000
+LINGER_S = 2.0
 DRAIN_MAX = 64 * 1024 * 1024
 SAVE_FAILED = "Couldn't save it on the laptop."
 PROBLEM = "Appy hit a problem."
@@ -127,14 +131,23 @@ class _Handler(BaseHTTPRequestHandler):
             raise _BadRequest("the body must be a JSON object")
         return data
 
-    def _drain_refused(self, path: str, trusted: bool) -> None:
-        raw = (self.headers.get("Content-Length") or "0").strip()
-        length = int(raw) if raw.isascii() and raw.isdigit() else 0
-        cap = BODY_CAPS.get(path, 0) if trusted else BODY_CAPS["/api/phone/pair"]
-        if length > cap:
-            self.close_connection = True
-        else:
-            self._drain(length)
+    def _linger(self, path: str) -> None:
+        """After a refusal: say we're done sending, then swallow what the phone is still
+        uploading (to EOF, the route's cap, or LINGER_S), so it reads our answer, not a reset."""
+        self.close_connection = True
+        left = BODY_CAPS.get(path, BODY_CAPS["/api/phone/pair"])
+        deadline = time.monotonic() + LINGER_S
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            while left > 0 and (wait := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(wait)
+                chunk = self.rfile.read1(min(left, 65536))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass  # includes the timeout
 
     def _drain(self, length: int) -> None:
         """Read and drop an oversized body so the client sees our 413, not a broken pipe."""
@@ -157,9 +170,10 @@ class _Handler(BaseHTTPRequestHandler):
                             self.headers.get("Host", ""), self.allowed_hosts,
                             self.headers.get("Content-Type"), authed)
             if refused:
-                if self.command == "POST":  # unread, the reset would hide the 401 from the app
-                    self._drain_refused(path, authed and refused[0] != 403)
-                return self._error(*refused)
+                self._error(*refused)
+                if self.command == "POST" and _peer_ok(self.client_address[0]):
+                    self._linger(path)  # else the reset would hide the 401 from the app
+                return
             self._route(path, query)
         except _TooBig:
             self._error(413, "that's too big")
@@ -221,8 +235,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"id": p.send(meta, data)})
             except MediaError:
                 raise
-            except ValueError as exc:  # the hub's "bad meta" (a submit's own ValueError is logged)
-                print(f"[phone] send refused: {exc}")
+            except BadMeta as exc:
                 raise _BadRequest(str(exc)) from None
         return self._json(200, {"saved": p.upload(body.get("name") or "",
                                                   b64(body.get("data"), UPLOAD_MAX))})
@@ -233,4 +246,7 @@ def serve(phone, host: str, port: int, allowed_hosts: set[str]) -> ThreadingHTTP
                    {"phone": phone, "allowed_hosts": set(allowed_hosts)})
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
+    if ipaddress.ip_address(server.server_address[0]).is_unspecified:  # e.g. host "0"
+        server.server_close()
+        raise OSError(f"{host!r} would listen on every network")
     return server
