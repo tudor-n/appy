@@ -865,7 +865,9 @@ def main():
                     ui.transcript(words, origin="phone")  # headed "from the phone"
                     turn_times["user"] = time.monotonic()  # he spoke: older self-started lines wait
                 turn_started()
-                tools.new_turn(words)
+                # a whiteboard read the model starts here answers the phone, not the laptop
+                tools.new_turn(words, result_to=(phone.results_for(turn)
+                                                 if turn.kind == "user" else None))
                 clock = tools.turn_time()
                 if memory:  # the Mac's consolidator yields to live chat
                     threading.Thread(target=memory.activity, daemon=True).start()

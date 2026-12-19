@@ -24,10 +24,12 @@ def tailnet_self(run=subprocess.run) -> dict | None:
             return None
         ip = next(i for i in me.get("TailscaleIPs") or []
                   if ipaddress.ip_address(i).version == 4)
+        # MagicDNS's short name is the DNS name's first label, which needn't be the HostName
+        dns = me.get("DNSName") or ""
+        names = {n.rstrip(".") for n in (me.get("HostName"), dns, dns.split(".")[0]) if n}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError,
             AttributeError, StopIteration):
         return None
-    names = {n.rstrip(".") for n in (me.get("HostName"), me.get("DNSName")) if n}
     return {"ip": ip, "names": names}
 
 

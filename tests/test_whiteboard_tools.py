@@ -1,7 +1,18 @@
 import json
+import tempfile
 import unittest
+from datetime import date, datetime
+from pathlib import Path
+from types import SimpleNamespace
 
 import tools
+from phone.hub import Phone
+from phone.turns import PhoneTurn
+from tablet.clipboard import Copyable
+from tablet.store import ShownStore
+from tests.fakes import capture_stdout
+from tests.test_whiteboard_job import FakeCamera, FakeDesk, FakeDiagrams, FakeLLM, Timers
+from whiteboard.job import Whiteboard
 
 PROJECTS = [{"slug": "dummy", "title": "Dummy robot arm"}, {"slug": "fifi", "title": "Fifi"},
             {"slug": "appy", "title": "Appy"}]
@@ -9,10 +20,11 @@ PROJECTS = [{"slug": "dummy", "title": "Dummy robot arm"}, {"slug": "fifi", "tit
 
 class FakeJob:
     def __init__(self):
-        self.started = []
+        self.started, self.kwargs = [], []
 
-    def start(self, project=None):
+    def start(self, project=None, **kwargs):
         self.started.append(project)
+        self.kwargs.append(kwargs)
         return json.dumps({"started": True})
 
 
@@ -57,6 +69,27 @@ class WhiteboardToolTests(unittest.TestCase):
         self.assertEqual(len(self.job.started), 3)
         description = tools.WHITEBOARD_TOOL_SCHEMAS[0]["function"]["description"]
         self.assertIn("never for what Dummy or a camera sees", description)
+
+    def test_a_laptop_turn_starts_the_job_as_before(self):
+        tools.new_turn("read the whiteboard for fifi")
+        tools.whiteboard("fifi")
+        self.assertEqual((self.job.started, self.kwargs()), (["fifi"], [{}]))  # no `done`
+
+    def test_a_phone_turn_sends_the_result_to_the_phone(self):
+        sink = []
+        tools.new_turn("read the whiteboard", result_to=sink.append)
+        tools.whiteboard()
+        self.assertEqual(self.kwargs(), [{"done": sink.append}])
+        tools.new_turn("read the whiteboard")  # the next laptop turn: back to the laptop
+        tools.whiteboard()
+        self.assertEqual(self.kwargs()[1], {})
+        tools.new_turn("read the whiteboard", result_to=sink.append)
+        tools.new_turn("")  # a self-started turn after it isn't the phone's either
+        tools.whiteboard()
+        self.assertEqual(self.kwargs()[2], {})
+
+    def kwargs(self):
+        return self.job.kwargs
 
     def test_off(self):
         tools.set_whiteboard(None)
@@ -113,6 +146,51 @@ class WhiteboardToolTests(unittest.TestCase):
         tools.set_whiteboard(None)
         call = tools.forced_call("grab the whiteboard", frozenset())
         self.assertTrue(call is None or call.name != "whiteboard")
+
+
+
+class WhiteboardFromAPhoneTurnTests(unittest.TestCase):
+    """The real job and the real Phone: a whiteboard read the model starts in a phone turn
+    is never a laptop `whiteboard` turn; it comes back to the phone's thread."""
+
+    def setUp(self):
+        capture_stdout(self)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.queued, self.phone_turns = [], []
+        self.job = Whiteboard(FakeCamera(), FakeLLM(), FakeDiagrams(), store_dir=root / "wb",
+                              tablet=SimpleNamespace(store=ShownStore(root / "shown")),
+                              desk=FakeDesk(), copyable=Copyable(),
+                              queue=lambda source, text: self.queued.append((source, text)),
+                              clock=lambda: 0.0, today=lambda: date(2026, 12, 19),
+                              now=lambda: datetime(2026, 12, 19, 9, 5),
+                              run=lambda fn, *a: fn(*a), timer=Timers())
+        self.phone = Phone(pairing=None, submit=self.phone_turns.append,
+                           recognize=lambda a: "", describe=lambda b: "", render=None,
+                           photos_dir=root / "photos", run=lambda fn, *a: fn(*a))
+        tools.set_whiteboard(self.job)
+        tools.set_desk_projects(PROJECTS)
+        self.addCleanup(tools.set_whiteboard, None)
+        self.addCleanup(tools.set_desk_projects, [])
+        self.addCleanup(tools.new_turn, "")
+
+    def test_phone_turn(self):
+        turn = PhoneTurn("user", "read the whiteboard for fifi", "m1", "t9", True)
+        tools.new_turn(turn.text, result_to=self.phone.results_for(turn))
+        self.assertTrue(json.loads(tools.run_tool("whiteboard", '{"project": "fifi"}'))["started"])
+        self.assertEqual(self.queued, [])  # no `whiteboard` turn said on the laptop
+        (result,) = self.phone_turns
+        self.assertEqual((result.kind, result.thread, result.voice), ("result", "t9", True))
+        self.assertIn("filed under Fifi", result.text)
+
+    def test_laptop_turn(self):
+        tools.new_turn("read the whiteboard for fifi")
+        self.assertTrue(json.loads(tools.run_tool("whiteboard", '{"project": "fifi"}'))["started"])
+        ((source, line),) = self.queued
+        self.assertEqual(source, "whiteboard")
+        self.assertIn("filed under Fifi", line)
+        self.assertEqual(self.phone_turns, [])
 
 
 if __name__ == "__main__":

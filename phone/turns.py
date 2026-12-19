@@ -25,6 +25,10 @@ PHOTO_PROMPT = (
 
 _PHOTO_HEAD = "[Tudor sent a photo from his phone"
 
+# Before what he sends from the phone, in the message the model sees: he's away from the laptop
+# (not in the system prompt, and not his words: his_words, the bubble and the tools never see it)
+PHONE_LEAD = "[from his phone] "
+
 
 def photo_message(description: str | None, words: str) -> str:
     if description:
@@ -55,7 +59,7 @@ def run_phone_turn(turn: PhoneTurn, *, agent, stamp: str, hint: str, effort: str
         if turn.kind == "user":
             log_user(turn.text, "phone")
             agent.run_turn(turn.text, hint=hint, stamp=stamp, effort=effort, force=force,
-                           act=True, speak_aloud=False)
+                           act=True, speak_aloud=False, lead=PHONE_LEAD)
         else:
             log_user(turn.text, "presence")  # Appy's own prompt, not his words
             agent.run_turn(turn.text, hint=hint, stamp=stamp, effort=effort, force=None,

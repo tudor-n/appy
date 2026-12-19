@@ -32,6 +32,8 @@ class WiringTests(unittest.TestCase):
         self.has("turn_done()", block)
         self.has("status.begin_turn(queued=False)", block)
         self.has("reply=phone.reply", block)
+        # the whiteboard tool in a phone turn answers the phone, never a laptop turn
+        self.has("tools.new_turn(words, result_to=(phone.results_for(turn)", block)
         # none of what a turn said at the laptop does
         for absent in ("presence.heard()", "activity.hint", "robots.", "hearing_workaround",
                        "tablet_route(", "phone_route(", "claude.route(", "speaker.wait()"):

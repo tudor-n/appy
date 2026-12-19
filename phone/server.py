@@ -30,6 +30,8 @@ PHOTO_MAX, WAV_MAX, UPLOAD_MAX = 6_000_000, 1_000_000, 25_000_000
 LINGER_S = 2.0
 DRAIN_MAX = 64 * 1024 * 1024
 SAVE_FAILED = "Couldn't save it on the laptop."
+# A wrong or expired code: the phone's own line (tablet.pairing.REFUSED names the tablet)
+PAIR_REFUSED = "That code isn't right, or it ran out. Say \"pair the phone\" to Appy for a new one."
 PROBLEM = "Appy hit a problem."
 
 
@@ -177,8 +179,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._route(path, query)
         except _TooBig:
             self._error(413, "that's too big")
-        except PairingError as exc:
-            self._error(403, str(exc))
+        except PairingError:
+            self._error(403, PAIR_REFUSED)
         except MediaError as exc:
             self._error(413 if "too large" in str(exc) else 400, str(exc))
         except _BadRequest as exc:

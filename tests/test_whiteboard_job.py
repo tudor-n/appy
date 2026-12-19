@@ -229,6 +229,35 @@ class JobTests(unittest.TestCase):
         self.assertTrue(self.store.shown())
         self.assertFalse(wb.busy())
 
+    def test_start_from_a_phone_turn_reads_the_camera_and_answers_the_phone(self):
+        # the whiteboard tool inside a phone turn: the camera's capture, its line to `done`
+        wb = self.make()
+        said = []
+        self.assertTrue(json.loads(wb.start("fifi", done=said.append))["started"])
+        self.assertEqual(self.queued, [])                        # never said aloud on the laptop
+        (line,) = said
+        self.assertIn("filed under Fifi", line)
+        self.assertEqual(len(self.desk.notes), 1)
+        self.assertEqual(len(self.timers.pending), 1)  # the camera is on the board: the reminder
+        self.assertFalse(wb.busy())
+
+    def test_start_from_a_phone_turn_while_busy(self):
+        held, said = [], []
+        wb = self.make(run=lambda fn, *a: held.append((fn, a)))
+        self.assertTrue(json.loads(wb.start())["started"])
+        self.assertTrue(json.loads(wb.start(None, done=said.append))["busy"])
+        self.assertEqual(len(held), 1)
+        fn, a = held[0]
+        fn(*a)
+        self.assertEqual(said, [])
+        self.assertEqual([s for s, _ in self.queued], ["whiteboard"])  # the laptop's own job
+
+    def test_a_laptop_start_still_queues_the_whiteboard_turn(self):
+        wb = self.make()
+        wb.start(None)
+        wb.start()
+        self.assertEqual([s for s, _ in self.queued], ["whiteboard", "whiteboard"])
+
     def test_start_with_while_busy(self):
         held = []
         wb = self.make(run=lambda fn, *a: held.append((fn, a)))

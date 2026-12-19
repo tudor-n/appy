@@ -385,6 +385,7 @@ class Agent:
         tools: bool = True,
         hint: str = "",
         act: bool = True,
+        lead: str = "",
     ):
         """Run one user turn to completion. Never raises on LLM/network errors.
 
@@ -395,6 +396,9 @@ class Agent:
         `hint` (a greeting seed, greeting_seeds.note) goes after the message as its own
         paragraph; like the stamp, it isn't matched for notes. It is taken out of the history
         once the turn is done: it was for this reply only.
+
+        `lead` goes right before `user_text` (a phone turn's "[from his phone] "): like the
+        stamp, it isn't matched for notes, so a note or spec keyed "phone" doesn't attach.
 
         `tools=False` sends tool_choice="none". LM Studio then leaves the schemas out of the
         prompt: a new prefix, a cache miss, ~5 s more (QA 2026-12-09).
@@ -426,7 +430,7 @@ class Agent:
         parts.extend(asides)
         if attached_block:
             parts.append(attached_block)
-        content = "\n\n".join(parts + [user_text] + ([hint] if hint else []))
+        content = "\n\n".join(parts + [lead + user_text] + ([hint] if hint else []))
         if stamp:
             content = f"{stamp} {content}"
         self.messages.append({"role": "user", "content": content})

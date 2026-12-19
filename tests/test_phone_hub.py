@@ -135,9 +135,26 @@ class SendTests(Case):
         self.board.busy = True
         p = self.make()
         p.send(self.meta(mode="whiteboard"), jpeg())
-        self.assertEqual([m["text"] for m in self.msgs(p)],
-                         ["Reading the board…", "Still reading the last one."])
+        self.assertEqual([m["text"] for m in self.msgs(p)], ["Still reading the last one."])
         self.assertEqual(self.turns, [])
+
+    def test_results_for_a_turn_go_to_its_thread(self):
+        # the whiteboard tool, called from a phone turn: its line comes back to that thread
+        p = self.make()
+        done = p.results_for(PhoneTurn("user", "read the whiteboard", "m1", "t7", True))
+        done("the board says x")
+        t = self.turns[0]
+        self.assertEqual((t.kind, t.text, t.thread, t.voice), ("result", "the board says x", "t7", True))
+        self.assertNotEqual(t.id, "m1")
+
+    def test_results_for_never_raises(self):
+        def boom(t):
+            raise RuntimeError("x")
+        p = self.make(submit=boom)
+        with contextlib.redirect_stdout(io.StringIO()):
+            p.results_for(PhoneTurn("user", "w", "m1", "t7", False))("line")
+        m = self.msgs(p)[-1]
+        self.assertEqual((m["kind"], m["thread"]), ("error", "t7"))
 
     def test_whiteboard_off(self):
         p = self.make(whiteboard=None)
@@ -183,6 +200,15 @@ class ReplyTests(Case):
             p.reply(self.turn(True), "Hello")
         m = self.msgs(p)[0]
         self.assertEqual((m["kind"], m["text"], m["audio"]), ("reply", "Hello", None))
+
+    def test_render_giving_nothing_has_no_audio(self):
+        for nothing in (None, np.zeros(0, np.float32)):
+            p = self.make(render=lambda t, nothing=nothing: nothing)
+            with contextlib.redirect_stdout(io.StringIO()):
+                p.reply(self.turn(True), "Hello")
+            m = self.msgs(p)[0]
+            self.assertEqual((m["kind"], m["text"], m["audio"]), ("reply", "Hello", None))
+            self.assertIsNone(p.audio(m["id"]))
 
     def test_empty_reply_is_an_error(self):
         p = self.make()

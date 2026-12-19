@@ -164,7 +164,12 @@ class TestServer(ServerCase):
         status, body = self.call("POST", "/api/phone/pair", {"code": "000000", "name": "x"},
                                  token=None)
         self.assertEqual(status, 403)
-        self.assertIn("error", body)
+        # the phone's own line, never the tablet's "pair the tablet"
+        self.assertEqual(body, {"error": "That code isn't right, or it ran out. Say \"pair the "
+                                         "phone\" to Appy for a new one."})
+        with self.assertRaises(PairingError) as tablet:
+            Pairing(Path(self.tmp.name) / "t.json").redeem("000000", "x")
+        self.assertIn('"pair the tablet"', str(tablet.exception))  # the tablet's is unchanged
 
     def test_wrong_token_is_401(self):
         self.assertEqual(self.call("GET", "/api/phone/projects", token="nope")[0], 401)
@@ -296,13 +301,40 @@ class TestServe(unittest.TestCase):
 
 
 class TestBuild(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        # a build() that forgets `pairing` still never reads the real devices file
+        real = phone.PHONE_DEVICES
+        phone.PHONE_DEVICES = self.tmp / "default-devices.json"
+        self.addCleanup(setattr, phone, "PHONE_DEVICES", real)
+
     def kw(self):
         return dict(submit=lambda t: None, recognize=lambda a: "", describe=lambda b: "",
-                    render=None)
+                    render=None, pairing=Pairing(self.tmp / "devices.json"))
+
+    def test_build_uses_the_pairing_it_is_given(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = phone.build({"APPY_PHONE_HOST": "127.0.0.1", "APPY_PHONE_PHOTOS": d},
+                            tailnet=lambda: None, **self.kw())
+        self.assertEqual(p.pairing.path, self.tmp / "devices.json")
 
     def test_tailnet_self_parses_status_json(self):
         self.assertEqual(phone.tailnet_self(fake_run()),
                          {"ip": "100.105.113.82", "names": {"yeyeye", "yeyeye.tail1.ts.net"}})
+
+    def test_magicdns_short_name_from_the_dns_name(self):
+        # MagicDNS names a machine by its DNS name's first label, which needn't be its HostName
+        status = {"BackendState": "Running",
+                  "Self": {"HostName": "Yeyeye-Laptop", "DNSName": "yeyeye.tail1234.ts.net.",
+                           "TailscaleIPs": ["100.105.113.82"]}}
+        names = phone.tailnet_self(fake_run(status))["names"]
+        self.assertEqual(names, {"Yeyeye-Laptop", "yeyeye.tail1234.ts.net", "yeyeye"})
+        self.assertIsNone(g(host="yeyeye:8005", allowed_hosts={"100.105.113.82", *names}))
+        no_dns = {"BackendState": "Running",
+                  "Self": {"HostName": "yeyeye", "TailscaleIPs": ["100.105.113.82"]}}
+        self.assertEqual(phone.tailnet_self(fake_run(no_dns))["names"], {"yeyeye"})
 
     def test_tailnet_self_none_when_down(self):
         self.assertIsNone(phone.tailnet_self(fake_run(fail=FileNotFoundError())))

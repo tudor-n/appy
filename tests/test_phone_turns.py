@@ -4,7 +4,7 @@ import io
 import unittest
 from contextlib import redirect_stdout
 
-from phone.turns import PhoneTurn, his_words, photo_message, run_phone_turn
+from phone.turns import PHONE_LEAD, PhoneTurn, his_words, photo_message, run_phone_turn
 
 
 class FakeAgent:
@@ -36,9 +36,17 @@ class RunPhoneTurnTests(unittest.TestCase):
         ((text, kwargs),) = agent.calls
         self.assertEqual(text, "turn the lamp on")
         self.assertEqual(kwargs, {"hint": "(sir)", "stamp": "[10:00 AM]", "effort": "none",
-                                  "force": "FORCED", "act": True, "speak_aloud": False})
+                                  "force": "FORCED", "act": True, "speak_aloud": False,
+                                  "lead": "[from his phone] "})
+        self.assertEqual(PHONE_LEAD, "[from his phone] ")  # he's away from the laptop
         self.assertEqual(logged, [("turn the lamp on", "phone")])
         self.assertEqual(replies, [(turn, "On it.")])
+
+    def test_a_photo_turn_is_marked_too(self):
+        text = photo_message("a cat", "whose?")
+        _, _ = self.run_one(PhoneTurn("user", text, "m1", "t1", False), agent := FakeAgent())
+        ((said, kwargs),) = agent.calls
+        self.assertEqual((said, kwargs["lead"]), (text, PHONE_LEAD))
 
     def test_result_turn_only_talks(self):
         turn, agent = PhoneTurn("result", "[whiteboard] filed 3 to-dos", "m2", "t1", True), FakeAgent()
@@ -48,6 +56,7 @@ class RunPhoneTurnTests(unittest.TestCase):
         self.assertFalse(kwargs["act"])
         self.assertIsNone(kwargs["force"])  # a forced call would act
         self.assertFalse(kwargs["speak_aloud"])
+        self.assertNotIn("lead", kwargs)  # Appy's own prompt, not something he sent
         self.assertEqual(logged, [("[whiteboard] filed 3 to-dos", "presence")])  # Appy's own prompt
         self.assertEqual(replies, [(turn, "On it.")])
 

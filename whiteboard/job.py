@@ -1,6 +1,7 @@
 """The whiteboard job: "grab the whiteboard" starts it and returns at once; it runs in the
 background (a good run is ~15-30 s, a bad one over a minute), one at a time, and ends with one
-self-started turn (source "whiteboard") whatever happened.
+self-started turn (source "whiteboard") whatever happened; one started from the phone (its photo,
+or the tool in a phone turn) hands that line back to the phone instead.
 
 The steps: frames (whiteboard/frames.py) -> the sharpest -> where's the board? -> straighten (or
 cut out) and clean (board.py) -> Gemma reads it (read.py) -> to-dos -> diagrams drawn
@@ -133,14 +134,20 @@ class Whiteboard:
         with self._lock:
             return self._busy
 
-    def start(self, project: str | None = None) -> str:
-        """The tool: starts the job (`project`: a desk slug, None for General) and returns."""
+    def start(self, project: str | None = None,
+              done: Callable[[str], None] | None = None) -> str:
+        """The tool: starts the job (`project`: a desk slug, None for General) and returns.
+        `done`: the tool ran in a phone turn, so the turn's line goes there (back to the phone),
+        as start_with's does, instead of a self-started turn said on the laptop."""
         with self._lock:
             if self._busy:
                 return json.dumps(BUSY)
             self._busy = True
         print(f"[whiteboard] capture started (project: {project or 'general'})")
-        self._run(self._job, project)
+        if done is None:
+            self._run(self._job, project)
+        else:
+            self._run(self._job, project, None, done)
         return json.dumps(STARTED)
 
     def start_with(self, frame: np.ndarray, project: str | None,

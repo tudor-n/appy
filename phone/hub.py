@@ -134,19 +134,25 @@ class Phone:
         if self._whiteboard is None:
             self._post(thread, "error", "The whiteboard reader is off.")
             return
-        self._post(thread, "status", "Reading the board…")
-
-        def done(line: str) -> None:
-            self._deliver(PhoneTurn("result", line, uuid.uuid4().hex, thread, voice))
-
         try:
-            started = self._whiteboard.start_with(frame, project, done)
+            started = self._whiteboard.start_with(frame, project, self._results_to(thread, voice))
         except Exception as exc:
             print(f"[phone] whiteboard failed to start: {type(exc).__name__}: {exc}")
             self._post(thread, "error", "The whiteboard reader is off.")
             return
-        if not started:
-            self._post(thread, "status", "Still reading the last one.")
+        # the job runs on its own thread for 15 s or more: this comes well before its result
+        self._post(thread, "status", "Reading the board…" if started else
+                   "Still reading the last one.")
+
+    def results_for(self, turn: PhoneTurn) -> Callable[[str], None]:
+        """Where a background job's line for `turn` goes: a "result" turn on its thread, with
+        its voice flag (the whiteboard tool, when the model reads the board in a phone turn)."""
+        return self._results_to(turn.thread, turn.voice)
+
+    def _results_to(self, thread: str, voice: bool) -> Callable[[str], None]:
+        def done(line: str) -> None:
+            self._deliver(PhoneTurn("result", line, uuid.uuid4().hex, thread, voice))
+        return done
 
     # -- what Appy says to the phone -----------------------------------------------------------
     def reply(self, turn: PhoneTurn, text: str) -> None:
@@ -161,7 +167,10 @@ class Phone:
         url = None
         if turn.voice and self._render is not None:
             try:
-                wav = encode_wav(self._render(text))
+                samples = self._render(text)
+                if samples is None or len(samples) == 0:  # Kokoro gave nothing: no 1-sample WAV
+                    raise ValueError("no audio")
+                wav = encode_wav(samples)
                 with self._cond:
                     self._audio[msg_id] = (wav, self._clock() + AUDIO_TTL_S)
                 url = f"/api/phone/audio/{msg_id}.wav"
