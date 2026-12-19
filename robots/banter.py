@@ -29,6 +29,7 @@ when it doesn't answer, and the gate before it (a line that neither names him no
 him is never sent, so it costs no call). An order of Appy's own is still found in code (gesture_order).
 The wording is the model's; `hint()` is the framing it gets on turns that are about Dummy.
 """
+import random
 import re
 import threading
 import time
@@ -110,6 +111,7 @@ _GESTURE = re.compile(r"^(?:give\s+(?:us|me|him|tudor)\s+a\s+|do\s+(?:a|your|the
 # it), so an order goes as his phrase for that gesture. Nod and shake have none that is safe ("Dummy,
 # nod" is heard as "cancel").
 _PHRASE = {"wave": "Dummy, wave", "bow": "Dummy, take a bow", "dance": "Dummy, dance"}
+TRICKS = tuple(_PHRASE.values())  # what OWN_HINT offers: his own phrases, so tag() finds them
 _SENTENCE = re.compile(r"[^.!?]+[.!?]*")
 
 HINT = ("About Dummy, the robot arm on the workbench: honestly, you'd rather have another robot. You "
@@ -118,9 +120,12 @@ HINT = ("About Dummy, the robot arm on the workbench: honestly, you'd rather hav
 # Appy's own order is found in its reply (tag), so the model has to be asked for one: without this it
 # never bossed him (19 Dec, none in Dummy's whole log). Said, not sent with the dummy tool: the tool
 # goes as Tudor's request, which Dummy never refuses.
-OWN_HINT = (" If it fits, boss him into a trick, as a joke, said to him in your reply: \"Dummy, wave\", "
-            "\"Dummy, take a bow\" or \"Dummy, dance\" (not with the dummy tool). He may refuse if he's "
-            "sulking.")
+# One trick per offer, never the last one, and only on some turns: offered all three on every turn,
+# the model took it every time with the same words ("Dummy, since you're such a good boy, take a bow!"
+# on reply after reply, live 19 Dec)
+OWN_HINT = (" If it fits, boss him into a trick, as a joke, said to him in your reply: \"{trick}\" (not "
+            "with the dummy tool). He may refuse if he's sulking.")
+OWN_OFFER_CHANCE = 0.35  # the share of turns about him that offer a trick, while its gap is open
 
 
 def _sentences(text: str) -> list[str]:
@@ -139,8 +144,10 @@ def gesture_order(text: str) -> str | None:
 
 class Banter:
     def __init__(self, clock: Callable[[], float] = time.monotonic, chatty: bool | str = False,
-                 classify: Callable[[str, str], str | None] | None = None):
+                 classify: Callable[[str, str], str | None] | None = None, rng=None):
         self.clock = clock
+        self.rng = rng or random.Random()
+        self.trick_last: str | None = None  # the trick offered last (never twice running)
         # the model's verdict on a line (robots/tone.IntentClassifier); None: the regexes only
         self.classify = classify
         self.lock = threading.Lock()  # tag() runs on Robots' send worker; hint() on the turn's thread
@@ -176,7 +183,15 @@ class Banter:
         """The framing for a turn about Dummy, with whether a dig is welcome right now, and a trick to
         boss him into when Appy's own order would go."""
         return HINT + (" A light dig at him is fine." if self.tease_ok() else
-                       " Don't tease him this time.") + (OWN_HINT if self.own_ok() else "")
+                       " Don't tease him this time.") + self._trick_offer()
+
+    def _trick_offer(self) -> str:
+        """OWN_HINT with one trick, on OWN_OFFER_CHANCE of the turns while the order's gap is open."""
+        if not self.own_ok() or self.rng.random() >= OWN_OFFER_CHANCE:
+            return ""
+        trick = self.rng.choice([t for t in TRICKS if t != self.trick_last] or list(TRICKS))
+        self.trick_last = trick
+        return OWN_HINT.format(trick=trick)
 
     def judge(self, reply: str, context: str = "") -> str | None:
         """The model's verdict on a line (TEASE, PRAISE, ABOUT or NOT_ABOUT), or None: no classifier,

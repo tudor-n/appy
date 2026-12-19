@@ -18,7 +18,7 @@ import random
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from typing import Callable
 
 from robots.dummy import Dummy
@@ -63,6 +63,8 @@ RALLY_ASK = {"appy_tease": "a light dig at him", "appy_praise": "a real complime
 SPAR_QUIET_S = {"test": (60.0, 90.0), "max": (20.0, 30.0)}
 SPAR_TICK_S = 5.0
 SPAR_STALE_S = 150.0
+SAID_KEEP = 10  # Appy's last lines to Dummy, listed on turns about him (6 let the stock lines back in)
+SAID_CHARS = 160  # each cut to this
 CHATTY_ENV = "APPY_ROBOTS_CHATTY"
 CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you and Dummy spar every "
                  "minute or so instead of every quarter to full hour. If Tudor asks about it, or why "
@@ -209,6 +211,8 @@ class Robots:
         self._turn_running = False
         self.quiet_since = clock()  # the last line either way, turn, or chatty switch
         self._spar_wait: float | None = None  # this quiet spell's length, drawn when first needed
+        # what Appy last said to or about Dummy, listed on turns about him (_not_these)
+        self.said: deque[str] = deque(maxlen=SAID_KEEP)
 
     @classmethod
     def build(cls, power_strip, mode, queue_turn, put_heard=None, env=os.environ,
@@ -353,15 +357,35 @@ class Robots:
     def hint(self, text: str, source: str) -> str:
         """The framing for a turn about Dummy (banter, while he's there), else ""."""
         if source == "robot" and self.spar_turns.get(text) and self.mode() == "banter":
-            return HINT + " It's gone quiet between you two: start something with him, in character."
+            return (HINT + " It's gone quiet between you two: start something with him, in character."
+                    + self._not_these())
         # only his turns and Dummy's reports: an opener or a news line of Appy's own that names
         # Dummy ("Dummy and the USB ports are still on") isn't banter (QA 12 Dec)
         if source == "robot" and self.rally_turns.get(text) and self.mode() == "banter":
-            return HINT + " You two are going at it: answer him back, in character."
+            return HINT + " You two are going at it: answer him back, in character." + self._not_these()
         if (self.mode() != "banter" or self.dummy is None or self.pump is None or not self.pump.up
                 or self._live_off() or not self._dummy_turn(text, source)):
             return ""
-        return self.banter.hint()
+        return self.banter.hint() + self._not_these()
+
+    def _remember(self, reply: str) -> None:
+        """A line Appy said to or about Dummy: the newest of SAID_KEEP, each once."""
+        line = " ".join((reply or "").split())
+        if not line:
+            return
+        if line in self.said:
+            self.said.remove(line)
+        self.said.append(line)
+
+    def _not_these(self) -> str:
+        """Appy's last lines to Dummy, for the hint: live 19 Dec, near-identical rally prompts got the
+        same answer copied from the history, word for word."""
+        if not self.said:
+            return ""
+        lines = "; ".join(f'"{s if len(s) <= SAID_CHARS else s[:SAID_CHARS].rstrip() + "..."}"'
+                          for s in self.said)
+        return (f" You've said these to him lately, so not these again, and don't open the same way: "
+                f"{lines}.")
 
     @staticmethod
     def _dummy_turn(text: str, source: str) -> bool:
@@ -394,6 +418,7 @@ class Robots:
             return
         takes = getattr(self.dummy.link, "talk_intents", ())
         if rally is not None:  # answering him back
+            self._remember(reply)
             reply_to, kind_asked = rally
 
             def answer_back():
@@ -418,6 +443,8 @@ class Robots:
             return
         # Tudor's line about him, or his job's result ("[robot] Dummy finished ...": "he" is him)
         about = names_robot(text or "") == "dummy"
+        if source in TUDOR_SOURCES:  # what he said to Tudor about him counts (a job's result doesn't)
+            self._remember(reply)
         tudor_asked = self._tudor_asked
 
         def send():
