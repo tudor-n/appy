@@ -196,6 +196,30 @@ class HotwordTests(unittest.TestCase):
             self.assertEqual(ear._recognize(self.audio), "Play Kiss.")
         self.assertEqual(self.calls[0]["hotwords"], "Kiss, Prince, Radiohead")
 
+    def test_recognize_is_serialised(self):
+        import threading
+        import time
+        from types import SimpleNamespace
+        ear = self.make_ear("Hello.")
+        events, lock = [], threading.Lock()
+
+        def transcribe(audio, **kwargs):
+            with lock:
+                events.append("in")
+            time.sleep(0.05)
+            with lock:
+                events.append("out")
+            return [SimpleNamespace(text="Hello.")], None
+
+        ear.asr = SimpleNamespace(transcribe=transcribe)
+        threads = [threading.Thread(target=ear.recognize, args=(self.audio,)) for _ in range(2)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(events, ["in", "out", "in", "out"])
+
     def test_no_hotwords_by_default(self):
         ear = self.make_ear("Hello.")
         with contextlib.redirect_stdout(io.StringIO()):

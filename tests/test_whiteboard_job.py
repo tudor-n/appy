@@ -43,10 +43,13 @@ def png() -> bytes:
 
 
 class FakeCamera:
-    def __init__(self, frames=None, error=None, preview=None):
+    def __init__(self, frames=None, error=None, preview=None, raise_on_grab=False):
         self.frames, self.error, self.previews = frames, error, list(preview or [])
+        self.raise_on_grab = raise_on_grab
 
     def grab(self):
+        if self.raise_on_grab:
+            raise AssertionError("the camera must not be used")
         if self.error:
             raise CaptureError(self.error)
         return self.frames if self.frames is not None else [scene(), scene()]
@@ -212,6 +215,37 @@ class JobTests(unittest.TestCase):
         fn(*a)
         self.assertFalse(wb.busy())
         self.assertTrue(json.loads(wb.start())["started"])
+
+    def test_start_with_a_phone_photo(self):
+        wb = self.make(camera=FakeCamera(raise_on_grab=True))   # the camera is never used
+        said = []
+        self.assertTrue(wb.start_with(scene(), "fifi", said.append))
+        self.assertEqual(self.queued, [])                        # not a self-started turn
+        self.assertIn("filed under Fifi", said[0])
+        self.assertEqual(self.timers.pending, [])                # no "camera's still on the board"
+        self.assertEqual(len(self.cards), 1)
+        self.assertEqual(len(self.desk.notes), 1)
+        self.assertEqual(self.copyable.recent()[1], "whiteboard")
+        self.assertTrue(self.store.shown())
+        self.assertFalse(wb.busy())
+
+    def test_start_with_while_busy(self):
+        held = []
+        wb = self.make(run=lambda fn, *a: held.append((fn, a)))
+        said = []
+        self.assertTrue(wb.start_with(scene(), None, said.append))
+        self.assertFalse(wb.start_with(scene(), None, said.append))
+        self.assertEqual(len(held), 1)
+        self.assertEqual(said, [])
+        fn, a = held[0]
+        fn(*a)
+        self.assertEqual(len(said), 1)
+
+    def test_start_with_not_a_board(self):
+        said = []
+        self.make().start_with(clutter(), None, said.append)
+        self.assertIn(NOT_A_BOARD, said[0])
+        self.assertEqual(self.queued, [])
 
     def test_general_when_no_project(self):
         self.desk.note = {"kind": "note", "project": None, "title": "General", "body_lines": 3}

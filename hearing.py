@@ -142,6 +142,8 @@ class Heard(str):
 
 
 class Ear:
+    _asr_lock = threading.Lock()  # one Whisper run at a time: the mic loop and the phone share it
+
     def __init__(self, on_speech_start=None, on_speech_discarded=None, utterance_cap=None):
         """on_speech_start fires when speech begins; on_speech_discarded fires if that
         speech is then thrown away (too quiet, or filtered as a hallucination).
@@ -351,7 +353,7 @@ class Ear:
 
     def _transcribe(self, audio_array: np.ndarray, utterance: int):
         try:
-            text = self._recognize(audio_array)
+            text = self.recognize(audio_array)
         except Exception as e:
             print(f"[hearing] transcription failed: {e}", flush=True)
             text = None
@@ -367,6 +369,11 @@ class Ear:
     def set_hotwords(self, hotwords: str | None) -> None:
         """Bias Whisper towards these names (comma-separated), e.g. Tudor's artists."""
         self.hotwords = hotwords or None
+
+    def recognize(self, audio_array: np.ndarray) -> str | None:
+        """The text in `audio_array` (16 kHz mono float32), or None. Safe from any thread."""
+        with self._asr_lock:
+            return self._recognize(audio_array)
 
     def _recognize(self, audio_array: np.ndarray) -> str | None:
         if np.abs(audio_array).mean() < 0.004:

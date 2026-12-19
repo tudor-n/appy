@@ -108,6 +108,11 @@ class CutTests(unittest.TestCase):
         look.describe(client, "gemma", b"jpeg", "the screen", None)
         self.assertEqual(client.options, {"max_retries": 0, "timeout": look.TIMEOUT_S})
 
+    def test_describe_takes_another_prompt(self):
+        client = FakeClient()
+        look.describe(client, "gemma", b"jpeg", "a photo", None, prompt="PHOTO {what}{app}")
+        self.assertEqual(client.calls[0]["messages"][0]["content"][0]["text"], "PHOTO a photo")
+
     def test_a_model_that_never_answers_is_asked_once(self):
         import openai
         server = socket.socket()
