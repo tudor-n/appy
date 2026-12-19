@@ -172,15 +172,23 @@ class RallyTests(unittest.TestCase):
         r.on_dummy_event(report(6, 1))
         self.assertEqual(r.rally_last, "appy_tease")
 
-    def test_answering_him_back_is_said_to_him_not_tudor(self):
-        # live 18 Dec: "Don't give me that look, sir. You know you're just a glorified arm" and
-        # "Careful, boss, or he'll start thinking he's actually useful" went to Dummy as answers
+    def test_answering_him_back_may_be_an_aside_to_tudor(self):
+        # Tudor, review of #92: an aside ("Careful, or he'll start thinking he's actually useful") is
+        # fine. Live (exp/intent-tag): no title note on these turns is what keeps "sir" off Dummy
+        # (0/58), with no "no sir or boss" line; asides to Tudor still came in 13-30%
         for ended in (False, True):
             r, _, turns, _ = make()
             r.on_dummy_event(report(7, 1, ended=ended))
-            self.assertIn("talking to Dummy here, not Tudor: no sir or boss", turns[-1])
-            self.assertIn("said to him by name", turns[-1])
-            self.assertNotIn("about him by name", turns[-1])
+            self.assertIn("said to him, or to Tudor about him", turns[-1])
+            self.assertNotIn("sir or boss", turns[-1])
+            self.assertNotIn("by name", turns[-1])
+
+    def test_praise_is_asked_for_as_a_real_compliment(self):
+        # live (exp/intent-tag): "a grudging compliment" got real ones on 33% of lines, this 48%
+        r, _, turns, _ = make()
+        r.rally_kinds = ("appy_praise",)
+        r.on_dummy_event(report(7, 1))
+        self.assertIn("a real compliment, grudging in tone, no jab", turns[-1])
 
     def test_turns_answering_him_get_no_title(self):
         # main.py leaves out address.py's "call him 'sir'" note on these: "him" read as Dummy

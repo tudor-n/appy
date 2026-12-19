@@ -52,7 +52,7 @@ CHATTY_LEVELS = tuple(REPORT_GAPS)
 RALLY_CHANCE = {"off": (0.3, 0.1), "test": (0.7, 0.5, 0.3), "max": (0.95, 0.85, 0.7, 0.55, 0.4)}
 LAST_WORD_CHANCE = {"off": 0.15, "test": 0.4, "max": 0.7}
 RALLY_KINDS = ("appy_tease", "appy_praise", "appy_tease", "appy_about")
-RALLY_ASK = {"appy_tease": "a light dig at him", "appy_praise": "a grudging compliment",
+RALLY_ASK = {"appy_tease": "a light dig at him", "appy_praise": "a real compliment, grudging in tone, no jab",
              "appy_about": "a dry remark about him, no dig"}
 CHATTY_ENV = "APPY_ROBOTS_CHATTY"
 CHATTY_PROMPT = ("Testing: chatty test mode is on (APPY_ROBOTS_CHATTY=1): you and Dummy spar every "
@@ -112,19 +112,19 @@ def report_text(kind: str, what: str, ev: dict) -> str:
             f"one short line what went wrong, in plain words. No greeting.")
 
 
-# A rally's answer goes to Dummy, so it's said to him: "sir" and "boss" are Tudor's (live 18 Dec:
-# "Don't give me that look, sir. You know you're just a glorified arm", "Careful, boss, or he'll
-# start thinking he's actually useful" as answers to Dummy)
-TO_DUMMY = "You're talking to Dummy here, not Tudor: no sir or boss."
+# A rally's answer goes to Dummy: said to him, or to Tudor about him (an aside like "Careful, or he'll
+# start thinking he's actually useful" is fine: Tudor, review of #92). What kept "sir"/"boss" off
+# Dummy live was leaving out the title note on these turns (answers_dummy): 0/58, vs 32-56% with it
+TO_WHOM = "said to him, or to Tudor about him"
 
 
 def rally_text(ev: dict, kind: str) -> str:
     """A rally's turn: answer his report back (sent to him with reply_to)."""
     if ev.get("ended"):
         return (f"[robot] {_report_head(ev)}, and that's him done with it. Have the last word in one "
-                f"short line: {RALLY_ASK[kind]}, said to him by name. {TO_DUMMY} No greeting.")
+                f"short line: {RALLY_ASK[kind]}, {TO_WHOM}. No greeting.")
     return (f"[robot] {_report_head(ev)}. You two are going at it: answer him back in one short "
-            f"line, {RALLY_ASK[kind]}, said to him by name. {TO_DUMMY} No greeting.")
+            f"line, {RALLY_ASK[kind]}, {TO_WHOM}. No greeting.")
 
 
 def _report_head(ev: dict) -> str:
