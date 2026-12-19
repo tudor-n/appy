@@ -43,11 +43,15 @@ impl App {
                 s.finish_active_status();
                 s.state = AppyState::Listening;
             }
-            BackendEvent::Transcript { text, is_final } => {
+            BackendEvent::Transcript { text, is_final, origin } => {
                 s.state = AppyState::Listening;
                 if is_final {
                     self.ui.input.buffer.set_text("");
-                    self.ui.chat.push_bubble(&text, true);
+                    if origin.as_deref() == Some("phone") {
+                        self.ui.chat.push_phone_bubble(&text);
+                    } else {
+                        self.ui.chat.push_bubble(&text, true);
+                    }
                     s.message_count += 1;
                 } else {
                     self.ui.input.buffer.set_text(&text);

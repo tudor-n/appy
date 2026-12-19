@@ -147,6 +147,10 @@ scrollbar slider {
     font-weight: 600;
     margin-bottom: 2px;
 }
+/* A message sent from the phone app: his black bubble, so a lighter header */
+.bubble-user .bubble-head {
+    color: #aeaeb2;
+}
 .bubble-tablet.copied .bubble-head {
     color: #248a3d;
 }

@@ -121,9 +121,12 @@ pub enum BackendEvent {
     /// The mic heard the start of speech.
     Wake,
     /// What the user said. `is_final: false` is reserved for live partial transcripts.
+    /// `origin` is `"phone"` for a message sent from the phone app (wire name `from`).
     Transcript {
         text: String,
         is_final: bool,
+        #[serde(default, rename = "from")]
+        origin: Option<String>,
     },
     Status {
         state: AppyState,
@@ -891,6 +894,19 @@ mod tests {
         let ev: BackendEvent =
             serde_json::from_str(r#"{"type":"note","id":"n-2","text":"x"}"#).unwrap();
         assert!(matches!(ev, BackendEvent::Note { ref at, .. } if at.is_empty()));
+    }
+
+    #[test]
+    fn parses_transcript_from_the_phone() {
+        let ev: BackendEvent = serde_json::from_str(
+            r#"{"type":"transcript","text":"hi","is_final":true,"from":"phone"}"#,
+        )
+        .unwrap();
+        assert!(matches!(ev, BackendEvent::Transcript { ref text, is_final: true, ref origin }
+            if text == "hi" && origin.as_deref() == Some("phone")));
+        let ev: BackendEvent =
+            serde_json::from_str(r#"{"type":"transcript","text":"hi","is_final":true}"#).unwrap();
+        assert!(matches!(ev, BackendEvent::Transcript { origin: None, .. }));
     }
 
     #[test]

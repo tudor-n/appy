@@ -18,7 +18,7 @@ Python and Rust lists of expressions, efforts or states drift apart.
 | `type`       | Fields                                   | Meaning |
 |--------------|------------------------------------------|---------|
 | `wake`       | —                                        | The mic heard speech start. The mascot switches to its listening face. |
-| `transcript` | `text`, `is_final` (bool)                | What the user said. `is_final: false` is reserved for live partial transcripts (shown in the input field); the backend currently only sends final ones. |
+| `transcript` | `text`, `is_final` (bool), `from` (optional) | What the user said. `is_final: false` is reserved for live partial transcripts (shown in the input field); the backend currently only sends final ones. `from: "phone"` marks a message sent from the phone app (his words, or `(photo)` for a photo sent without any): its bubble gets a small "from the phone" header. Absent for what the mic heard. |
 | `status`     | `state`, `label`                         | See states below. Busy states (`booting`, `thinking`, `compacting`) add an animated pill to the chat, e.g. "thinking..." → "thought for 3s". |
 | `response`   | `text`, `expression` (optional)          | A reply bubble. `expression` sets the mascot's face. |
 | `effort`     | `value`                                  | Current reasoning effort; sent on connect and after every change so all UIs agree. |

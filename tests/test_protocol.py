@@ -118,6 +118,23 @@ class ProtocolDriftTests(unittest.TestCase):
         self.assertEqual(fields | {"type"}, set(payload))
         self.assertEqual(payload["type"], snake("Note"))
 
+    def test_transcript_from_field(self):
+        from ui_bridge import UiBridge
+
+        sent = []
+        bridge = UiBridge()
+        bridge.emit = sent.append
+        bridge.transcript("hi", is_final=True, origin="phone")
+        bridge.transcript("hello")
+        self.assertEqual(sent, [
+            {"type": "transcript", "text": "hi", "is_final": True, "from": "phone"},
+            {"type": "transcript", "text": "hello", "is_final": True}])  # unchanged for his voice
+        src = PROTOCOL_RS.read_text()
+        block = re.search(r"\n    Transcript \{(.*?)\n    \},", src, re.DOTALL)
+        self.assertIsNotNone(block, "BackendEvent::Transcript not found in protocol.rs")
+        self.assertIn('#[serde(default, rename = "from")]', block.group(1))
+        self.assertIn("origin: Option<String>,", block.group(1))
+
     def test_usage_card_matches_rust_widget(self):
         import tempfile
         from pathlib import Path

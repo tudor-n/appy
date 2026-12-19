@@ -196,8 +196,12 @@ class UiBridge:
     def wake(self):
         self.emit({"type": "wake"})
 
-    def transcript(self, text: str, is_final: bool = True):
-        self.emit({"type": "transcript", "text": text, "is_final": is_final})
+    def transcript(self, text: str, is_final: bool = True, origin: str | None = None):
+        """What he said; `origin` "phone" when it came from the phone (the bubble says so)."""
+        payload = {"type": "transcript", "text": text, "is_final": is_final}
+        if origin:
+            payload["from"] = origin
+        self.emit(payload)
 
     def status(self, state: str, label: str = ""):
         self.last_status = {"type": "status", "state": state, "label": label or state}

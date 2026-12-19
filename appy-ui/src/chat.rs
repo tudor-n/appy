@@ -108,6 +108,15 @@ impl ChatLog {
     }
 
     pub fn push_bubble(&self, text: &str, from_user: bool) {
+        self.push_headed_bubble(text, from_user, None);
+    }
+
+    /// A message he sent from the phone app: his own bubble, headed "from the phone".
+    pub fn push_phone_bubble(&self, text: &str) {
+        self.push_headed_bubble(text, true, Some(PHONE_HEAD));
+    }
+
+    fn push_headed_bubble(&self, text: &str, from_user: bool, head: Option<&str>) {
         let bubble = GtkBox::new(Orientation::Vertical, 2);
         bubble.add_css_class("bubble");
         bubble.add_css_class(if from_user {
@@ -135,6 +144,11 @@ impl ChatLog {
             .build();
         time_label.add_css_class("bubble-time");
 
+        if let Some(head) = head {
+            let head = Label::builder().label(head).xalign(0.0).build();
+            head.add_css_class("bubble-head");
+            bubble.append(&head);
+        }
         bubble.append(&msg_label);
         bubble.append(&time_label);
         self.push(&bubble);
@@ -538,6 +552,9 @@ pub fn format_live_dots(word: &str, step: u128) -> String {
         _ => format!("{word}..."),
     }
 }
+
+/// The header of a message sent from the phone app.
+pub const PHONE_HEAD: &str = "from the phone";
 
 /// The header of a tablet note's bubble.
 pub fn tablet_note_head(at: &str, copied: bool) -> String {
