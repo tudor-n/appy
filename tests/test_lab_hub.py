@@ -563,6 +563,9 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(self.get(f"/api/tablet/hub/drops/{hidden['id']}")[0], 404)
         self.assertEqual(self.get(f"/api/tablet/hub/drops/{image['id']}/{hidden['file']}")[0], 404)
         self.assertEqual(self.get("/api/tablet/hub/drops/..%2Findex.json")[0], 404)
+        # pruned between finding it and reading it (something new was shown): a 404, not a 500
+        with mock.patch.object(h, "drop", return_value=self.t.store.root / "gone.jpg"):
+            self.assertEqual(self.get(f"/api/tablet/hub/drops/{image['id']}")[0], 404)
         self.t.lab_hub = None
         self.assertEqual(self.get(f"/api/tablet/hub/drops/{image['id']}")[0], 404)
 
