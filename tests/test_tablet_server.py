@@ -333,6 +333,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(resp.getheader("Content-Type"), "image/jpeg")
         self.assertEqual(self.call("GET", "/api/tablet/shown/index.json")[0], 404)
+        kept = self.t.store.add_image("look", png(), show=False)  # Appy's own, never shown
+        self.assertEqual(self.call("GET", f"/api/tablet/shown/{kept['file']}")[0], 404)
 
     def test_requests_and_waiting_for_the_answer(self):
         status, body, _ = self.call("POST", "/api/requests", {"title": "Arm", "items": ["a"],

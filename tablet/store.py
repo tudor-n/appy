@@ -90,10 +90,12 @@ class ShownStore:
             return dict(max(mine, key=lambda i: i["seq"])) if mine else None
 
     def path_of(self, name: str) -> Path | None:
-        """The file of an image (for the server), only if an item names it."""
+        """The file of an image (for the server), only if an item on SHOWN names it: a screenshot
+        kept without being shown is never served, even to a paired device that guesses its name."""
         with self._lock:
-            names = {i.get("file") for i in self._items}
-            names |= {b.get("file") for i in self._items for b in i.get("blocks") or ()}
+            on = self.shown()
+            names = {i.get("file") for i in on}
+            names |= {b.get("file") for i in on for b in i.get("blocks") or ()}
         if not name or name not in names or "/" in name or name.startswith("."):
             return None
         path = self.root / name
