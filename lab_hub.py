@@ -45,7 +45,6 @@ UI_ACTIONS = ("user_text", "set_effort", "compact", "memory_decision", "memory_u
               "memory_auto_approve", "desk_done", "desk_undone", "desk_open", "desk_projects",
               "desk_undo", "usage_card_closed")
 SWITCH_S = 120.0        # a switch still "switching" after this is given up on
-DROPS = 20              # the tablet's SHOWN list keeps at most this many (tablet/store.py SHOWN_MAX)
 # Where a drop came from, by the ShownStore kind that made it: a "look" is a screenshot of the
 # workstation's screen, a "whiteboard" a photo of the lab's whiteboard read by whiteboard/, a
 # "text" what Appy wrote with show_on_tablet. Nothing arrives from the phone yet.
@@ -338,8 +337,9 @@ def drops_card(shown: list) -> dict:
     recently shown first. A drop is one of those items. `seq` goes up each time something is
     shown (or shown again), so the board can tell which it hasn't opened yet; Appy doesn't know
     what the board has opened."""
+    from tablet.store import SHOWN_MAX  # here: lab_hub doesn't load OpenCV for the other cards
     items = []
-    for it in shown[:DROPS]:
+    for it in shown[:SHOWN_MAX]:
         kind = it.get("kind") or ""
         row = {"id": it.get("id") or "", "kind": kind, "type": drop_type(it),
                "caption": it.get("caption") or "", "from": DROP_FROM.get(kind, kind),
