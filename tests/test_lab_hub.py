@@ -492,6 +492,149 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(lab_hub.strip_switch(None, strip, "led", True), "there's no LED strip")
 
 
+class WakeTests(unittest.TestCase):
+    """Dummy's wake-up from the board. Fakes only: the real one moves the arm."""
+
+    def make(self, result=None, block=None):
+        calls = []
+
+        def waker():
+            calls.append("wake")
+            if block is not None:
+                block.wait(5)
+            if isinstance(result, Exception):
+                raise result
+            return result or {"ok": True, "job": 11, "steps": ["power on", "live on"]}
+        h, clock = hub({"dummy": lambda: {"up": False}})
+        h._waker = waker
+        forgot = []
+        h.after_wake = lambda: forgot.append(True)
+        h.refresh(force=True)
+        return h, calls, forgot
+
+    def settle(self, h):
+        for _ in range(100):
+            if not h.snapshot()["cards"]["dummy"]["waking"]:
+                return
+            time.sleep(0.02)
+
+    def test_waking_shows_until_it_is_done_then_dummy_is_read_again(self):
+        gate = threading.Event()
+        h, calls, forgot = self.make(block=gate)
+        self.assertEqual(h.snapshot()["cards"]["dummy"],
+                         {"up": False, "can_wake": True, "waking": False, "error": None})
+        h.dummy("wake")
+        self.assertTrue(h.snapshot()["cards"]["dummy"]["waking"])
+        with self.assertRaises(LookupError):
+            h.dummy("wake")  # still going
+        gate.set()
+        self.settle(h)
+        self.assertEqual(calls, ["wake"])
+        self.assertEqual(forgot, [True])
+        self.assertEqual(h.snapshot()["cards"]["dummy"]["error"], None)
+        self.assertEqual(h._sources[0].read_at, 0.0)
+
+    def test_a_failed_wake_says_why(self):
+        h, _, _ = self.make(result={"error": "the arm didn't show up within 20 s"})
+        h.dummy("wake")
+        self.settle(h)
+        self.assertEqual(h.snapshot()["cards"]["dummy"]["error"]["text"], "the arm didn't show up within 20 s")
+        h2, _, _ = self.make(result=RuntimeError("boom"))
+        h2.dummy("wake")
+        self.settle(h2)
+        self.assertEqual(h2.snapshot()["cards"]["dummy"]["error"]["text"], "RuntimeError: boom")
+
+    def test_busy_with_a_voice_wake_or_bedtime_is_a_409_and_says_nothing(self):
+        h, calls, _ = self.make()
+        h.wake_busy = lambda: True
+        with self.assertRaises(LookupError):
+            h.dummy("wake")
+        self.assertEqual(calls, [])
+        # it got busy between the check and the wake-up: Dummy's own lock says so, and the card
+        # shows no error (the other wake-up or bedtime says how it went)
+        h2, _, _ = self.make(result={"error": "I'm already waking him up or putting him to bed", "busy": True})
+        h2.dummy("wake")
+        self.settle(h2)
+        self.assertIsNone(h2.snapshot()["cards"]["dummy"]["error"])
+
+    def test_once_he_is_up_there_is_nothing_to_wake_and_no_old_failure(self):
+        state = {"up": False}
+        h, clock = hub({"dummy": lambda: dict(state)})
+        h._waker = lambda: {"error": "Dummy's app didn't come up within 90 s"}
+        h.refresh(force=True)
+        h.dummy("wake")
+        self.settle(h)
+        self.assertEqual(h.snapshot()["cards"]["dummy"]["error"]["text"], "Dummy's app didn't come up within 90 s")
+        state["up"] = True  # he came up after all (or by hand)
+        h.refresh(force=True)
+        self.assertEqual(h.snapshot()["cards"]["dummy"],
+                         {"up": True, "can_wake": False, "waking": False, "error": None})
+        state["up"] = False
+        h.refresh(force=True)
+        self.assertIsNone(h.snapshot()["cards"]["dummy"]["error"])  # cleared, not back
+
+    def test_a_wake_up_given_up_on_doesnt_flap_the_card(self):
+        first, second = threading.Event(), threading.Event()
+        gates = iter([first, second])
+        h, clock = hub({"dummy": lambda: {"up": False}})
+
+        def waker():
+            next(gates).wait(5)
+            return {"error": "stalled"}
+        h._waker = waker
+        h.refresh(force=True)
+        h.dummy("wake")
+        clock.t += lab_hub.WAKE_S + 1  # given up on: the card stops saying waking
+        self.assertFalse(h.snapshot()["cards"]["dummy"]["waking"])
+        h.dummy("wake")  # a new tap is let through (Dummy's own lock still keeps it to one)
+        self.assertTrue(h.snapshot()["cards"]["dummy"]["waking"])
+        first.set()  # the old one ends: the new one still owns the card
+        time.sleep(0.1)
+        self.assertEqual(h.snapshot()["cards"]["dummy"]["waking"], True)
+        self.assertIsNone(h.snapshot()["cards"]["dummy"]["error"])
+        second.set()
+        self.settle(h)
+        self.assertEqual(h.snapshot()["cards"]["dummy"]["error"]["text"], "stalled")
+
+    def test_only_wake_and_only_when_it_is_on(self):
+        h, calls, _ = self.make()
+        for bad in ("sleep", None, "WAKE"):
+            with self.assertRaises(ValueError):
+                h.dummy(bad)
+        plain, _ = hub({"dummy": lambda: {"up": True}})
+        with self.assertRaises(KeyError):
+            plain.dummy("wake")
+        plain.refresh(force=True)
+        self.assertEqual(plain.snapshot()["cards"]["dummy"], {"up": True})  # no can_wake
+        self.assertEqual(calls, [])
+
+    def test_the_probe_forgets_a_cached_down(self):
+        from tablet.hub import ArmProbe
+        probe = ArmProbe(now=lambda: 0.0)
+        answers = iter([False, True])
+        with mock.patch.object(ArmProbe, "_connect", side_effect=lambda url: next(answers)):
+            self.assertFalse(probe("http://x:1"))
+            self.assertFalse(probe("http://x:1"))  # cached a minute
+            probe.forget()
+            self.assertTrue(probe("http://x:1"))
+
+    def test_build_wires_it_only_with_the_switch(self):
+        robots = SimpleNamespace(dummy=object(), wake_for_hub=lambda: {"ok": True})
+        tablet = FakeTablet()
+        off = lab_hub.build({}, version="jv", tablet=tablet, robots=robots, parse=BuildTests.parse)
+        self.assertIsNone(off._waker)
+        on = lab_hub.build({"APPY_HUB_WAKE": "1"}, version="jv", tablet=tablet, robots=robots,
+                           parse=BuildTests.parse)
+        self.assertIs(on._waker, robots.wake_for_hub)
+        self.assertFalse(on.wake_busy())
+        busy = SimpleNamespace(dummy=object(), wake_for_hub=lambda: {}, dummy_busy=lambda: True)
+        self.assertTrue(lab_hub.build({"APPY_HUB_WAKE": "1"}, version="jv", tablet=tablet, robots=busy,
+                                      parse=BuildTests.parse).wake_busy())
+        no_dummy = lab_hub.build({"APPY_HUB_WAKE": "1"}, version="jv", tablet=tablet,
+                                 robots=SimpleNamespace(dummy=None), parse=BuildTests.parse)
+        self.assertIsNone(no_dummy._waker)
+
+
 class RouteTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -586,6 +729,24 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(self.get(f"/api/tablet/hub/drops/{image['id']}")[0], 404)
         self.t.lab_hub = None
         self.assertEqual(self.get(f"/api/tablet/hub/drops/{image['id']}")[0], 404)
+
+    def test_the_dummy_route(self):
+        h, calls, _ = WakeTests().make()
+        self.t.lab_hub = h
+        self.assertEqual(self.post("/api/tablet/hub/dummy", {"action": "sleep"})[0], 400)
+        self.assertEqual(self.post("/api/tablet/hub/dummy", {"action": "wake"}), (202, {"ok": True}))
+        for _ in range(100):
+            if calls:
+                break
+            time.sleep(0.02)
+        self.assertEqual(calls, ["wake"])
+        h.wake_busy = lambda: True
+        self.assertEqual(self.post("/api/tablet/hub/dummy", {"action": "wake"})[0], 409)
+        self.t.lab_hub = LabHub({})
+        self.assertEqual(self.post("/api/tablet/hub/dummy", {"action": "wake"})[0], 404)
+        args = ("POST", "/api/tablet/hub/dummy", "192.168.0.50", "192.168.0.200:8003", None,
+                "application/json")
+        self.assertEqual(guard(*args, False)[0], 401)
 
     def test_the_drops_need_pairing_from_the_lan(self):
         args = ("GET", "/api/tablet/hub/drops/s1-abc", "192.168.0.50", "192.168.0.200:8003", None, None)

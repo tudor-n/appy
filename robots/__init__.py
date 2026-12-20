@@ -21,7 +21,7 @@ import time
 from collections import Counter, deque
 from typing import Callable
 
-from robots.dummy import Dummy
+from robots.dummy import BUSY as DUMMY_BUSY, Dummy
 from robots.fifi import Fifi
 from robots.intents import is_cheer, robot_request, said_to_dummy, says_parked
 from robots.link import EventPump
@@ -707,6 +707,32 @@ class Robots:
         if r is not None and "error" not in r and not r.get("already"):
             self._register(r.get("job"), "wake", "wake up")
         return r
+
+    def wake_for_hub(self) -> dict:
+        """The Lab Hub's wake-up (POST /api/tablet/hub/dummy, only with APPY_HUB_WAKE=1). It is
+        dummy_power(on=true)'s wake-up and it MOVES THE ARM: his outlets on, his app, Live on,
+        the start pose and a stretch. Run to the end on the caller's thread (the hub's own), so the
+        board shows it as waking until it's done; its outcome is said like the tool's (a turn when
+        he has stretched, or when it failed). Nothing is said when he was already awake, or when a
+        wake-up or bedtime was already running (`busy`: that one says its own outcome). A tap is
+        Tudor's own hand, so focus mode doesn't stop it (focus only keeps the model from driving
+        him)."""
+        if self.dummy is None:
+            return {"error": "Dummy isn't set up."}
+        try:
+            r = self.dummy.wake_up()
+        except Exception as e:  # never leave a wake-up half-handled without a word
+            r = {"error": f"{type(e).__name__}: {e}"}
+        if r.get("error") == DUMMY_BUSY:
+            return {**r, "busy": True}
+        if not r.get("already"):
+            self._wake_then(r)
+        return r
+
+    def dummy_busy(self) -> bool:
+        """A wake-up or bedtime is running (the hub answers a tap with 409 then)."""
+        lock = getattr(self.dummy, "lock", None)
+        return bool(lock is not None and lock.locked())
 
     def _bed_then(self, r: dict) -> None:
         if "error" in r:
