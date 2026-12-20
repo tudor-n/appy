@@ -135,6 +135,19 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(r.wake_for_hub()["error"], "Dummy's app didn't come up within 90 s")
         self.assertIn("90 s", turns[-1])
 
+    def test_the_hubs_wake_says_nothing_when_he_was_up_or_it_was_busy(self):
+        r, dummy, turns, _, _ = make()
+        dummy.wake_answer = {"ok": True, "already": True, "steps": []}
+        self.assertTrue(r.wake_for_hub()["already"])
+        dummy.wake_answer = {"error": "I'm already waking him up or putting him to bed"}
+        self.assertTrue(r.wake_for_hub()["busy"])
+        self.assertEqual(turns, [])
+        self.assertFalse(r.dummy_busy())  # no lock: not busy
+        dummy.lock = threading.Lock()
+        with dummy.lock:
+            self.assertTrue(r.dummy_busy())
+        self.assertFalse(r.dummy_busy())
+
     def test_the_hubs_wake_never_raises(self):
         r, dummy, turns, _, _ = make()
         dummy.wake_up = lambda: 1 / 0

@@ -544,6 +544,58 @@ class WakeTests(unittest.TestCase):
         self.settle(h2)
         self.assertEqual(h2.snapshot()["cards"]["dummy"]["error"]["text"], "RuntimeError: boom")
 
+    def test_busy_with_a_voice_wake_or_bedtime_is_a_409_and_says_nothing(self):
+        h, calls, _ = self.make()
+        h.wake_busy = lambda: True
+        with self.assertRaises(LookupError):
+            h.dummy("wake")
+        self.assertEqual(calls, [])
+        # it got busy between the check and the wake-up: Dummy's own lock says so, and the card
+        # shows no error (the other wake-up or bedtime says how it went)
+        h2, _, _ = self.make(result={"error": "I'm already waking him up or putting him to bed", "busy": True})
+        h2.dummy("wake")
+        self.settle(h2)
+        self.assertIsNone(h2.snapshot()["cards"]["dummy"]["error"])
+
+    def test_once_he_is_up_there_is_nothing_to_wake_and_no_old_failure(self):
+        state = {"up": False}
+        h, clock = hub({"dummy": lambda: dict(state)})
+        h._waker = lambda: {"error": "Dummy's app didn't come up within 90 s"}
+        h.refresh(force=True)
+        h.dummy("wake")
+        self.settle(h)
+        self.assertEqual(h.snapshot()["cards"]["dummy"]["error"]["text"], "Dummy's app didn't come up within 90 s")
+        state["up"] = True  # he came up after all (or by hand)
+        h.refresh(force=True)
+        self.assertEqual(h.snapshot()["cards"]["dummy"],
+                         {"up": True, "can_wake": False, "waking": False, "error": None})
+        state["up"] = False
+        h.refresh(force=True)
+        self.assertIsNone(h.snapshot()["cards"]["dummy"]["error"])  # cleared, not back
+
+    def test_a_wake_up_given_up_on_doesnt_flap_the_card(self):
+        first, second = threading.Event(), threading.Event()
+        gates = iter([first, second])
+        h, clock = hub({"dummy": lambda: {"up": False}})
+
+        def waker():
+            next(gates).wait(5)
+            return {"error": "stalled"}
+        h._waker = waker
+        h.refresh(force=True)
+        h.dummy("wake")
+        clock.t += lab_hub.WAKE_S + 1  # given up on: the card stops saying waking
+        self.assertFalse(h.snapshot()["cards"]["dummy"]["waking"])
+        h.dummy("wake")  # a new tap is let through (Dummy's own lock still keeps it to one)
+        self.assertTrue(h.snapshot()["cards"]["dummy"]["waking"])
+        first.set()  # the old one ends: the new one still owns the card
+        time.sleep(0.1)
+        self.assertEqual(h.snapshot()["cards"]["dummy"]["waking"], True)
+        self.assertIsNone(h.snapshot()["cards"]["dummy"]["error"])
+        second.set()
+        self.settle(h)
+        self.assertEqual(h.snapshot()["cards"]["dummy"]["error"]["text"], "stalled")
+
     def test_only_wake_and_only_when_it_is_on(self):
         h, calls, _ = self.make()
         for bad in ("sleep", None, "WAKE"):
@@ -574,6 +626,10 @@ class WakeTests(unittest.TestCase):
         on = lab_hub.build({"APPY_HUB_WAKE": "1"}, version="jv", tablet=tablet, robots=robots,
                            parse=BuildTests.parse)
         self.assertIs(on._waker, robots.wake_for_hub)
+        self.assertFalse(on.wake_busy())
+        busy = SimpleNamespace(dummy=object(), wake_for_hub=lambda: {}, dummy_busy=lambda: True)
+        self.assertTrue(lab_hub.build({"APPY_HUB_WAKE": "1"}, version="jv", tablet=tablet, robots=busy,
+                                      parse=BuildTests.parse).wake_busy())
         no_dummy = lab_hub.build({"APPY_HUB_WAKE": "1"}, version="jv", tablet=tablet,
                                  robots=SimpleNamespace(dummy=None), parse=BuildTests.parse)
         self.assertIsNone(no_dummy._waker)
@@ -684,6 +740,8 @@ class RouteTests(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.assertEqual(calls, ["wake"])
+        h.wake_busy = lambda: True
+        self.assertEqual(self.post("/api/tablet/hub/dummy", {"action": "wake"})[0], 409)
         self.t.lab_hub = LabHub({})
         self.assertEqual(self.post("/api/tablet/hub/dummy", {"action": "wake"})[0], 404)
         args = ("POST", "/api/tablet/hub/dummy", "192.168.0.50", "192.168.0.200:8003", None,
