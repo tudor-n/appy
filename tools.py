@@ -590,8 +590,8 @@ DESK_TOOL_SCHEMAS = [
             "description": (
                 "File something on the desk; call it before saying it is filed. Never use it to tick off or change items (use desk). kind: reminder "
                 "(remind me...; put the time in remind, not due), task (something to do), spec (any statement of a fact, part, number or version of a "
-                "project, even without a verb like note), journal (what happened on a project), note (a loose idea, or a new "
-                "project). project is a slug from [Projects] (or a new one); omit for general. "
+                "project, even without a verb like note; also its description or overview, as About: ...), journal (what happened "
+                "on a project), note (a loose idea, or a new project with nothing to file yet). project is a slug from [Projects] (or a new one); omit for general. "
                 "due/remind: YYYY-MM-DD or YYYY-MM-DD HH:MM."
             ),
             "parameters": {

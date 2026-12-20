@@ -10,8 +10,8 @@ import re
 from typing import List, Optional
 
 # A spec line saying what the project is and does: shown on its overview
-ABOUT_KEYS = ("about", "description", "summary", "purpose", "what it is", "what it does",
-              "goal")
+ABOUT_KEYS = ("about", "description", "overview", "summary", "purpose", "what it is",
+              "what it does", "goal")
 
 # "Feature idea:", "V2 hardware:": up to four words, then a colon and a space
 _LABEL = r"[A-Za-z0-9][\w'/-]*(?: [\w'/-]+){0,3}:\s"
@@ -85,6 +85,16 @@ def tidy_spec_line(line: str) -> str:
     else:
         value = _no_full_stop(value)
     return f"{key}: {value}"
+
+
+def is_about(entries_: List[str]) -> bool:
+    """A note or journal text (as `entries`) that is only a project's description, keyed
+    like `ABOUT_KEYS`. Seen live (20 Dec): asked to add a description, then to put it on
+    the overview, Appy filed "About: ..." as a note four times; only a spec line shows there."""
+    if len(entries_) != 1:
+        return False
+    key, sep, value = entries_[0].partition(":")
+    return bool(sep and value.strip()) and key.strip().lower() in ABOUT_KEYS
 
 
 def spec_problem(text: str) -> Optional[str]:

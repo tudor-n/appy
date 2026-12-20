@@ -157,6 +157,9 @@ class DeskView:
         """File it, tidied (desk_tidy): a note or journal entry per item, a spec line only
         with its key."""
         kind, text = str(fields.get("kind") or ""), str(fields.get("text") or "")
+        if (kind in ("note", "journal") and fields.get("project") not in (None, "", "general")
+                and desk_tidy.is_about(desk_tidy.entries(text))):
+            kind = fields["kind"] = "spec"  # the overview shows only a spec line
         if kind == "spec":
             if problem := desk_tidy.spec_problem(text):
                 return _err(problem)
