@@ -85,7 +85,7 @@ must be `application/json` (415). Errors are `{"error": "..."}` with 400 (bad in
 | `GET /tablet` | The page (HTML5 AppCache manifest `/tablet/appy.appcache`, so it opens with Appy off). |
 | `GET /api/tablet/state` | Everything the page shows: `version`, `clock`, `device`, `appy` (`state`, `label`), `badges` (`{key, text, attention}`), `shown` (newest first: `id`, `kind`, `type` `image` with `url`, `w`, `h` / `text` with `blocks`; `caption`, `label`, `when`), `notes`, `requests`, `dummy` (`url`, `ok`, `label`), `units`. |
 | `GET /api/tablet/wait?since=<version>` | The state once `version` passes `since`, or after 25 s. |
-| `GET /api/tablet/shown/<file>` | An item's image. |
+| `GET /api/tablet/shown/<file>` | The image of an item on SHOWN (or a diagram in one); 404 for anything else, a screenshot kept without being shown included. |
 | `POST /api/tablet/pair` `{code, name?}` | Sets the cookie; `{"device": …}`. |
 | `POST /api/tablet/notes` `{text, client_id?}` | 201 `{"note", "duplicate": false}`; a resend with the same `client_id` is 200 with the first note. |
 | `POST /api/tablet/notes/<id>/delete` | `{"ok": true}`. |
