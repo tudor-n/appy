@@ -126,6 +126,22 @@ class ToolTests(unittest.TestCase):
         dummy.wake_answer = {"ok": True, "already": True, "steps": []}
         self.assertIn("already awake", json.loads(r.tool_dummy_power(True))["already"])
 
+    def test_the_hubs_wake_runs_to_the_end_and_reports_like_the_tool(self):
+        r, dummy, turns, _, box = make("focus")  # a tap is Tudor's hand: focus doesn't stop it
+        self.assertEqual(r.wake_for_hub(), {"ok": True, "job": 11, "steps": ["live on"]})
+        r.on_dummy_event({"kind": "done", "id": 11, "ok": True, "result": "awake"})
+        self.assertIn("Dummy is awake", turns[-1])
+        dummy.wake_answer = {"error": "Dummy's app didn't come up within 90 s"}
+        self.assertEqual(r.wake_for_hub()["error"], "Dummy's app didn't come up within 90 s")
+        self.assertIn("90 s", turns[-1])
+
+    def test_the_hubs_wake_never_raises(self):
+        r, dummy, turns, _, _ = make()
+        dummy.wake_up = lambda: 1 / 0
+        self.assertEqual(r.wake_for_hub(), {"error": "ZeroDivisionError: division by zero"})
+        r.dummy = None
+        self.assertEqual(r.wake_for_hub(), {"error": "Dummy isn't set up."})
+
     def test_tudors_word_that_hes_parked_reaches_the_bedtime(self):
         r, dummy, _, _, _ = make()
         r.turn_started("he's not running, he's parked. cut his power off", "text")
@@ -485,6 +501,11 @@ class MainWiringSourceTests(unittest.TestCase):
         self.assertIn('robots.heard_now(text, "dummy_ear")', src)
         self.assertIn('source != "dummy_ear"', src)
         self.assertLess(src.index('robots.heard_now(spoken, "voice")'), src.index('turn_queue.put(("voice"'))
+
+    def test_the_lab_hub_gets_the_robots(self):
+        import inspect
+        import main
+        self.assertIn("power_strip=power_strip, robots=robots)", inspect.getsource(main.main))
 
     def test_turns_tell_robots_what_was_said_and_presence_is_wired(self):
         import inspect
