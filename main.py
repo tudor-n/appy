@@ -708,7 +708,7 @@ def main():
     # Appy's state and chat from what the overlay is told (APPY_LAB_HUB=0 turns it off)
     lab_hub = lab_hub_pkg.build(os.environ, version=version, tablet=tablet, printer=printer, dj=dj,
                                 desk=desk_client, sessions=claude.sessions, led_strip=led_strip,
-                                power_strip=power_strip)
+                                power_strip=power_strip, robots=robots)  # Dummy's wake: APPY_HUB_WAKE=1
     if lab_hub:
         ui.add_tap(lab_hub.on_ui)
         lab_hub.feed = lab_hub_pkg.UiFeed(ui)  # Appy on the board: the overlay's twin

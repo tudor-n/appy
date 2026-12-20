@@ -277,6 +277,11 @@ class _Handler(BaseHTTPRequestHandler):
                 raise KeyError(path)
             t.lab_hub.switch(body.get("name"), body.get("on"))
             return self._json(202, {"ok": True})
+        if path == "/api/tablet/hub/dummy":  # wakes Dummy: it moves the arm (APPY_HUB_WAKE=1 only)
+            if t.lab_hub is None:
+                raise KeyError(path)
+            t.lab_hub.dummy(body.get("action"))
+            return self._json(202, {"ok": True})
         if path == "/api/requests":
             req = t.post_request(body.get("title"), body.get("items"), body.get("cwd"))
             return self._json(201, {"request": req})
