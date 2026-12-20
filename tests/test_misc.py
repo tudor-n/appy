@@ -371,6 +371,10 @@ class MusicForcedCallTests(unittest.TestCase):
             "add Hello by Adele to the queue": play(query="Hello by Adele", kind="track", queue=True),
             "Play Karma Police.": play(query="Karma Police", kind="track"),
             "hey appy, can you play Bohemian Rhapsody": play(query="Bohemian Rhapsody", kind="track"),
+            # live 20 Dec: "you can play some music" forced nothing, and Gemma wrote the call
+            # out as text instead of making it
+            "you can play some music": play(kind="liked"),
+            "Appy, you could play Karma Police": play(query="Karma Police", kind="track"),
         }
         for text, expected in cases.items():
             with self.subTest(text=text):

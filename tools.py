@@ -1436,7 +1436,8 @@ _DONE = re.compile(_LEAD + r"we'?re\s+done" + _MODE_FILLER + r"[\s.!]*$", re.IGN
 # Whisper often writes "Appy" as "Happy" (seen live), so a leading "Happy" counts too.
 _MUSIC_PREFIX = re.compile(
     r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo)[,.!]?\s+)*(?:h?appy[,.:!]?\s+)?"
-    r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)?",
+    # "you can play some music" (live 20 Dec) as well as "can you"
+    r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?|you\s+(?:can|could)\s+)?",
     re.IGNORECASE,
 )
 _PUNCT_TRAILER = re.compile(r"[\s.!?]*$")
@@ -1874,12 +1875,13 @@ def _actions(params: dict | None) -> list:
 def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
     """A call to `name` written loosely (seen live from Gemma): `desk_done(query='x')` (the
     action in the name), or a line like `desk agenda`, `desk search project:dummy query:x`,
-    `desk call: action:done, query: servo order`. Only for a tool with an action enum, and
-    the arguments must fit `params`; None otherwise."""
+    `desk call: action:done, query: servo order`; for a tool without one, only `name key:value
+    ...` (`play_music kind:vibe query:chill`, live 20 Dec). The arguments must fit `params`;
+    None otherwise."""
     actions = _actions(params)
-    if not actions:
+    if not (params or {}).get("properties"):
         return None
-    named = re.search(rf"(?<![\w.]){re.escape(name)}_(\w+)([({{])", text)
+    named = actions and re.search(rf"(?<![\w.]){re.escape(name)}_(\w+)([({{])", text)
     if named:
         if named[1] not in actions:
             return None
@@ -1916,9 +1918,9 @@ def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
 def written_call_start(head: str, schemas: list[dict]):
     """Whether a reply starting with `head` is a tool call written out as text: the tool's
     name, False for a plain reply, None while it can't tell yet. `name(` and Gemma's own
-    `name{` always are; for a tool with an action enum also `name_<action>(` / `{`, `name:`,
-    and `name <action>` / `name call` / `name <param>:` (the loose forms `_parse_loose_call`
-    reads)."""
+    `name{` always are; for a tool with parameters also `name:`, `name call` and `name
+    <param>:`, and with an action enum `name_<action>(` / `{` and `name <action>` (the loose
+    forms `_parse_loose_call` reads)."""
     names = {t["function"]["name"]: t["function"].get("parameters") for t in schemas}
     if hit := next((n for n in names if head.startswith((n + "(", n + "{"))), None):
         return hit
@@ -1931,7 +1933,7 @@ def written_call_start(head: str, schemas: list[dict]):
     if len(word) == len(head):  # the first word is still coming
         return None if any(n.startswith(word) or word.startswith(n + "_") for n in names) else False
     rest = head[len(word):]
-    if word in names and _actions(names[word]):
+    if word in names and (names[word] or {}).get("properties"):
         if rest[0] != ":" and not rest[0].isspace():
             return False
         token = re.match(r"\s*([^\s,]+)([\s,])?", rest[1:] if rest[0] == ":" else rest)

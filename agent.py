@@ -522,9 +522,10 @@ class Agent:
             if args is not None and _written_key(self.last_written_call, args) in made:
                 again = True
             elif args is not None and allow_tools:
-                # Its arguments are readable: make the call it meant to make
+                # Its arguments are readable: make the call it meant to make. What it said
+                # before the call (already spoken) stays, as with a real call
                 tool_calls = self._run_written(self.last_written_call, args, reply, made)
-                reply = ""
+                reply = self.last_written_prose
             elif written:
                 name = self.last_written_call
                 gave_up = retried or not allow_tools
@@ -539,6 +540,8 @@ class Agent:
                 else:
                     retried = True
                     forced = ForcedCall(name, None)
+                    # what it said before the call was spoken already: not said again
+                    said = f"{said} {self.last_written_prose}".strip()
                     reply, expression, tool_calls, finish = self._stream_round(
                         effort, speak_aloud, allow_tools, name, hold=True, said=said)
             cut_off = bool(forced) and finish in ("length", "timeout")
@@ -779,28 +782,38 @@ class Agent:
         reply = ""
         misfiled, content_seen = "", False  # reasoning_content with reasoning off (below)
         self.last_written_call = None
-        probe, started = "", hold  # the start of an unheld reply, until it's clear it isn't a call
+        self.last_written_prose = ""  # what was said before a written call, after a line of talk
+        # the start of a line of an unheld reply, until it's clear it isn't a call
+        probe, started = "", hold
 
         def gate(text: str):
-            """A reply that starts like a call (`desk_add(`, Gemma's own `desk_add{`, or
+            """A line that starts like a call (`desk_add(`, Gemma's own `desk_add{`, or
             loosely: `desk agenda`, see tools.written_call_start) is a call written out as
-            text (the model sometimes does that): it's collected, never printed or spoken."""
+            text (the model sometimes does that): it and all after it are collected, never
+            printed or spoken. Any line can be one: live 20 Dec, "I'll get something going
+            for you, sir.⏎⏎play_music kind:vibe query:chill" was shown as is."""
             nonlocal reply, probe, started
-            if self.last_written_call:
-                reply += text
-                return
-            if started:
-                return on_text(text)
-            probe += text
-            head = probe.lstrip()
-            if not head:
-                return
-            hit = written_call_start(head, tools)
-            if hit:
-                self.last_written_call, reply = hit, head
-            elif hit is False:
-                started = True
-                on_text(probe)
+            while text:
+                if self.last_written_call:
+                    reply += text
+                    return
+                if started:
+                    end = -1 if hold else text.find("\n")
+                    if end < 0:
+                        return on_text(text)
+                    on_text(text[:end + 1])
+                    text, started = text[end + 1:], False  # the next line may be a call
+                    continue
+                probe, text = probe + text, ""
+                head = probe.lstrip()
+                if not head:
+                    return
+                hit = written_call_start(head, tools)
+                if hit:
+                    self.last_written_call, self.last_written_prose = hit, reply.strip()
+                    reply = head
+                elif hit is False:
+                    started, text, probe = True, probe, ""
 
         def on_text(text: str):
             nonlocal reply
@@ -880,7 +893,7 @@ class Agent:
         expression = self.pinned_expression() or tags.expression
         calls = [tool_calls[i] for i in sorted(tool_calls)]
         if self.last_written_call and calls:
-            reply = ""  # a real call came too: the written one is never shown
+            reply = self.last_written_prose  # a real call came too: the written one is never shown
         return drop_repeats(reply.strip(), said), expression, calls, finish
 
 

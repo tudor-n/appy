@@ -508,6 +508,50 @@ class AgentTurnTests(unittest.TestCase):
         self.assertEqual(speaker.spoken, ["Desk work is dull, sir."])
         self.assertEqual(len(client.calls), 1)
 
+    def test_a_written_call_after_a_line_of_talk_is_made_not_shown(self):
+        # live 20 Dec: "I'll get something going for you, sir.\n\nplay_music kind:vibe
+        # query:chill" was shown and kept as is, and nothing played
+        for pieces in (["[happy] I'll get something going for you, sir.\n\nplay_music kind:vibe query:chill"],
+                       ["[happy] I'll get something going for you, sir.", "\n", "\npla",
+                        "y_music kind:", "vibe query:", "chill"]):
+            with self.subTest(pieces):
+                ran = []
+                agent, client, speaker, ui = make_agent(
+                    [[text_chunk(p) for p in pieces], [text_chunk("[happy] Chill it is.")]],
+                    run_tool=lambda n, a: ran.append((n, json.loads(a))) or '{"ok":true}')
+                agent.tools = tools.TOOL_SCHEMAS
+                run_quietly(agent, "you can play some music")
+                self.assertEqual(ran, [("play_music", {"kind": "vibe", "query": "chill"})])
+                self.assertEqual(speaker.spoken, ["I'll get something going for you, sir.", "Chill it is."])
+                shown = " ".join(e[1] for e in ui.events if e[0] == "response")
+                self.assertNotIn("play_music", shown)
+                call_msg = next(m for m in agent.messages if m.get("tool_calls"))
+                self.assertEqual(call_msg["content"], "I'll get something going for you, sir.")
+                self.assertFalse(any("play_music kind" in (m.get("content") or "") for m in agent.messages))
+
+    def test_talk_before_a_written_call_it_cant_read_is_not_said_again_on_the_retry(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent([
+            [text_chunk("[neutral] Let me file that.\ndesk_add(kind='spec', text='Dummy's servo')")],
+            [text_chunk("Let me file that."), tool_chunk(0, "c1", "desk_add", '{"kind":"spec","text":"x"}')],
+            [text_chunk("[happy] Filed.")],
+        ], ran)
+        run_quietly(agent, "Dummy's wrist servo is an MG996R now")
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(client.calls[1]["tool_choice"], "required")
+        self.assertEqual(speaker.spoken, ["Let me file that.", "Filed."])
+        self.assertNotIn("desk_add(", " ".join(e[1] for e in ui.events if e[0] == "response"))
+
+    def test_later_lines_that_only_start_like_a_tool_are_spoken(self):
+        ran = []
+        agent, client, speaker, ui = self._desk_agent(
+            [[text_chunk("All quiet today.\n"), text_chunk("desk is clear, go play")]], ran)
+        agent.tools = tools.DESK_TOOL_SCHEMAS
+        run_quietly(agent, "anything due?")
+        self.assertEqual(ran, [])
+        self.assertEqual(agent.messages[-1]["content"], "All quiet today.\ndesk is clear, go play")
+        self.assertEqual(len(client.calls), 1)
+
     def test_a_brace_form_written_call_is_never_spoken_and_is_made(self):
         # QA 9 Dec (R15): unforced, Gemma wrote desk_add{...} as text, then claimed it was
         # done; the whole reply was spoken and nothing was saved (10/10, then 9/50)
