@@ -35,6 +35,7 @@ class UiBridge:
     ):
         self.app = FastAPI()
         self.clients: set[WebSocket] = set()
+        self.taps: list[Callable[[dict], None]] = []
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.on_user_text = on_user_text
         self.on_set_effort = on_set_effort
@@ -172,7 +173,18 @@ class UiBridge:
 
         threading.Thread(target=_run, daemon=True).start()
 
+    def add_tap(self, tap: Callable[[dict], None]) -> None:
+        """`tap(payload)` sees every message emitted to the overlay, in the emitting thread,
+        whether or not an overlay is connected (the Lab Hub keeps its chat and state from them).
+        It must be quick; an exception in it is printed and ignored."""
+        self.taps.append(tap)
+
     def emit(self, payload: dict):
+        for tap in self.taps:
+            try:
+                tap(payload)
+            except Exception as exc:
+                print(f"[ui] tap failed: {type(exc).__name__}: {exc}")
         if not self.loop or not self.clients:
             return
 

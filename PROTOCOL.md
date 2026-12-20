@@ -93,6 +93,8 @@ must be `application/json` (415). Errors are `{"error": "..."}` with 400 (bad in
 | `POST /api/tablet/requests/<id>/dismiss` | SKIP. `{"ok": true}`. |
 | `POST /api/requests` `{title, items, cwd?}` (loopback) | 201 `{"request": {id, title, items, project, status: "open", …}}`. `bin/appy-request` sends it. |
 | `GET /api/requests/<id>?wait=<s>` (loopback) | The request, once it's `answered` (with `answer`, the note's text) or `dismissed`, or after `wait` seconds (at most 60). |
+| `GET /api/tablet/hub` | The Lab Hub's snapshot (`lab_hub.py`; 404 with `APPY_LAB_HUB=0`): `v`, `at` (epoch s), `appy` (`state`, `lines`: the last 6 `{who: "you" \| "appy", text, at}`, `version`), `cards` (each only once its source has worked: `printer` `{state, file, percent, minutes_left, layer, layers, error}`, `music` `{title, artist, playing, player}` or null, `todo` `{total, items: [{text, label, overdue, prio, kind, project}]}`, `projects` `[{title, open, changed}]`, `agents` `[{name, branch, state, since}]`, `home` `{led, outlets: {name: bool \| null}}`, `dummy` `{up}`), `stale` (the cards whose last read failed: they keep their last good value). |
+| `GET /api/tablet/hub/wait?since=<v>` | `{"v": n}` once the hub's `v` passes `since` (a new chat line, Appy's state, a card's value), or after 25 s. |
 
 ## Claude Code endpoint (HTTP, 127.0.0.1:8004)
 

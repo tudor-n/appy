@@ -100,6 +100,7 @@ class Tablet:
         self.pairing = Pairing(self.root / "tablet-devices.json")
         self._server = None
         self._answer_lock = threading.Lock()
+        self.lab_hub = None  # the Lab Hub (lab_hub.LabHub), served next to the tablet's API
 
     # -- the feed the page long-polls ---------------------------------------------------------
     def changed(self) -> None:

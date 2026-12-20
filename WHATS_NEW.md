@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.7
+- There's a big board in the lab now, the Lab Hub on the TV: it shows his to-dos, projects, the print, what's playing, his Claude sessions and your chat with him, and he can drag you around on it.
+- "Pair the hub" gives the code for it, the same way the tablet pairs.
+
 ## jv4.5.6
 - Dummy now hears what you say about him, every dig and compliment included, and the two of you can go back and forth for a while. Now and then you can boss him into a trick: "Dummy, wave", "take a bow" or "dance".
 - Tudor can ask you to turn your chattiness with Dummy up to max, or off. If Dummy's arm link drops and switches his Live off, you tell Tudor.

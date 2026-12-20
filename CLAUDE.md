@@ -38,6 +38,10 @@ The Bambu A1 over local MQTT: `printer.py` (the connection, the summary, print e
 
 The workbench tablet as Appy's screen (`tablet/`): `hub.py` (the `Tablet`: what's shown, notes, requests, pairing codes, the long-poll), `server.py` (the stdlib HTTP server on 8003 and its LAN guard), `store.py` (SHOWN items, `add_image`/`add_text`), `markdown.py` (Markdown to blocks the page draws with text nodes), `mermaid.py` (`render_mermaid`, `Diagrams` with one model fix), `notes.py` (notes, measurement requests), `pairing.py`, `view.py` (the page's state), `clipboard.py` (Klipper), `voice.py` ("pair the tablet", "copy that", the note line, the request turn), `web/` (the page: ES5 only, text as text nodes, `node --test tablet/web/tablet.test.mjs`). `bin/appy-request` posts a measurement request. Tests never talk to the real tablet, Klipper or Chrome.
 
+## Lab Hub
+
+The board in the lab (a kiosk laptop on the 60" TV; its app is the separate lab-hub repo) as Appy's second screen: `lab_hub.py` (`LabHub`: the sources read on a background thread, each on its own schedule and in its own try, the snapshot and its long-poll, the chat and state from `UiBridge.add_tap`; the card readers; `build()`), served by the tablet's server as `/api/tablet/hub` and `/api/tablet/hub/wait` behind the tablet's pairing ("pair the hub" gives the code). `DJ.hub_now` is its NOW PLAYING (MPRIS only, never the Web API). `APPY_LAB_HUB=0` turns it off. Tests never reach a real desk, printer, strip or arm.
+
 ## Whiteboard
 
 Whiteboard capture (`whiteboard/`): `frames.py` (Dummy's full frame, else Appy's own camera borrowed from presence), `board.py` (OpenCV: sharpest frame, board check, corners, cleanup, crops), `read.py` (the Gemma side call, to-do rules, the Markdown), `job.py` (the background job: one at a time, desk filing, tablet, "copy that", the camera reminder), `lines.py` (the self-started turns, source `whiteboard`). `dev/check_whiteboard.py` is the live check. Tests never open a camera or call the Mac.

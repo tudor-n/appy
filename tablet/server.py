@@ -1,4 +1,5 @@
-"""The tablet's web server (port 8003): the page, its JSON API, and appy-request's.
+"""The tablet's web server (port 8003): the page, its JSON API, appy-request's, and the Lab
+Hub's snapshot (/api/tablet/hub, see lab_hub.py).
 
 A stdlib ThreadingHTTPServer: the long-poll blocks a thread on the hub's Condition, and the
 rest of Appy bumps the version from any thread without an event loop.
@@ -195,6 +196,18 @@ class _Handler(BaseHTTPRequestHandler):
             return self._asset(path[8:], ASSETS[path[8:]])
         if get and path == "/api/tablet/state":
             return self._json(200, t.state(self.headers.get("Host", ""), device))
+        if get and path == "/api/tablet/hub":
+            if t.lab_hub is None:
+                raise KeyError(path)
+            return self._json(200, t.lab_hub.snapshot())
+        if get and path == "/api/tablet/hub/wait":
+            if t.lab_hub is None:
+                raise KeyError(path)
+            try:
+                since = int(query.get("since", [""])[0])
+            except ValueError:
+                raise ValueError("since must be a number") from None
+            return self._json(200, {"v": t.lab_hub.wait(since, WAIT_S)})
         if get and path == "/api/tablet/wait":
             try:
                 since = int(query.get("since", [""])[0])
