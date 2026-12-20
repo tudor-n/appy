@@ -39,6 +39,7 @@ class Watcher:
         self._find_bench = find_bench if "bench" not in cameras else None
         self._bench_looked_at: float | None = None
         self._started = False
+        self._adding = threading.Lock()  # adding the bench camera vs stop(): one at a time
         self._cams, self._detector, self._faces = cameras, detector, faces
         self._door = door
         self._furniture = {"laptop": furniture, "bench": bench_furniture}
@@ -197,16 +198,20 @@ class Watcher:
         frames = self._find_bench()
         if frames is None:
             return
-        self._find_bench = None
-        self._trackers["bench"] = Tracker()
-        self._cams["bench"] = frames
-        if self._started and not self._stop.is_set():
-            self._camera_threads["bench"] = self._spawn(self._camera_loop, "bench")
+        with self._adding:  # stop() is either done with the cameras or hasn't started on them
+            if self._stop.is_set():
+                return
+            self._find_bench = None
+            self._trackers["bench"] = Tracker()
+            self._cams["bench"] = frames
+            if self._started:
+                self._camera_threads["bench"] = self._spawn(self._camera_loop, "bench")
         print("[presence] the workbench camera is plugged in now: watching laptop + bench",
               flush=True)
 
     def stop(self) -> None:
-        self._stop.set()
+        with self._adding:
+            self._stop.set()
         for t in self._threads:
             t.join(timeout=JOIN_S)
         for name, cam in self._cams.items():

@@ -483,6 +483,15 @@ class BenchPluggedInLaterTests(unittest.TestCase):
         w.housekeep()
         self.assertEqual(self.looks, 1)
 
+    def test_no_bench_camera_is_added_once_stopping(self):
+        # review: a camera added while stop() runs could be closed under its own thread, or
+        # change _cams while stop() loops over it
+        w = self.make([FakeFrames()])
+        w.start()
+        w.stop()
+        w.housekeep()
+        self.assertEqual(w.cameras(), ["laptop"])
+
     def test_a_bench_camera_found_after_start_gets_its_own_thread(self):
         import time
         bench = FakeFrames()

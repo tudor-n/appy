@@ -205,6 +205,7 @@ class BenchCamera:
         self._fresh_at = 0.0
         self._last_frame_at: float | None = None
         self._took_back_at = 0.0
+        self._opened_at = 0.0
         self._lent = False  # the whiteboard has the camera for a full-size still (lend)
 
     def poll(self) -> None:
@@ -275,6 +276,10 @@ class BenchCamera:
                 except Exception:
                     ok, frame = False, None
                 frame = frame if ok else None
+                # a capture that doesn't read (opened before a just-plugged device was ready,
+                # or the camera was replugged): open it again, as the laptop camera does
+                if frame is None and self._clock() - self._opened_at >= REOPEN_S:
+                    self._release()
         if frame is not None:
             self._last_frame_at = self._clock()
         return frame
@@ -284,7 +289,7 @@ class BenchCamera:
 
     def _ensure_open(self) -> None:
         if self._cap is None and not self._lent:
-            self._cap = self._open(self._device)
+            self._cap, self._opened_at = self._open(self._device), self._clock()
 
     def _release(self) -> None:
         if self._cap is not None:
