@@ -34,14 +34,18 @@ GENERIC_ERROR = "the printer reports an error"
 TOLD_JOBS = 30
 
 
+# Objects in the report merged key by key rather than replaced: an update that only moves
+# `ams.tray_now` keeps the trays. Everything else (vt_tray included: an id-only vt_tray after a
+# spool was loaded means it's gone) is replaced whole, lists too.
+MERGED = ("ams",)
+
+
 def merge(fields: dict, update: dict) -> dict:
-    """The report's `print` object merged into the kept fields (an update has only what changed).
-    An object inside it (`ams`, `vt_tray`, ...) is merged the same way, so an update that only
-    moves `ams.tray_now` keeps the trays; a list is replaced whole."""
+    """The report's `print` object merged into the kept fields (an update has only what changed)."""
     out = dict(fields)
     for key, value in update.items():
-        if isinstance(value, dict) and isinstance(out.get(key), dict):
-            value = merge(out[key], value)
+        if key in MERGED and isinstance(value, dict) and isinstance(out.get(key), dict):
+            value = {**out[key], **value}
         out[key] = value
     return out
 
@@ -105,8 +109,12 @@ def summarize(fields: dict | None, told: "Told | None" = None) -> dict:
 
 
 SPEEDS = {1: "silent", 2: "standard", 3: "sport", 4: "ludicrous"}
-_PLATE = re.compile(r"plate_(\d+)\.gcode", re.IGNORECASE)
-EXTERNAL_TRAY = 254  # ams.tray_now for the spool on the A1's side holder (vt_tray); 255: none
+_PLATE = re.compile(r"(?:^|/)plate_(\d+)\.gcode$", re.IGNORECASE)  # the file's own name
+EXTERNAL_TRAY = 254  # ams.tray_now for the spool on the A1's side holder (vt_tray)
+# Above it (the example reports show 255) is taken to mean nothing is loaded: an assumption, the
+# report's documentation doesn't say
+HOT = ("preparing", "printing", "paused")  # the temperatures go on the card only then
+TEMP_STEP = 5  # the live readings to the nearest 5 °C: a jitter doesn't change the card
 
 
 def _num(value) -> float | None:
@@ -117,10 +125,10 @@ def _num(value) -> float | None:
     return number if number == number else None  # not NaN
 
 
-def _tray(fields: dict) -> dict | None:
-    """The spool the printer is feeding from: the AMS tray `ams.tray_now` names (AMS unit
-    tray_now // 4, slot tray_now % 4), the external spool for 254, or with no AMS at all the
-    external spool when it has filament set. None when it isn't known."""
+def _tray(fields: dict) -> tuple[dict | None, bool]:
+    """The spool the printer is feeding from, and whether it's the external one: the AMS tray
+    `ams.tray_now` names (AMS unit tray_now // 4, slot tray_now % 4), the external spool for 254,
+    or with no AMS at all the external spool when it has filament set. None when it isn't known."""
     ams = fields.get("ams") if isinstance(fields.get("ams"), dict) else {}
     external = fields.get("vt_tray") if isinstance(fields.get("vt_tray"), dict) else None
     try:
@@ -129,19 +137,21 @@ def _tray(fields: dict) -> dict | None:
         now = None
     units = [u for u in ams.get("ams") or [] if isinstance(u, dict)]
     if now == EXTERNAL_TRAY or (now is None and not units):
-        return external
+        return external, True
     if now is None or not 0 <= now < EXTERNAL_TRAY:
-        return None
+        return None, False
     unit = next((u for u in units if str(u.get("id")) == str(now // 4)), None)
     trays = unit.get("tray") if unit else None
     return next((t for t in trays or [] if isinstance(t, dict) and str(t.get("id")) == str(now % 4)),
-                None)
+                None), False
 
 
-def _filament(tray: dict | None) -> dict | None:
+def _filament(tray: dict | None, external: bool = False) -> dict | None:
     """{type, name, color, remain} of a spool; None for an empty or unknown one. `color` is the
     report's RRGGBBAA as #rrggbb (no colour names: the report has none); `remain` is the
-    percent left the AMS reads off a Bambu spool's tag, None when it can't (-1)."""
+    percent left the AMS reads off a Bambu spool's tag. Assumed, not documented: -1 (or anything
+    outside 0-100) means it couldn't; and the external spool never has one (the side holder
+    reads no tag, and its report says 0), so it's None there."""
     if not tray or not str(tray.get("tray_type") or "").strip():
         return None
     color = str(tray.get("tray_color") or "")
@@ -149,28 +159,35 @@ def _filament(tray: dict | None) -> dict | None:
     remain = _num(tray.get("remain"))
     return {"type": str(tray["tray_type"]).strip(),
             "name": str(tray.get("tray_sub_brands") or "").strip() or None,
-            "color": color, "remain": int(remain) if remain is not None and 0 <= remain <= 100 else None}
+            "color": color, "remain": (int(remain) if remain is not None and 0 <= remain <= 100
+                                       and not external else None)}
 
 
 def detail(fields: dict | None) -> dict:
     """What else the report says, for the Lab Hub's Model screen: the plate (only when the gcode
     file's name has it, as Bambu Studio's Metadata/plate_N.gcode does), the nozzle's diameter,
-    the filament it's feeding, the temperatures, the speed level, and when the print started.
-    The slicer's settings (layer height, walls, infill, supports, weight, the total estimate)
-    and the head's position aren't in the report: they're in the sliced 3MF."""
+    the filament it's feeding, the temperatures (only while a print is on: the targets as set,
+    the readings to the nearest TEMP_STEP, so the card doesn't change every few seconds while
+    it heats or cools), the speed level, and when the print started (`gcode_start_time`, taken
+    as epoch seconds; it stays after the print ends). The slicer's settings (layer height,
+    walls, infill, supports, weight, the total estimate) and the head's position aren't in the
+    report: they're in the sliced 3MF."""
     keys = ("plate", "nozzle_mm", "filament", "temps", "speed", "started_at")
     if not fields:
         return dict.fromkeys(keys)
     plate = _PLATE.search(str(fields.get("gcode_file") or ""))
     nozzle = _num(fields.get("nozzle_diameter"))
-    temps = {k: round(v) if (v := _num(fields.get(raw))) is not None else None
-             for k, raw in (("nozzle", "nozzle_temper"), ("nozzle_target", "nozzle_target_temper"),
-                            ("bed", "bed_temper"), ("bed_target", "bed_target_temper"))}
+    temps = {k: round(v / step) * step if (v := _num(fields.get(raw))) is not None else None
+             for k, raw, step in (("nozzle", "nozzle_temper", TEMP_STEP),
+                                  ("nozzle_target", "nozzle_target_temper", 1),
+                                  ("bed", "bed_temper", TEMP_STEP),
+                                  ("bed_target", "bed_target_temper", 1))}
+    hot = STATES.get(str(fields.get("gcode_state") or "").upper()) in HOT
     started = _int(fields.get("gcode_start_time"))
     return {"plate": int(plate.group(1)) if plate else None,
             "nozzle_mm": nozzle if nozzle and nozzle > 0 else None,
-            "filament": _filament(_tray(fields)),
-            "temps": temps if any(v is not None for v in temps.values()) else None,
+            "filament": _filament(*_tray(fields)),
+            "temps": temps if hot and any(v is not None for v in temps.values()) else None,
             "speed": SPEEDS.get(_int(fields.get("spd_lvl"))),
             "started_at": started if started > 0 else None}
 

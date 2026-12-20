@@ -145,10 +145,34 @@ class DetailTests(Base):
         self.assertIsNone(detail(f)["filament"])
 
     def test_the_external_spool(self):
-        f = merge(full(), {"ams": {"tray_now": "254"}, "vt_tray": tray(254, "PETG", "", "FF0000FF", -1)})
+        # as documented, the side holder's vt_tray says remain 0: it reads no tag, so no percent
+        f = merge(full(), {"ams": {"tray_now": "254"}, "vt_tray": tray(254, "PETG", "", "FF0000FF", 0)})
         self.assertEqual(detail(f)["filament"], {"type": "PETG", "name": None, "color": "#ff0000", "remain": None})
         no_ams = merge({}, {"gcode_state": "IDLE", "vt_tray": tray(254, "TPU", "", "zz")})
-        self.assertEqual(detail(no_ams)["filament"], {"type": "TPU", "name": None, "color": None, "remain": 80})
+        self.assertEqual(detail(no_ams)["filament"], {"type": "TPU", "name": None, "color": None, "remain": None})
+
+    def test_an_ams_spool_the_ams_cant_read(self):
+        f = merge(full(), {"ams": {"ams": [{"id": "0", "tray": [tray(0), tray(1, remain=-1)]}]}})
+        self.assertIsNone(detail(f)["filament"]["remain"])
+
+    def test_vt_tray_is_replaced_whole(self):
+        f = merge({}, {"gcode_state": "IDLE", "vt_tray": tray(254)})
+        f = merge(f, {"vt_tray": {"id": "254"}})  # the spool was taken off
+        self.assertIsNone(detail(f)["filament"])
+
+    def test_temperatures_only_while_a_print_is_on_and_without_the_jitter(self):
+        hot = detail(full(nozzle_temper=217.4, bed_temper=63.9))
+        self.assertEqual(hot["temps"], {"nozzle": 215, "nozzle_target": 220, "bed": 65, "bed_target": 65})
+        self.assertEqual(detail(full(nozzle_temper=216.1, bed_temper=65.8))["temps"], hot["temps"])  # same card
+        for state in ("PREPARE", "PAUSE"):
+            self.assertIsNotNone(detail(full(gcode_state=state))["temps"], state)
+        for state in ("IDLE", "FINISH", "FAILED"):  # cooling down after a print: no changes
+            self.assertIsNone(detail(full(gcode_state=state))["temps"], state)
+
+    def test_the_plate_is_the_files_own_name(self):
+        for name, plate in (("Metadata/plate_1.gcode", 1), ("plate_12.gcode", 12),
+                            ("/sdcard/bracket_plate_2.gcode.3mf", None), ("/data/xplate_3.gcode", None)):
+            self.assertEqual(detail(full(gcode_file=name))["plate"], plate, name)
 
     def test_what_isnt_there_is_none(self):
         got = detail(full(gcode_file="gripper.gcode.3mf", nozzle_diameter="", spd_lvl=9,
