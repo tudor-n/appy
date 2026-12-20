@@ -8,7 +8,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 import tools
-from printer import CANCEL_CODES, Event, Printer, PrintEvents, Told, error_words, merge, summarize
+from printer import (CANCEL_CODES, Event, Printer, PrintEvents, Told, detail, error_words, merge,
+                     summarize)
 
 CANCEL = 0x0300400C
 
@@ -104,6 +105,88 @@ class SummaryTests(Base):
     def test_error_words(self):
         self.assertIsNone(error_words(0, []))
         self.assertEqual(error_words(0x12345678, []), "the printer reports an error")
+
+
+def tray(slot, kind="PLA", name="PLA Basic", color="000000FF", remain=80):
+    return {"id": str(slot), "tray_type": kind, "tray_sub_brands": name, "tray_color": color,
+            "remain": remain, "tray_info_idx": "GFA00", "nozzle_temp_min": "190"}
+
+
+def full(**over):
+    """A pushall `print` object with what detail() reads, as OpenBambuAPI documents it (the
+    names, not a capture of his A1)."""
+    fields = {**report("RUNNING", percent=46, left=72), "gcode_file": "Metadata/plate_1.gcode",
+              "gcode_start_time": "1797770000", "nozzle_diameter": "0.4", "nozzle_temper": 219.8,
+              "nozzle_target_temper": 220, "bed_temper": 64.6, "bed_target_temper": 65,
+              "spd_lvl": 2,
+              "ams": {"tray_now": "1", "ams": [{"id": "0", "humidity": "4", "temp": "24.1",
+                                                "tray": [tray(0, "PETG", "PETG HF", "FFFFFFFF"), tray(1)]}]},
+              "vt_tray": {"id": "254", "tray_type": "", "tray_color": "00000000"}}
+    fields.update(over)
+    return merge({}, fields)
+
+
+class DetailTests(Base):
+    def test_what_the_report_carries(self):
+        self.assertEqual(detail(full()), {
+            "plate": 1, "nozzle_mm": 0.4,
+            "filament": {"type": "PLA", "name": "PLA Basic", "color": "#000000", "remain": 80},
+            "temps": {"nozzle": 220, "nozzle_target": 220, "bed": 65, "bed_target": 65},
+            "speed": "standard", "started_at": 1797770000})
+
+    def test_off_or_unknown_is_all_none(self):
+        self.assertEqual(detail(None), dict.fromkeys(detail(full())))
+        self.assertEqual(detail({"gcode_state": "IDLE"}), dict.fromkeys(detail(full())))
+
+    def test_a_partial_ams_update_keeps_the_trays(self):
+        f = merge(full(), {"ams": {"tray_now": "0"}})
+        self.assertEqual(detail(f)["filament"]["type"], "PETG")
+        f = merge(f, {"ams": {"tray_now": "255"}})  # unloaded
+        self.assertIsNone(detail(f)["filament"])
+
+    def test_the_external_spool(self):
+        # as documented, the side holder's vt_tray says remain 0: it reads no tag, so no percent
+        f = merge(full(), {"ams": {"tray_now": "254"}, "vt_tray": tray(254, "PETG", "", "FF0000FF", 0)})
+        self.assertEqual(detail(f)["filament"], {"type": "PETG", "name": None, "color": "#ff0000", "remain": None})
+        no_ams = merge({}, {"gcode_state": "IDLE", "vt_tray": tray(254, "TPU", "", "zz")})
+        self.assertEqual(detail(no_ams)["filament"], {"type": "TPU", "name": None, "color": None, "remain": None})
+
+    def test_an_ams_spool_the_ams_cant_read(self):
+        f = merge(full(), {"ams": {"ams": [{"id": "0", "tray": [tray(0), tray(1, remain=-1)]}]}})
+        self.assertIsNone(detail(f)["filament"]["remain"])
+
+    def test_vt_tray_is_replaced_whole(self):
+        f = merge({}, {"gcode_state": "IDLE", "vt_tray": tray(254)})
+        f = merge(f, {"vt_tray": {"id": "254"}})  # the spool was taken off
+        self.assertIsNone(detail(f)["filament"])
+
+    def test_temperatures_only_while_a_print_is_on_and_without_the_jitter(self):
+        hot = detail(full(nozzle_temper=217.4, bed_temper=63.9))
+        self.assertEqual(hot["temps"], {"nozzle": 215, "nozzle_target": 220, "bed": 65, "bed_target": 65})
+        self.assertEqual(detail(full(nozzle_temper=216.1, bed_temper=65.8))["temps"], hot["temps"])  # same card
+        for state in ("PREPARE", "PAUSE"):
+            self.assertIsNotNone(detail(full(gcode_state=state))["temps"], state)
+        for state in ("IDLE", "FINISH", "FAILED"):  # cooling down after a print: no changes
+            self.assertIsNone(detail(full(gcode_state=state))["temps"], state)
+
+    def test_the_plate_is_the_files_own_name(self):
+        for name, plate in (("Metadata/plate_1.gcode", 1), ("plate_12.gcode", 12),
+                            ("/sdcard/bracket_plate_2.gcode.3mf", None), ("/data/xplate_3.gcode", None)):
+            self.assertEqual(detail(full(gcode_file=name))["plate"], plate, name)
+
+    def test_what_isnt_there_is_none(self):
+        got = detail(full(gcode_file="gripper.gcode.3mf", nozzle_diameter="", spd_lvl=9,
+                          gcode_start_time="0", ams={"tray_now": "5"}))
+        self.assertEqual((got["plate"], got["nozzle_mm"], got["speed"], got["started_at"]),
+                         (None, None, None, None))
+        self.assertIsNone(got["filament"])  # AMS 2 slot 2: no such unit
+        got = detail(merge({}, {"gcode_state": "IDLE", "nozzle_temper": "x"}))
+        self.assertIsNone(got["temps"])
+
+    def test_no_slicer_settings(self):
+        # layer height, walls, infill, supports, weight, the estimate and Z live in the 3MF
+        self.assertEqual(set(detail(full())), {"plate", "nozzle_mm", "filament", "temps", "speed",
+                                               "started_at"})
 
 
 class ToldTests(Base):
@@ -247,6 +330,17 @@ class PrinterTests(Base):
             p.start()
             p._on_connect(True)
         return p
+
+    def test_detail_follows_the_reports_and_never_has_the_code(self):
+        p = self.make()
+        self.assertIsNone(p.detail()["filament"])
+        p._on_report({"print": {"nozzle_diameter": "0.4"}})  # partial, before the full status
+        self.assertIsNone(p.detail()["nozzle_mm"])
+        p._on_report({"print": full()})
+        self.assertEqual(p.detail()["filament"]["name"], "PLA Basic")
+        self.assertNotIn("SECRET123", json.dumps(p.detail()))
+        p._on_disconnect()
+        self.assertIsNone(p.detail()["plate"])
 
     def test_connect_subscribes_and_asks_for_everything(self):
         self.make()

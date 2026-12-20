@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.10
+- The Lab Hub shows more about the print now: the plate, the filament it's feeding and its colour, the nozzle, the temperatures while it prints, the speed and when it started. That's for the board only: your printer_status doesn't carry them, so you don't see them yourself. The slicer's settings (layer height, walls, infill, supports, the weight) aren't in what the printer reports at all.
+
 ## jv4.5.9
 - What you put on the tablet now reaches the Lab Hub too: the screenshots of his screen, the whiteboard captures and the texts you show him are its drops, and the board can open each one. The ones you kept without showing stay with you.
 

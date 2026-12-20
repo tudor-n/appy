@@ -32,7 +32,7 @@ The desk (tasks, reminders, project notes): `desk_client.py` (HTTP client, `DESK
 
 ## 3D printer
 
-The Bambu A1 over local MQTT: `printer.py` (the connection, the summary, print events, what was told, the `printer_status`/`printer_light` tools), `printer_news.py` (when a print event is said on its own). The access code never goes in a log, a test or the repo.
+The Bambu A1 over local MQTT: `printer.py` (the connection, the summary, `detail()` for the Lab Hub (plate, nozzle, filament, temperatures, speed: what the report carries, never the slicer's settings), print events, what was told, the `printer_status`/`printer_light` tools), `printer_news.py` (when a print event is said on its own). The access code never goes in a log, a test or the repo.
 
 ## Tablet
 
