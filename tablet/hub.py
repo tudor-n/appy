@@ -48,6 +48,10 @@ class ArmProbe:
         self._cache[url] = (self.now(), ok)
         return ok
 
+    def forget(self) -> None:
+        """Ask again next time (Dummy was just woken: a cached "down" would hide him for a minute)."""
+        self._cache.clear()
+
     @staticmethod
     def _connect(url: str) -> bool:
         try:

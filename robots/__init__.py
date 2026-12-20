@@ -708,6 +708,22 @@ class Robots:
             self._register(r.get("job"), "wake", "wake up")
         return r
 
+    def wake_for_hub(self) -> dict:
+        """The Lab Hub's wake-up (POST /api/tablet/hub/dummy, only with APPY_HUB_WAKE=1). It is
+        dummy_power(on=true)'s wake-up and it MOVES THE ARM: his outlets on, his app, Live on,
+        the start pose and a stretch. Run to the end on the caller's thread (the hub's own), so the
+        board shows it as waking until it's done; its outcome is said like the tool's (a turn when
+        he has stretched, or when it failed). A tap is Tudor's own hand, so focus mode doesn't
+        stop it (focus only keeps the model from driving him)."""
+        if self.dummy is None:
+            return {"error": "Dummy isn't set up."}
+        try:
+            r = self.dummy.wake_up()
+        except Exception as e:  # never leave a wake-up half-handled without a word
+            r = {"error": f"{type(e).__name__}: {e}"}
+        self._wake_then(r)
+        return r
+
     def _bed_then(self, r: dict) -> None:
         if "error" in r:
             self._bedtime(False, r["error"])
