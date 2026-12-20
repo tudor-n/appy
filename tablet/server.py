@@ -208,6 +208,15 @@ class _Handler(BaseHTTPRequestHandler):
             except ValueError:
                 raise ValueError("since must be a number") from None
             return self._json(200, {"v": t.lab_hub.wait(since, WAIT_S)})
+        if get and path == "/api/tablet/hub/ui":
+            if t.lab_hub is None or t.lab_hub.feed is None:
+                raise KeyError(path)
+            try:
+                since = int(query.get("since", ["0"])[0] or 0)
+            except ValueError:
+                raise ValueError("since must be a number") from None
+            boot = query.get("boot", [""])[0]
+            return self._json(200, t.lab_hub.feed.wait(since, boot, WAIT_S))
         if get and path == "/api/tablet/wait":
             try:
                 since = int(query.get("since", [""])[0])
@@ -245,6 +254,16 @@ class _Handler(BaseHTTPRequestHandler):
             if not t.dismiss_request(m.group(1)):
                 raise KeyError(path)
             return self._json(200, {"ok": True})
+        if path == "/api/tablet/hub/ui":
+            if t.lab_hub is None or t.lab_hub.feed is None:
+                raise KeyError(path)
+            t.lab_hub.feed.act(body)
+            return self._json(200, {"ok": True})
+        if path == "/api/tablet/hub/switch":
+            if t.lab_hub is None:
+                raise KeyError(path)
+            t.lab_hub.switch(body.get("name"), body.get("on"))
+            return self._json(202, {"ok": True})
         if path == "/api/requests":
             req = t.post_request(body.get("title"), body.get("items"), body.get("cwd"))
             return self._json(201, {"request": req})

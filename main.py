@@ -711,6 +711,8 @@ def main():
                                 power_strip=power_strip)
     if lab_hub:
         ui.add_tap(lab_hub.on_ui)
+        lab_hub.feed = lab_hub_pkg.UiFeed(ui)  # Appy on the board: the overlay's twin
+        ui.add_tap(lab_hub.feed.on_ui)
         lab_hub.on_ui({"type": "status", "state": status.state})
         lab_hub.start()
     if tablet:  # after the agent: a note typed on the tablet goes to it

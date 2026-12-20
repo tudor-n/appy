@@ -7,10 +7,17 @@ on a background thread, each on its own schedule and in its own try, so a source
 or slow never holds up the others, and a request never waits on one. A source that failed its
 last read keeps its last good value and is listed in `stale`.
 
+Appy himself on the board is the overlay's twin: `UiFeed` keeps every message the overlay is
+sent (UiBridge.add_tap) for the board to long-poll, GET /api/tablet/hub/ui, and the board's
+clicks come back as the overlay's own messages, POST /api/tablet/hub/ui (UiBridge.handle).
+POST /api/tablet/hub/switch flips a power strip outlet or the LED strip from the strip panel.
+
 It's served only to a paired device on the LAN (the tablet's pairing and guard), the same way
 the workbench tablet is: "pair the hub" gives the code. APPY_LAB_HUB=0 turns it off."""
 from __future__ import annotations
 
+import json
+import secrets
 import threading
 import time
 from collections import deque
@@ -26,6 +33,15 @@ PROJECTS = 12
 AGENTS = 12
 AGENT_MAX_AGE_S = 6 * 3600  # a finished Claude session stays on the AGENTS card this long
 STATES = ("idle", "listening", "booting", "thinking", "compacting", "speaking")
+FEED_KEEP = 300         # the board catches up on this many of the overlay's messages
+HISTORY_KEEP = 60       # ...and a board that (re)loads gets this much of the chat back
+# The overlay's messages that are the chat's history (a board that loads shows them again)
+CHAT_KINDS = ("transcript", "response", "note", "memory_committed", "memory_error",
+              "desk_committed", "desk_error")
+UI_ACTIONS = ("user_text", "set_effort", "compact", "memory_decision", "memory_undo",
+              "memory_auto_approve", "desk_done", "desk_undone", "desk_open", "desk_projects",
+              "desk_undo", "usage_card_closed")
+SWITCH_S = 120.0        # a switch still "switching" after this is given up on
 
 
 class Source:
@@ -35,6 +51,60 @@ class Source:
         self.ok = False
         self.read_at = 0.0     # monotonic: when it was last read (well or not)
         self.good_at = None    # wall clock: when it last gave a value
+
+
+class UiFeed:
+    """The overlay's messages for the board: a numbered list it long-polls. A board that has
+    nothing yet (it doesn't know this `boot`: it just loaded, or Appy restarted) or fell too far
+    behind gets `reset`: the chat so far, then what a newly connected overlay is told."""
+
+    def __init__(self, bridge, monotonic: Callable[[], float] = time.monotonic):
+        self.bridge = bridge
+        self.monotonic = monotonic
+        self.boot = secrets.token_hex(4)
+        self.seq = 0
+        self._cond = threading.Condition()
+        self._items: deque[tuple[int, dict]] = deque(maxlen=FEED_KEEP)
+        self._history: deque[dict] = deque(maxlen=HISTORY_KEEP)
+
+    def on_ui(self, payload: dict) -> None:  # a UiBridge tap
+        if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
+            return
+        with self._cond:
+            self.seq += 1
+            self._items.append((self.seq, payload))
+            kind = payload["type"]
+            if kind in CHAT_KINDS and not (kind == "transcript" and payload.get("is_final") is False):
+                self._history.append(payload)
+            self._cond.notify_all()
+
+    def wait(self, since: int, boot: str, timeout: float) -> dict:
+        deadline = self.monotonic() + timeout
+        with self._cond:
+            fresh = boot != self.boot or since < 0 or since > self.seq
+            if not fresh:
+                while self.seq == since:
+                    left = deadline - self.monotonic()
+                    if left <= 0:
+                        break
+                    self._cond.wait(left)
+                oldest = self._items[0][0] if self._items else self.seq + 1
+                fresh = since + 1 < oldest
+            if fresh:
+                messages = list(self._history)
+                seq = self.seq
+            else:
+                messages = [p for n, p in self._items if n > since]
+                seq = self.seq
+        if fresh:
+            messages += self.bridge.replay()
+        return {"boot": self.boot, "seq": seq, "reset": fresh, "messages": messages}
+
+    def act(self, message) -> None:
+        """A click on the board, as the overlay would send it."""
+        if not isinstance(message, dict) or message.get("type") not in UI_ACTIONS:
+            raise ValueError("not something the board can send")
+        self.bridge.handle(message, source="hub")
 
 
 class LabHub:
@@ -53,6 +123,11 @@ class LabHub:
         self._lines: deque[dict] = deque(maxlen=CHAT_LINES)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.feed: UiFeed | None = None          # set by main.py (the overlay's twin)
+        self._switcher: Callable[[str, bool], None] | None = None
+        self._switching: dict[str, dict] = {}    # name -> {"on", "since"}
+        self._switch_error: dict | None = None
+        self._has_led = False
 
     # -- the feed the board long-polls ---------------------------------------------------------
     def _changed(self) -> None:  # call with self._cond held
@@ -93,6 +168,46 @@ class LabHub:
             self._lines.append({"who": who, "text": text, "at": round(self.clock())})
             self._changed()
 
+    # -- the strip panel's switches ------------------------------------------------------------
+    def switch_names(self) -> list[str]:
+        home = next((s for s in self._sources if s.name == "home"), None)
+        value = home.value if home and isinstance(home.value, dict) else {}
+        names = list((value.get("outlets") or {}).keys())
+        return names + (["led"] if value.get("led") is not None or self._has_led else [])
+
+    def switch(self, name, on) -> None:
+        """Flip an outlet (or "led") from the board. It runs on its own thread (the strip can
+        take a minute when it's off Wi-Fi); the panel shows it as switching until it's done,
+        then the HOME source is read again right away."""
+        if self._switcher is None:
+            raise KeyError("no strip")
+        if not isinstance(name, str) or name not in self.switch_names():
+            raise ValueError("no switch by that name")
+        if not isinstance(on, bool):
+            raise ValueError("on must be true or false")
+        with self._cond:
+            if name in self._switching:
+                raise LookupError(f"{name} is still switching")
+            self._switching[name] = {"on": on, "since": self.monotonic()}
+            self._changed()
+        threading.Thread(target=self._do_switch, args=(name, on), daemon=True,
+                         name=f"hub-switch-{name}").start()
+
+    def _do_switch(self, name: str, on: bool) -> None:
+        error = None
+        try:
+            error = self._switcher(name, on)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        home = next((s for s in self._sources if s.name == "home"), None)
+        if home is not None:
+            home.read_at = 0.0  # read it again on the next tick
+        with self._cond:
+            self._switching.pop(name, None)
+            self._switch_error = ({"name": name, "text": str(error)[:200], "at": round(self.clock())}
+                                  if error else None)
+            self._changed()
+
     # -- the sources ---------------------------------------------------------------------------
     def refresh(self, force: bool = False) -> None:
         """Reads every source that's due (all of them with `force`). The background thread
@@ -122,6 +237,12 @@ class LabHub:
             version = self.version
         cards = {s.name: s.value for s in self._sources if s.good_at is not None}
         stale = [s.name for s in self._sources if not s.ok]
+        if self._switcher is not None:
+            now = self.monotonic()
+            with self._cond:
+                pending = {n: p["on"] for n, p in self._switching.items() if now - p["since"] < SWITCH_S}
+                error = self._switch_error
+            cards["strip"] = {"can_switch": True, "switching": pending, "error": error}
         return {"v": version, "at": round(self.clock()), "appy": appy, "cards": cards,
                 "stale": stale}
 
@@ -190,6 +311,23 @@ def home_card(led: bool | None, outlets: dict[str, bool | None]) -> dict:
     return {"led": led, "outlets": outlets}
 
 
+def strip_switch(led_strip, power_strip, name: str, on: bool) -> str | None:
+    """Flip `name` ("led", or a power strip outlet); the error, or None when it worked."""
+    if name == "led":
+        if led_strip is None:
+            return "there's no LED strip"
+        raw = led_strip.set(on=on)
+    else:
+        if power_strip is None:
+            return "there's no power strip"
+        raw = power_strip.switch(name, on)
+    try:
+        result = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return result.get("error") if isinstance(result, dict) and result.get("error") else None
+
+
 def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None, sessions=None,
           led_strip=None, power_strip=None, parse=None) -> LabHub | None:
     """The hub with a source for each part that's there, or None without the tablet (it's
@@ -222,5 +360,8 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
         sources["home"] = (home, 30.0)
     sources["dummy"] = (lambda: {"up": bool(tablet.probe(tablet.dummy_url))}, 15.0)
     hub = LabHub(sources, version=version)
+    if led_strip is not None or power_strip is not None:
+        hub._has_led = led_strip is not None
+        hub._switcher = lambda name, on: strip_switch(led_strip, power_strip, name, on)
     tablet.lab_hub = hub
     return hub

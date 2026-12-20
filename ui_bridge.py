@@ -74,24 +74,8 @@ class UiBridge:
             await ws.accept()
             self.clients.add(ws)
             try:
-                # Sync the UI's effort picker with the backend's current value
-                if self.get_effort:
-                    await ws.send_json({"type": "effort", "value": self.get_effort()})
-                # ...and the mascot's resting face with the current mode
-                if self.get_mode:
-                    await ws.send_json({"type": "mode", "value": self.get_mode()})
-                if self.last_status:
-                    await ws.send_json(self.last_status)
-                if self.last_proposals:
-                    await ws.send_json(self.last_proposals)
-                if self.last_settings:
-                    await ws.send_json(self.last_settings)
-                # The desk card, or that it's closed: the overlay outlives the brain, so a
-                # card left up by an earlier run would otherwise linger
-                await ws.send_json(self.last_desk or {"type": "desk_card_close"})
-                await ws.send_json(self.last_usage or {"type": "usage_card_close"})
-                if self.last_context:
-                    await ws.send_json(self.last_context)
+                for payload in self.replay():
+                    await ws.send_json(payload)
                 while True:
                     raw = await ws.receive_text()
                     try:
@@ -99,69 +83,100 @@ class UiBridge:
                     except json.JSONDecodeError:
                         print(f"[ui] ignoring malformed message: {raw[:80]!r}")
                         continue
-                    if not isinstance(data, dict):
-                        continue
-                    kind = data.get("type")
-                    if kind == "user_text" and self.on_user_text:
-                        text = str(data.get("text", "")).strip()
-                        if text:
-                            self.on_user_text(text)
-                    elif kind == "compact" and self.on_compact:
-                        self.on_compact()
-                    elif kind == "memory_decision" and self.on_memory_decision:
-                        slug, decision = data.get("slug"), data.get("decision")
-                        text = data.get("text")
-                        if not isinstance(slug, str) or not slug or decision not in MEMORY_DECISIONS:
-                            continue
-                        if decision == "edit" and not (isinstance(text, str) and text.strip()):
-                            continue
-                        before = data.get("before")
-                        if decision != "edit" or not isinstance(before, str):
-                            before = None
-                        self.on_memory_decision(slug, decision,
-                                                text if decision == "edit" else None, before)
-                    elif kind == "memory_undo" and self.on_memory_undo:
-                        # `commits`: exactly the changes a pill's Undo means (newest first)
-                        commits = data.get("commits")
-                        if commits is None:
-                            self.on_memory_undo(None)
-                        elif (isinstance(commits, list) and commits
-                              and all(isinstance(c, str) and c for c in commits)):
-                            self.on_memory_undo(commits)
-                    elif kind == "memory_auto_approve" and self.on_memory_auto_approve:
-                        if isinstance(data.get("on"), bool):
-                            self.on_memory_auto_approve(data["on"])
-                    elif kind in ("desk_done", "desk_undone"):
-                        cb = self.on_desk_done if kind == "desk_done" else self.on_desk_undone
-                        item_id = data.get("id")
-                        if cb and isinstance(item_id, str) and item_id:
-                            cb(item_id)
-                    elif kind == "desk_open" and self.on_desk_open:
-                        slug, part = data.get("slug"), data.get("part")
-                        if isinstance(slug, str) and slug:
-                            self.on_desk_open(slug, part if isinstance(part, str) and part
-                                              else "overview")
-                    elif kind == "desk_projects" and self.on_desk_projects:
-                        self.on_desk_projects()
-                    elif kind == "desk_undo" and self.on_desk_undo:
-                        commits = data.get("commits")
-                        if commits is None:
-                            self.on_desk_undo(None)
-                        elif (isinstance(commits, list) and commits
-                              and all(isinstance(c, str) and c for c in commits)):
-                            self.on_desk_undo(commits)
-                    elif kind == "usage_card_closed":
-                        self.last_usage, self._usage_until = None, 0.0
-                        if self.on_usage_card_closed:
-                            self.on_usage_card_closed()
-                    elif kind == "set_effort" and self.on_set_effort:
-                        value = data.get("effort")
-                        if value in VALID_EFFORTS:
-                            self.on_set_effort(value)
+                    self.handle(data)
             except WebSocketDisconnect:
                 pass
             finally:
                 self.clients.discard(ws)
+
+    def replay(self) -> list[dict]:
+        """What a UI that connects now is told first, so it shows what's going on: the effort
+        picker, the mode's resting face, the status (the overlay is usually still reconnecting
+        when "booting" goes out), the review list, the settings, the desk and usage cards (or
+        that they're closed: a UI can outlive the brain) and the compact ring."""
+        out = []
+        if self.get_effort:
+            out.append({"type": "effort", "value": self.get_effort()})
+        if self.get_mode:
+            out.append({"type": "mode", "value": self.get_mode()})
+        for payload in (self.last_status, self.last_proposals, self.last_settings):
+            if payload:
+                out.append(payload)
+        out.append(self.last_desk or {"type": "desk_card_close"})
+        out.append(self.last_usage or {"type": "usage_card_close"})
+        if self.last_context:
+            out.append(self.last_context)
+        return out
+
+    def handle(self, data, source: str = "overlay") -> None:
+        """A message from a UI: the overlay's WebSocket (`source` "overlay"), or the Lab Hub
+        through the tablet server ("hub"); see PROTOCOL.md, "UI → backend". Anything
+        malformed is ignored."""
+        if not isinstance(data, dict):
+            return
+        kind = data.get("type")
+        if kind == "user_text" and self.on_user_text:
+            text = str(data.get("text", "")).strip()
+            if text:
+                # The other screen shows it too, as the user's bubble. The overlay draws its
+                # own typed message, so its text goes to the taps only (the hub); the hub's
+                # goes to everyone (the hub draws it when it comes back).
+                echo = {"type": "transcript", "text": text, "is_final": True}
+                if source == "hub":
+                    self.emit(echo)
+                else:
+                    self._tap(echo)
+                self.on_user_text(text)
+        elif kind == "compact" and self.on_compact:
+            self.on_compact()
+        elif kind == "memory_decision" and self.on_memory_decision:
+            slug, decision = data.get("slug"), data.get("decision")
+            text = data.get("text")
+            if not isinstance(slug, str) or not slug or decision not in MEMORY_DECISIONS:
+                return
+            if decision == "edit" and not (isinstance(text, str) and text.strip()):
+                return
+            before = data.get("before")
+            if decision != "edit" or not isinstance(before, str):
+                before = None
+            self.on_memory_decision(slug, decision, text if decision == "edit" else None, before)
+        elif kind == "memory_undo" and self.on_memory_undo:
+            # `commits`: exactly the changes a pill's Undo means (newest first)
+            commits = data.get("commits")
+            if commits is None:
+                self.on_memory_undo(None)
+            elif (isinstance(commits, list) and commits
+                  and all(isinstance(c, str) and c for c in commits)):
+                self.on_memory_undo(commits)
+        elif kind == "memory_auto_approve" and self.on_memory_auto_approve:
+            if isinstance(data.get("on"), bool):
+                self.on_memory_auto_approve(data["on"])
+        elif kind in ("desk_done", "desk_undone"):
+            cb = self.on_desk_done if kind == "desk_done" else self.on_desk_undone
+            item_id = data.get("id")
+            if cb and isinstance(item_id, str) and item_id:
+                cb(item_id)
+        elif kind == "desk_open" and self.on_desk_open:
+            slug, part = data.get("slug"), data.get("part")
+            if isinstance(slug, str) and slug:
+                self.on_desk_open(slug, part if isinstance(part, str) and part else "overview")
+        elif kind == "desk_projects" and self.on_desk_projects:
+            self.on_desk_projects()
+        elif kind == "desk_undo" and self.on_desk_undo:
+            commits = data.get("commits")
+            if commits is None:
+                self.on_desk_undo(None)
+            elif (isinstance(commits, list) and commits
+                  and all(isinstance(c, str) and c for c in commits)):
+                self.on_desk_undo(commits)
+        elif kind == "usage_card_closed":
+            self.last_usage, self._usage_until = None, 0.0
+            if self.on_usage_card_closed:
+                self.on_usage_card_closed()
+        elif kind == "set_effort" and self.on_set_effort:
+            value = data.get("effort")
+            if value in VALID_EFFORTS:
+                self.on_set_effort(value)
 
     def start(self, host: str = "127.0.0.1", port: int = 8001):
         def _run():
@@ -179,12 +194,15 @@ class UiBridge:
         It must be quick; an exception in it is printed and ignored."""
         self.taps.append(tap)
 
-    def emit(self, payload: dict):
+    def _tap(self, payload: dict) -> None:
         for tap in self.taps:
             try:
                 tap(payload)
             except Exception as exc:
                 print(f"[ui] tap failed: {type(exc).__name__}: {exc}")
+
+    def emit(self, payload: dict):
+        self._tap(payload)
         if not self.loop or not self.clients:
             return
 
