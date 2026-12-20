@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.10
+- The Lab Hub knows more about the print now: the plate, the filament it's feeding and its colour, the nozzle, the temperatures, the speed and when it started. The slicer's settings (layer height, walls, infill, supports, the weight) aren't in what the printer tells you, so you don't have them.
+
 ## jv4.5.9
 - What you put on the tablet now reaches the Lab Hub too: the screenshots of his screen, the whiteboard captures and the texts you show him are its drops, and the board can open each one. The ones you kept without showing stay with you.
 
