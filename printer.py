@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,9 +35,14 @@ TOLD_JOBS = 30
 
 
 def merge(fields: dict, update: dict) -> dict:
-    """The report's `print` object merged into the kept fields (an update has only what changed)."""
+    """The report's `print` object merged into the kept fields (an update has only what changed).
+    An object inside it (`ams`, `vt_tray`, ...) is merged the same way, so an update that only
+    moves `ams.tray_now` keeps the trays; a list is replaced whole."""
     out = dict(fields)
-    out.update(update)
+    for key, value in update.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            value = merge(out[key], value)
+        out[key] = value
     return out
 
 
@@ -96,6 +102,77 @@ def summarize(fields: dict | None, told: "Told | None" = None) -> dict:
             "layer": _int(fields.get("layer_num")), "layers": _int(fields.get("total_layer_num")),
             "error": error, "light": _light(fields), "job": job, "news": news,
             "asked": bool(told and told.has(job, "asked"))}
+
+
+SPEEDS = {1: "silent", 2: "standard", 3: "sport", 4: "ludicrous"}
+_PLATE = re.compile(r"plate_(\d+)\.gcode", re.IGNORECASE)
+EXTERNAL_TRAY = 254  # ams.tray_now for the spool on the A1's side holder (vt_tray); 255: none
+
+
+def _num(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number else None  # not NaN
+
+
+def _tray(fields: dict) -> dict | None:
+    """The spool the printer is feeding from: the AMS tray `ams.tray_now` names (AMS unit
+    tray_now // 4, slot tray_now % 4), the external spool for 254, or with no AMS at all the
+    external spool when it has filament set. None when it isn't known."""
+    ams = fields.get("ams") if isinstance(fields.get("ams"), dict) else {}
+    external = fields.get("vt_tray") if isinstance(fields.get("vt_tray"), dict) else None
+    try:
+        now = int(ams.get("tray_now"))
+    except (TypeError, ValueError):
+        now = None
+    units = [u for u in ams.get("ams") or [] if isinstance(u, dict)]
+    if now == EXTERNAL_TRAY or (now is None and not units):
+        return external
+    if now is None or not 0 <= now < EXTERNAL_TRAY:
+        return None
+    unit = next((u for u in units if str(u.get("id")) == str(now // 4)), None)
+    trays = unit.get("tray") if unit else None
+    return next((t for t in trays or [] if isinstance(t, dict) and str(t.get("id")) == str(now % 4)),
+                None)
+
+
+def _filament(tray: dict | None) -> dict | None:
+    """{type, name, color, remain} of a spool; None for an empty or unknown one. `color` is the
+    report's RRGGBBAA as #rrggbb (no colour names: the report has none); `remain` is the
+    percent left the AMS reads off a Bambu spool's tag, None when it can't (-1)."""
+    if not tray or not str(tray.get("tray_type") or "").strip():
+        return None
+    color = str(tray.get("tray_color") or "")
+    color = f"#{color[:6].lower()}" if re.fullmatch(r"[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?", color) else None
+    remain = _num(tray.get("remain"))
+    return {"type": str(tray["tray_type"]).strip(),
+            "name": str(tray.get("tray_sub_brands") or "").strip() or None,
+            "color": color, "remain": int(remain) if remain is not None and 0 <= remain <= 100 else None}
+
+
+def detail(fields: dict | None) -> dict:
+    """What else the report says, for the Lab Hub's Model screen: the plate (only when the gcode
+    file's name has it, as Bambu Studio's Metadata/plate_N.gcode does), the nozzle's diameter,
+    the filament it's feeding, the temperatures, the speed level, and when the print started.
+    The slicer's settings (layer height, walls, infill, supports, weight, the total estimate)
+    and the head's position aren't in the report: they're in the sliced 3MF."""
+    keys = ("plate", "nozzle_mm", "filament", "temps", "speed", "started_at")
+    if not fields:
+        return dict.fromkeys(keys)
+    plate = _PLATE.search(str(fields.get("gcode_file") or ""))
+    nozzle = _num(fields.get("nozzle_diameter"))
+    temps = {k: round(v) if (v := _num(fields.get(raw))) is not None else None
+             for k, raw in (("nozzle", "nozzle_temper"), ("nozzle_target", "nozzle_target_temper"),
+                            ("bed", "bed_temper"), ("bed_target", "bed_target_temper"))}
+    started = _int(fields.get("gcode_start_time"))
+    return {"plate": int(plate.group(1)) if plate else None,
+            "nozzle_mm": nozzle if nozzle and nozzle > 0 else None,
+            "filament": _filament(_tray(fields)),
+            "temps": temps if any(v is not None for v in temps.values()) else None,
+            "speed": SPEEDS.get(_int(fields.get("spd_lvl"))),
+            "started_at": started if started > 0 else None}
 
 
 class Told:
@@ -315,6 +392,12 @@ class Printer:
             if ready and self._events.carried:  # the next print starting: no finish to tell
                 summary["news"] = False
             return summary
+
+    def detail(self) -> dict:
+        """detail() of the last full status (all None while the printer is off)."""
+        with self._changed:
+            ready = self._fields is not None and "gcode_state" in self._fields
+            return detail(self._fields if ready else None)
 
     def status_json(self) -> str:
         status = {k: v for k, v in self.summary().items() if k not in ("job", "news", "asked")}
