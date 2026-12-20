@@ -75,7 +75,8 @@ class UiFeed:
             self._items.append((self.seq, payload))
             kind = payload["type"]
             if kind in CHAT_KINDS and not (kind == "transcript" and payload.get("is_final") is False):
-                self._history.append(payload)
+                # stamped, so a board that loads later shows each bubble's own time
+                self._history.append({**payload, "_at": time.strftime("%H:%M")})
             self._cond.notify_all()
 
     def wait(self, since: int, boot: str, timeout: float) -> dict:
@@ -128,6 +129,9 @@ class LabHub:
         self._switching: dict[str, dict] = {}    # name -> {"on", "since"}
         self._switch_error: dict | None = None
         self._has_led = False
+        # The board's PROJECTS card opens a project in place: (slug, part) -> the desk card's
+        # payload for it, built without showing it anywhere else (main.py sets it)
+        self.desk_build: Callable[[str, str], dict] | None = None
 
     # -- the feed the board long-polls ---------------------------------------------------------
     def _changed(self) -> None:  # call with self._cond held
@@ -157,6 +161,11 @@ class LabHub:
             self._line("you", payload.get("text"))
         elif kind == "response":
             self._line("appy", payload.get("text"))
+        elif kind == "desk_committed":
+            # a tick, an add, an undo: the TO DO and PROJECTS cards are read again right away
+            for src in self._sources:
+                if src.name in ("todo", "projects"):
+                    src.read_at = 0.0
 
     def _line(self, who: str, text) -> None:
         text = (text or "").strip() if isinstance(text, str) else ""
@@ -207,6 +216,15 @@ class LabHub:
             self._switch_error = ({"name": name, "text": str(error)[:200], "at": round(self.clock())}
                                   if error else None)
             self._changed()
+
+    def desk(self, slug, part) -> dict:
+        """A project as the desk card would show it, for the board's PROJECTS card."""
+        if self.desk_build is None:
+            raise KeyError("no desk")
+        if not isinstance(slug, str) or not slug.strip():
+            raise ValueError("slug is missing")
+        part = part if part in ("overview", "spec", "tasks", "journal", "notes") else "overview"
+        return self.desk_build(slug.strip(), part)
 
     # -- the sources ---------------------------------------------------------------------------
     def refresh(self, force: bool = False) -> None:
@@ -276,7 +294,7 @@ def todo_card(agenda: dict | None, today: date | None = None) -> dict:
         raise ConnectionError("the desk can't be reached")
     items = []
     for it in (agenda.get("items") or [])[:TODO_ITEMS]:
-        items.append({"text": it.get("text") or "", "label": it.get("label") or "",
+        items.append({"id": it.get("id") or "", "text": it.get("text") or "", "label": it.get("label") or "",
                       "overdue": bool(it.get("overdue")), "prio": it.get("prio"),
                       "kind": it.get("kind") or "task", "project": it.get("project")})
     return {"total": int(agenda.get("total") or len(items)), "items": items}
@@ -286,7 +304,8 @@ def projects_card(projects: list | None) -> list:
     """From DeskClient.projects(): the PROJECTS card, newest-touched first (as the desk sorts)."""
     if projects is None:
         raise ConnectionError("the desk can't be reached")
-    return [{"title": p.get("title") or p.get("slug") or "", "open": int(p.get("open") or 0),
+    return [{"slug": p.get("slug") or "", "title": p.get("title") or p.get("slug") or "",
+             "open": int(p.get("open") or 0),
              "changed": p.get("changed") or ""} for p in projects[:PROJECTS]]
 
 

@@ -713,6 +713,9 @@ def main():
         ui.add_tap(lab_hub.on_ui)
         lab_hub.feed = lab_hub_pkg.UiFeed(ui)  # Appy on the board: the overlay's twin
         ui.add_tap(lab_hub.feed.on_ui)
+        # its PROJECTS card opens a project in place (the desk card's payload, shown nowhere else)
+        lab_hub.desk_build = lambda slug, part: (desk_box["view"]._build("project", None, slug, part, fresh=False)
+                                                 if desk_box["view"] else {"error": "the desk is off"})
         lab_hub.on_ui({"type": "status", "state": status.state})
         lab_hub.start()
     if tablet:  # after the agent: a note typed on the tablet goes to it

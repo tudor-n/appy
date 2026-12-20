@@ -152,7 +152,7 @@ class CardTests(unittest.TestCase):
         card = todo_card(agenda, date(2026, 12, 20))
         self.assertEqual(card["total"], 12)
         self.assertEqual(len(card["items"]), lab_hub.TODO_ITEMS)  # 30 given, capped
-        self.assertEqual(card["items"][1], {"text": "Networks homework", "label": "Mon",
+        self.assertEqual(card["items"][1], {"id": "t-2", "text": "Networks homework", "label": "Mon",
                                             "overdue": True, "prio": 1, "kind": "task",
                                             "project": "uni"})
         with self.assertRaises(ConnectionError):
@@ -161,8 +161,8 @@ class CardTests(unittest.TestCase):
     def test_projects_card(self):
         card = projects_card([{"slug": "dummy", "title": "Dummy", "open": 4, "changed": "2026-12-03"},
                               {"slug": "appy", "open": 0}])
-        self.assertEqual(card, [{"title": "Dummy", "open": 4, "changed": "2026-12-03"},
-                                {"title": "appy", "open": 0, "changed": ""}])
+        self.assertEqual(card, [{"slug": "dummy", "title": "Dummy", "open": 4, "changed": "2026-12-03"},
+                                {"slug": "appy", "title": "appy", "open": 0, "changed": ""}])
         with self.assertRaises(ConnectionError):
             projects_card(None)
 
@@ -298,6 +298,27 @@ class FeedTests(unittest.TestCase):
                 feed.act(bad)
 
 
+class DeskTests(unittest.TestCase):
+    def test_a_desk_change_reads_the_lists_again(self):
+        h, clock = hub({"todo": lambda: 1, "projects": lambda: 2, "printer": lambda: 3})
+        h.refresh(force=True)
+        h.on_ui({"type": "desk_committed", "kind": "done", "summary": "x"})
+        read_at = {s.name: s.read_at for s in h._sources}
+        self.assertEqual((read_at["todo"], read_at["projects"]), (0.0, 0.0))
+        self.assertNotEqual(read_at["printer"], 0.0)
+
+    def test_a_project_for_the_projects_card(self):
+        h, _ = hub({})
+        with self.assertRaises(KeyError):
+            h.desk("dummy", "overview")
+        asked = []
+        h.desk_build = lambda slug, part: asked.append((slug, part)) or {"payload": {"slug": slug}}
+        self.assertEqual(h.desk(" dummy ", "bogus"), {"payload": {"slug": "dummy"}})
+        self.assertEqual(asked, [("dummy", "overview")])
+        with self.assertRaises(ValueError):
+            h.desk("", "spec")
+
+
 class SwitchTests(unittest.TestCase):
     def make(self, result=None, block=None):
         calls = []
@@ -394,7 +415,9 @@ class RouteTests(unittest.TestCase):
         status, body = self.get("/api/tablet/hub/ui?since=0")
         self.assertEqual(status, 200)
         self.assertTrue(body["reset"])
-        self.assertEqual(body["messages"][0], {"type": "response", "text": "Hello.", "expression": "happy"})
+        first = dict(body["messages"][0])
+        self.assertRegex(first.pop("_at"), r"^\d\d:\d\d$")  # each bubble's own time
+        self.assertEqual(first, {"type": "response", "text": "Hello.", "expression": "happy"})
         self.assertEqual(self.post("/api/tablet/hub/ui", {"type": "user_text", "text": "hi"}), (200, {"ok": True}))
         self.assertEqual(seen, ["hi"])
         self.assertEqual(self.post("/api/tablet/hub/ui", {"type": "wake"})[0], 400)
@@ -408,6 +431,16 @@ class RouteTests(unittest.TestCase):
         self.t.lab_hub = LabHub({})
         self.assertEqual(self.post("/api/tablet/hub/switch", {"name": "usb", "on": False})[0], 404)
         self.assertEqual(self.get("/api/tablet/hub/ui?since=0")[0], 404)  # no feed
+
+    def test_the_project_route(self):
+        h = LabHub({})
+        h.desk_build = lambda slug, part: ({"payload": {"view": "project", "slug": slug, "part": part}}
+                                           if slug == "dummy" else {"error": "No project", "status": 404})
+        self.t.lab_hub = h
+        self.assertEqual(self.get("/api/tablet/hub/desk?slug=dummy&part=spec"),
+                         (200, {"view": "project", "slug": "dummy", "part": "spec"}))
+        self.assertEqual(self.get("/api/tablet/hub/desk?slug=nope")[0], 404)
+        self.assertEqual(self.get("/api/tablet/hub/desk")[0], 400)
 
     def test_no_hub_no_route(self):
         self.assertEqual(self.get("/api/tablet/hub")[0], 404)

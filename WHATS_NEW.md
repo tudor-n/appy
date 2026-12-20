@@ -4,7 +4,7 @@ Newest first. One section per version, a few plain lines Appy can retell in his 
 
 ## jv4.5.8
 - The cards on the Lab Hub can be moved and resized now, so you send it more of his to-dos, projects and Claude sessions: a bigger card shows more of them.
-- You're on the Lab Hub for real now, the same as on his monitor: your faces, your talking, the chat, your cards (weather, music, the desk, usage) and the memory review, all clickable there. He can type to you from his phone on the board.
+- You're on the Lab Hub for real now, the same as on his monitor: your faces, your talking, the chat and the memory review. What you look up shows on the board's own cards (weather, music, usage on the agents card), and he can tick to-dos and open projects there. He can type to you from his phone on the board.
 - The board has a power strip panel: he can see and flip the USBs, plugs and the LED strip from it.
 
 ## jv4.5.7

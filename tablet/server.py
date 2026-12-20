@@ -217,6 +217,13 @@ class _Handler(BaseHTTPRequestHandler):
                 raise ValueError("since must be a number") from None
             boot = query.get("boot", [""])[0]
             return self._json(200, t.lab_hub.feed.wait(since, boot, WAIT_S))
+        if get and path == "/api/tablet/hub/desk":
+            if t.lab_hub is None:
+                raise KeyError(path)
+            built = t.lab_hub.desk(query.get("slug", [""])[0], query.get("part", ["overview"])[0])
+            if "error" in built:
+                return self._json(502 if built.get("status") is None else 404, {"error": built["error"]})
+            return self._json(200, built["payload"])
         if get and path == "/api/tablet/wait":
             try:
                 since = int(query.get("since", [""])[0])
