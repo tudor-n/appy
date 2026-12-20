@@ -34,6 +34,7 @@ LMSTUDIO_URL = "http://127.0.0.1:1234"
 NAS_EVERY_S = 60.0       # disk use and uptime barely move
 MAC_EVERY_S = 30.0       # the model's state and the GPU move more
 MISSES = 2               # failed polls in a row before a host is "down" (one blip doesn't flap)
+RETRY_S = 10.0           # after a miss the next poll comes sooner, so "down" isn't a minute late
 HTTP_TIMEOUT_S = 4.0
 SSH_TIMEOUT_S = 15.0     # the whole ssh call, connect included (the script itself takes ~3 s)
 NAS_METRICS = "filesys.capacity,filesys.used,filesys.mountdir,kernel.all.uptime,kernel.all.load"
@@ -201,7 +202,7 @@ def mac_reader(lmstudio: str, ssh_host: str | None, fetch: Callable | None = Non
 
 # -- polling ---------------------------------------------------------------------------------------
 class HostPoller:
-    """Polls one host on its own thread every `every_s`. `read()` is the hub's source for its card
+    """Polls one host on its own thread every `every_s` (RETRY_S after a miss). `read()` is the hub's source for its card
     and never waits on the host: the last answer, {**card, "up": true, "seen_at"}; after one failed
     poll it raises (the hub keeps the last card and lists it in `stale`); after MISSES in a row
     it's {"up": false, "seen_at": when it last answered, or null}. Before the first poll it
@@ -250,7 +251,9 @@ class HostPoller:
     def _run(self) -> None:
         while not self._stop.is_set():
             self.poll()
-            self._stop.wait(self.every_s)
+            with self._lock:
+                missed = self._fails > 0
+            self._stop.wait(min(self.every_s, RETRY_S) if missed else self.every_s)
 
     def stop(self) -> None:
         self._stop.set()

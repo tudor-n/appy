@@ -189,6 +189,22 @@ class PollerTests(unittest.TestCase):
         p.poll()
         self.assertEqual(p.read(), {"up": False, "seen_at": None})
 
+    def test_after_a_miss_it_asks_again_sooner(self):
+        p = self.poller([OSError("x")])
+        waits = []
+
+        def wait(s):
+            waits.append(s)
+            p._stop.set()
+            return True
+        p._stop.wait = wait
+        p._run()
+        self.assertEqual(waits, [lab_hosts.RETRY_S])
+        p = self.poller([{"load": 1}])
+        p._stop.wait = wait
+        p._run()
+        self.assertEqual(waits[-1], 60.0)
+
     def test_a_slow_host_never_holds_up_the_hub(self):
         release = threading.Event()
         p = HostPoller("mac", lambda: release.wait(5) and {"model": None}, 60.0)
