@@ -224,6 +224,14 @@ class _Handler(BaseHTTPRequestHandler):
             if "error" in built:
                 return self._json(502 if built.get("status") is None else 404, {"error": built["error"]})
             return self._json(200, built["payload"])
+        if get and (m := re.fullmatch(r"/api/tablet/hub/drops/([\w-]+)(?:/([\w-]+\.(?:png|jpg)))?", path)):
+            if t.lab_hub is None:
+                raise KeyError(path)
+            found = t.lab_hub.drop(m.group(1), m.group(2))
+            if isinstance(found, dict):
+                return self._json(200, found)
+            ctype = "image/png" if found.suffix == ".png" else "image/jpeg"
+            return self._send(200, found.read_bytes(), ctype, {"Cache-Control": "max-age=86400"})
         if get and path == "/api/tablet/wait":
             try:
                 since = int(query.get("since", [""])[0])
