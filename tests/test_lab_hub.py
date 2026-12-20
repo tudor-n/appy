@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import lab_hub
 from claude_sessions import Sessions
-from lab_hub import LabHub, agents_card, printer_card, projects_card, todo_card
+from lab_hub import LabHub, UiFeed, agents_card, printer_card, projects_card, todo_card
 from tablet.hub import Tablet
 from ui_bridge import UiBridge
 
@@ -148,11 +148,11 @@ class CardTests(unittest.TestCase):
             {"id": "t-1", "text": "Call the dentist", "label": "today 10:00", "kind": "reminder",
              "prio": None, "overdue": False, "project": None},
             {"id": "t-2", "text": "Networks homework", "label": "Mon", "kind": "task",
-             "prio": 1, "overdue": True, "project": "uni"}] * 6}
+             "prio": 1, "overdue": True, "project": "uni"}] * 15}
         card = todo_card(agenda, date(2026, 12, 20))
         self.assertEqual(card["total"], 12)
-        self.assertEqual(len(card["items"]), lab_hub.TODO_ITEMS)
-        self.assertEqual(card["items"][1], {"text": "Networks homework", "label": "Mon",
+        self.assertEqual(len(card["items"]), lab_hub.TODO_ITEMS)  # 30 given, capped
+        self.assertEqual(card["items"][1], {"id": "t-2", "text": "Networks homework", "label": "Mon",
                                             "overdue": True, "prio": 1, "kind": "task",
                                             "project": "uni"})
         with self.assertRaises(ConnectionError):
@@ -161,8 +161,8 @@ class CardTests(unittest.TestCase):
     def test_projects_card(self):
         card = projects_card([{"slug": "dummy", "title": "Dummy", "open": 4, "changed": "2026-12-03"},
                               {"slug": "appy", "open": 0}])
-        self.assertEqual(card, [{"title": "Dummy", "open": 4, "changed": "2026-12-03"},
-                                {"title": "appy", "open": 0, "changed": ""}])
+        self.assertEqual(card, [{"slug": "dummy", "title": "Dummy", "open": 4, "changed": "2026-12-03"},
+                                {"slug": "appy", "title": "appy", "open": 0, "changed": ""}])
         with self.assertRaises(ConnectionError):
             projects_card(None)
 
@@ -217,9 +217,165 @@ class BuildTests(unittest.TestCase):
         self.assertIs(tablet.lab_hub, h)
         h.refresh(force=True)
         cards = h.snapshot()["cards"]
-        self.assertEqual(sorted(cards), ["dummy", "home", "printer"])
+        self.assertEqual(sorted(cards), ["dummy", "home", "printer", "strip"])
+        self.assertEqual(cards["strip"], {"can_switch": True, "switching": {}, "error": None})
         self.assertEqual(cards["home"], {"led": True, "outlets": {"usb": True, "dummy": False}})
         self.assertEqual(cards["dummy"], {"up": True})
+
+
+def bridge(**callbacks):
+    b = UiBridge(get_effort=lambda: "low", get_mode=lambda: "banter", **callbacks)
+    return b
+
+
+class FeedTests(unittest.TestCase):
+    def setUp(self):
+        self.ui = bridge()
+        self.feed = UiFeed(self.ui)
+        self.ui.add_tap(self.feed.on_ui)
+
+    def test_a_new_board_gets_the_chat_then_what_a_new_overlay_is_told(self):
+        self.ui.status("thinking")
+        self.ui.transcript("weather?")
+        self.ui.widget({"widget": "weather", "city": "Sibiu", "temp_c": 3})
+        self.ui.response("Cold.", "neutral")
+        got = self.feed.wait(0, "", 0)
+        self.assertTrue(got["reset"])
+        self.assertEqual(got["seq"], 4)
+        kinds = [m["type"] for m in got["messages"]]
+        # the chat first (no weather card: it was a passing one), then the replay
+        self.assertEqual(kinds[:2], ["transcript", "response"])
+        self.assertEqual(kinds[2:], ["effort", "mode", "status", "desk_card_close", "usage_card_close"])
+
+    def test_then_only_what_is_new(self):
+        first = self.feed.wait(0, "", 0)
+        self.ui.response("Hi.", "happy")
+        self.ui.status("idle")
+        got = self.feed.wait(first["seq"], first["boot"], 0)
+        self.assertFalse(got["reset"])
+        self.assertEqual([m["type"] for m in got["messages"]], ["response", "status"])
+        self.assertEqual(got["messages"][0]["expression"], "happy")
+
+    def test_the_wait_returns_when_a_message_comes(self):
+        first = self.feed.wait(0, "", 0)
+        threading.Timer(0.05, lambda: self.ui.wake()).start()
+        t0 = time.monotonic()
+        got = self.feed.wait(first["seq"], first["boot"], 5)
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertEqual(got["messages"], [{"type": "wake"}])
+
+    def test_a_restart_or_falling_behind_starts_over(self):
+        first = self.feed.wait(0, "", 0)
+        self.assertTrue(self.feed.wait(first["seq"], "another-boot", 0)["reset"])
+        for i in range(lab_hub.FEED_KEEP + 5):
+            self.ui.status("thinking" if i % 2 else "idle")
+        self.assertTrue(self.feed.wait(first["seq"], first["boot"], 0)["reset"])
+        self.assertTrue(self.feed.wait(10 ** 9, first["boot"], 0)["reset"])
+
+    def test_the_boards_clicks_reach_the_brain_like_the_overlays(self):
+        seen = []
+        ui = bridge(on_user_text=lambda t: seen.append(("text", t)),
+                    on_desk_done=lambda i: seen.append(("done", i)),
+                    on_set_effort=lambda e: seen.append(("effort", e)))
+        feed = UiFeed(ui)
+        feed.act({"type": "user_text", "text": " hello "})
+        feed.act({"type": "desk_done", "id": "t-1"})
+        feed.act({"type": "set_effort", "effort": "bogus"})   # ignored, like the overlay's
+        self.assertEqual(seen, [("text", "hello"), ("done", "t-1")])
+
+    def test_typed_messages_show_on_both_screens(self):
+        ui = bridge(on_user_text=lambda t: None)
+        feed = UiFeed(ui)
+        ui.add_tap(feed.on_ui)
+        ui.loop, ui.clients = object(), set()   # no overlay connected: emit only taps
+        feed.act({"type": "user_text", "text": "from the board"})
+        ui.handle({"type": "user_text", "text": "from the desk"})  # the overlay's own
+        got = feed.wait(0, "", 0)["messages"]
+        self.assertEqual([m.get("text") for m in got if m["type"] == "transcript"],
+                         ["from the board", "from the desk"])
+        for bad in ({"type": "wake"}, {"type": "response", "text": "x"}, "user_text", None):
+            with self.assertRaises(ValueError):
+                feed.act(bad)
+
+
+class DeskTests(unittest.TestCase):
+    def test_a_desk_change_reads_the_lists_again(self):
+        h, clock = hub({"todo": lambda: 1, "projects": lambda: 2, "printer": lambda: 3})
+        h.refresh(force=True)
+        h.on_ui({"type": "desk_committed", "kind": "done", "summary": "x"})
+        read_at = {s.name: s.read_at for s in h._sources}
+        self.assertEqual((read_at["todo"], read_at["projects"]), (0.0, 0.0))
+        self.assertNotEqual(read_at["printer"], 0.0)
+
+    def test_a_project_for_the_projects_card(self):
+        h, _ = hub({})
+        with self.assertRaises(KeyError):
+            h.desk("dummy", "overview")
+        asked = []
+        h.desk_build = lambda slug, part: asked.append((slug, part)) or {"payload": {"slug": slug}}
+        self.assertEqual(h.desk(" dummy ", "bogus"), {"payload": {"slug": "dummy"}})
+        self.assertEqual(asked, [("dummy", "overview")])
+        with self.assertRaises(ValueError):
+            h.desk("", "spec")
+
+
+class SwitchTests(unittest.TestCase):
+    def make(self, result=None, block=None):
+        calls = []
+
+        def switcher(name, on):
+            calls.append((name, on))
+            if block:
+                block.wait(5)
+            return result
+        h, clock = hub({"home": lambda: {"led": False, "outlets": {"usb": True, "plug1": False}}})
+        h._switcher, h._has_led = switcher, True
+        h.refresh(force=True)
+        return h, calls
+
+    def test_a_switch_shows_as_switching_then_reads_the_strip_again(self):
+        gate = threading.Event()
+        h, calls = self.make(block=gate)
+        h.switch("plug1", True)
+        self.assertEqual(h.snapshot()["cards"]["strip"]["switching"], {"plug1": True})
+        with self.assertRaises(LookupError):
+            h.switch("plug1", False)  # still going
+        gate.set()
+        for _ in range(100):
+            if not h.snapshot()["cards"]["strip"]["switching"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(calls, [("plug1", True)])
+        self.assertEqual(h.snapshot()["cards"]["strip"], {"can_switch": True, "switching": {}, "error": None})
+        self.assertEqual(h._sources[0].read_at, 0.0)  # HOME is read again on the next tick
+
+    def test_a_failed_switch_says_so(self):
+        h, _ = self.make(result="the strip is offline")
+        h.switch("led", False)
+        for _ in range(100):
+            if h.snapshot()["cards"]["strip"]["error"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(h.snapshot()["cards"]["strip"]["error"]["text"], "the strip is offline")
+
+    def test_bad_switches(self):
+        h, calls = self.make()
+        with self.assertRaises(ValueError):
+            h.switch("plug9", True)
+        with self.assertRaises(ValueError):
+            h.switch("usb", "yes")
+        plain, _ = hub({})
+        with self.assertRaises(KeyError):
+            plain.switch("usb", True)
+        self.assertEqual(calls, [])
+
+    def test_strip_switch_talks_to_the_right_strip(self):
+        led = SimpleNamespace(set=lambda on=None: json.dumps({"on": on}))
+        strip = SimpleNamespace(switch=lambda n, on: json.dumps({"error": "No outlet"} if n == "x" else {"outlets": {}}))
+        self.assertIsNone(lab_hub.strip_switch(led, strip, "led", True))
+        self.assertIsNone(lab_hub.strip_switch(led, strip, "usb", False))
+        self.assertEqual(lab_hub.strip_switch(led, strip, "x", False), "No outlet")
+        self.assertEqual(lab_hub.strip_switch(None, strip, "led", True), "there's no LED strip")
 
 
 class RouteTests(unittest.TestCase):
@@ -239,6 +395,52 @@ class RouteTests(unittest.TestCase):
         body = json.loads(resp.read())
         conn.close()
         return resp.status, body
+
+    def post(self, path, data):
+        conn = http.client.HTTPConnection("127.0.0.1", self.t.port, timeout=10)
+        conn.request("POST", path, json.dumps(data), {"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        body = json.loads(resp.read())
+        conn.close()
+        return resp.status, body
+
+    def test_the_overlays_twin(self):
+        seen = []
+        ui = bridge(on_user_text=seen.append)
+        h = LabHub({})
+        h.feed = UiFeed(ui)
+        ui.add_tap(h.feed.on_ui)
+        self.t.lab_hub = h
+        ui.response("Hello.", "happy")
+        status, body = self.get("/api/tablet/hub/ui?since=0")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["reset"])
+        first = dict(body["messages"][0])
+        self.assertRegex(first.pop("_at"), r"^\d\d:\d\d$")  # each bubble's own time
+        self.assertEqual(first, {"type": "response", "text": "Hello.", "expression": "happy"})
+        self.assertEqual(self.post("/api/tablet/hub/ui", {"type": "user_text", "text": "hi"}), (200, {"ok": True}))
+        self.assertEqual(seen, ["hi"])
+        self.assertEqual(self.post("/api/tablet/hub/ui", {"type": "wake"})[0], 400)
+        self.assertEqual(self.get("/api/tablet/hub/ui?since=x")[0], 400)
+
+    def test_the_strip_switch_route(self):
+        h, _ = SwitchTests().make()
+        self.t.lab_hub = h
+        self.assertEqual(self.post("/api/tablet/hub/switch", {"name": "usb", "on": False}), (202, {"ok": True}))
+        self.assertEqual(self.post("/api/tablet/hub/switch", {"name": "nope", "on": False})[0], 400)
+        self.t.lab_hub = LabHub({})
+        self.assertEqual(self.post("/api/tablet/hub/switch", {"name": "usb", "on": False})[0], 404)
+        self.assertEqual(self.get("/api/tablet/hub/ui?since=0")[0], 404)  # no feed
+
+    def test_the_project_route(self):
+        h = LabHub({})
+        h.desk_build = lambda slug, part: ({"payload": {"view": "project", "slug": slug, "part": part}}
+                                           if slug == "dummy" else {"error": "No project", "status": 404})
+        self.t.lab_hub = h
+        self.assertEqual(self.get("/api/tablet/hub/desk?slug=dummy&part=spec"),
+                         (200, {"view": "project", "slug": "dummy", "part": "spec"}))
+        self.assertEqual(self.get("/api/tablet/hub/desk?slug=nope")[0], 404)
+        self.assertEqual(self.get("/api/tablet/hub/desk")[0], 400)
 
     def test_no_hub_no_route(self):
         self.assertEqual(self.get("/api/tablet/hub")[0], 404)
