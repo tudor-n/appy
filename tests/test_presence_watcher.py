@@ -435,5 +435,78 @@ class HousekeepTests(unittest.TestCase):
         self.assertEqual((places.ticks, hub.ticks), (1, 1))
 
 
+class BenchPluggedInLaterTests(unittest.TestCase):
+    # live 2026-12-20: the workbench webcam was unplugged when Appy started, so it watched the
+    # laptop only; plugged back in an hour later, it was never picked up and Dummy never heard
+    # Tudor was at the workbench
+    def make(self, plugged):
+        from presence.watcher import Watcher
+        self.clock, self.looks = Clock(), 0
+        self.places = FakePlaces()
+
+        def find_bench():
+            self.looks += 1
+            return plugged[0]
+
+        return Watcher({"laptop": FakeFrames()}, FakeDetector([HIM]), FakeFaces([]),
+                       self.places, FakeHub(), clock=self.clock, find_bench=find_bench)
+
+    def test_a_bench_camera_plugged_in_later_is_watched(self):
+        plugged = [None]
+        w = self.make(plugged)
+        w.housekeep()
+        self.assertEqual(w.cameras(), ["laptop"])
+        bench = FakeFrames()
+        plugged[0] = bench
+        self.clock.t = 60.0
+        with redirect_stdout(io.StringIO()) as out:
+            w.housekeep()
+        self.assertEqual(w.cameras(), ["laptop", "bench"])
+        self.assertIs(w.camera("bench"), bench)
+        self.assertIn("workbench camera", out.getvalue())
+        w.step("bench")
+        self.assertEqual(self.places.seen, [("bench", HIM)])
+
+    def test_it_looks_for_the_bench_camera_now_and_then_not_every_round(self):
+        from presence.watcher import BENCH_LOOK_S
+        w = self.make([None])
+        for i in range(10):
+            self.clock.t = i * 0.5
+            w.housekeep()
+        self.assertEqual(self.looks, 1 + int(4.5 // BENCH_LOOK_S))
+
+    def test_once_found_it_stops_looking(self):
+        w = self.make([FakeFrames()])
+        with redirect_stdout(io.StringIO()):
+            w.housekeep()
+        self.clock.t = 600.0
+        w.housekeep()
+        self.assertEqual(self.looks, 1)
+
+    def test_no_bench_camera_is_added_once_stopping(self):
+        # review: a camera added while stop() runs could be closed under its own thread, or
+        # change _cams while stop() loops over it
+        w = self.make([FakeFrames()])
+        w.start()
+        w.stop()
+        w.housekeep()
+        self.assertEqual(w.cameras(), ["laptop"])
+
+    def test_a_bench_camera_found_after_start_gets_its_own_thread(self):
+        import time
+        bench = FakeFrames()
+        reads = []
+        bench.read = lambda: reads.append(1) or FRAME
+        w = self.make([bench])
+        w.start()
+        try:
+            with redirect_stdout(io.StringIO()):
+                w.housekeep()
+            time.sleep(0.3)
+        finally:
+            w.stop()
+        self.assertTrue(reads)
+
+
 if __name__ == "__main__":
     unittest.main()

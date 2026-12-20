@@ -205,6 +205,7 @@ class BenchCamera:
         self._fresh_at = 0.0
         self._last_frame_at: float | None = None
         self._took_back_at = 0.0
+        self._opened_at = 0.0
         self._lent = False  # the whiteboard has the camera for a full-size still (lend)
 
     def poll(self) -> None:
@@ -275,6 +276,10 @@ class BenchCamera:
                 except Exception:
                     ok, frame = False, None
                 frame = frame if ok else None
+                # a capture that doesn't read (opened before a just-plugged device was ready,
+                # or the camera was replugged): open it again, as the laptop camera does
+                if frame is None and self._clock() - self._opened_at >= REOPEN_S:
+                    self._release()
         if frame is not None:
             self._last_frame_at = self._clock()
         return frame
@@ -284,7 +289,7 @@ class BenchCamera:
 
     def _ensure_open(self) -> None:
         if self._cap is None and not self._lent:
-            self._cap = self._open(self._device)
+            self._cap, self._opened_at = self._open(self._device), self._clock()
 
     def _release(self) -> None:
         if self._cap is not None:
@@ -297,3 +302,16 @@ class BenchCamera:
     def close(self) -> None:
         with self._lock:
             self._release()
+
+
+def bench_finder(sysfs: Path = SYSFS, env=os.environ) -> Callable[[], BenchCamera | None] | None:
+    """For a start without the workbench camera: a call that returns it (a BenchCamera) once
+    it's plugged in, None until then. None itself when presence uses the laptop only
+    (APPY_PRESENCE_CAMERAS=laptop)."""
+    if env.get("APPY_PRESENCE_CAMERAS", "").strip() == "laptop":
+        return None
+
+    def find() -> BenchCamera | None:
+        device = find_cameras(sysfs, env).get("bench")
+        return BenchCamera(device) if device is not None else None
+    return find

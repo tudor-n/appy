@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from presence.cameras import BenchCamera, LaptopCamera, find_cameras
+from presence.cameras import REOPEN_S, BenchCamera, LaptopCamera, bench_finder, find_cameras
 
 BRIGHT = np.full((480, 640, 3), 120, np.uint8)
 DARK = np.full((480, 640, 3), 5, np.uint8)
@@ -123,6 +123,21 @@ class FindCameraTests(unittest.TestCase):
                          {"laptop": "/dev/video5", "bench": "/dev/video7"})
         self.assertEqual(find_cameras(self.root / "nothing", env={}), {})
 
+    def test_the_bench_camera_is_found_once_it_is_plugged_in(self):
+        # live 2026-12-20: unplugged when Appy started, plugged in an hour later
+        laptop = (0, "Integrated Camera: Integrated C", 0, "1-6", "fixed")
+        sysfs = fake_sysfs(self.root, [laptop])
+        find = bench_finder(sysfs, env={})
+        self.assertIsNone(find())
+        fake_sysfs(self.root, [(2, "USB 2.0 Camera: USB Camera", 0, "1-9", "removable")])
+        bench = find()
+        self.assertIsInstance(bench, BenchCamera)
+        self.assertEqual(bench._device, "/dev/video2")
+
+    def test_no_bench_finder_when_presence_uses_the_laptop_only(self):
+        sysfs = fake_sysfs(self.root, [(0, "Integrated Camera: Integrated C", 0, "1-6", "fixed")])
+        self.assertIsNone(bench_finder(sysfs, env={"APPY_PRESENCE_CAMERAS": "laptop"}))
+
 
 class LaptopCameraTests(unittest.TestCase):
     def setUp(self):
@@ -202,6 +217,25 @@ class BenchCameraTests(unittest.TestCase):
         while self.clock.t < end - 1e-9:
             self.clock.t += 0.5
             self.cam.poll()
+
+    def test_a_capture_that_never_opened_is_opened_again(self):
+        # review of the hot-plug pickup: opened the moment it's plugged in, before the device is
+        # ready, the capture never reads; it must be reopened, not read from forever
+        self.opener.script = lambda: BRIGHT if len(self.opener.caps) > 1 else None  # the 1st is dead
+        self.cam.poll()
+        self.assertIsNone(self.cam.read())
+        self.clock.t += REOPEN_S
+        self.cam.read()                         # still the dead capture: released now
+        self.assertEqual(self.cam.read().shape, BRIGHT.shape)
+        self.assertEqual(len(self.opener.caps), 2)
+        self.assertEqual(len(self.opener.open_now()), 1)
+
+    def test_a_good_capture_is_never_reopened(self):
+        self.cam.poll()
+        for _ in range(10):
+            self.clock.t += REOPEN_S
+            self.cam.read()
+        self.assertEqual(len(self.opener.caps), 1)
 
     def test_without_dummy_appy_holds_the_camera(self):
         self.cam.poll()

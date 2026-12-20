@@ -208,7 +208,7 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
 
 def _start(queue, mode, state, env, data, models_dir, sysfs, without, kept_news=None,
            on_printer_said=None) -> Hub:
-    from presence.cameras import BenchCamera, LaptopCamera, find_cameras
+    from presence.cameras import BenchCamera, LaptopCamera, bench_finder, find_cameras
     cams = find_cameras(sysfs, env)
     if "laptop" not in cams:
         return without("no laptop camera found")
@@ -241,7 +241,11 @@ def _start(queue, mode, state, env, data, models_dir, sysfs, without, kept_news=
                           furniture=config.furniture(data / "presence.json"),
                           bench_furniture=config.furniture(data / "presence.json",
                                                            config.BENCH_FURNITURE),
-                          debug=env.get("APPY_PRESENCE_DEBUG", "").strip() == "1")
+                          debug=env.get("APPY_PRESENCE_DEBUG", "").strip() == "1",
+                          find_bench=bench_finder(sysfs, env))
     hub.watcher.start()
     print(f"[presence] watching {' + '.join(frames)} ({'GPU' if detector.on_gpu else 'CPU'})")
+    if "bench" not in frames and env.get("APPY_PRESENCE_CAMERAS", "").strip() != "laptop":
+        print("[presence] no workbench camera plugged in: he can't be seen at the workbench "
+              "until it is (Appy picks it up within a few seconds)")
     return hub
