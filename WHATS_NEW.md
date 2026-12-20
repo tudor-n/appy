@@ -3,7 +3,7 @@
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
 ## jv4.5.9
-- What you put on the tablet now reaches the Lab Hub too: his screenshots, the whiteboard captures and the texts you show him are its drops, and the board can open each one. The ones you kept without showing stay with you.
+- What you put on the tablet now reaches the Lab Hub too: the screenshots of his screen, the whiteboard captures and the texts you show him are its drops, and the board can open each one. The ones you kept without showing stay with you.
 
 ## jv4.5.8
 - The cards on the Lab Hub can be moved and resized now, so you send it more of his to-dos, projects and Claude sessions: a bigger card shows more of them.
