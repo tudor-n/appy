@@ -145,12 +145,18 @@ class PrintEvents:
     """Print events from successive summaries. The first summary is a baseline (Appy just
     started or reconnected): only a finish or failure nobody was told about is news then. Going
     off (power cut, Wi-Fi) makes no event and doesn't forget the job, so a reconnect to the same
-    running print is no new start. A cancel says nothing."""
+    running print is no new start. A cancel says nothing.
+
+    A new job while the printer still shows the last print's finish or failure is the next print
+    starting (the A1 sends the new id before the new state; 2026-12-19): no event, and no news
+    (`carried`), or the real finish would count as told and go unsaid. The cost: a print that
+    starts and ends entirely while Appy is off the network isn't said."""
 
     def __init__(self, told: Told):
         self._told = told
         self._state: str | None = None
         self._job: str | None = None
+        self.carried = False  # the finish/failure shown is the last print's, under the next id
 
     def update(self, summary: dict) -> list[Event]:
         state, job = summary["state"], summary["job"]
@@ -158,6 +164,13 @@ class PrintEvents:
             return []
         first, prev_state, prev_job = self._state is None, self._state, self._job
         self._state, self._job = state, job
+        ended = ("finished", "failed", "cancelled")
+        if state not in ended:
+            self.carried = False
+        elif not first and prev_state in ended and prev_job != job:
+            self.carried = True
+        if self.carried:
+            return []
 
         def event(kind: str) -> Event:
             reason = summary["error"] if kind in ("paused", "failed") else None
@@ -298,7 +311,10 @@ class Printer:
     def summary(self) -> dict:
         with self._changed:
             ready = self._fields is not None and "gcode_state" in self._fields
-            return summarize(self._fields if ready else None, self.told)
+            summary = summarize(self._fields if ready else None, self.told)
+            if ready and self._events.carried:  # the next print starting: no finish to tell
+                summary["news"] = False
+            return summary
 
     def status_json(self) -> str:
         status = {k: v for k, v in self.summary().items() if k not in ("job", "news", "asked")}
