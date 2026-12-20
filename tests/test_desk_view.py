@@ -238,6 +238,32 @@ class DeskViewTests(unittest.TestCase):
                          ["Buy wrapping paper",
                           "Description: Compact rover. She delivers snacks.\nMotors: 2x N20"])
 
+    def test_a_project_description_filed_as_a_note_goes_to_the_spec(self):
+        # live 20 Dec: "add description: ..." / "add it as the overview" went in as
+        # notes four times; the overview only shows a spec line keyed like About
+        for kind, text in (("note", "About: large hub dashboard for the lab."),
+                           ("note", "Description: Large hub dashboard for the lab."),
+                           ("note", "Overview: the lab's big screen."),  # its own word for it
+                           ("journal", "- what it does: shows the lab's dashboard")):
+            self.client.calls.clear()
+            self.view.add(kind=kind, project="smart-board", text=text)
+            adds = [c[1] for c in self.client.calls if c[0] == "add"]
+            self.assertEqual(len(adds), 1, text)
+            self.assertEqual(adds[0]["kind"], "spec", text)
+            self.assertEqual(adds[0]["project"], "smart-board")
+        self.assertEqual(adds[0]["text"], "what it does: Shows the lab's dashboard")
+
+    def test_other_notes_stay_notes(self):
+        cases = (("smart-board", "Idea: a big screen for the lab."),  # not an About key
+                 ("smart-board", "About: hub. Feature idea: a timer."),  # two entries
+                 (None, "About: something with no project"),  # General has no spec
+                 ("general", "Description: still General"))
+        for project, text in cases:
+            self.client.calls.clear()
+            self.view.add(kind="note", project=project, text=text)
+            kinds = {c[1]["kind"] for c in self.client.calls if c[0] == "add"}
+            self.assertEqual(kinds, {"note"}, text)
+
     def test_a_spec_line_without_a_key_goes_back_to_the_model(self):
         out = json.loads(self.view.add(kind="spec", project="workshop",
                                        text="Custom 3D-printed PETG holder for the clamp."))

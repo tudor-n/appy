@@ -53,6 +53,18 @@ OPEN_CARD = [{"role": "user", "content": f"{STAMP} show me Dummy's journal"},
               "content": '{"card": "open", "project": "dummy", "part": "journal"}'},
              {"role": "assistant", "content": "[neutral] Here's Dummy's journal."}]
 
+# Tudor's own, 20 Dec: the project was just made with a note, then he asked for a description
+NEW_PROJECT = [{"role": "user", "content": f"{STAMP} create a new project called smart board"},
+               {"role": "assistant", "content": None, "tool_calls": [{
+                   "id": "c2", "type": "function", "function": {
+                       "name": "desk_add",
+                       "arguments": '{"kind":"note","project":"smart-board","text":"About: A '
+                                    'project for the big screen hub and smart board setup."}'}}]},
+               {"role": "tool", "tool_call_id": "c2",
+                "content": '{"kind": "note", "project": "smart-board", "title": "Smart board", '
+                           '"created_project": true, "summary": "Noted in Smart board"}'},
+               {"role": "assistant", "content": "[neutral] Smart board project is created."}]
+
 
 def add(kind, project=None, lines=0, **want):
     """A desk_add of `kind`; a spec's text must be `Key: value` lines (at least `lines`)."""
@@ -70,6 +82,17 @@ def desk(action, **want):
     def check(name, a):
         return (name == "desk" and a.get("action") == action
                 and all(str(a.get(k, "")).startswith(v) for k, v in want.items()))
+    return check
+
+
+def about(project):
+    """A desk_add of the project's description: a spec line keyed like desk_tidy.ABOUT_KEYS
+    (only that shows on the overview)."""
+    from desk_tidy import ABOUT_KEYS
+
+    def check(name, a):
+        key = str(a.get("text", "")).strip("- ").partition(":")[0].strip().lower()
+        return add("spec", project)(name, a) and key in ABOUT_KEYS
     return check
 
 
@@ -100,13 +123,20 @@ CASES = [
     ("the workbench clamp is printed in PETG", add("spec", "workbench"), []),
     ("push the dentist to next tuesday", desk("change", remind="2026-12-08"), []),
     ("anything due this week?", desk("agenda"), []),
-    ("new project: lumen, a smart desk lamp", add("note", "lumen"), []),
+    ("new project: lumen, a smart desk lamp", either(add("note", "lumen"), about("lumen")), []),
     ("show my fifi tasks",
      either(desk("agenda", project="fifi"), desk("open", project="fifi", part="tasks")), []),
     # Tudor's own, 4 Dec: it went in as one sentence under a made-up "Hardware Specs"
     ("add to dummy's spec that it has 5 mg996r 180 degree servos in the base, shoulder, elbow, "
      "wrist and wrist rotation. Its frame is made of aluminium also. and its PSU and circuit "
      "box are made of PETG", add("spec", "dummy", lines=3), []),
+    # live 20 Dec: a description asked for after making a project went in as notes, 4 times
+    ("add a description to fifi: a small rover that brings snacks around the lab",
+     about("fifi"), []),
+    ("put on the workbench overview that it's the soldering and repair station",
+     about("workbench"), []),
+    ("add description: large hub dashboard and smart 'whiteboard' extension for the lab",
+     about("smart-board"), NEW_PROJECT),
 ]
 
 
