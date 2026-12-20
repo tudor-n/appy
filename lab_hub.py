@@ -148,7 +148,9 @@ class LabHub:
         # the arm. `after_wake` asks the DUMMY card's probe again (its "down" is cached a minute)
         self._waker: Callable[[], dict] | None = None
         self.after_wake: Callable[[], None] | None = None
+        self.wake_busy: Callable[[], bool] = lambda: False  # a voice wake-up or bedtime running
         self._waking: float | None = None        # monotonic: when the wake-up started
+        self._wake_n = 0                          # which wake-up is the current one
         self._wake_error: dict | None = None
 
     # -- the feed the board long-polls ---------------------------------------------------------
@@ -244,19 +246,26 @@ class LabHub:
             raise KeyError("no wake-up")
         if action != "wake":
             raise ValueError("action must be \"wake\"")
+        if self.wake_busy():
+            raise LookupError("Dummy is already waking up or going to bed")
         with self._cond:
             if self._waking is not None and self.monotonic() - self._waking < WAKE_S:
                 raise LookupError("Dummy is already waking up")
             self._waking, self._wake_error = self.monotonic(), None
+            self._wake_n += 1
+            mine = self._wake_n
             self._changed()
-        threading.Thread(target=self._do_wake, daemon=True, name="hub-dummy-wake").start()
+        threading.Thread(target=self._do_wake, args=(mine,), daemon=True,
+                         name="hub-dummy-wake").start()
 
-    def _do_wake(self) -> None:
+    def _do_wake(self, mine: int = 0) -> None:
         try:
             result = self._waker()
         except Exception as exc:
             result = {"error": f"{type(exc).__name__}: {exc}"}
         error = result.get("error") if isinstance(result, dict) else "no answer"
+        if isinstance(result, dict) and result.get("busy"):
+            error = None  # another wake-up or bedtime had him: that one says how it went
         if self.after_wake is not None:
             try:
                 self.after_wake()
@@ -266,6 +275,8 @@ class LabHub:
         if dummy is not None:
             dummy.read_at = 0.0  # read it again on the next tick
         with self._cond:
+            if mine != self._wake_n:
+                return  # given up on (WAKE_S) and a newer one started: that one owns the card
             self._waking = None
             self._wake_error = {"text": str(error)[:200], "at": round(self.clock())} if error else None
             self._changed()
@@ -336,10 +347,13 @@ class LabHub:
                 error = self._switch_error
             cards["strip"] = {"can_switch": True, "switching": pending, "error": error}
         if self._waker is not None and isinstance(cards.get("dummy"), dict):
+            up = bool(cards["dummy"].get("up"))
             with self._cond:
                 waking = self._waking is not None and self.monotonic() - self._waking < WAKE_S
+                if up:
+                    self._wake_error = None  # he's up now: an old failure isn't news
                 error = self._wake_error
-            cards["dummy"] = {**cards["dummy"], "can_wake": True, "waking": waking, "error": error}
+            cards["dummy"] = {**cards["dummy"], "can_wake": not up, "waking": waking, "error": error}
         return {"v": version, "at": round(self.clock()), "appy": appy, "cards": cards,
                 "stale": stale}
 
@@ -527,6 +541,7 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
     if (robots is not None and getattr(robots, "dummy", None) is not None
             and env.get("APPY_HUB_WAKE", "0").strip() == "1"):
         hub._waker = robots.wake_for_hub
+        hub.wake_busy = getattr(robots, "dummy_busy", hub.wake_busy)
         hub.after_wake = getattr(tablet.probe, "forget", None)
     if led_strip is not None or power_strip is not None:
         hub._has_led = led_strip is not None

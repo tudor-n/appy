@@ -38,6 +38,7 @@ NO_APP_POWER_ON = ("Nothing was switched: his outlet is still on. Dummy's app is
                    "dummy_power again with on=false and tudor_says_parked=true; otherwise tell him "
                    "the outlet is still on.")
 BED_CMD = "relax"  # the cmd of every /appy/sleep job (server.py appy_sleep)
+BUSY = "I'm already waking him up or putting him to bed"  # one wake-up or bedtime at a time
 
 
 def arm_present() -> bool:
@@ -170,7 +171,7 @@ class Dummy:
         "done" event says when he has stretched), {"ok": True, "already": True} if he was awake, or
         {"error": what stalled, "steps": [...]}."""
         if not self.lock.acquire(blocking=False):
-            return {"error": "I'm already waking him up or putting him to bed"}
+            return {"error": BUSY}
         self.cancelled.clear()
         try:
             return self._wake_up()
@@ -239,7 +240,7 @@ class Dummy:
         nothing to park; {"error": why} otherwise (power left on). `tudor_says_parked` only counts
         with his app closed, when nothing else can tell: an app that sees him holding outranks it."""
         if not self.lock.acquire(blocking=False):
-            return {"error": "I'm already waking him up or putting him to bed"}
+            return {"error": BUSY}
         try:
             st = self.state()
             if "error" in st:  # no server: power off only if we just saw him limp, or on Tudor's word
