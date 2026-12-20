@@ -179,10 +179,12 @@ def _loaded_model(models: list | None, lms: list | None) -> dict | None:
 
 
 def mac_card(models: list | None, stats: dict | None) -> dict:
-    """`lmstudio` (its REST answered), `model` (null: nothing loaded, or nobody to ask), `gpu`
-    {percent, memory} and `memory` {used, total} (bytes; null without the ssh call)."""
+    """`lmstudio` (LM Studio answered: its REST, or `lms ps` over ssh), `model` (null: nothing
+    loaded, or nobody to ask), `gpu` {percent, memory} and `memory` {used, total} (bytes; null
+    without the ssh call)."""
     stats = stats or {}
-    return {"lmstudio": models is not None, "model": _loaded_model(models, stats.get("lms")),
+    lmstudio = models is not None or stats.get("lms") is not None
+    return {"lmstudio": lmstudio, "model": _loaded_model(models, stats.get("lms")),
             "gpu": stats.get("gpu"), "memory": stats.get("memory")}
 
 

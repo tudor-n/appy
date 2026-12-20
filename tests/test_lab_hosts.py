@@ -105,9 +105,9 @@ class MacTests(unittest.TestCase):
         models = [m for m in MODELS["data"] if m["type"] == "embeddings"]
         self.assertIsNone(mac_card(models, mac_stats(stats_out(lms=[])))["model"])
 
-    def test_lm_studio_not_answering(self):
+    def test_lm_studio_rest_not_answering(self):
         card = mac_card(None, mac_stats(stats_out()))
-        self.assertFalse(card["lmstudio"])
+        self.assertTrue(card["lmstudio"])  # lms ps on the Mac answered
         self.assertEqual(card["model"]["state"], "generating")  # lms on the Mac still says
 
     def test_the_reader_asks_both_and_is_up_when_either_answers(self):
@@ -154,8 +154,16 @@ class MacTests(unittest.TestCase):
 
     def test_without_lm_studio_only_ssh_is_asked(self):
         card = mac_reader(None, "macmini", fetch=lambda u: self.fail("REST"), run=lambda h, s: stats_out())()
-        self.assertFalse(card["lmstudio"])
+        self.assertTrue(card["lmstudio"])  # from lms ps
         self.assertEqual(card["model"]["state"], "generating")
+
+    def test_lms_ps_answering_means_lm_studio_is_up(self):
+        # no REST call (LMSTUDIO_URL empty), lms ps lists nothing: LM Studio runs, nothing loaded
+        card = mac_reader(None, "macmini", run=lambda h, s: stats_out(lms=[]))()
+        self.assertTrue(card["lmstudio"])
+        self.assertIsNone(card["model"])
+        # lms ps didn't answer (not JSON) and no REST: nobody said
+        self.assertFalse(mac_card(None, mac_stats(stats_out(lms=None)))["lmstudio"])
 
     def test_the_script_only_reads(self):
         self.assertIn("memory_pressure -Q", lab_hosts.MAC_SCRIPT)  # -Q queries; the rest apply pressure
