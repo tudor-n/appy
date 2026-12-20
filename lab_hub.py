@@ -21,8 +21,9 @@ CHAT_LINES = 6          # Appy's chat bubble on the board shows the last few lin
 TEXT_MAX = 400          # a line longer than this is cut
 REFRESH_S = 5.0         # the default for a source; the slow ones ask for more
 TICK_S = 1.0
-TODO_ITEMS = 8
-PROJECTS = 6
+TODO_ITEMS = 20          # the hub shows as many as its card has room for (it can be resized)
+PROJECTS = 12
+AGENTS = 12
 AGENT_MAX_AGE_S = 6 * 3600  # a finished Claude session stays on the AGENTS card this long
 STATES = ("idle", "listening", "booting", "thinking", "compacting", "speaking")
 
@@ -181,7 +182,7 @@ def agents_card(sessions, now: float) -> list:
         rows.append({"name": name, "branch": s.branch or "", "state": s.state,
                      "since": round(s.since or 0)})
     rows.sort(key=lambda r: (order.get(r["state"], 5), -r["since"]))
-    return rows[:6]
+    return rows[:AGENTS]
 
 
 def home_card(led: bool | None, outlets: dict[str, bool | None]) -> dict:

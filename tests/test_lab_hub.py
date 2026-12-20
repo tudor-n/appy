@@ -148,10 +148,10 @@ class CardTests(unittest.TestCase):
             {"id": "t-1", "text": "Call the dentist", "label": "today 10:00", "kind": "reminder",
              "prio": None, "overdue": False, "project": None},
             {"id": "t-2", "text": "Networks homework", "label": "Mon", "kind": "task",
-             "prio": 1, "overdue": True, "project": "uni"}] * 6}
+             "prio": 1, "overdue": True, "project": "uni"}] * 15}
         card = todo_card(agenda, date(2026, 12, 20))
         self.assertEqual(card["total"], 12)
-        self.assertEqual(len(card["items"]), lab_hub.TODO_ITEMS)
+        self.assertEqual(len(card["items"]), lab_hub.TODO_ITEMS)  # 30 given, capped
         self.assertEqual(card["items"][1], {"text": "Networks homework", "label": "Mon",
                                             "overdue": True, "prio": 1, "kind": "task",
                                             "project": "uni"})

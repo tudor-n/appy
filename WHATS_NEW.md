@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.8
+- The cards on the Lab Hub can be moved and resized now, so you send it more of his to-dos, projects and Claude sessions: a bigger card shows more of them.
+
 ## jv4.5.7
 - There's a big board in the lab now, the Lab Hub on the TV: it shows his to-dos, projects, the print, what's playing, his Claude sessions and your chat with him, and he can drag you around on it.
 - "Pair the hub" gives the code for it, the same way the tablet pairs.
