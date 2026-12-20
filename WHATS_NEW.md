@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.5.9
+- What you put on the tablet now reaches the Lab Hub too: his screenshots, the whiteboard captures and the texts you show him are its drops, and the board can open each one. The ones you kept without showing stay with you.
+
 ## jv4.5.8
 - The cards on the Lab Hub can be moved and resized now, so you send it more of his to-dos, projects and Claude sessions: a bigger card shows more of them.
 - You're on the Lab Hub for real now, the same as on his monitor: your faces, your talking, the chat and the memory review. What you look up shows on the board's own cards (weather, music, usage on the agents card), and he can tick to-dos and open projects there. He can type to you from his phone on the board.
