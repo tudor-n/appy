@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.6.0
+- The Lab Hub is a whole board now, not just its Start screen: Lab shows the lab's network (the printer, Dummy, the workstation, you), Whiteboard shows your drops with ink he can draw over them, and Model shows the print layer by layer with the plate, filament and temperatures. Anything there's no real source for yet carries a small "sample" tag.
+
 ## jv4.5.11
 - The Lab Hub can ask you to wake Dummy up, the same wake-up as when he asks you, and you tell him how it went the same way. It's switched off for now (APPY_HUB_WAKE): the board has no button for it until he decides a tap on the TV should be able to move the arm.
 
