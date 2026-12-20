@@ -56,6 +56,15 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(line[0], "The tablet code is 4 8 2, 9 1 3. It works for five minutes.")
             self.assertEqual(self.tablet.codes, 1)
 
+    def test_pair_the_hub(self):
+        for said in ("pair the hub", "pair the lab hub", "connect the hub", "hub pairing code",
+                     "give me a pairing code for the hub"):
+            self.tablet.codes = 0
+            line = self.r(said)
+            self.assertIsNotNone(line, said)
+            self.assertEqual(line[0], "The hub code is 4 8 2, 9 1 3. It works for five minutes.")
+            self.assertEqual(self.tablet.codes, 1)
+
     def test_not_pairing(self):
         for said in ("how do I pair the tablet with the arm", "the tablet is paired, right?",
                      "pair these socks", "what's on the tablet"):

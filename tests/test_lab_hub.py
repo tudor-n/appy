@@ -1,0 +1,262 @@
+"""The Lab Hub (lab_hub.py): its snapshot, the sources' schedule and failures, the chat and
+state it keeps from the overlay's messages, the card readers, build(), and its two routes on
+the tablet server (which runs for real on a loopback port)."""
+import http.client
+import json
+import tempfile
+import threading
+import time
+import unittest
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
+import lab_hub
+from claude_sessions import Sessions
+from lab_hub import LabHub, agents_card, printer_card, projects_card, todo_card
+from tablet.hub import Tablet
+from ui_bridge import UiBridge
+
+
+class Clock:
+    def __init__(self, t=100.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def hub(sources, **kw):
+    clock = Clock()
+    h = LabHub(sources, clock=lambda: 1_000_000 + clock.t, monotonic=clock, **kw)
+    return h, clock
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_each_source_lands_on_its_card(self):
+        h, _ = hub({"printer": lambda: {"percent": 46}, "music": lambda: None}, version="jv4.5.7")
+        h.refresh(force=True)
+        snap = h.snapshot()
+        self.assertEqual(snap["cards"], {"printer": {"percent": 46}, "music": None})
+        self.assertEqual(snap["stale"], [])
+        self.assertEqual(snap["appy"], {"state": "idle", "lines": [], "version": "jv4.5.7"})
+
+    def test_a_source_is_read_on_its_own_schedule(self):
+        reads = []
+        h, clock = hub({"fast": (lambda: reads.append("fast") or 1, 5.0),
+                        "slow": (lambda: reads.append("slow") or 2, 30.0)})
+        h.refresh()
+        clock.t += 6
+        h.refresh()
+        clock.t += 25
+        h.refresh()
+        self.assertEqual(reads, ["fast", "slow", "fast", "fast", "slow"])
+
+    def test_a_failing_source_keeps_its_last_value_and_is_stale(self):
+        state = {"up": True}
+
+        def desk():
+            if not state["up"]:
+                raise ConnectionError("down")
+            return {"total": 3}
+        h, _ = hub({"todo": desk, "printer": lambda: {"percent": 5}})
+        h.refresh(force=True)
+        state["up"] = False
+        h.refresh(force=True)
+        snap = h.snapshot()
+        self.assertEqual(snap["cards"]["todo"], {"total": 3})
+        self.assertEqual(snap["stale"], ["todo"])
+        self.assertEqual(snap["cards"]["printer"], {"percent": 5})
+
+    def test_a_source_that_never_worked_has_no_card(self):
+        h, _ = hub({"todo": lambda: 1 / 0})
+        h.refresh(force=True)
+        self.assertEqual(h.snapshot()["cards"], {})
+        self.assertEqual(h.snapshot()["stale"], ["todo"])
+
+    def test_a_new_value_bumps_the_version_and_the_same_one_doesnt(self):
+        value = {"v": 1}
+        h, _ = hub({"x": lambda: dict(value)})
+        h.refresh(force=True)
+        v1 = h.snapshot()["v"]
+        h.refresh(force=True)
+        self.assertEqual(h.snapshot()["v"], v1)
+        value["v"] = 2
+        h.refresh(force=True)
+        self.assertEqual(h.snapshot()["v"], v1 + 1)
+
+
+class ChatTests(unittest.TestCase):
+    def test_final_transcripts_and_replies_become_lines(self):
+        h, _ = hub({})
+        h.on_ui({"type": "transcript", "text": "how long's left on the print?", "is_final": True})
+        h.on_ui({"type": "transcript", "text": "how long", "is_final": False})
+        h.on_ui({"type": "response", "text": "About an hour and twelve.", "expression": "happy"})
+        h.on_ui({"type": "response", "text": "   "})
+        h.on_ui({"type": "widget", "widget": "weather"})
+        lines = h.snapshot()["appy"]["lines"]
+        self.assertEqual([(l["who"], l["text"]) for l in lines],
+                         [("you", "how long's left on the print?"), ("appy", "About an hour and twelve.")])
+
+    def test_only_the_last_lines_are_kept_and_long_ones_are_cut(self):
+        h, _ = hub({})
+        for i in range(lab_hub.CHAT_LINES + 3):
+            h.on_ui({"type": "response", "text": f"line {i}"})
+        h.on_ui({"type": "response", "text": "x" * 1000})
+        lines = h.snapshot()["appy"]["lines"]
+        self.assertEqual(len(lines), lab_hub.CHAT_LINES)
+        self.assertEqual(len(lines[-1]["text"]), lab_hub.TEXT_MAX)
+        self.assertTrue(lines[-1]["text"].endswith("…"))
+
+    def test_state_follows_status_and_ignores_unknown_ones(self):
+        h, _ = hub({})
+        h.on_ui({"type": "status", "state": "thinking", "label": "thinking"})
+        h.on_ui({"type": "status", "state": "dancing"})
+        self.assertEqual(h.snapshot()["appy"]["state"], "thinking")
+
+    def test_wait_returns_when_something_changes(self):
+        h, _ = hub({})
+        h.monotonic = time.monotonic
+        since = h.snapshot()["v"]
+        threading.Timer(0.05, lambda: h.on_ui({"type": "response", "text": "hi"})).start()
+        start = time.monotonic()
+        self.assertGreater(h.wait(since, 5.0), since)
+        self.assertLess(time.monotonic() - start, 2.0)
+        self.assertEqual(h.wait(h.snapshot()["v"], 0.05), h.snapshot()["v"])
+
+    def test_the_ui_bridge_taps_every_message(self):
+        ui = UiBridge()
+        h, _ = hub({})
+        ui.add_tap(h.on_ui)
+        ui.add_tap(lambda p: 1 / 0)  # a broken tap is printed, never raised
+        ui.response("Dummy's off.")
+        ui.status("speaking")
+        self.assertEqual(h.snapshot()["appy"]["lines"][-1]["text"], "Dummy's off.")
+        self.assertEqual(h.snapshot()["appy"]["state"], "speaking")
+
+
+class CardTests(unittest.TestCase):
+    def test_printer_card_drops_the_bookkeeping(self):
+        card = printer_card({"state": "printing", "file": "bracket_v3", "percent": 46,
+                             "minutes_left": 72, "layer": 142, "layers": 310, "error": None,
+                             "light": True, "job": "j-1", "news": False, "asked": False})
+        self.assertEqual(card, {"state": "printing", "file": "bracket_v3", "percent": 46,
+                                "minutes_left": 72, "layer": 142, "layers": 310, "error": None})
+
+    def test_todo_card(self):
+        agenda = {"total": 12, "items": [
+            {"id": "t-1", "text": "Call the dentist", "label": "today 10:00", "kind": "reminder",
+             "prio": None, "overdue": False, "project": None},
+            {"id": "t-2", "text": "Networks homework", "label": "Mon", "kind": "task",
+             "prio": 1, "overdue": True, "project": "uni"}] * 6}
+        card = todo_card(agenda, date(2026, 12, 20))
+        self.assertEqual(card["total"], 12)
+        self.assertEqual(len(card["items"]), lab_hub.TODO_ITEMS)
+        self.assertEqual(card["items"][1], {"text": "Networks homework", "label": "Mon",
+                                            "overdue": True, "prio": 1, "kind": "task",
+                                            "project": "uni"})
+        with self.assertRaises(ConnectionError):
+            todo_card(None)
+
+    def test_projects_card(self):
+        card = projects_card([{"slug": "dummy", "title": "Dummy", "open": 4, "changed": "2026-12-03"},
+                              {"slug": "appy", "open": 0}])
+        self.assertEqual(card, [{"title": "Dummy", "open": 4, "changed": "2026-12-03"},
+                                {"title": "appy", "open": 0, "changed": ""}])
+        with self.assertRaises(ConnectionError):
+            projects_card(None)
+
+    def test_agents_card_orders_and_forgets_old_finished_sessions(self):
+        now = 1_000_000.0
+        rows = [
+            SimpleNamespace(id="a", project="appy", repo="", cwd="", branch="feat/x", state="running", since=now - 60),
+            SimpleNamespace(id="b", project="", repo="", cwd="/home/t/dev/dummy-fw", branch="", state="waiting", since=now - 30),
+            SimpleNamespace(id="c", project="lab-hub", repo="", cwd="", branch="", state="finished", since=now - 600),
+            SimpleNamespace(id="d", project="old", repo="", cwd="", branch="", state="finished", since=now - 7 * 3600),
+            SimpleNamespace(id="e", project="dead", repo="", cwd="", branch="", state="running", since=now),
+        ]
+        sessions = SimpleNamespace(all=lambda: rows, is_alive=lambda sid: sid != "e")
+        card = agents_card(sessions, now)
+        self.assertEqual([(r["name"], r["state"]) for r in card],
+                         [("dummy-fw", "waiting"), ("appy", "running"), ("lab-hub", "finished")])
+
+    def test_agents_card_reads_real_sessions(self):
+        s = Sessions(pid_alive=lambda pid: True)
+        s.event({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": "/home/t/dev/appy"})
+        card = agents_card(s, time.time())
+        self.assertEqual(len(card), 1)
+        self.assertEqual(card[0]["state"], "running")
+
+
+class FakeTablet:
+    dummy_url = "http://127.0.0.1:8080"
+
+    def __init__(self):
+        self.lab_hub = None
+
+    def probe(self, url):
+        return True
+
+
+class BuildTests(unittest.TestCase):
+    parse = (lambda js: json.loads(js).get("on"), lambda js, n: json.loads(js)["outlets"].get(n))
+
+    def test_off_without_the_tablet_or_with_the_switch(self):
+        self.assertIsNone(lab_hub.build({}, version="jv", tablet=None, parse=self.parse))
+        self.assertIsNone(lab_hub.build({"APPY_LAB_HUB": "0"}, version="jv", tablet=FakeTablet(),
+                                        parse=self.parse))
+
+    def test_a_source_for_each_part_that_is_there(self):
+        tablet = FakeTablet()
+        printer = SimpleNamespace(summary=lambda: {"state": "idle", "percent": 0})
+        led = SimpleNamespace(status=lambda: '{"on": true}')
+        strip = SimpleNamespace(outlets=[{"name": "usb"}, {"name": "dummy"}],
+                                status=lambda: '{"outlets": {"usb": true, "dummy": false}}')
+        h = lab_hub.build({}, version="jv4.5.7", tablet=tablet, printer=printer,
+                          led_strip=led, power_strip=strip, parse=self.parse)
+        self.assertIs(tablet.lab_hub, h)
+        h.refresh(force=True)
+        cards = h.snapshot()["cards"]
+        self.assertEqual(sorted(cards), ["dummy", "home", "printer"])
+        self.assertEqual(cards["home"], {"led": True, "outlets": {"usb": True, "dummy": False}})
+        self.assertEqual(cards["dummy"], {"up": True})
+
+
+class RouteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Tablet(Path(self.tmp.name), probe=lambda url: False)
+        self.assertTrue(self.t.start("127.0.0.1", 0))
+
+    def tearDown(self):
+        self.t.stop()
+        self.tmp.cleanup()
+
+    def get(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.t.port, timeout=10)
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        body = json.loads(resp.read())
+        conn.close()
+        return resp.status, body
+
+    def test_no_hub_no_route(self):
+        self.assertEqual(self.get("/api/tablet/hub")[0], 404)
+        self.assertEqual(self.get("/api/tablet/hub/wait?since=1")[0], 404)
+
+    def test_the_snapshot_and_the_wait(self):
+        h = LabHub({"printer": lambda: {"percent": 46}}, version="jv4.5.7")
+        h.refresh(force=True)
+        self.t.lab_hub = h
+        status, body = self.get("/api/tablet/hub")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["cards"], {"printer": {"percent": 46}})
+        threading.Timer(0.05, lambda: h.on_ui({"type": "response", "text": "hi"})).start()
+        status, body2 = self.get(f"/api/tablet/hub/wait?since={body['v']}")
+        self.assertEqual(status, 200)
+        self.assertGreater(body2["v"], body["v"])
+        self.assertEqual(self.get("/api/tablet/hub/wait?since=x")[0], 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

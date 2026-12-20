@@ -168,6 +168,22 @@ class DJ:
             return "closed"
         return "playing" if self.riff.is_playing() else "paused"
 
+    def hub_now(self) -> dict | None:
+        """The Lab Hub's NOW PLAYING card: {title, artist, playing, player} from the active
+        player's MPRIS, or None when nothing's loaded. Never the Web API: the hub reads it every
+        few seconds, and MPRIS is local."""
+        try:
+            player = self._player()
+            state = str(player.status()).lower()
+            now = player.now_playing()
+        except RiffError:
+            return None
+        if not now or state == "stopped":
+            return None
+        return {"title": now.get("title") or "", "artist": now.get("artist") or "",
+                "playing": state == "playing",
+                "player": "Appy's player" if player is self._own else "Riff"}
+
     def repeating_song(self) -> bool:
         try:
             return self.riff.loop() == "Track"

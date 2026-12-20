@@ -29,6 +29,7 @@ from loose_ends import LooseEnds
 from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, loose_end_topics,
                              memory_topics, moment_topics)
 from presence.turns import READS, printer_busy, set_usb_things, usb_things
+import lab_hub as lab_hub_pkg
 import tablet as tablet_pkg
 from tablet.clipboard import Copyable, Klipper
 from tablet.mermaid import Diagrams, llm_fixer
@@ -703,6 +704,15 @@ def main():
     )
     if printer:
         printer.start()  # its events can queue printer news from now on
+    # The Lab Hub (lab_hub.py): the board in the lab reads its cards from the tablet server, and
+    # Appy's state and chat from what the overlay is told (APPY_LAB_HUB=0 turns it off)
+    lab_hub = lab_hub_pkg.build(os.environ, version=version, tablet=tablet, printer=printer, dj=dj,
+                                desk=desk_client, sessions=claude.sessions, led_strip=led_strip,
+                                power_strip=power_strip)
+    if lab_hub:
+        ui.add_tap(lab_hub.on_ui)
+        lab_hub.on_ui({"type": "status", "state": status.state})
+        lab_hub.start()
     if tablet:  # after the agent: a note typed on the tablet goes to it
         tablet.set_appy_state(status.state)
         tablet.start(os.getenv("APPY_TABLET_HOST", "0.0.0.0").strip() or "0.0.0.0", tablet_pkg.PORT)
@@ -1079,6 +1089,8 @@ def main():
             review_box["review"].stop()
         if desk_view:
             desk_view.stop()
+        if lab_hub:
+            lab_hub.stop()
         if tablet:
             tablet.stop()
         if board_job:

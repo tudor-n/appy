@@ -1492,5 +1492,24 @@ class DislikeRadioTests(DislikeTests):
         self.assertEqual(out["note"], "Spotify's asked me to slow down on playlists until about 09:40.")
 
 
+class HubNowTests(unittest.TestCase):
+    """DJ.hub_now: the Lab Hub's NOW PLAYING card, from MPRIS only."""
+
+    def test_what_plays(self):
+        song = {"title": "Karma Police", "artist": "Radiohead", "album": "OK Computer"}
+        dj = DJ(FakeRiff(now=song), FakeSpotify(), sleep=lambda s: None)
+        self.assertEqual(dj.hub_now(), {"title": "Karma Police", "artist": "Radiohead",
+                                        "playing": True, "player": "Riff"})
+        paused = DJ(FakeRiff(now=song, status="Paused"), FakeSpotify(), sleep=lambda s: None)
+        self.assertFalse(paused.hub_now()["playing"])
+
+    def test_nothing(self):
+        self.assertIsNone(DJ(FakeRiff(now=None), FakeSpotify(), sleep=lambda s: None).hub_now())
+        self.assertIsNone(DJ(FakeRiff(running=False), FakeSpotify(), sleep=lambda s: None).hub_now())
+        stopped = DJ(FakeRiff(now={"title": "x", "artist": ""}, status="Stopped"), FakeSpotify(),
+                     sleep=lambda s: None)
+        self.assertIsNone(stopped.hub_now())
+
+
 if __name__ == "__main__":
     unittest.main()
