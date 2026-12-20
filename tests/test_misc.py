@@ -371,10 +371,24 @@ class MusicForcedCallTests(unittest.TestCase):
             "add Hello by Adele to the queue": play(query="Hello by Adele", kind="track", queue=True),
             "Play Karma Police.": play(query="Karma Police", kind="track"),
             "hey appy, can you play Bohemian Rhapsody": play(query="Bohemian Rhapsody", kind="track"),
+            # live 20 Dec: "you can play some music" forced nothing, and Gemma wrote the call
+            # out as text instead of making it
+            "you can play some music": play(kind="liked"),
+            "you could play something chill": play(query="chill", kind="vibe"),
+            # live 20 Dec: "yo bud, …" forced nothing, and the call was written as text again
+            "yo bud, play me should i stay or should i go": play(query="should i stay or should i go",
+                                                                  kind="track"),
         }
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(self.forced(text), expected)
+
+    def test_you_can_play_is_only_a_request_for_music(self):
+        # review: "you can play X" is said about Dummy or a game too; only music forms count
+        for text in ("you can play with Dummy", "you can play dead", "you can play that one later yourself",
+                     "you could play it louder", "Appy, you could play Karma Police"):
+            with self.subTest(text):
+                self.assertIsNone(self.forced(text))
 
     def test_restart_phrases(self):
         # seen live: "restart it" reached music_control as the action "play_music"

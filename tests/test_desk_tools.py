@@ -629,6 +629,42 @@ class LooseWrittenCallTests(unittest.TestCase):
                 self.assertEqual(start(head), want)
 
 
+class LooseCallWithoutActionTests(unittest.TestCase):
+    """`name key:value ...` for a tool with no action enum (live 20 Dec: Gemma wrote
+    "play_music kind:vibe query:chill" after a line of talk, and it was shown as is)."""
+
+    def parse(self, text, name="play_music"):
+        return tools.parse_written_call(text, name, _all_params(name))
+
+    def test_the_loose_form_seen_live(self):
+        self.assertEqual(self.parse("play_music kind:vibe query:chill"), {"kind": "vibe", "query": "chill"})
+        self.assertEqual(self.parse("play_music: query=Karma Police, kind=track"),
+                         {"query": "Karma Police", "kind": "track"})
+
+    def test_after_a_line_of_talk(self):
+        # review: a forced round is parsed whole, and the call was on the third line
+        self.assertEqual(self.parse("I'll get something going for you, sir.\n\nplay_music kind:vibe query:chill"),
+                         {"kind": "vibe", "query": "chill"})
+        self.assertEqual(self.parse("On it.\n[neutral] play_music kind:vibe query:chill"),
+                         {"kind": "vibe", "query": "chill"})
+        self.assertIsNone(self.parse("On it.\nplay_music is what I do"))
+
+    def test_not_a_call(self):
+        for text in ("play_music is what I do", "play_music kind:noise query:x",
+                     "play_music colour:red", "play_music chill kind:vibe", "play_music"):
+            with self.subTest(text):
+                self.assertIsNone(self.parse(text))
+
+    def test_where_a_reply_starts_one(self):
+        start = lambda head: tools.written_call_start(head, tools.TOOL_SCHEMAS)
+        for head, want in (("play_music kind:vibe query:chill\n", "play_music"),
+                           ("play_music: kind=vibe ", "play_music"), ("play_music query: ", "play_music"),
+                           ("play_music ", None), ("play_music: ", None), ("play_music kind", None),
+                           ("play_music is fun", False), ("play_music, then", False)):
+            with self.subTest(head):
+                self.assertEqual(start(head), want)
+
+
 class ParseWrittenCallTests(unittest.TestCase):
     """A call the model wrote out as text instead of making it (Gemma does, even forced)."""
 

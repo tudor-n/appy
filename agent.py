@@ -518,13 +518,17 @@ class Agent:
             )
             again = False  # a written call it already made this turn
             written = self.last_written_call and not tool_calls and not forced
+            # What it said before a written call: spoken already, so whatever replaces the call
+            # below (a retry's answer, the skip line) is shown and kept after it (review)
+            lead = self.last_written_prose if written else ""
             args = self._written_args(self.last_written_call, reply) if written else None
             if args is not None and _written_key(self.last_written_call, args) in made:
                 again = True
             elif args is not None and allow_tools:
-                # Its arguments are readable: make the call it meant to make
+                # Its arguments are readable: make the call it meant to make. What it said
+                # before the call (already spoken) stays, as with a real call
                 tool_calls = self._run_written(self.last_written_call, args, reply, made)
-                reply = ""
+                reply, lead = lead, ""
             elif written:
                 name = self.last_written_call
                 gave_up = retried or not allow_tools
@@ -539,6 +543,7 @@ class Agent:
                 else:
                     retried = True
                     forced = ForcedCall(name, None)
+                    said = f"{said} {lead}".strip()  # not said again
                     reply, expression, tool_calls, finish = self._stream_round(
                         effort, speak_aloud, allow_tools, name, hold=True, said=said)
             cut_off = bool(forced) and finish in ("length", "timeout")
@@ -608,13 +613,14 @@ class Agent:
             if forced and reply:
                 self._deliver(reply, expression, speak_aloud)
 
+            shown = f"{lead} {reply}".strip()
             if tool_calls and allow_tools:
-                if reply:
-                    self.ui.response(reply, expression)
-                    self.log.assistant(text=reply, expression=expression)
+                if shown:
+                    self.ui.response(shown, expression)
+                    self.log.assistant(text=shown, expression=expression)
                 self.status.set_phase("thinking")
                 self.messages.append(
-                    {"role": "assistant", "content": reply or None, "tool_calls": tool_calls}
+                    {"role": "assistant", "content": shown or None, "tool_calls": tool_calls}
                 )
                 for call in tool_calls:
                     name = call["function"]["name"]
@@ -633,8 +639,8 @@ class Agent:
                     )
                     if act:
                         self._notify_tool_result(name, result)
-                if reply:
-                    self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=reply)
+                if shown:
+                    self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=shown)
                     said = f"{said} {reply}".strip()
                 continue  # Loop back so Appy speaks the tool result
 
@@ -646,10 +652,11 @@ class Agent:
                 reply, expression = EMPTY_REPLY_FALLBACK, "skeptical"
                 self._deliver(reply, expression, speak_aloud)
             print("\n")
-            if reply:
-                self.ui.response(reply, expression)
-                self.log.assistant(text=reply, expression=expression)
-                self.messages.append({"role": "assistant", "content": reply})
+            shown = f"{lead} {reply}".strip()
+            if shown:
+                self.ui.response(shown, expression)
+                self.log.assistant(text=shown, expression=expression)
+                self.messages.append({"role": "assistant", "content": shown})
             elif said:  # all of it was a repeat: end the exchange on what he did say
                 self.messages.append({"role": "assistant", "content": said})
             return
@@ -779,28 +786,53 @@ class Agent:
         reply = ""
         misfiled, content_seen = "", False  # reasoning_content with reasoning off (below)
         self.last_written_call = None
-        probe, started = "", hold  # the start of an unheld reply, until it's clear it isn't a call
+        self.last_written_prose = ""  # what was said before a written call, after a line of talk
+        # the start of a line of an unheld reply, until it's clear it isn't a call
+        probe, started = "", hold
 
         def gate(text: str):
-            """A reply that starts like a call (`desk_add(`, Gemma's own `desk_add{`, or
+            """A line that starts like a call (`desk_add(`, Gemma's own `desk_add{`, or
             loosely: `desk agenda`, see tools.written_call_start) is a call written out as
-            text (the model sometimes does that): it's collected, never printed or spoken."""
+            text (the model sometimes does that): it and all after it are collected, never
+            printed or spoken. Any line can be one: live 20 Dec, "I'll get something going
+            for you, sir.⏎⏎play_music kind:vibe query:chill" was shown as is."""
             nonlocal reply, probe, started
-            if self.last_written_call:
-                reply += text
-                return
-            if started:
-                return on_text(text)
-            probe += text
-            head = probe.lstrip()
-            if not head:
-                return
-            hit = written_call_start(head, tools)
-            if hit:
-                self.last_written_call, reply = hit, head
-            elif hit is False:
-                started = True
-                on_text(probe)
+            while text:
+                if self.last_written_call:
+                    reply += text
+                    return
+                if started:
+                    end = -1 if hold else text.find("\n")
+                    if end < 0:
+                        return on_text(text)
+                    on_text(text[:end + 1])
+                    text, started = text[end + 1:], False  # the next line may be a call
+                    continue
+                probe, text = probe + text, ""
+                head = call_head(probe)
+                if not head:
+                    return
+                hit = written_call_start(head, tools)
+                if hit:
+                    written(hit, head)
+                elif hit is False:
+                    started, text, probe = True, probe, ""
+
+        def call_head(line: str) -> str:
+            """The start of a line as a call would start: an expression tag before it aside
+            ("[neutral] play_music …"); "" while that tag is still coming."""
+            head = line.lstrip()
+            if _PARTIAL_TAG.fullmatch(head):
+                return ""
+            return _LINE_TAG.sub("", head, count=1)
+
+        def written(name: str, head: str):
+            """A written call starts at `head`: it and all after it are the call, and what
+            was said before it (already spoken, unless said earlier this turn) is kept."""
+            nonlocal reply
+            self.last_written_call = name
+            self.last_written_prose = drop_repeats(reply.strip(), said)
+            reply = head
 
         def on_text(text: str):
             nonlocal reply
@@ -867,8 +899,9 @@ class Agent:
         if not started and not self.last_written_call and probe.strip():
             # a short reply that was only waiting to see if it was a call: the end of the
             # reply ends its last word ("desk agenda" is a whole call)
-            if hit := written_call_start(probe.lstrip() + "\n", tools):
-                self.last_written_call, reply = hit, probe.lstrip()
+            head = call_head(probe)
+            if head and (hit := written_call_start(head + "\n", tools)):
+                written(hit, head)  # review: the talk before it was lost here
             else:
                 started = True
                 on_text(probe)
@@ -880,8 +913,14 @@ class Agent:
         expression = self.pinned_expression() or tags.expression
         calls = [tool_calls[i] for i in sorted(tool_calls)]
         if self.last_written_call and calls:
-            reply = ""  # a real call came too: the written one is never shown
+            reply = self.last_written_prose  # a real call came too: the written one is never shown
         return drop_repeats(reply.strip(), said), expression, calls, finish
+
+
+# An expression tag that starts a later line of a reply (the tag parser takes only the first),
+# whole or still coming
+_LINE_TAG = re.compile(r"\[[a-z]+\]\s*")
+_PARTIAL_TAG = re.compile(r"\[[a-z]*")
 
 
 # The broken start of Gemma's thinking channel that sends an answer to reasoning_content
