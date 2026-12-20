@@ -3,9 +3,10 @@ second screen. It reads one JSON snapshot of what its cards show from the tablet
 GET /api/tablet/hub, and long-polls GET /api/tablet/hub/wait for Appy's state and chat.
 
 Its sources (the printer, the music, the desk, Claude sessions, the strips, Dummy, what's on
-the tablet) are read on a background thread, each on its own schedule and in its own try, so a
-source that's down or slow never holds up the others, and a request never waits on one. A source that failed its
-last read keeps its last good value and is listed in `stale`.
+the tablet, and the NAS and the Mac mini from lab_hosts.py's pollers) are read on a background
+thread, each on its own schedule and in its own try, so a source that's down or slow never
+holds up the others, and a request never waits on one. A source that failed its last read keeps
+its last good value and is listed in `stale`.
 
 Appy himself on the board is the overlay's twin: `UiFeed` keeps every message the overlay is
 sent (UiBridge.add_tap) for the board to long-poll, GET /api/tablet/hub/ui, and the board's
@@ -152,6 +153,9 @@ class LabHub:
         self._waking: float | None = None        # monotonic: when the wake-up started
         self._wake_n = 0                          # which wake-up is the current one
         self._wake_error: dict | None = None
+        # The NAS and the Mac (lab_hosts.HostPoller): polled on their own threads, started and
+        # stopped with the hub; their sources only read what they last got
+        self.pollers: list = []
 
     # -- the feed the board long-polls ---------------------------------------------------------
     def _changed(self) -> None:  # call with self._cond held
@@ -363,6 +367,8 @@ class LabHub:
             return
         self._thread = threading.Thread(target=self._run, daemon=True, name="lab-hub")
         self._thread.start()
+        for poller in self.pollers:
+            poller.start()
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -371,6 +377,8 @@ class LabHub:
 
     def stop(self) -> None:
         self._stop.set()
+        for poller in self.pollers:
+            poller.stop()
 
 
 # -- the card readers main.py hands it -----------------------------------------------------------
@@ -500,11 +508,13 @@ def strip_switch(led_strip, power_strip, name: str, on: bool) -> str | None:
 
 
 def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None, sessions=None,
-          led_strip=None, power_strip=None, robots=None, parse=None) -> LabHub | None:
+          led_strip=None, power_strip=None, robots=None, hosts=None, parse=None) -> LabHub | None:
     """The hub with a source for each part that's there, or None without the tablet (it's
     served by the tablet's server) or with APPY_LAB_HUB=0. `parse`: (led_on, outlet_on), the
-    strip readers from presence/state.py (tests pass their own). Dummy's wake-up (`robots`,
-    it moves the arm) only with APPY_HUB_WAKE=1: off until Tudor decides the board may."""
+    strip readers from presence/state.py (tests pass their own). `hosts`: the NAS and the Mac's
+    pollers (lab_hosts.from_env), each card read from what its own thread last got. Dummy's
+    wake-up (`robots`, it moves the arm) only with APPY_HUB_WAKE=1: off until Tudor decides the
+    board may."""
     if tablet is None or env.get("APPY_LAB_HUB", "1").strip() == "0":
         return None
     if parse is None:
@@ -536,8 +546,11 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
     store = getattr(tablet, "store", None)
     if store is not None:
         sources["drops"] = (lambda: drops_card(store.shown()), 5.0)
+    for poller in hosts or ():
+        sources[poller.name] = (poller.read, REFRESH_S)
     hub = LabHub(sources, version=version)
     hub.store = store
+    hub.pollers = list(hosts or ())
     if (robots is not None and getattr(robots, "dummy", None) is not None
             and env.get("APPY_HUB_WAKE", "0").strip() == "1"):
         hub._waker = robots.wake_for_hub
