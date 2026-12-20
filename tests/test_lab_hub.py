@@ -150,6 +150,18 @@ class CardTests(unittest.TestCase):
         self.assertEqual(card, {"state": "printing", "file": "bracket_v3", "percent": 46,
                                 "minutes_left": 72, "layer": 142, "layers": 310, "error": None})
 
+    def test_printer_card_with_the_reports_detail(self):
+        summary = {"state": "printing", "file": "bracket_v3", "percent": 46, "minutes_left": 72,
+                   "layer": 142, "layers": 310, "error": None, "job": "j-1"}
+        more = {"plate": 1, "nozzle_mm": 0.4, "filament": {"type": "PLA", "name": "PLA Basic",
+                                                          "color": "#000000", "remain": 80},
+                "temps": None, "speed": "standard", "started_at": 1797770000, "other": 1}
+        card = printer_card(summary, more)
+        self.assertEqual(card["filament"]["name"], "PLA Basic")
+        self.assertEqual(set(card), {"state", "file", "percent", "minutes_left", "layer", "layers",
+                                     "error", "plate", "nozzle_mm", "filament", "temps", "speed",
+                                     "started_at"})
+
     def test_todo_card(self):
         agenda = {"total": 12, "items": [
             {"id": "t-1", "text": "Call the dentist", "label": "today 10:00", "kind": "reminder",
@@ -228,6 +240,12 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(cards["strip"], {"can_switch": True, "switching": {}, "error": None})
         self.assertEqual(cards["home"], {"led": True, "outlets": {"usb": True, "dummy": False}})
         self.assertEqual(cards["dummy"], {"up": True})
+        self.assertNotIn("plate", cards["printer"])  # a printer without detail(): the old card
+        printer.detail = lambda: {"plate": 2, "nozzle_mm": 0.4}
+        h = lab_hub.build({}, version="jv", tablet=FakeTablet(), printer=printer, parse=self.parse)
+        h.refresh(force=True)
+        self.assertEqual(h.snapshot()["cards"]["printer"]["plate"], 2)
+        self.assertIsNone(h.snapshot()["cards"]["printer"]["speed"])
         self.assertIsNone(h.store)  # a tablet without a store has no drops
 
     def test_drops_come_from_the_tablets_store(self):
