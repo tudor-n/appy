@@ -2,15 +2,17 @@
 second screen. It reads one JSON snapshot of what its cards show from the tablet server,
 GET /api/tablet/hub, and long-polls GET /api/tablet/hub/wait for Appy's state and chat.
 
-Its sources (the printer, the music, the desk, Claude sessions, the strips, Dummy) are read
-on a background thread, each on its own schedule and in its own try, so a source that's down
-or slow never holds up the others, and a request never waits on one. A source that failed its
+Its sources (the printer, the music, the desk, Claude sessions, the strips, Dummy, what's on
+the tablet) are read on a background thread, each on its own schedule and in its own try, so a
+source that's down or slow never holds up the others, and a request never waits on one. A source that failed its
 last read keeps its last good value and is listed in `stale`.
 
 Appy himself on the board is the overlay's twin: `UiFeed` keeps every message the overlay is
 sent (UiBridge.add_tap) for the board to long-poll, GET /api/tablet/hub/ui, and the board's
 clicks come back as the overlay's own messages, POST /api/tablet/hub/ui (UiBridge.handle).
 POST /api/tablet/hub/switch flips a power strip outlet or the LED strip from the strip panel.
+The board's drops are what Appy has put on the tablet (its SHOWN list): `drops` lists them, and
+GET /api/tablet/hub/drops/<id> opens one.
 
 It's served only to a paired device on the LAN (the tablet's pairing and guard), the same way
 the workbench tablet is: "pair the hub" gives the code. APPY_LAB_HUB=0 turns it off."""
@@ -21,7 +23,8 @@ import secrets
 import threading
 import time
 from collections import deque
-from datetime import date
+from datetime import date, datetime
+from pathlib import Path
 from typing import Callable
 
 CHAT_LINES = 6          # Appy's chat bubble on the board shows the last few lines
@@ -42,6 +45,10 @@ UI_ACTIONS = ("user_text", "set_effort", "compact", "memory_decision", "memory_u
               "memory_auto_approve", "desk_done", "desk_undone", "desk_open", "desk_projects",
               "desk_undo", "usage_card_closed")
 SWITCH_S = 120.0        # a switch still "switching" after this is given up on
+# Where a drop came from, by the ShownStore kind that made it: a "look" is a screenshot of the
+# workstation's screen, a "whiteboard" a photo of the lab's whiteboard read by whiteboard/, a
+# "text" what Appy wrote with show_on_tablet. Nothing arrives from the phone yet.
+DROP_FROM = {"look": "workstation", "whiteboard": "whiteboard", "text": "appy"}
 
 
 class Source:
@@ -132,6 +139,8 @@ class LabHub:
         # The board's PROJECTS card opens a project in place: (slug, part) -> the desk card's
         # payload for it, built without showing it anywhere else (main.py sets it)
         self.desk_build: Callable[[str, str], dict] | None = None
+        # The tablet's ShownStore (build() sets it): the drops' content is read from it
+        self.store = None
 
     # -- the feed the board long-polls ---------------------------------------------------------
     def _changed(self) -> None:  # call with self._cond held
@@ -226,6 +235,27 @@ class LabHub:
         part = part if part in ("overview", "spec", "tasks", "journal", "notes") else "overview"
         return self.desk_build(slug.strip(), part)
 
+    def drop(self, drop_id, name: str | None = None) -> dict | Path:
+        """A drop's content, for the board to open: an image's file, a text's blocks (as a dict),
+        or, with `name`, the file of a diagram inside a text. Only what's on the tablet's SHOWN
+        list is served: a screenshot Appy kept without showing it never leaves Appy this way.
+        KeyError for anything else."""
+        if self.store is None:
+            raise KeyError("no tablet")
+        item = next((i for i in self.store.shown() if i.get("id") == drop_id), None)
+        if item is None:
+            raise KeyError(drop_id)
+        if name is None and item.get("type") != "image":
+            return drop_text(item)
+        if name is None:
+            name = item.get("file")
+        elif name not in {b.get("file") for b in item.get("blocks") or ()}:
+            raise KeyError(name)
+        path = self.store.path_of(name) if name else None
+        if path is None:
+            raise KeyError(name)
+        return path
+
     # -- the sources ---------------------------------------------------------------------------
     def refresh(self, force: bool = False) -> None:
         """Reads every source that's due (all of them with `force`). The background thread
@@ -285,6 +315,57 @@ def printer_card(summary: dict) -> dict:
     """From Printer.summary(): what the MODEL tile shows."""
     return {k: summary.get(k) for k in ("state", "file", "percent", "minutes_left", "layer",
                                          "layers", "error")}
+
+
+def _epoch(iso) -> int | None:
+    try:
+        return round(datetime.fromisoformat(iso).timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
+def drop_type(item: dict) -> str:
+    """"image", "code" (a text that is nothing but code blocks: a snippet) or "text"."""
+    if item.get("type") == "image":
+        return "image"
+    blocks = item.get("blocks") or []
+    return "code" if blocks and all(b.get("t") == "code" for b in blocks) else "text"
+
+
+def drops_card(shown: list) -> dict:
+    """From ShownStore.shown(): what Appy has put on the screens (the tablet's SHOWN list), most
+    recently shown first. A drop is one of those items. `seq` goes up each time something is
+    shown (or shown again), so the board can tell which it hasn't opened yet; Appy doesn't know
+    what the board has opened."""
+    from tablet.store import SHOWN_MAX  # here: lab_hub doesn't load OpenCV for the other cards
+    items = []
+    for it in shown[:SHOWN_MAX]:
+        kind = it.get("kind") or ""
+        row = {"id": it.get("id") or "", "kind": kind, "type": drop_type(it),
+               "caption": it.get("caption") or "", "from": DROP_FROM.get(kind, kind),
+               "at": _epoch(it.get("shown_at") or it.get("created")),
+               "seq": int(it.get("shown_seq") or 0), "group": it.get("group")}
+        if row["type"] == "image":
+            row.update(w=it.get("w"), h=it.get("h"))
+        items.append(row)
+    return {"items": items}
+
+
+def drop_text(item: dict) -> dict:
+    """A text drop for the board: its Markdown blocks (tablet/markdown.py), a drawn diagram as
+    {"t": "img", "file", "w", "h"} (GET /api/tablet/hub/drops/<id>/<file>), and for a snippet
+    its code as `text`."""
+    blocks = []
+    for b in item.get("blocks") or ():
+        if b.get("t") == "img":
+            blocks.append({"t": "img", "file": b.get("file"), "w": b.get("w"), "h": b.get("h")})
+        else:
+            blocks.append(b)
+    out = {"id": item.get("id"), "type": drop_type(item), "caption": item.get("caption") or "",
+           "blocks": blocks}
+    if out["type"] == "code":
+        out["text"] = "\n\n".join(b.get("text") or "" for b in blocks)
+    return out
 
 
 def todo_card(agenda: dict | None, today: date | None = None) -> dict:
@@ -378,7 +459,11 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
             return home_card(led, {n: outlet_on(strip, n) for n in names})
         sources["home"] = (home, 30.0)
     sources["dummy"] = (lambda: {"up": bool(tablet.probe(tablet.dummy_url))}, 15.0)
+    store = getattr(tablet, "store", None)
+    if store is not None:
+        sources["drops"] = (lambda: drops_card(store.shown()), 5.0)
     hub = LabHub(sources, version=version)
+    hub.store = store
     if led_strip is not None or power_strip is not None:
         hub._has_led = led_strip is not None
         hub._switcher = lambda name, on: strip_switch(led_strip, power_strip, name, on)

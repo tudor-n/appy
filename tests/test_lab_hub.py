@@ -1,20 +1,27 @@
 """The Lab Hub (lab_hub.py): its snapshot, the sources' schedule and failures, the chat and
 state it keeps from the overlay's messages, the card readers, build(), and its two routes on
-the tablet server (which runs for real on a loopback port)."""
+the tablet server (which runs for real on a loopback port), and the drops (what's on the tablet)."""
 import http.client
 import json
 import tempfile
 import threading
 import time
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
+
+import cv2
+import numpy as np
 
 import lab_hub
 from claude_sessions import Sessions
-from lab_hub import LabHub, UiFeed, agents_card, printer_card, projects_card, todo_card
+from lab_hub import (LabHub, UiFeed, agents_card, drops_card, printer_card, projects_card,
+                     todo_card)
 from tablet.hub import Tablet
+from tablet.server import guard
+from tablet.store import ShownStore
 from ui_bridge import UiBridge
 
 
@@ -221,6 +228,95 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(cards["strip"], {"can_switch": True, "switching": {}, "error": None})
         self.assertEqual(cards["home"], {"led": True, "outlets": {"usb": True, "dummy": False}})
         self.assertEqual(cards["dummy"], {"up": True})
+        self.assertIsNone(h.store)  # a tablet without a store has no drops
+
+    def test_drops_come_from_the_tablets_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tablet = FakeTablet()
+            tablet.store = ShownStore(Path(tmp))
+            tablet.store.add_text("text", "hello")
+            h = lab_hub.build({}, version="jv", tablet=tablet, parse=self.parse)
+            h.refresh(force=True)
+            self.assertIs(h.store, tablet.store)
+            self.assertEqual([i["caption"] for i in h.snapshot()["cards"]["drops"]["items"]], [""])
+
+
+def png(w=40, h=20) -> bytes:
+    return cv2.imencode(".png", np.full((h, w, 3), 128, np.uint8))[1].tobytes()
+
+
+class DropsTests(unittest.TestCase):
+    """A drop is an item on the tablet's SHOWN list (a real ShownStore in a temp dir)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = ShownStore(Path(self.tmp.name) / "shown")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def add(self, when, fn, *args, **kw):
+        with mock.patch("tablet.store._now", return_value=when):
+            return fn(*args, **kw)
+
+    def test_the_card_lists_what_is_shown_newest_first(self):
+        look = self.add("2026-12-20T11:52:00", self.store.add_image, "look", png(), "the laptop screen · 11:52")
+        snippet = self.add("2026-12-20T12:24:00", self.store.add_text, "text",
+                           "```python\ndef solve_ik(target, q0):\n    return q0\n```", caption="def solve_ik(target, q0):")
+        card = drops_card(self.store.shown())
+        self.assertEqual([i["id"] for i in card["items"]], [snippet["id"], look["id"]])
+        first, second = card["items"]
+        self.assertEqual(first, {"id": snippet["id"], "kind": "text", "type": "code",
+                                 "caption": "def solve_ik(target, q0):", "from": "appy",
+                                 "at": round(datetime(2026, 12, 20, 12, 24).timestamp()),
+                                 "seq": snippet["shown_seq"], "group": None})
+        self.assertEqual((second["type"], second["from"], second["w"], second["h"]), ("image", "workstation", 40, 20))
+        self.assertGreater(first["seq"], second["seq"])
+
+    def test_kept_but_never_shown_is_not_a_drop(self):
+        self.store.add_image("look", png(), "the laptop screen", show=False)
+        self.assertEqual(drops_card(self.store.shown()), {"items": []})
+
+    def test_a_text_with_prose_is_text_and_a_whiteboard_is_from_the_whiteboard(self):
+        self.store.add_text("whiteboard", "# Gripper\n\n- rib 3 mm", caption="Gripper", group="whiteboard-x")
+        row = drops_card(self.store.shown())["items"][0]
+        self.assertEqual((row["type"], row["from"], row["group"]), ("text", "whiteboard", "whiteboard-x"))
+
+    def test_shown_again_moves_it_up(self):
+        a = self.store.add_text("text", "a")
+        self.store.add_text("text", "b")
+        before = drops_card(self.store.shown())["items"]
+        self.store.show(a["id"])
+        after = drops_card(self.store.shown())["items"]
+        self.assertEqual(after[0]["id"], a["id"])
+        self.assertGreater(after[0]["seq"], max(i["seq"] for i in before))
+
+    def test_opening_a_drop(self):
+        h = LabHub({})
+        h.store = self.store
+        image = self.store.add_image("look", png(), "screen")
+        snippet = self.store.add_text("text", "```\nx = 1\n```\n\n```\ny = 2\n```")
+        drawn = self.store.add_text("text", "Plan:\n\n```mermaid\ngraph TD; A-->B\n```", draw=lambda src: png(8, 8))
+        self.assertEqual(h.drop(image["id"]), self.store.root / image["file"])
+        self.assertEqual(h.drop(snippet["id"])["text"], "x = 1\n\ny = 2")
+        opened = h.drop(drawn["id"])
+        self.assertEqual(opened["type"], "text")
+        self.assertNotIn("text", opened)
+        img = opened["blocks"][1]
+        self.assertEqual(img, {"t": "img", "file": f"{drawn['id']}-1.png", "w": 8, "h": 8})
+        self.assertEqual(h.drop(drawn["id"], img["file"]), self.store.root / img["file"])
+
+    def test_only_what_is_shown_opens(self):
+        h = LabHub({})
+        with self.assertRaises(KeyError):
+            h.drop("anything")  # no tablet
+        h.store = self.store
+        hidden = self.store.add_image("look", png(), "screen", show=False)
+        shown = self.store.add_image("look", png(), "screen")
+        for bad in [(hidden["id"], None), ("nope", None), (shown["id"], hidden["file"]),
+                    (shown["id"], "index.json"), (shown["id"], "../x.png")]:
+            with self.assertRaises(KeyError, msg=bad):
+                h.drop(*bad)
 
 
 def bridge(**callbacks):
@@ -441,6 +537,42 @@ class RouteTests(unittest.TestCase):
                          (200, {"view": "project", "slug": "dummy", "part": "spec"}))
         self.assertEqual(self.get("/api/tablet/hub/desk?slug=nope")[0], 404)
         self.assertEqual(self.get("/api/tablet/hub/desk")[0], 400)
+
+    def get_raw(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.t.port, timeout=10)
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        return resp.status, resp.getheader("Content-Type"), body
+
+    def test_the_drops_routes(self):
+        h = lab_hub.build({}, version="jv", tablet=self.t, parse=BuildTests.parse)
+        image = self.t.store.add_image("look", png(), "the laptop screen · 11:52")
+        snippet = self.t.store.add_text("text", "```python\nprint(1)\n```", caption="print(1)")
+        hidden = self.t.store.add_image("look", png(), "not shown", show=False)
+        h.refresh(force=True)
+        status, body = self.get("/api/tablet/hub")
+        self.assertEqual([i["id"] for i in body["cards"]["drops"]["items"]], [snippet["id"], image["id"]])
+        status, ctype, raw = self.get_raw(f"/api/tablet/hub/drops/{image['id']}")
+        self.assertEqual((status, ctype), (200, "image/jpeg"))
+        self.assertEqual(raw, (self.t.store.root / image["file"]).read_bytes())
+        self.assertEqual(self.get(f"/api/tablet/hub/drops/{snippet['id']}"),
+                         (200, {"id": snippet["id"], "type": "code", "caption": "print(1)",
+                                "blocks": [{"t": "code", "text": "print(1)"}], "text": "print(1)"}))
+        self.assertEqual(self.get(f"/api/tablet/hub/drops/{hidden['id']}")[0], 404)
+        self.assertEqual(self.get(f"/api/tablet/hub/drops/{image['id']}/{hidden['file']}")[0], 404)
+        self.assertEqual(self.get("/api/tablet/hub/drops/..%2Findex.json")[0], 404)
+        # pruned between finding it and reading it (something new was shown): a 404, not a 500
+        with mock.patch.object(h, "drop", return_value=self.t.store.root / "gone.jpg"):
+            self.assertEqual(self.get(f"/api/tablet/hub/drops/{image['id']}")[0], 404)
+        self.t.lab_hub = None
+        self.assertEqual(self.get(f"/api/tablet/hub/drops/{image['id']}")[0], 404)
+
+    def test_the_drops_need_pairing_from_the_lan(self):
+        args = ("GET", "/api/tablet/hub/drops/s1-abc", "192.168.0.50", "192.168.0.200:8003", None, None)
+        self.assertEqual(guard(*args, False)[0], 401)
+        self.assertIsNone(guard(*args, True))
 
     def test_no_hub_no_route(self):
         self.assertEqual(self.get("/api/tablet/hub")[0], 404)

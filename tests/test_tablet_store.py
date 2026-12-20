@@ -144,6 +144,12 @@ class StoreTests(unittest.TestCase):
         self.assertIsNone(self.store.path_of("index.json"))
         self.assertIsNone(self.store.path_of("nope.jpg"))
 
+    def test_path_of_serves_only_what_is_shown(self):
+        kept = self.store.add_image("look", png(10, 10), show=False)
+        self.assertIsNone(self.store.path_of(kept["file"]))
+        self.store.show(kept["id"])
+        self.assertEqual(self.store.path_of(kept["file"]), self.root / kept["file"])
+
 
 class MarkdownTests(unittest.TestCase):
     def test_headings_paragraphs_and_lists(self):

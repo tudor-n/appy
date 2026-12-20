@@ -224,6 +224,13 @@ class _Handler(BaseHTTPRequestHandler):
             if "error" in built:
                 return self._json(502 if built.get("status") is None else 404, {"error": built["error"]})
             return self._json(200, built["payload"])
+        if get and (m := re.fullmatch(r"/api/tablet/hub/drops/([\w-]+)(?:/([\w-]+\.(?:png|jpg)))?", path)):
+            if t.lab_hub is None:
+                raise KeyError(path)
+            found = t.lab_hub.drop(m.group(1), m.group(2))
+            if isinstance(found, dict):
+                return self._json(200, found)
+            return self._file(found)
         if get and path == "/api/tablet/wait":
             try:
                 since = int(query.get("since", [""])[0])
@@ -234,8 +241,7 @@ class _Handler(BaseHTTPRequestHandler):
             file = t.store.path_of(path[len("/api/tablet/shown/"):])
             if file is None:
                 raise KeyError(path)
-            ctype = "image/png" if file.suffix == ".png" else "image/jpeg"
-            return self._send(200, file.read_bytes(), ctype, {"Cache-Control": "max-age=86400"})
+            return self._file(file)
         if get and (m := re.fullmatch(r"/api/requests/([\w-]+)", path)):
             wait = min(REQUEST_WAIT_MAX_S, max(0.0, float(query.get("wait", ["0"])[0] or 0)))
             req = t.requests.wait(m.group(1), wait) if wait else t.requests.get(m.group(1))
@@ -275,6 +281,16 @@ class _Handler(BaseHTTPRequestHandler):
             req = t.post_request(body.get("title"), body.get("items"), body.get("cwd"))
             return self._json(201, {"request": req})
         raise KeyError(path)
+
+    def _file(self, file: Path) -> None:
+        """A shown item's image. It's read outside the store's lock, so a prune in between
+        (something new was shown) makes it a 404, not a 500."""
+        try:
+            body = file.read_bytes()
+        except OSError:
+            raise KeyError(file.name) from None
+        ctype = "image/png" if file.suffix == ".png" else "image/jpeg"
+        self._send(200, body, ctype, {"Cache-Control": "max-age=86400"})
 
     def _asset(self, name: str, ctype: str) -> None:
         body = (WEB / name).read_bytes()
