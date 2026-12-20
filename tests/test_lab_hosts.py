@@ -135,9 +135,31 @@ class MacTests(unittest.TestCase):
             mac_reader("http://mac:1234", "macmini", fetch=down, run=down)()
 
     def test_lm_studio_is_where_appy_sends_his_model_calls(self):
-        self.assertEqual(lab_hosts.lmstudio_base("http://100.1.2.3:1234/v1"), "http://100.1.2.3:1234")
-        self.assertEqual(lab_hosts.lmstudio_base("http://mac:1234/v1/"), "http://mac:1234")
-        self.assertEqual(lab_hosts.lmstudio_base(None), lab_hosts.LMSTUDIO_URL)
+        url = lab_hosts.lmstudio_url
+        self.assertEqual(url({"BASE_URL": "http://mac.lan:1234/v1"}), "http://mac.lan:1234")
+        self.assertEqual(url({"BASE_URL": "http://mac.lan:1234/v1/"}), "http://mac.lan:1234")
+        self.assertEqual(url({}), "http://127.0.0.1:1234")  # main.py's default BASE_URL
+
+    def test_only_a_base_url_that_looks_like_lm_studio(self):
+        url = lab_hosts.lmstudio_url
+        self.assertIsNone(url({"BASE_URL": "https://api.example.com/v1/chat"}))
+        self.assertIsNone(url({"BASE_URL": "http://mac.lan:11434"}))
+        self.assertIsNone(url({"BASE_URL": "file:///v1"}))
+
+    def test_lmstudio_url_overrides_and_empty_turns_it_off(self):
+        url = lab_hosts.lmstudio_url
+        self.assertEqual(url({"LMSTUDIO_URL": "http://lms.lan:1234/", "BASE_URL": "http://x/other"}),
+                         "http://lms.lan:1234")
+        self.assertIsNone(url({"LMSTUDIO_URL": "", "BASE_URL": "http://mac.lan:1234/v1"}))
+
+    def test_without_lm_studio_only_ssh_is_asked(self):
+        card = mac_reader(None, "macmini", fetch=lambda u: self.fail("REST"), run=lambda h, s: stats_out())()
+        self.assertFalse(card["lmstudio"])
+        self.assertEqual(card["model"]["state"], "generating")
+
+    def test_the_script_only_reads(self):
+        self.assertIn("memory_pressure -Q", lab_hosts.MAC_SCRIPT)  # -Q queries; the rest apply pressure
+        self.assertNotIn("sudo", lab_hosts.MAC_SCRIPT)
 
     def test_ssh_never_asks_and_never_hangs(self):
         done = mock.Mock(returncode=0, stdout="@lms\n", stderr="")
@@ -146,7 +168,7 @@ class MacTests(unittest.TestCase):
         args, kw = run.call_args
         self.assertIn("BatchMode=yes", args[0])
         self.assertIn("ConnectTimeout=5", args[0])
-        self.assertEqual(args[0][-2:], ["macmini", "true"])
+        self.assertEqual(args[0][-3:], ["--", "macmini", "true"])  # the host is never an option
         self.assertEqual(kw["timeout"], lab_hosts.SSH_TIMEOUT_S)
         failed = mock.Mock(returncode=255, stdout="", stderr="Permission denied")
         with mock.patch("lab_hosts.subprocess.run", return_value=failed):
@@ -189,21 +211,27 @@ class PollerTests(unittest.TestCase):
         p.poll()
         self.assertEqual(p.read(), {"up": False, "seen_at": None})
 
-    def test_after_a_miss_it_asks_again_sooner(self):
-        p = self.poller([OSError("x")])
+    def test_after_a_first_miss_it_asks_again_sooner_then_backs_off(self):
+        p = self.poller([OSError("x"), OSError("x"), OSError("x"), {"load": 1}, {"load": 2}])
         waits = []
 
         def wait(s):
             waits.append(s)
-            p._stop.set()
-            return True
+            if len(waits) == 5:
+                p._stop.set()
+            return False
         p._stop.wait = wait
         p._run()
-        self.assertEqual(waits, [lab_hosts.RETRY_S])
-        p = self.poller([{"load": 1}])
-        p._stop.wait = wait
-        p._run()
-        self.assertEqual(waits[-1], 60.0)
+        # a blip: retry fast; down: the usual period, however long it stays down; back: as usual
+        self.assertEqual(waits, [lab_hosts.RETRY_S, 60.0, 60.0, 60.0, 60.0])
+
+    def test_it_logs_the_first_miss_and_the_return_once(self):
+        p = self.poller([OSError("x"), OSError("y"), OSError("z"), {"load": 1}, {"load": 2}])
+        with mock.patch("builtins.print") as out:
+            for _ in range(5):
+                p.poll()
+        lines = [c.args[0] for c in out.call_args_list]
+        self.assertEqual(lines, ["[hub] nas: OSError: x", "[hub] nas: answering again"])
 
     def test_a_slow_host_never_holds_up_the_hub(self):
         release = threading.Event()
@@ -231,12 +259,22 @@ class PollerTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def test_defaults(self):
-        pollers = lab_hosts.from_env({"BASE_URL": "http://10.0.0.9:1234/v1"})
+        pollers = lab_hosts.from_env({"BASE_URL": "http://mac.lan:1234/v1"})
         self.assertEqual([p.name for p in pollers], ["nas", "mac"])
 
     def test_turning_them_off(self):
         self.assertEqual(lab_hosts.from_env({"APPY_LAB_HOSTS": "0"}), [])
         self.assertEqual([p.name for p in lab_hosts.from_env({"NAS_URL": ""})], ["mac"])
+        # nothing to ask the Mac: no card
+        self.assertEqual(lab_hosts.from_env({"NAS_URL": "", "MAC_SSH": "", "LMSTUDIO_URL": ""}), [])
+
+    def test_an_ssh_host_that_looks_like_an_option_is_refused(self):
+        with mock.patch("lab_hosts.http_json", side_effect=OSError("down")), \
+                mock.patch("lab_hosts.ssh_run", side_effect=AssertionError("ssh")), \
+                mock.patch("builtins.print"):
+            (mac,) = lab_hosts.from_env({"NAS_URL": "", "MAC_SSH": "-oProxyCommand=touch /tmp/x"})
+            mac.poll()  # LM Studio only (down here); ssh is never run
+        self.assertEqual(lab_hosts.from_env({"NAS_URL": "", "MAC_SSH": "-x", "LMSTUDIO_URL": ""}), [])
 
     def test_where_they_are_asked(self):
         urls, hosts = [], []

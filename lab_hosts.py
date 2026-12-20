@@ -13,8 +13,9 @@ poller last got. Read-only: nothing here changes anything on either machine.
 
 Config: NAS_URL (pmproxy, default http://workbench-database:44322, Tailscale's MagicDNS name;
 empty turns the NAS card off), NAS_SHARE (the share's mount, default /mnt/vault), MAC_SSH (the
-ssh host, default macmini; empty: LM Studio's REST only), BASE_URL (LM Studio, as for the model).
-APPY_LAB_HOSTS=0 turns both off."""
+ssh host, default macmini; empty: LM Studio's REST only; a value starting with "-" is refused),
+LMSTUDIO_URL (LM Studio's root; empty: no REST call; unset: BASE_URL's host when BASE_URL ends
+in /v1, as LM Studio's OpenAI-style API does, else no REST call). APPY_LAB_HOSTS=0 turns both off."""
 from __future__ import annotations
 
 import json
@@ -30,11 +31,12 @@ from urllib.request import urlopen
 NAS_URL = "http://workbench-database:44322"
 NAS_SHARE = "/mnt/vault"
 MAC_SSH = "macmini"
-LMSTUDIO_URL = "http://127.0.0.1:1234"
+BASE_URL = "http://127.0.0.1:1234/v1"  # main.py's default for the model
 NAS_EVERY_S = 60.0       # disk use and uptime barely move
 MAC_EVERY_S = 30.0       # the model's state and the GPU move more
 MISSES = 2               # failed polls in a row before a host is "down" (one blip doesn't flap)
-RETRY_S = 10.0           # after a miss the next poll comes sooner, so "down" isn't a minute late
+RETRY_S = 10.0           # after a first miss the next poll comes sooner, so "down" isn't a minute
+                         # late; once it's down, back to the host's own period (no hammering)
 HTTP_TIMEOUT_S = 4.0
 SSH_TIMEOUT_S = 15.0     # the whole ssh call, connect included (the script itself takes ~3 s)
 NAS_METRICS = "filesys.capacity,filesys.used,filesys.mountdir,kernel.all.uptime,kernel.all.load"
@@ -44,7 +46,8 @@ LLM_TYPES = ("llm", "vlm")
 # loaded and whether it's generating), five GPU readings half a second apart (one reading is
 # noise: ioreg's "Device Utilization %" jumps to 99 for a moment while the Mac is idle), the
 # memory size and macOS's own free percentage. Each part after its @ line; a part that fails
-# is just empty.
+# is just empty. Everything here only reads. memory_pressure in particular must keep its -Q
+# (query: print the state and exit): its other modes apply or simulate memory pressure.
 MAC_SCRIPT = (
     'echo @lms; "$HOME/.lmstudio/bin/lms" ps --json 2>/dev/null; echo; '
     'echo @gpu; for i in 1 2 3 4 5; do ioreg -r -d 1 -c IOAccelerator 2>/dev/null'
@@ -63,7 +66,7 @@ def ssh_run(host: str, script: str, timeout: float = SSH_TIMEOUT_S) -> str:
     doesn't answer fails in ConnectTimeout, and the whole call is killed after `timeout`."""
     out = subprocess.run(
         ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
-         "-o", "ServerAliveCountMax=1", "-o", "LogLevel=ERROR", host, script],
+         "-o", "ServerAliveCountMax=1", "-o", "LogLevel=ERROR", "--", host, script],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     if out.returncode != 0:
         raise ConnectionError(f"ssh {host}: exit {out.returncode}: {out.stderr.strip()[:200]}")
@@ -105,11 +108,17 @@ def nas_reader(url: str, share: str = NAS_SHARE, fetch: Callable | None = None) 
 
 
 # -- the Mac mini --------------------------------------------------------------------------------
-def lmstudio_base(base_url: str | None) -> str:
-    """BASE_URL (Appy's model, e.g. http://host:1234/v1) -> LM Studio's root."""
-    u = urlsplit((base_url or "").strip() or LMSTUDIO_URL)
-    path = re.sub(r"/v1/?$", "", u.path).rstrip("/")
-    return urlunsplit((u.scheme or "http", u.netloc, path, "", ""))
+def lmstudio_url(env) -> str | None:
+    """Where LM Studio's REST is: LMSTUDIO_URL when it's set (empty: nowhere), else BASE_URL's
+    host when BASE_URL looks like LM Studio's OpenAI-style API (an http(s) URL whose path is /v1),
+    else None (another kind of server: its /api/v0/models would mean nothing)."""
+    explicit = env.get("LMSTUDIO_URL")
+    if explicit is not None:
+        return explicit.strip().rstrip("/") or None
+    u = urlsplit((env.get("BASE_URL") or "").strip() or BASE_URL)
+    if u.scheme not in ("http", "https") or not u.netloc or u.path.rstrip("/") != "/v1":
+        return None
+    return urlunsplit((u.scheme, u.netloc, "", "", ""))
 
 
 def _sections(out: str) -> dict[str, list[str]]:
@@ -177,18 +186,19 @@ def mac_card(models: list | None, stats: dict | None) -> dict:
             "gpu": stats.get("gpu"), "memory": stats.get("memory")}
 
 
-def mac_reader(lmstudio: str, ssh_host: str | None, fetch: Callable | None = None,
+def mac_reader(lmstudio: str | None, ssh_host: str | None, fetch: Callable | None = None,
                run: Callable | None = None) -> Callable[[], dict]:
-    """Both parts each time; the Mac is up when either answers."""
+    """Both parts each time (each only when it's configured); the Mac is up when either answers."""
     def read() -> dict:
         get, ssh = fetch or http_json, run or ssh_run
         models = stats = None
         errors = []
-        try:
-            got = get(lmstudio.rstrip("/") + "/api/v0/models")
-            models = got.get("data") if isinstance(got, dict) and isinstance(got.get("data"), list) else []
-        except Exception as exc:
-            errors.append(f"LM Studio: {type(exc).__name__}: {exc}")
+        if lmstudio:
+            try:
+                got = get(lmstudio.rstrip("/") + "/api/v0/models")
+                models = got.get("data") if isinstance(got, dict) and isinstance(got.get("data"), list) else []
+            except Exception as exc:
+                errors.append(f"LM Studio: {type(exc).__name__}: {exc}")
         if ssh_host:
             try:
                 stats = mac_stats(ssh(ssh_host, MAC_SCRIPT))
@@ -202,8 +212,8 @@ def mac_reader(lmstudio: str, ssh_host: str | None, fetch: Callable | None = Non
 
 # -- polling ---------------------------------------------------------------------------------------
 class HostPoller:
-    """Polls one host on its own thread every `every_s` (RETRY_S after a miss). `read()` is the hub's source for its card
-    and never waits on the host: the last answer, {**card, "up": true, "seen_at"}; after one failed
+    """Polls one host on its own thread every `every_s` (RETRY_S after a first miss). `read()` is
+    the hub's source for its card and never waits on the host: the last answer, {**card, "up": true, "seen_at"}; after one failed
     poll it raises (the hub keeps the last card and lists it in `stale`); after MISSES in a row
     it's {"up": false, "seen_at": when it last answered, or null}. Before the first poll it
     raises too, so the card isn't there yet."""
@@ -224,12 +234,14 @@ class HostPoller:
             card = self.fetch()
         except Exception as exc:
             with self._lock:
-                if self._fails == 0 and self._polled:
+                if self._fails == 0:  # the first miss in a row, also before it ever answered
                     print(f"[hub] {self.name}: {type(exc).__name__}: {str(exc)[:200]}")
                 self._fails += 1
                 self._polled = True
             return
         with self._lock:
+            if self._fails:
+                print(f"[hub] {self.name}: answering again")
             self._card, self._seen_at, self._fails, self._polled = card, round(self.clock()), 0, True
 
     def read(self) -> dict:
@@ -252,8 +264,9 @@ class HostPoller:
         while not self._stop.is_set():
             self.poll()
             with self._lock:
-                missed = self._fails > 0
-            self._stop.wait(min(self.every_s, RETRY_S) if missed else self.every_s)
+                fails = self._fails
+            # one quick retry after a first miss (a blip, or is it down?); down: the usual period
+            self._stop.wait(min(self.every_s, RETRY_S) if 0 < fails < self.misses else self.every_s)
 
     def stop(self) -> None:
         self._stop.set()
@@ -269,5 +282,10 @@ def from_env(env) -> list[HostPoller]:
         share = env.get("NAS_SHARE", "").strip() or NAS_SHARE
         pollers.append(HostPoller("nas", nas_reader(nas, share), NAS_EVERY_S))
     ssh_host = env.get("MAC_SSH", MAC_SSH).strip() or None
-    pollers.append(HostPoller("mac", mac_reader(lmstudio_base(env.get("BASE_URL")), ssh_host), MAC_EVERY_S))
+    if ssh_host and ssh_host.startswith("-"):  # it would read as an ssh option
+        print("[hub] MAC_SSH can't start with '-': the Mac's card goes without ssh")
+        ssh_host = None
+    lmstudio = lmstudio_url(env)
+    if lmstudio or ssh_host:
+        pollers.append(HostPoller("mac", mac_reader(lmstudio, ssh_host), MAC_EVERY_S))
     return pollers
