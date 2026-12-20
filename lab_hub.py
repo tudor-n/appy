@@ -311,10 +311,18 @@ class LabHub:
 
 
 # -- the card readers main.py hands it -----------------------------------------------------------
-def printer_card(summary: dict) -> dict:
-    """From Printer.summary(): what the MODEL tile shows."""
-    return {k: summary.get(k) for k in ("state", "file", "percent", "minutes_left", "layer",
+PRINTER_DETAIL = ("plate", "nozzle_mm", "filament", "temps", "speed", "started_at")
+
+
+def printer_card(summary: dict, detail: dict | None = None) -> dict:
+    """From Printer.summary(): what the MODEL tile shows; with Printer.detail(), what else the
+    report says, for the Model screen (printer.detail: never the slicer's settings, which the
+    report doesn't carry)."""
+    card = {k: summary.get(k) for k in ("state", "file", "percent", "minutes_left", "layer",
                                          "layers", "error")}
+    if detail is not None:
+        card.update({k: detail.get(k) for k in PRINTER_DETAIL})
+    return card
 
 
 def _epoch(iso) -> int | None:
@@ -441,7 +449,9 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
         led_on, outlet_on = parse
     sources: dict = {}
     if printer is not None:
-        sources["printer"] = (lambda: printer_card(printer.summary()), 5.0)
+        has_detail = callable(getattr(printer, "detail", None))
+        sources["printer"] = (lambda: printer_card(printer.summary(),
+                                                   printer.detail() if has_detail else None), 5.0)
     if dj is not None:
         sources["music"] = (dj.hub_now, 5.0)
     if desk is not None:
