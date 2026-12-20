@@ -23,14 +23,22 @@ BENCH_NOW_S = 1.0   # the bench camera (2 fps) "sees him now": a sighting this r
 # has a chair too (live 2026-12-12: the empty one scored 0.39-0.58 against its 0.20 bar, so he
 # was "at the workbench" whenever the laptop lost him at the whiteboard corner)
 LEARN_IN = {"laptop": ("workbench", "out"), "bench": ("desk", "out")}
+# Without a bench camera (unplugged when Appy started), look for it this often, so plugging it
+# in later is enough (live 2026-12-20: it never was, and Dummy never heard he was at the bench)
+BENCH_LOOK_S = 5.0
 
 
 class Watcher:
     def __init__(self, cameras: dict, detector, faces, places, hub,
                  fps: dict[str, float] | None = None, clock: Callable[[], float] = time.monotonic,
                  door: Box | None = None, furniture: Furniture | None = None,
-                 bench_furniture: Furniture | None = None, debug: bool = False):
+                 bench_furniture: Furniture | None = None, debug: bool = False,
+                 find_bench: Callable[[], object | None] | None = None):
         self._debug, self._debug_at = debug, 0.0
+        # the bench camera's frame source once it's plugged in, or None: asked while there's none
+        self._find_bench = find_bench if "bench" not in cameras else None
+        self._bench_looked_at: float | None = None
+        self._started = False
         self._cams, self._detector, self._faces = cameras, detector, faces
         self._door = door
         self._furniture = {"laptop": furniture, "bench": bench_furniture}
@@ -115,7 +123,7 @@ class Watcher:
         """One line per camera for dev/watch_presence.py: who it sees right now."""
         now = self._clock()
         parts = []
-        for name, tracker in self._trackers.items():
+        for name, tracker in list(self._trackers.items()):  # the bench may be added meanwhile
             ids = tracker.identities(now)
             seen = ", ".join(f"{n} {who}" for who, n in sorted(ids.items())) or "nobody"
             parts.append(f"{name}: {seen}")
@@ -137,6 +145,7 @@ class Watcher:
         return " | ".join(parts)
 
     def start(self) -> None:
+        self._started = True
         for name in self._cams:
             self._camera_threads[name] = self._spawn(self._camera_loop, name)
         self._spawn(self._housekeeping)
@@ -166,6 +175,7 @@ class Watcher:
 
     def housekeep(self) -> None:
         """One round: the bench camera's hand-back, time-based moves, then the remark rules."""
+        self._look_for_bench()
         bench = self._cams.get("bench")
         if bench is not None and hasattr(bench, "poll"):
             bench.poll()
@@ -174,6 +184,26 @@ class Watcher:
         if self._debug and time.monotonic() - self._debug_at >= 1.0:
             self._debug_at = time.monotonic()
             print(f"[presence:debug] {self.detail()} | {self._places.place()}", flush=True)
+
+    def _look_for_bench(self) -> None:
+        """No bench camera yet: every BENCH_LOOK_S, see whether it's been plugged in, and watch
+        it from then on."""
+        if self._find_bench is None:
+            return
+        now = self._clock()
+        if self._bench_looked_at is not None and now - self._bench_looked_at < BENCH_LOOK_S:
+            return
+        self._bench_looked_at = now
+        frames = self._find_bench()
+        if frames is None:
+            return
+        self._find_bench = None
+        self._trackers["bench"] = Tracker()
+        self._cams["bench"] = frames
+        if self._started and not self._stop.is_set():
+            self._camera_threads["bench"] = self._spawn(self._camera_loop, "bench")
+        print("[presence] the workbench camera is plugged in now: watching laptop + bench",
+              flush=True)
 
     def stop(self) -> None:
         self._stop.set()

@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from presence.cameras import BenchCamera, LaptopCamera, find_cameras
+from presence.cameras import BenchCamera, LaptopCamera, bench_finder, find_cameras
 
 BRIGHT = np.full((480, 640, 3), 120, np.uint8)
 DARK = np.full((480, 640, 3), 5, np.uint8)
@@ -122,6 +122,21 @@ class FindCameraTests(unittest.TestCase):
                                                   "APPY_CAMERA_LAPTOP": "/dev/video5"}),
                          {"laptop": "/dev/video5", "bench": "/dev/video7"})
         self.assertEqual(find_cameras(self.root / "nothing", env={}), {})
+
+    def test_the_bench_camera_is_found_once_it_is_plugged_in(self):
+        # live 2026-12-20: unplugged when Appy started, plugged in an hour later
+        laptop = (0, "Integrated Camera: Integrated C", 0, "1-6", "fixed")
+        sysfs = fake_sysfs(self.root, [laptop])
+        find = bench_finder(sysfs, env={})
+        self.assertIsNone(find())
+        fake_sysfs(self.root, [(2, "USB 2.0 Camera: USB Camera", 0, "1-9", "removable")])
+        bench = find()
+        self.assertIsInstance(bench, BenchCamera)
+        self.assertEqual(bench._device, "/dev/video2")
+
+    def test_no_bench_finder_when_presence_uses_the_laptop_only(self):
+        sysfs = fake_sysfs(self.root, [(0, "Integrated Camera: Integrated C", 0, "1-6", "fixed")])
+        self.assertIsNone(bench_finder(sysfs, env={"APPY_PRESENCE_CAMERAS": "laptop"}))
 
 
 class LaptopCameraTests(unittest.TestCase):

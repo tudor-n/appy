@@ -297,3 +297,16 @@ class BenchCamera:
     def close(self) -> None:
         with self._lock:
             self._release()
+
+
+def bench_finder(sysfs: Path = SYSFS, env=os.environ) -> Callable[[], BenchCamera | None] | None:
+    """For a start without the workbench camera: a call that returns it (a BenchCamera) once
+    it's plugged in, None until then. None itself when presence uses the laptop only
+    (APPY_PRESENCE_CAMERAS=laptop)."""
+    if env.get("APPY_PRESENCE_CAMERAS", "").strip() == "laptop":
+        return None
+
+    def find() -> BenchCamera | None:
+        device = find_cameras(sysfs, env).get("bench")
+        return BenchCamera(device) if device is not None else None
+    return find
