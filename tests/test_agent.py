@@ -529,6 +529,62 @@ class AgentTurnTests(unittest.TestCase):
                 self.assertEqual(call_msg["content"], "I'll get something going for you, sir.")
                 self.assertFalse(any("play_music kind" in (m.get("content") or "") for m in agent.messages))
 
+    def _music_agent(self, rounds):
+        ran = []
+        agent, client, speaker, ui = make_agent(
+            [[text_chunk(p) for p in r] for r in rounds],
+            run_tool=lambda n, a: ran.append((n, json.loads(a))) or '{"ok":true}')
+        agent.tools = tools.TOOL_SCHEMAS + tools.DESK_TOOL_SCHEMAS
+        return agent, client, speaker, ui, ran
+
+    @staticmethod
+    def _shown(ui):
+        return [e[1] for e in ui.events if e[0] == "response"]
+
+    def test_a_written_call_that_ends_the_reply_keeps_the_talk_before_it(self):
+        # review: one that's only clear at the end of the stream lost what was said before it
+        for text, call in (("On it, sir.\nplay_music query:chill", ("play_music", {"query": "chill"})),
+                           ("Sure thing, sir.\ndesk agenda", ("desk", {"action": "agenda"}))):
+            with self.subTest(text):
+                agent, client, speaker, ui, ran = self._music_agent([[text], ["Done."]])
+                run_quietly(agent, "x")
+                self.assertEqual(ran, [call])
+                said = text.split("\n")[0]
+                self.assertEqual(speaker.spoken, [said, "Done."])
+                self.assertEqual(self._shown(ui), [said, "Done."])
+                self.assertEqual(next(m for m in agent.messages if m.get("tool_calls"))["content"], said)
+
+    def test_the_live_reply_when_the_call_is_forced(self):
+        # review: "you can play some music" is forced now, and a forced round is held and
+        # parsed whole: the call it wrote on the third line is the one made
+        agent, client, speaker, ui, ran = self._music_agent([
+            ["[happy] I'll get something going for you, sir.\n\nplay_music kind:vibe query:chill"], ["Chill it is."]])
+        run_quietly(agent, "you can play some music", force=tools.music_call("you can play some music"))
+        self.assertEqual(ran, [("play_music", {"kind": "vibe", "query": "chill"})])
+        self.assertNotIn("play_music", " ".join(self._shown(ui) + speaker.spoken))
+
+    def test_a_written_call_after_a_tagged_line_is_caught(self):
+        agent, client, speaker, ui, ran = self._music_agent([
+            ["[happy] On it, sir.\n[neutral] play_music kind:vibe query:chill"], ["Done."]])
+        run_quietly(agent, "x")
+        self.assertEqual(ran, [("play_music", {"kind": "vibe", "query": "chill"})])
+        self.assertEqual(self._shown(ui), ["On it, sir.", "Done."])
+
+    def test_talk_already_said_this_turn_is_not_shown_twice(self):
+        agent, client, speaker, ui, ran = self._music_agent([[], ["On it, sir.\nplay_music kind:vibe query:chill"], ["Done."]])
+        client.scripts[0] = [text_chunk("On it, sir."), tool_chunk(0, "c1", "desk", '{"action":"agenda"}')]
+        run_quietly(agent, "x")
+        self.assertEqual(self._shown(ui), ["On it, sir.", "Done."])
+
+    def test_talk_before_a_written_call_it_gives_up_on_is_shown_and_kept(self):
+        agent, client, speaker, ui, ran = self._music_agent([
+            ["Right.\ndesk_add(kind="], ["desk_add(kind="]])
+        run_quietly(agent, "x")
+        skip = agent_mod.SKIPPED_FORCED_REPLY["desk_add"]
+        self.assertEqual(" ".join(speaker.spoken), f"Right. {skip}")
+        self.assertEqual(self._shown(ui), [f"Right. {skip}"])
+        self.assertEqual(agent.messages[-1]["content"], f"Right. {skip}")
+
     def test_talk_before_a_written_call_it_cant_read_is_not_said_again_on_the_retry(self):
         ran = []
         agent, client, speaker, ui = self._desk_agent([
@@ -540,7 +596,9 @@ class AgentTurnTests(unittest.TestCase):
         self.assertEqual(len(ran), 1)
         self.assertEqual(client.calls[1]["tool_choice"], "required")
         self.assertEqual(speaker.spoken, ["Let me file that.", "Filed."])
-        self.assertNotIn("desk_add(", " ".join(e[1] for e in ui.events if e[0] == "response"))
+        # review: it was spoken but never shown or kept
+        self.assertEqual(self._shown(ui), ["Let me file that.", "Filed."])
+        self.assertEqual(next(m for m in agent.messages if m.get("tool_calls"))["content"], "Let me file that.")
 
     def test_later_lines_that_only_start_like_a_tool_are_spoken(self):
         ran = []

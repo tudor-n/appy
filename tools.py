@@ -1435,11 +1435,15 @@ _DONE = re.compile(_LEAD + r"we'?re\s+done" + _MODE_FILLER + r"[\s.!]*$", re.IGN
 # conversation ("stop", "next", "go back", "what is this") only while music is playing.
 # Whisper often writes "Appy" as "Happy" (seen live), so a leading "Happy" counts too.
 _MUSIC_PREFIX = re.compile(
-    r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo)[,.!]?\s+)*(?:h?appy[,.:!]?\s+)?"
-    # "you can play some music" (live 20 Dec) as well as "can you"
-    r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?|you\s+(?:can|could)\s+)?",
+    # "yo bud, play me …" (live 20 Dec: nothing was forced, and the call was written as text)
+    r"^\s*(?:(?:ok(?:ay)?|so|and|also|hey|well|yo|bud(?:dy)?|bro|dude)[,.!]?\s+)*(?:h?appy[,.:!]?\s+)?"
+    r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)?",
     re.IGNORECASE,
 )
+# "you can play some music" (live 20 Dec: nothing was forced) is a request, but "you can play
+# with Dummy" or "you can play dead" isn't: after it, only the music forms count, not a
+# free-text song or artist
+_YOU_CAN = re.compile(r"you\s+(?:can|could)\s+", re.IGNORECASE)
 _PUNCT_TRAILER = re.compile(r"[\s.!?]*$")
 # After a control, "please" may just follow ("skip please"); otherwise only a comma'd
 # "please"/"thanks"/"appy" is dropped, so titles like "Happy", "Thanks" or "Please Please
@@ -1621,7 +1625,13 @@ def music_call(user_text: str, strict: bool = False,
     of his playlists?) only for "add this to X" / "remove this from X" without "playlist". `strict` (the mic hears
     the music) also requires a short message, so a sung lyric doesn't skip the song."""
     text = user_text.replace("’", "'").strip()
-    rest = _PUNCT_TRAILER.sub("", _MUSIC_PREFIX.sub("", text, count=1))
+    head = _MUSIC_PREFIX.sub("", text, count=1)
+    if you_can := _YOU_CAN.match(head):
+        call = music_call(text[:len(text) - len(head)] + head[you_can.end():], strict, riff_state,
+                          names_artist, names_playlist)
+        free = call and call.name == "play_music" and (call.fallback_args or {}).get("kind") in ("track", "artist")
+        return None if free else call
+    rest = _PUNCT_TRAILER.sub("", head)
     if strict and len(rest.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
         return None
     command = _PUNCT_TRAILER.sub("", _COMMA_TRAILER.sub("", rest))  # "play X" requests
@@ -1872,6 +1882,11 @@ def _actions(params: dict | None) -> list:
     return ((params or {}).get("properties", {}).get("action") or {}).get("enum") or []
 
 
+# An expression tag that starts a line ("[neutral] play_music …"): the tag parser only takes
+# the reply's first one
+_LINE_TAG = re.compile(r"^\[[a-z]+\]\s*")
+
+
 def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
     """A call to `name` written loosely (seen live from Gemma): `desk_done(query='x')` (the
     action in the name), or a line like `desk agenda`, `desk search project:dummy query:x`,
@@ -1894,7 +1909,10 @@ def _parse_loose_call(text: str, name: str, params: dict | None) -> dict | None:
             return None
         args = {"action": named[1], **args}
         return args if _fits(args, params) else None
-    line = text.strip().split("\n", 1)[0]
+    # the first line that starts with the call, after any talk (review: a forced round is
+    # read whole, and live 20 Dec the call was on its third line), an expression tag aside
+    lines = (_LINE_TAG.sub("", line.strip(), count=1) for line in text.strip().splitlines())
+    line = next((line for line in lines if re.match(rf"{re.escape(name)}\b", line)), "")
     loose = re.match(rf"{re.escape(name)}(?:\s+call\b)?\s*(?::\s*|\s+)(.*)$", line)
     if not loose:
         return None

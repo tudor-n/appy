@@ -641,6 +641,14 @@ class LooseCallWithoutActionTests(unittest.TestCase):
         self.assertEqual(self.parse("play_music: query=Karma Police, kind=track"),
                          {"query": "Karma Police", "kind": "track"})
 
+    def test_after_a_line_of_talk(self):
+        # review: a forced round is parsed whole, and the call was on the third line
+        self.assertEqual(self.parse("I'll get something going for you, sir.\n\nplay_music kind:vibe query:chill"),
+                         {"kind": "vibe", "query": "chill"})
+        self.assertEqual(self.parse("On it.\n[neutral] play_music kind:vibe query:chill"),
+                         {"kind": "vibe", "query": "chill"})
+        self.assertIsNone(self.parse("On it.\nplay_music is what I do"))
+
     def test_not_a_call(self):
         for text in ("play_music is what I do", "play_music kind:noise query:x",
                      "play_music colour:red", "play_music chill kind:vibe", "play_music"):
