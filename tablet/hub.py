@@ -181,24 +181,25 @@ class Tablet:
         except (TypeError, KeyError, ValueError):
             return None
 
-    def _age_note(self, kind: str, item: dict) -> dict:
-        """What the tool result says about when `item` was taken: never that an old one is new."""
+    def _age_note(self, kind: str, item: dict, where: str = "on the tablet") -> dict:
+        """What the tool result says about when `item` was taken: never that an old one is new.
+        `where` it went ("on the smartboard" for screenshots/'s sends)."""
         thing = THING[kind]
         try:
             created = datetime.fromisoformat(item["created"])
         except (TypeError, KeyError, ValueError):
-            return {"note": f"It's on the tablet, but when this {thing} was taken isn't known: "
+            return {"note": f"It's {where}, but when this {thing} was taken isn't known: "
                             f"don't call it new."}
         now = self.clock()
         age_s = (now - created).total_seconds()
         taken = f"{created:%H:%M}" if created.date() == now.date() else f"{created:%-d %b %H:%M}"
         if age_s <= STALE_AFTER_S:
-            return {"taken": taken, "note": "It's on the tablet now."}
+            return {"taken": taken, "note": f"It's {where} now."}
         minutes = int(age_s // 60)
         what = (item.get("caption") or "").split(" · ")[0].strip()
         old = f"the {taken} {thing}{f' ({what})' if what else ''}, {_age_words(minutes)} old"
         return {"taken": taken, "age_min": minutes, "stale": True,
-                "note": f"It's on the tablet, but it's {old}, not a new one: tell him how old it "
+                "note": f"It's {where}, but it's {old}, not a new one: tell him how old it "
                         f"is, and don't call it new."}
 
     # -- what the tablet (and appy-request) send -------------------------------------------------

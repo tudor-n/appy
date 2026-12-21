@@ -147,6 +147,17 @@ class HubTests(unittest.TestCase):
         self.assertNotIn("now", result["note"])
         self.assertEqual(self.t.state("127.0.0.1:8003", None)["shown"][0]["kind"], "look")
 
+    def test_the_age_note_names_where_it_went(self):
+        with mock.patch("tablet.store._now", return_value="2026-12-12T13:30:00"):
+            old = self.t.store.add_image("look", png(), "the laptop screen · 13:30", show=False)
+        note = self.t._age_note("look", old, where="on the smartboard")["note"]
+        self.assertTrue(note.startswith("It's on the smartboard, but it's the 13:30 screenshot"), note)
+        with mock.patch("tablet.store._now", return_value="2026-12-12T14:59:00"):
+            new = self.t.store.add_image("look", png(), "the screen", show=False)
+        self.assertEqual(self.t._age_note("look", new, where="on the smartboard")["note"],
+                         "It's on the smartboard now.")
+        self.assertEqual(self.t._age_note("look", new)["note"], "It's on the tablet now.")
+
     def test_the_age_in_words(self):
         for created, words in (("2026-12-12T14:57:30", "2 min old"), ("2026-12-12T11:40:00", "about 3 h old"),
                                ("2026-12-11T18:05:00", "the 11 Dec 18:05 screenshot"),
