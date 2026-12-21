@@ -161,6 +161,19 @@ class ForcedTests(VoiceCase):
                 for strict in (False, True):
                     self.assertIsNone(self.forced(said, strict), (said, strict))
 
+    def test_a_send_for_later_keeps_its_route(self):
+        """A send inside a clause for later isn't a send now: the reminder is forced as before."""
+        desk = SimpleNamespace(open_spec=lambda: None)
+        with mock.patch.object(tools, "_desk", desk):
+            for said in ("remind me in 20 minutes to send it to the smartboard",
+                         "remind me tomorrow to put this on the smartboard",
+                         "remind me in an hour to send it to the smartboard and the tablet"):
+                call = self.forced(said)
+                self.assertEqual(call and call.name, "desk_add", said)
+            for said in ("send it to the smartboard and remind me in 20 minutes to look at it",
+                         "remind me at 6 to call mom and show this on my tablet"):
+                self.assertIsNone(self.forced(said), said)
+
     def test_a_send_with_other_asks_is_the_models(self):
         """A forced round offers one tool: a turn that also sends something somewhere isn't forced,
         whichever ask comes first, so nothing in it is lost."""
@@ -293,6 +306,28 @@ class SendTests(VoiceCase):
         self.assertEqual(self.board.pushed, [])
         self.assertEqual(self.looker.calls, [])
         self.assertEqual(self.tablet.store.shown(), [])
+
+    def test_a_send_for_later_isnt_sent_now(self):
+        """A model that calls send_screenshot for a reminder anyway sends nothing."""
+        self.keep_old_look(minutes=1)
+        item = self.file()
+        self.panel.open()
+        self.panel.select(item)
+        later = {"error": "He asked to send it later, not now: nothing was sent."}
+        for said in ("remind me in 20 minutes to send it to the smartboard",
+                     "remind me tomorrow to put this on the smartboard",
+                     "remember to send it to the smartboard", "send it to the smartboard later",
+                     "remind me in an hour to send it to the smartboard and the tablet"):
+            self.assertEqual(self.send(said), later, said)
+        self.assertEqual(self.send("don't forget to put it on the tablet tonight", to="tablet"), later)
+        self.assertEqual(self.board.pushed, [])
+        self.assertEqual(self.tablet.store.shown(), [])
+        # the send isn't inside the reminder's clause: it goes now
+        result = self.send("send it to the smartboard and remind me in 20 minutes to look at it")
+        self.assertTrue(result["selected"])
+        self.assertEqual(self.board.pushed, [item])
+        result = self.send("remind me at 6 to call mom and show this on my tablet", to="tablet")
+        self.assertTrue(result["selected"])
 
     def test_self_started_turns_never_send(self):
         self.keep_old_look()

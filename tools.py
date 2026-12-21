@@ -1013,9 +1013,31 @@ _PLACE_NAMED = {
 }
 # A turn that also sends something somewhere ("play some music and send it to the smartboard"):
 # a forced round offers one tool, so no forced route takes it; the model does all of it
+_SEND_VERB = re.compile(r"\b(?:send|put|throw|move|push|stick|pop|drop|share|show|beam|toss|get)\b",
+                        re.IGNORECASE)
 _SEND_AIMED = re.compile(
-    r"\b(?:send|put|throw|move|push|stick|pop|drop|share|show|beam|toss|get)\b[^.?!;]{0,80}?"
+    _SEND_VERB.pattern + r"[^.?!;]{0,80}?"
     r"\b(?:to|on|onto)\s+(?:the\s+|my\s+)?(?:smart\s?-?boards?|boards?|tvs?|tablets?)\b", re.IGNORECASE)
+# ...but a send inside a clause for later isn't a send now: "remind me in 20 minutes to send it to
+# the smartboard" is the desk's, and sends nothing. Clauses split at punctuation and at and/then/
+# but; one with no send verb of its own goes with the clause before it ("remind me to send it to
+# the smartboard and the tablet")
+_DEFERRED = re.compile(
+    r"\b(?:remind|remember|don'?t\s+forget|later|tomorrow|tonight"
+    r"|in\s+(?:a|an|\d+|a\s+few|\w+)\s+(?:sec|second|min|minute|hour)s?)\b", re.IGNORECASE)
+_CLAUSE_BREAK = re.compile(r"[.;!?,]|\b(?:and|then|but)\b", re.IGNORECASE)
+
+
+def _said_for_now(said: str) -> str:
+    """His words without the clauses meant for later (_DEFERRED)."""
+    kept, deferred = [], False
+    for clause in _CLAUSE_BREAK.split(said):
+        deferred = bool(_DEFERRED.search(clause)) or (deferred and not _SEND_VERB.search(clause))
+        if not deferred:
+            kept.append(clause)
+    return ", ".join(kept)
+
+
 # ...and with a screenshot selected in the open panel, "send it" means that one, unless he names
 # the screen or a new screenshot ("take a new screenshot and send it to the smartboard"). "The
 # smartboard's screen" is the place, not his screen
@@ -1057,6 +1079,8 @@ def send_screenshot(to: str = "") -> str:
     said = _turn["text"].replace("\u2019", "'")
     if not _PLACE_NAMED[to].search(said):
         return json.dumps({"error": f"He didn't ask to send anything to the {to}: nothing was sent."})
+    if not _PLACE_NAMED[to].search(_said_for_now(said)):
+        return json.dumps({"error": "He asked to send it later, not now: nothing was sent."})
     if (selected := _send_selected(to)) is not None:
         return selected
     if to == "tablet":
@@ -2640,8 +2664,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     request to switch to the other mode, a music tool for a clear music command (only
     while the DJ is set up; `strict_music`: see music_call), get_weather for a clear
     weather question, claude_usage for an ask about the Claude usage (claude_watch.asks).
-    None for a turn that also sends something to the smartboard or the tablet (_SEND_AIMED):
-    the model does all of it.
+    None for a turn that also sends something to the smartboard or the tablet now (_SEND_AIMED,
+    not in a clause for later): the model does all of it.
 
     Gemma often answers weather follow-ups from its earlier reply instead of calling the
     tool (no card, and for "in 3 hours" made-up or refused answers), whatever the
@@ -2653,7 +2677,7 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
-    if _SEND_AIMED.search(text):  # "...and put this on the smartboard": the model's, all of it
+    if _SEND_AIMED.search(_said_for_now(text)):  # "...and put this on the smartboard": the model's
         return None
     if _claude is not None and _claude.asks(text):  # whole messages naming the Claude usage
         return ForcedCall("claude_usage", {})
