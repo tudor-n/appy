@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.6.1
+- The Lab Hub's Lab screen shows the NAS and the Mac mini for real now: how full the vault share is and how long the NAS has been up, and on the Mac the model that's loaded (and whether it's generating), the GPU and the memory. You don't see these yourself: they're for the board only. When either stops answering, the board shows it off.
+
 ## jv4.6.0
 - The Lab Hub is a whole board now, not just its Start screen: Lab shows the lab's network (the printer, Dummy, the workstation, you), Whiteboard shows your drops with ink he can draw over them, and Model shows the print layer by layer with the plate, filament and temperatures. Anything there's no real source for yet carries a small "sample" tag.
 

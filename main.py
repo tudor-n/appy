@@ -30,6 +30,7 @@ from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, loose_
                              memory_topics, moment_topics)
 from presence.turns import READS, printer_busy, set_usb_things, usb_things
 import lab_hub as lab_hub_pkg
+import lab_hosts
 import tablet as tablet_pkg
 from tablet.clipboard import Copyable, Klipper
 from tablet.mermaid import Diagrams, llm_fixer
@@ -706,8 +707,10 @@ def main():
         printer.start()  # its events can queue printer news from now on
     # The Lab Hub (lab_hub.py): the board in the lab reads its cards from the tablet server, and
     # Appy's state and chat from what the overlay is told (APPY_LAB_HUB=0 turns it off)
+    # (its NAS and Mac mini cards: lab_hosts.py, each host polled on its own thread)
     lab_hub = lab_hub_pkg.build(os.environ, version=version, tablet=tablet, printer=printer, dj=dj,
                                 desk=desk_client, sessions=claude.sessions, led_strip=led_strip,
+                                hosts=lab_hosts.from_env(os.environ),
                                 power_strip=power_strip, robots=robots)  # Dummy's wake: APPY_HUB_WAKE=1
     if lab_hub:
         ui.add_tap(lab_hub.on_ui)
