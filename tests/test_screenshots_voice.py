@@ -117,6 +117,54 @@ class ForcedTests(VoiceCase):
         with mock.patch.object(tools, "_whiteboard", object()):
             self.assertEqual(self.forced("grab the whiteboard").name, "whiteboard")
 
+    NOT_FORCED = (
+        "grab the whiteboard and put it on the smartboard",
+        "take a photo of the whiteboard and send it to the smartboard",
+        "read the whiteboard and send it to the tablet",
+        "remind me in 20 minutes to send it to the smartboard",
+        "remember to send it to the smartboard",
+        "remind me tomorrow to put this on the smartboard",
+        "should I put it on the smartboard?",
+        "I'll put it on the smartboard later",
+        "tell Fifi to put it on the smartboard",
+        "the arm is done, I didn't send it to the smartboard",
+        "why did you send it to the smartboard",
+        "put the weather on the smartboard",
+        "we won't put it on the smartboard",
+    )
+
+    def test_what_isnt_a_send_isnt_forced(self):
+        item = self.file()
+        self.panel.open()
+        self.panel.select(item)  # even with a selection (the tablet's route needs one)
+        for said in self.NOT_FORCED:
+            self.assertIsNone(tools.screenshot_send_call(said), said)
+
+    def test_those_reach_what_they_reached_before(self):
+        item = self.file()
+        self.panel.open()
+        self.panel.select(item)
+        desk = SimpleNamespace(open_spec=lambda: None)
+        with mock.patch.object(tools, "_whiteboard", object()), mock.patch.object(tools, "_desk", desk):
+            for said in self.NOT_FORCED:
+                tools.set_screenshots(self.shots)
+                with_shots = self.forced(said)
+                tools.set_screenshots(None)
+                without = self.forced(said)
+                self.assertEqual(with_shots, without, said)
+        tools.set_screenshots(self.shots)
+        # the whiteboard ones go to the model (it calls whiteboard), as before; a reminder is the desk's
+        with mock.patch.object(tools, "_desk", desk):
+            self.assertEqual(self.forced("remind me in 20 minutes to send it to the smartboard").name, "desk_add")
+
+    def test_still_forced(self):
+        for said in ("send it to the smartboard", "OK, put it on the smartboard please",
+                     "take a screenshot and send it to the smartboard",
+                     "look at my screen and put it on the smart board",
+                     "could you send this over to the smartboard?", "and push that up on the smartboard"):
+            call = tools.screenshot_send_call(said)
+            self.assertEqual(call and call.fallback_args, {"to": "smartboard"}, said)
+
 
 class SendTests(VoiceCase):
     def test_selected_one_goes(self):
@@ -186,6 +234,41 @@ class SendTests(VoiceCase):
         result = self.send("send the last screenshot to the smartboard")
         self.assertIn("error", result)
         self.assertEqual(self.board.pushed, [])
+
+    def test_the_model_cant_send_what_wasnt_aimed(self):
+        self.keep_old_look()
+        item = self.file()
+        self.panel.open()
+        self.panel.select(item)
+        for said in ("grab the whiteboard and put it on the smartboard", "put the weather on the smartboard",
+                     "the smartboard looks great today", "start a timer and show it on the smartboard",
+                     "what's on the tablet?"):
+            for to in ("smartboard", "tablet"):
+                self.assertIn("error", self.send(said, to=to), (said, to))
+        self.assertIn("error", self.send("send it to the smartboard", to="tablet"))
+        self.assertEqual(self.board.pushed, [])
+        self.assertEqual(self.looker.calls, [])
+        self.assertEqual(self.tablet.store.shown(), [])
+
+    def test_the_smartboards_screen_isnt_his_screen(self):
+        item = self.file()
+        self.panel.open()
+        self.panel.select(item)
+        result = self.send("put it on the smartboard screen")
+        self.assertEqual(self.board.pushed, [item])
+        self.assertTrue(result["selected"])
+        self.assertEqual(self.looker.calls, [])
+
+    def test_a_vanished_selection_is_said_not_replaced(self):
+        self.keep_old_look()
+        item = self.file()
+        self.panel.open()
+        self.panel.select(item)
+        (self.mine / "drawing.png").unlink()
+        result = self.send("send it over to the smartboard")
+        self.assertIn("isn't there any more", result["error"])
+        self.assertEqual(self.board.pushed, [])
+        self.assertEqual(self.looker.calls, [])
 
     def test_not_asked_means_not_sent(self):
         self.keep_old_look()

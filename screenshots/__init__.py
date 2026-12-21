@@ -55,7 +55,13 @@ class Screenshots:
 
     def send_dropped(self, item_id: str, to: str) -> None:
         """A thumbnail dropped on a target in the panel: sent off the WebSocket's loop (a board
-        copy takes a moment), then the card is told how it went."""
+        copy takes a moment), then the card is told how it went. Only one the open panel lists:
+        the overlay queues its messages while its socket is down and sends them on reconnect, so
+        a drop that already showed "Appy didn't answer" must not be carried out minutes later."""
+        if not self.panel.lists(item_id):
+            self.panel.sent(item_id, to, "The panel was closed or changed: nothing was sent.")
+            return
+
         def run():
             try:
                 result = self.sender.send(item_id, to)
@@ -73,6 +79,7 @@ class Screenshots:
         board = Smartboard(self.cache / "pending.json", self.library,
                            feed_push=feed.push if feed is not None else None)
         board.on_full = lambda: self._say(BOARD_FULL_TURN)
+        self.library.keep_board = board.copy_names
         self.smartboard = self.sender.smartboard = board
         hub.library, hub.smartboard, hub.on_page = self.library, board, self._on_page
         if feed is not None:

@@ -3,14 +3,17 @@ asking (screenshots/send.py). A fake overlay, a real Library and Tablet on temp 
 smartboard: no clipboard, no board, no real ~/Pictures."""
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from screenshots.library import Library
 from screenshots.panel import Panel
 from screenshots.send import Sender
 from tablet.hub import Tablet
+from ui_bridge import UiBridge
 from tests.test_screenshots_library import png
 
 
@@ -98,9 +101,8 @@ class PanelTests(PanelCase):
         self.panel.open()
         self.assertIsNone(self.panel.selected())
         self.panel.select(a)
-        sent = len(self.ui.sent)
-        self.panel.closed()  # its ✕: nothing more is sent to the overlay
-        self.assertEqual(len(self.ui.sent), sent)
+        self.panel.closed()  # its ✕: the last word to the overlay is "closed"
+        self.assertEqual(self.ui.sent[-1], ("close",))
         self.assertIsNone(self.panel.selected())
         self.assertFalse(self.panel.is_open)
 
@@ -182,6 +184,84 @@ class SendTests(PanelCase):
         self.assertIn("error", self.sender.send(junk, "smartboard"))
         self.assertIn("error", self.sender.send(junk, "tablet"))
         self.assertEqual(self.board.pushed, [])
+
+
+
+class SlowLibrary:
+    """A library whose scan takes a while (his folder on a busy disk)."""
+
+    def __init__(self, delay=0.4):
+        self.delay, self.n = delay, 0
+        self.started = threading.Event()
+
+    def items(self, limit=120):
+        self.started.set()
+        time.sleep(self.delay)
+        self.n += 1
+        return [{"id": f"m-{self.n}", "source": "mine", "label": "Screenshot", "title": "a",
+                 "at": self.n, "path": "/nowhere/a.png", "thumb": ""}]
+
+    def get(self, item_id):
+        return None
+
+    def version(self):  # what an older Panel asked for: a scan too
+        from screenshots.library import version_of
+        return version_of(self.items())
+
+
+class PanelRaceTests(unittest.TestCase):
+    def test_closing_while_a_refresh_runs_stays_closed(self):
+        ui = UiBridge()
+        ui.emit = lambda payload: None
+        lib = SlowLibrary(delay=0)
+        panel = Panel(ui, lib, poll_s=60)
+        ui.on_screenshots_closed = panel.closed  # as screenshots.build wires it
+        panel.open()
+        lib.delay = 0.4
+        lib.started.clear()
+        worker = threading.Thread(target=panel.refresh)
+        worker.start()
+        self.assertTrue(lib.started.wait(2))
+        ui.handle({"type": "screenshots_closed"})  # its ✕ while the scan runs
+        worker.join(3)
+        self.assertIsNone(ui.last_screenshots)
+        self.assertIn({"type": "screenshots_close"}, ui.replay())
+        self.assertFalse(panel.is_open)
+
+    def test_a_click_never_waits_on_a_scan(self):
+        ui = FakeUi()
+        lib = SlowLibrary(delay=0)
+        panel = Panel(ui, lib, poll_s=60)
+        panel.open()
+        lib.delay = 1.0
+        lib.started.clear()
+        worker = threading.Thread(target=panel.refresh)
+        worker.start()
+        self.assertTrue(lib.started.wait(2))
+        t0 = time.monotonic()
+        panel.select("m-1")
+        panel.closed()
+        self.assertLess(time.monotonic() - t0, 0.3)
+        worker.join(3)
+        self.assertEqual(ui.sent[-1], ("close",))  # the late scan sent nothing after it
+
+    def test_lists(self):
+        ui = FakeUi()
+        panel = Panel(ui, SlowLibrary(delay=0), poll_s=60)
+        self.assertFalse(panel.lists("m-1"))
+        panel.open()
+        self.assertTrue(panel.lists("m-1"))
+        self.assertFalse(panel.lists("m-9"))
+        panel.closed()
+        self.assertFalse(panel.lists("m-1"))
+
+
+class SendFailureTests(PanelCase):
+    def test_a_disk_error_is_an_answer_not_a_crash(self):
+        a = self.file()
+        with mock.patch.object(self.tablet.store, "add_image", side_effect=OSError(28, "No space left on device")):
+            result = self.sender.send(a, "tablet")
+        self.assertIn("No space left", result["error"])
 
 
 if __name__ == "__main__":

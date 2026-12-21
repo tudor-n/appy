@@ -269,7 +269,8 @@ class _Handler(BaseHTTPRequestHandler):
         if get and (m := re.fullmatch(r"/api/tablet/hub/pictures/([\w-]+)(/thumb)?", path)):
             if t.lab_hub is None:
                 raise KeyError(path)
-            return self._file(t.lab_hub.picture(m.group(1), thumb=bool(m.group(2))))
+            # no-cache: the same id can name a newer version of the file
+            return self._file(t.lab_hub.picture(m.group(1), thumb=bool(m.group(2))), cache="no-cache")
         if get and path == "/api/tablet/wait":
             try:
                 since = int(query.get("since", [""])[0])
@@ -338,7 +339,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(201, {"request": req})
         raise KeyError(path)
 
-    def _file(self, file: Path) -> None:
+    def _file(self, file: Path, cache: str = "max-age=86400") -> None:
         """A shown item's image. It's read outside the store's lock, so a prune in between
         (something new was shown) makes it a 404, not a 500."""
         try:
@@ -346,7 +347,7 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             raise KeyError(file.name) from None
         ctype = "image/png" if file.suffix == ".png" else "image/jpeg"
-        self._send(200, body, ctype, {"Cache-Control": "max-age=86400"})
+        self._send(200, body, ctype, {"Cache-Control": cache})
 
     def _asset(self, name: str, ctype: str) -> None:
         body = (WEB / name).read_bytes()

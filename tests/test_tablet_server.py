@@ -158,6 +158,12 @@ class HubTests(unittest.TestCase):
                          "It's on the smartboard now.")
         self.assertEqual(self.t._age_note("look", new)["note"], "It's on the tablet now.")
 
+    def test_a_screenshot_from_the_panel_has_its_own_label(self):
+        self.t.store.add_image("screenshot", png(), "drawing", origin="m-1")
+        self.t.store.add_image("smartboard", png(), "Smartboard page", origin="b-x")
+        labels = [i["label"] for i in self.t.state("127.0.0.1:8003", None)["shown"]]
+        self.assertEqual(labels, ["smartboard", "screenshot"])
+
     def test_the_age_in_words(self):
         for created, words in (("2026-12-12T14:57:30", "2 min old"), ("2026-12-12T11:40:00", "about 3 h old"),
                                ("2026-12-11T18:05:00", "the 11 Dec 18:05 screenshot"),

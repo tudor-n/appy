@@ -8,6 +8,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -338,6 +339,72 @@ class ThumbTests(unittest.TestCase):
             (Path(tmp) / "bad.png").write_bytes(b"nope")
             with self.assertRaises(ValueError):
                 fitted_jpeg(Path(tmp) / "bad.png", 256, 80)
+
+
+
+class CacheTests(LibraryCase):
+    def test_the_sweep_drops_stale_thumbs_and_unused_copies(self):
+        path = self.put("a.png", mtime=100)
+        lib = self.lib()
+        item = lib.items()[0]["id"]
+        old_thumb = lib.thumb_now(item)
+        old_copy = lib.board_copy(item)
+        path.write_bytes(png(90, 90, shade=10))
+        os.utime(path, (200, 200))
+        new_thumb = lib.thumb_now(item)
+        kept = lib.board_copy(item)
+        lib.keep_board = lambda: {kept.name}
+        before = tree(self.mine)
+        lib.sweep()
+        self.assertFalse(old_thumb.exists())
+        self.assertTrue(new_thumb.is_file())
+        self.assertFalse(old_copy.exists())
+        self.assertTrue(kept.is_file())
+        self.assertEqual(tree(self.mine), before)  # his folder untouched
+        lib.keep_board = None
+        lib.sweep()
+        self.assertFalse(kept.exists())  # neither pending nor in the strip
+
+    def test_the_sweep_keeps_the_strips_copies(self):
+        self.put("a.png", mtime=100)
+        lib = self.lib()
+        item = lib.items()[0]["id"]
+        copy = lib.board_copy(item)
+        lib.mark_sent(item, "smartboard")
+        lib.sweep()
+        self.assertTrue(copy.is_file())
+
+    def test_the_failed_list_forgets_files_gone(self):
+        path = self.put("junk.png", data=b"nope", mtime=100)
+        lib = self.lib()
+        with self.assertRaises(ValueError):
+            lib.thumb_now(lib.items()[0]["id"])
+        self.assertEqual(len(lib._failed), 1)
+        path.unlink()
+        lib.sweep()
+        self.assertEqual(lib._failed, set())
+
+    def test_no_temp_files_are_left(self):
+        self.put("a.png", mtime=100)
+        lib = self.lib()
+        item = lib.items()[0]["id"]
+        lib.thumb_now(item)
+        lib.board_copy(item)
+        leftovers = [p for p in self.cache.rglob("*") if p.name.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+    def test_a_page_with_too_many_pixels(self):
+        with self.assertRaises(ValueError):
+            png_size(crafted_png(10000, 10000))
+        self.assertEqual(png_size(crafted_png(8000, 8000)), (8000, 8000))
+
+    def test_a_page_is_answered_even_if_the_listing_misses_it(self):
+        lib = self.lib()
+        with mock.patch.object(Library, "get", return_value=None):
+            item = lib.add_board_page(png(10, 10))
+        self.assertTrue(item["id"].startswith("b-smartboard-"))
+        self.assertEqual(item["source"], "smartboard")
+        self.assertTrue(Path(item["path"]).is_file())
 
 
 if __name__ == "__main__":

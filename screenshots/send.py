@@ -16,6 +16,12 @@ class Sender:
 
     def send(self, item_id: str, to: str) -> dict:
         """{"sent": to, "id", "title", "note"} or {"error"}."""
+        try:
+            return self._send(item_id, to)
+        except OSError as exc:  # a disk or a file that went away mid-send
+            return {"error": f"Couldn't send it ({exc.strerror or exc}): nothing was sent."}
+
+    def _send(self, item_id: str, to: str) -> dict:
         if to not in SEND_TO:
             return {"error": f"It can go to {' or '.join(SEND_TO)}, not {to!r}."}
         item = self.library.get(item_id) if isinstance(item_id, str) else None

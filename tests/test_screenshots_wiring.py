@@ -64,6 +64,7 @@ class WiringTests(unittest.TestCase):
 
     def test_drag_onto_a_target_sends_and_reports(self):
         item = self.file()
+        self.shots.panel.open()
         first = self.hub.feed.wait(0, "", 0)
         self.ui.handle({"type": "screenshot_send", "id": item, "to": "smartboard"})
         sent = self.wait_for(lambda: [t for t in self.taps if t.get("type") == "screenshot_sent"])
@@ -75,7 +76,51 @@ class WiringTests(unittest.TestCase):
         # a board that reloads before it acks gets it again
         self.assertEqual(self.hub.feed.wait(0, "", 0)["messages"][-1], pushes[0])
 
+    def test_a_late_drop_is_not_carried_out(self):
+        # the overlay queues a drop while its socket is down and sends it on reconnect, after
+        # its card already said "Appy didn't answer": only a drop from the open panel counts
+        item = self.file()
+        self.ui.handle({"type": "screenshot_send", "id": item, "to": "smartboard"})
+        sent = self.wait_for(lambda: [t for t in self.taps if t.get("type") == "screenshot_sent"])
+        self.assertTrue(sent[0]["error"])
+        self.assertEqual(self.shots.smartboard.pending(), [])
+        self.shots.panel.open()
+        self.ui.handle({"type": "screenshot_send", "id": "m-not-listed", "to": "tablet"})
+        sent = self.wait_for(lambda: [t for t in self.taps if t.get("type") == "screenshot_sent"][1:])
+        self.assertTrue(sent[0]["error"])
+        self.assertEqual(self.tablet.store.shown(), [])
+
+    def test_a_full_board_is_said_at_most_once_a_minute(self):
+        item = self.file()
+        for _ in range(3):
+            push = self.shots.smartboard.push(item)
+            self.hub.smartboard_ack([push["id"]], "full")
+        self.assertEqual(self.said, [BOARD_FULL_TURN])
+        self.shots.smartboard.clock = lambda: time.time() + 61
+        push = self.shots.smartboard.push(item)
+        self.hub.smartboard_ack([push["id"]], "full")
+        self.assertEqual(self.said, [BOARD_FULL_TURN, BOARD_FULL_TURN])
+
+    def test_the_sweep_keeps_what_pending_pushes_need(self):
+        item = self.file()
+        push = self.shots.smartboard.push(item)
+        copy = self.shots.smartboard.copy(item)
+        self.shots.smartboard.ack([push["id"]])  # now only the strip holds it
+        stray = copy.parent / "0000000000000000.png"
+        stray.write_bytes(b"old")
+        self.shots.library.sweep()
+        self.assertTrue(copy.is_file())
+        self.assertFalse(stray.exists())
+        other = self.file("other.png", 50)
+        self.shots.smartboard.push(other)
+        other_copy = self.shots.smartboard.copy(other)
+        # the strip also lists it now: drop the strip
+        (self.shots.cache / "sent.json").unlink()
+        self.shots.library.sweep()
+        self.assertTrue(other_copy.is_file())  # pending still needs it
+
     def test_a_drop_that_fails_says_why(self):
+        self.shots.panel.open()
         self.ui.handle({"type": "screenshot_send", "id": "m-nothing", "to": "tablet"})
         sent = self.wait_for(lambda: [t for t in self.taps if t.get("type") == "screenshot_sent"])
         self.assertTrue(sent[0]["error"])

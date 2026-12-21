@@ -374,7 +374,7 @@ class LabHub:
             if thumb:
                 return self.library.thumb_now(item_id)
             return self.smartboard.copy(item_id) or self.library.board_copy(item_id)
-        except ValueError:
+        except (ValueError, OSError):
             raise KeyError(item_id) from None
 
     def smartboard_ack(self, ids, reason=None) -> int:

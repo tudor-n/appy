@@ -25,6 +25,7 @@ from typing import Callable
 PENDING_MAX = 10
 PENDING_MAX_S = 24 * 3600
 REASON_CHARS = 40
+FULL_EVERY_S = 60.0     # "the smartboard is full" is said at most this often
 
 
 class Smartboard:
@@ -35,6 +36,7 @@ class Smartboard:
         self.feed_push = feed_push
         self.clock = clock
         self.on_full: Callable[[], None] | None = None
+        self._full_at: float | None = None
         self._lock = threading.Lock()
         self._pending: list[dict] = self._load()   # {"msg", "copy", "since"}, oldest first
 
@@ -105,6 +107,10 @@ class Smartboard:
             if n:
                 self._save()
         if n and reason == "full" and self.on_full is not None:
+            now = self.clock()
+            if self._full_at is not None and now - self._full_at < FULL_EVERY_S:
+                return n
+            self._full_at = now
             try:
                 self.on_full()
             except Exception as exc:
@@ -119,6 +125,11 @@ class Smartboard:
             if isinstance(p, str) and Path(p).is_file():
                 return Path(p)
         return None
+
+    def copy_names(self) -> set[str]:
+        """The file names of the pending pushes' board copies (the cache sweep keeps them)."""
+        with self._lock:
+            return {Path(r["copy"]).name for r in self._pending if isinstance(r.get("copy"), str)}
 
     def servable(self, item_id: str) -> bool:
         """Whether the board may fetch it: a push is pending, or it's in the board's strip."""

@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import stat
+import tempfile
 import threading
 import time
 from collections import deque
@@ -49,20 +50,43 @@ STRIP_MAX = 8           # the smartboard's strip of recent pictures
 SENT_KEEP = 50          # the sent log keeps this many
 PAGE_MAX = 20 * 1024 * 1024   # a page back from the smartboard: at most this many bytes
 PAGE_SIDE_MAX = 16384         # ...and this many px a side (its PNG header says)
+PAGE_PIXELS_MAX = 64_000_000  # ...and this many px in all
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 NOTIFY_S = 0.4          # the thumbnailer tells on_change at most this often while it works
+RELIST_S = 10.0         # a folder is listed again at least this often (a coarse mtime can miss one)
+SWEEP_S = 24 * 3600     # the cache is swept at start and then daily
+FAILED_MAX = 2000       # files remembered as unreadable (a sweep forgets the ones gone)
 
 ITEM_FIELDS = ("id", "source", "label", "title", "at", "path", "thumb")
 LABELS = {"mine": "Screenshot", "look": "Appy", "whiteboard": "Whiteboard", "smartboard": "Smartboard"}
 STORE_KINDS = ("look", "whiteboard")
 
 
-def _default_thumbnail(src: Path, dest: Path) -> None:
-    data = fitted_jpeg(src, THUMB_SIDE, THUMB_QUALITY)[0]
+def write_atomically(dest: Path, data: bytes) -> None:
+    """`data` to `dest` through a temp file of its own in the same folder (two writers of the same
+    file never share a temp name)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, dest)
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _default_thumbnail(src: Path, dest: Path) -> None:
+    write_atomically(dest, fitted_jpeg(src, THUMB_SIDE, THUMB_QUALITY)[0])
+
+
+def version_of(items: list[dict]) -> tuple:
+    """What changes when anything listed (or a thumb) does: the panel refreshes only then."""
+    digest = hashlib.sha1(repr([(i["id"], i["at"], i["thumb"]) for i in items]).encode())
+    return (len(items), digest.hexdigest())
 
 
 def _epoch(iso) -> int | None:
@@ -73,13 +97,16 @@ def _epoch(iso) -> int | None:
 
 
 def png_size(data: bytes) -> tuple[int, int]:
-    """(width, height) from a PNG's IHDR. ValueError if it isn't a PNG or a side is over
-    PAGE_SIDE_MAX (read before anything decodes it: a header can claim 50000 x 50000)."""
+    """(width, height) from a PNG's IHDR. ValueError if it isn't a PNG, a side is over
+    PAGE_SIDE_MAX or it's over PAGE_PIXELS_MAX in all (read before anything decodes it: a header
+    can claim 50000 x 50000)."""
     if len(data) < 24 or data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR":
         raise ValueError("not a PNG")
     width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
     if not (0 < width <= PAGE_SIDE_MAX and 0 < height <= PAGE_SIDE_MAX):
         raise ValueError(f"a PNG of {width} x {height} px: too big a page")
+    if width * height > PAGE_PIXELS_MAX:
+        raise ValueError(f"a PNG of {width} x {height} px: too many pixels for a page")
     return width, height
 
 
@@ -98,24 +125,28 @@ class Library:
         self._thumbnail = thumbnail or _default_thumbnail
         self.clock = clock
         self._lock = threading.Lock()
-        self._listed: dict[Path, tuple[int, list[str]]] = {}   # folder -> (mtime_ns, names)
+        self._listed: dict[Path, tuple[int, list[str], float]] = {}  # folder -> (mtime_ns, names, when)
         self._failed: set[str] = set()                          # cache names that can't be read
         self._cond = threading.Condition()
         self._queue: deque[tuple[str, Path]] = deque()
         self._queued: set[str] = set()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._swept_at: float | None = None
+        # the board copies still needed beyond the strip's (Screenshots.attach_hub: the pending
+        # pushes' copies), for the sweep
+        self.keep_board: Callable[[], set[str]] | None = None
 
     # -- the sources ---------------------------------------------------------------------------
     def _names(self, folder: Path) -> list[str]:
-        """The image names in `folder`, listed again only when its mtime moved."""
+        """The image names in `folder`, listed again when its mtime moved (or RELIST_S passed)."""
         try:
             mtime = folder.stat().st_mtime_ns
         except OSError:
             return []
         with self._lock:
             known = self._listed.get(folder)
-        if known and known[0] == mtime:
+        if known and known[0] == mtime and time.monotonic() - known[2] < RELIST_S:
             return known[1]
         try:
             names = [n for n in os.listdir(folder)
@@ -123,7 +154,7 @@ class Library:
         except OSError:
             return []
         with self._lock:
-            self._listed[folder] = (mtime, names)
+            self._listed[folder] = (mtime, names, time.monotonic())
         return names
 
     def _folder(self, folder: Path, source: str) -> list[dict]:
@@ -205,6 +236,8 @@ class Library:
                 raise ValueError("no thumbnail was made")
         except Exception as exc:
             with self._lock:
+                if len(self._failed) >= FAILED_MAX:
+                    self._failed.clear()
                 self._failed.add(cname)
             raise ValueError(f"no thumbnail: {exc}") from None
         return dest
@@ -217,6 +250,8 @@ class Library:
                     if made:
                         break
                     self._cond.wait(1.0)
+                    if self._swept_at is None or time.monotonic() - self._swept_at >= SWEEP_S:
+                        break
                 job = self._queue.popleft() if self._queue else None
                 if job:
                     self._queued.discard(job[0])
@@ -229,6 +264,8 @@ class Library:
             if made and (not job or time.monotonic() - told >= NOTIFY_S):
                 made, told = 0, time.monotonic()
                 self._tell()
+            if not job and (self._swept_at is None or time.monotonic() - self._swept_at >= SWEEP_S):
+                self.sweep()
 
     def _tell(self) -> None:
         if self.on_change is None:
@@ -261,9 +298,49 @@ class Library:
 
     def version(self) -> tuple:
         """Changes when anything listed (or a thumb) does: the panel refreshes only then."""
-        rows = self.items()
-        digest = hashlib.sha1(repr([(r["id"], r["at"], r["thumb"]) for r in rows]).encode())
-        return (len(rows), digest.hexdigest())
+        return version_of(self.items())
+
+    def sweep(self) -> int:
+        """Delete what the cache no longer needs: thumbnails of files gone or changed, board
+        copies that no pending push or the strip uses, stray temp files. Never touches his
+        folder or the board folder. How many files went."""
+        self._swept_at = time.monotonic()
+        try:
+            rows = self._all()
+            current = {r["_cname"] for r in rows}
+            strip = {r["id"] for r in self.board_strip()}
+            keep_board = {f"{r['_cname']}.png" for r in rows if r["id"] in strip}
+            if self.keep_board is not None:
+                keep_board |= set(self.keep_board())
+        except Exception as exc:  # better to keep everything than to guess
+            print(f"[screenshots] sweep skipped: {type(exc).__name__}: {exc}")
+            return 0
+        with self._lock:
+            self._failed &= current
+        gone = 0
+        for folder, keep in ((self.cache / "thumbs", {f"{c}.jpg" for c in current}),
+                             (self.cache / "board", keep_board)):
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
+                stray = name.endswith(".tmp") and self._old(folder / name)
+                if name in keep or (name.endswith(".tmp") and not stray):
+                    continue
+                try:
+                    (folder / name).unlink()
+                    gone += 1
+                except OSError:
+                    pass
+        return gone
+
+    @staticmethod
+    def _old(path: Path, age_s: float = 3600.0) -> bool:
+        try:
+            return time.time() - path.stat().st_mtime > age_s
+        except OSError:
+            return False
 
     # -- the smartboard ----------------------------------------------------------------------------
     def board_copy(self, item_id: str) -> Path:
@@ -274,11 +351,7 @@ class Library:
         dest = self.cache / "board" / f"{row['_cname']}.png"
         if dest.is_file():
             return dest
-        data = fitted_png(Path(row["path"]), BOARD_SIDE)[0]
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(dest.name + ".tmp")
-        tmp.write_bytes(data)
-        os.replace(tmp, dest)
+        write_atomically(dest, fitted_png(Path(row["path"]), BOARD_SIDE)[0])
         return dest
 
     def add_board_page(self, png: bytes) -> dict:
@@ -302,7 +375,12 @@ class Library:
                 continue
         else:
             raise ValueError("no free name for the page")
-        item = self.get("b-" + Path(name).stem)
+        with self._lock:
+            self._listed.pop(self.board_dir, None)  # list it again: a coarse mtime may not have moved
+        path = self.board_dir / name
+        item = self.get("b-" + path.stem) or {
+            "id": "b-" + path.stem, "source": "smartboard", "label": LABELS["smartboard"],
+            "title": "Smartboard page", "at": round(self.clock()), "path": str(path), "thumb": ""}
         self._tell()
         return item
 
