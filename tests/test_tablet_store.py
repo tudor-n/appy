@@ -127,6 +127,14 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(again.shown()[0]["id"], item["id"])
         self.assertEqual(again.latest("look")["caption"], "c")
 
+    def test_origin_is_kept(self):
+        item = self.store.add_image("screenshot", png(100, 50), origin="m-1")
+        self.assertEqual(item["origin"], "m-1")
+        again = ShownStore(self.root)
+        self.assertEqual(again.items()[0]["origin"], "m-1")
+        plain = self.store.add_image("look", png(100, 50))
+        self.assertNotIn("origin", plain)
+
     def test_a_broken_index_starts_empty(self):
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "index.json").write_text("{nope")

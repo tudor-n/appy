@@ -10,7 +10,8 @@ What stays: the SHOWN_MAX most recently shown items, plus the KEEP_PER_KIND newe
 Everything else is pruned, files and all.
 
 Item dict: {"id", "kind", "type": "image" | "text", "caption", "created" (iso), "shown_at" (iso
-or None), "group" (or None), "seq", "shown_seq"; images: "file", "w", "h"; texts: "blocks"}.
+or None), "group" (or None), "seq", "shown_seq"; images: "file", "w", "h" (and "origin" for a
+copy of a screenshots-library item); texts: "blocks"}.
 """
 from __future__ import annotations
 
@@ -103,9 +104,10 @@ class ShownStore:
 
     # -- adding and showing -------------------------------------------------------------------
     def add_image(self, kind: str, image: bytes | str | Path, caption: str = "",
-                  show: bool = True, group: str | None = None) -> dict:
+                  show: bool = True, group: str | None = None, origin: str | None = None) -> dict:
         """Keep an image (PNG/JPEG bytes or a file), at most MAX_WIDTH wide, as JPEG q85.
-        Raises ValueError if it isn't an image."""
+        `origin`: the screenshots library's id of what this is a copy of (screenshots/send.py),
+        so the library doesn't list the copy a second time. Raises ValueError if it isn't an image."""
         img = _fit(_decode(image))
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
         if not ok:
@@ -114,8 +116,11 @@ class ShownStore:
         name = f"{item_id}.jpg"
         self._write(name, buf.tobytes())
         h, w = img.shape[:2]
-        return self._add({"id": item_id, "kind": kind, "type": "image", "caption": caption,
-                          "group": group, "file": name, "w": w, "h": h}, show)
+        item = {"id": item_id, "kind": kind, "type": "image", "caption": caption,
+                "group": group, "file": name, "w": w, "h": h}
+        if origin:
+            item["origin"] = origin
+        return self._add(item, show)
 
     def add_text(self, kind: str, markdown: str, caption: str = "", show: bool = True,
                  group: str | None = None,
