@@ -3,10 +3,13 @@ second screen. It reads one JSON snapshot of what its cards show from the tablet
 GET /api/tablet/hub, and long-polls GET /api/tablet/hub/wait for Appy's state and chat.
 
 Its sources (the printer, the music, the desk, Claude sessions, the strips, Dummy, what's on
-the tablet, and the NAS and the Mac mini from lab_hosts.py's pollers) are read on a background
+the tablet, and the workstation, the NAS and the Mac mini from lab_hosts.py's pollers) are read on a background
 thread, each on its own schedule and in its own try, so a source that's down or slow never
 holds up the others, and a request never waits on one. A source that failed its last read keeps
 its last good value and is listed in `stale`.
+
+The snapshot's `appy` also carries how long Appy has been up and how full his context is (the
+last `context` the overlay was told), so a board that loads has them before the feed says more.
 
 Appy himself on the board is the overlay's twin: `UiFeed` keeps every message the overlay is
 sent (UiBridge.add_tap) for the board to long-poll, GET /api/tablet/hub/ui, and the board's
@@ -53,6 +56,8 @@ WAKE_S = 240.0          # a wake-up still "waking" after this is given up on (it
 # workstation's screen, a "whiteboard" a photo of the lab's whiteboard read by whiteboard/, a
 # "text" what Appy wrote with show_on_tablet. Nothing arrives from the phone yet.
 DROP_FROM = {"look": "workstation", "whiteboard": "whiteboard", "text": "appy"}
+# When Appy started, for the board's uptime: main.py imports this module first thing
+STARTED = time.time()
 
 
 class Source:
@@ -122,9 +127,10 @@ class UiFeed:
 class LabHub:
     def __init__(self, sources: dict[str, tuple[Callable[[], object], float] | Callable[[], object]],
                  version: str | None = None, clock: Callable[[], float] = time.time,
-                 monotonic: Callable[[], float] = time.monotonic):
+                 monotonic: Callable[[], float] = time.monotonic, started: float | None = None):
         self.version_name = version or ""
         self.clock, self.monotonic = clock, monotonic
+        self.started = STARTED if started is None else started
         self._sources = []
         for name, spec in sources.items():
             read, every = spec if isinstance(spec, tuple) else (spec, REFRESH_S)
@@ -133,6 +139,7 @@ class LabHub:
         self.version = 1
         self._state = "idle"
         self._lines: deque[dict] = deque(maxlen=CHAT_LINES)
+        self._context: dict | None = None     # the last UiBridge.context: {tokens, limit}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.feed: UiFeed | None = None          # set by main.py (the overlay's twin)
@@ -180,6 +187,12 @@ class LabHub:
             with self._cond:
                 if payload["state"] != self._state:
                     self._state = payload["state"]
+                    self._changed()
+        elif kind == "context" and isinstance(payload.get("tokens"), int) and isinstance(payload.get("limit"), int):
+            context = {"tokens": payload["tokens"], "limit": payload["limit"]}
+            with self._cond:
+                if context != self._context:
+                    self._context = context
                     self._changed()
         elif kind == "transcript" and payload.get("is_final", True):
             self._line("you", payload.get("text"))
@@ -340,7 +353,8 @@ class LabHub:
 
     def snapshot(self) -> dict:
         with self._cond:
-            appy = {"state": self._state, "lines": list(self._lines), "version": self.version_name}
+            appy = {"state": self._state, "lines": list(self._lines), "version": self.version_name,
+                    "uptime_s": max(0, round(self.clock() - self.started)), "context": self._context}
             version = self.version
         cards = {s.name: s.value for s in self._sources if s.good_at is not None}
         stale = [s.name for s in self._sources if not s.ok]

@@ -35,18 +35,41 @@ class Clock:
 
 def hub(sources, **kw):
     clock = Clock()
+    kw.setdefault("started", 1_000_000 - 3600)  # Appy has been up an hour
     h = LabHub(sources, clock=lambda: 1_000_000 + clock.t, monotonic=clock, **kw)
     return h, clock
 
 
 class SnapshotTests(unittest.TestCase):
     def test_each_source_lands_on_its_card(self):
-        h, _ = hub({"printer": lambda: {"percent": 46}, "music": lambda: None}, version="jv4.5.7")
+        h, clock = hub({"printer": lambda: {"percent": 46}, "music": lambda: None}, version="jv4.5.7")
         h.refresh(force=True)
         snap = h.snapshot()
         self.assertEqual(snap["cards"], {"printer": {"percent": 46}, "music": None})
         self.assertEqual(snap["stale"], [])
-        self.assertEqual(snap["appy"], {"state": "idle", "lines": [], "version": "jv4.5.7"})
+        self.assertEqual(snap["appy"], {"state": "idle", "lines": [], "version": "jv4.5.7",
+                                        "uptime_s": 3600 + clock.t, "context": None})
+
+    def test_appys_uptime_counts_on(self):
+        h, clock = hub({})
+        before = h.snapshot()["appy"]["uptime_s"]
+        clock.t += 90
+        self.assertEqual(h.snapshot()["appy"]["uptime_s"], before + 90)
+
+    def test_the_context_is_the_last_one_the_overlay_was_told(self):
+        ui = UiBridge()
+        h, _ = hub({})
+        ui.add_tap(h.on_ui)
+        v = h.snapshot()["v"]
+        ui.context(41250, 98000)
+        snap = h.snapshot()
+        self.assertEqual(snap["appy"]["context"], {"tokens": 41250, "limit": 98000})
+        self.assertGreater(snap["v"], v)  # the board fetches it again
+        v = snap["v"]
+        ui.context(41250, 98000)  # the same again: nothing new
+        self.assertEqual(h.snapshot()["v"], v)
+        h.on_ui({"type": "context", "tokens": "lots"})  # not the overlay's shape: ignored
+        self.assertEqual(h.snapshot()["appy"]["context"], {"tokens": 41250, "limit": 98000})
 
     def test_a_source_is_read_on_its_own_schedule(self):
         reads = []
