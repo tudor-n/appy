@@ -60,7 +60,7 @@ Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and w
 
 ## Overlay screenshots card
 
-`appy-ui/src/shots.rs` is the overlay's screenshots card (the `screenshots`, `screenshots_close` and `screenshot_sent` messages in; `screenshot_select`, `screenshot_send` and `screenshots_closed` out): a grid of thumbnails read from the local files a batch per idle callback, a click that selects one and copies its image (GTK's clipboard), a drag that offers the file and its bytes, and the Smartboard and Tablet drop targets that show only during a drag. Look at it without the desktop under GTK's Broadway backend, against the mock, on ports of your own (never 8001-8004; Broadway's page is 8080 + the display number); `dbus-run-session` keeps the test copy from re-activating the running overlay (same application id):
+`appy-ui/src/shots.rs` is the overlay's screenshots card (the `screenshots`, `screenshots_close` and `screenshot_sent` messages in; `screenshot_select`, `screenshot_send` and `screenshots_closed` out): a grid of thumbnails read from the local files a batch per idle callback, a click that selects one and copies its image (the file's bytes, read off the main thread, on GTK's clipboard), a drag that offers the file, and the Smartboard and Tablet drop targets that show only during a drag, in a strip of their own beside the card (never over a thumbnail). Look at it without the desktop under GTK's Broadway backend, against the mock, on ports of your own (never 8001-8004; Broadway's page is 8080 + the display number); `dbus-run-session` keeps the test copy from re-activating the running overlay (same application id):
 
 ```sh
 gtk4-broadwayd :21 &                                     # http://127.0.0.1:8101/

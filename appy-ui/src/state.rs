@@ -98,9 +98,16 @@ impl SharedState {
     /// The other big cards (desk, usage, screenshots) that `kind` keeps clear of: the
     /// desk card of none (the others go around it); usage and screenshots of the desk
     /// card and of each other only when the other came up first. Both avoiding each
-    /// other would leapfrog outward forever; this way the later one moves.
+    /// other would leapfrog outward forever; this way the later one moves. A card on its
+    /// way out isn't avoided.
     pub fn big_card_clear_of(&self, kind: CardKind) -> Vec<CardKind> {
-        let opened = |k: CardKind| self.cards[k.index()].as_ref().map(|c| c.opened);
+        // a card flying back into Appy no longer holds a place
+        let opened = |k: CardKind| {
+            self.cards[k.index()]
+                .as_ref()
+                .filter(|c| c.leaving_since.is_none())
+                .map(|c| c.opened)
+        };
         let others: &[CardKind] = match kind {
             CardKind::Usage => &[CardKind::Desk, CardKind::Screenshots],
             CardKind::Screenshots => &[CardKind::Desk, CardKind::Usage],
@@ -693,6 +700,9 @@ mod tests {
         s.cards[CardKind::Usage.index()] = Some(Card::new((0.0, 0.0), t0 + ms(40)));
         assert_eq!(s.big_card_clear_of(CardKind::Usage), vec![CardKind::Desk, CardKind::Screenshots]);
         assert_eq!(s.big_card_clear_of(CardKind::Screenshots), vec![CardKind::Desk]);
+        // a card flying back into Appy no longer holds its place
+        s.cards[CardKind::Desk.index()].as_mut().unwrap().dismiss(t0 + ms(50));
+        assert_eq!(s.big_card_clear_of(CardKind::Screenshots), Vec::<CardKind>::new());
     }
 
     #[test]

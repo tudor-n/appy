@@ -24,8 +24,10 @@ error; MOCK_SHOTS_SILENT=1 doesn't answer (the card says "Appy didn't answer").
 MOCK_PORT picks the port (default 8001); pair it with the overlay's APPY_WS_URL.
 """
 import asyncio
+import atexit
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -206,7 +208,12 @@ class MockShots:
         import numpy as np
 
         self.cv2, self.np = cv2, np
+        # one temp dir for the whole process (every connection shares it), gone at exit
         self.dir = tempfile.mkdtemp(prefix="appy-mock-shots-")
+        # (uvicorn ends a SIGTERM by re-raising it, which skips atexit: clean up at the
+        # server's shutdown too)
+        atexit.register(shutil.rmtree, self.dir, ignore_errors=True)
+        app.router.on_shutdown.append(lambda: shutil.rmtree(self.dir, ignore_errors=True))
         self.images = [self._make(i, *sample) for i, sample in enumerate(self.SAMPLES)]
         # one whose file (and thumbnail) were deleted since the list was made
         gone = self._make(99, "mine", "deleted since", 640, 480, (0, 0, 255))
@@ -276,6 +283,16 @@ class MockShots:
             error = "The tablet isn't set up." if os.getenv("MOCK_SHOTS_FAIL") else None
             await ws.send_json({"type": "screenshot_sent", "id": data.get("id"),
                                 "to": data.get("to"), "error": error})
+
+
+_SHOTS: list = []
+
+
+def mock_shots() -> MockShots:
+    """The process's one sample library (made on the first connection)."""
+    if not _SHOTS:
+        _SHOTS.append(MockShots())
+    return _SHOTS[0]
 
 
 # --desk: a made-up desk, answered like desk_view.py would
@@ -532,7 +549,7 @@ async def websocket_endpoint(ws: WebSocket):
     desk = MockDesk()
     if DESK_DEMO:
         asyncio.create_task(play_desk(ws, desk))
-    shots = MockShots() if SHOTS_DEMO else None
+    shots = mock_shots() if SHOTS_DEMO else None
     if shots:
         await shots.show(ws)
         asyncio.create_task(shots.refresh_later(ws))

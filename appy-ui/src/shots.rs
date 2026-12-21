@@ -51,6 +51,8 @@ const TOAST: Duration = Duration::from_millis(2500);
 const COPIED: Duration = Duration::from_millis(1500);
 /// A click outlasts a list the brain sent before it heard of the click.
 const CLICK_HOLD: Duration = Duration::from_secs(1);
+/// After the ✕, a list the brain sent before it heard of it doesn't bring the card back.
+const CLOSE_HOLD: Duration = Duration::from_secs(1);
 /// A drop onto a target with no `screenshot_sent` by then: "Appy didn't answer". The
 /// socket drops the drop itself past the same time (`ClientEvent::is_stale`).
 const SEND_WAIT: Duration = SCREENSHOT_EVENT_TTL;
@@ -148,7 +150,7 @@ pub fn selection_to_show(
     }
 }
 
-/// The type a dragged file is also offered as (its bytes), by its extension.
+/// The type a copied file's bytes are offered as, by its extension.
 pub fn drag_mime(path: &str) -> Option<&'static str> {
     let ext = std::path::Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -184,6 +186,17 @@ pub fn sent_text(to: SendTarget, error: Option<&str>) -> String {
 /// A drop sent at `sent_at` has waited too long for its answer.
 pub fn send_wait_expired(sent_at: Instant, answered: bool, now: Instant) -> bool {
     !answered && now.duration_since(sent_at) >= SEND_WAIT
+}
+
+/// A list arriving now is one sent before the brain heard of the ✕ at `closed_at`.
+pub fn ignores_list(closed_at: Option<Instant>, now: Instant) -> bool {
+    closed_at.is_some_and(|at| now.saturating_duration_since(at) < CLOSE_HOLD)
+}
+
+/// A `screenshot_sent` for `id` is the answer to the last drop (`last_sent`); any other
+/// (an older drop's, a voice send's) leaves the toast alone.
+pub fn answers_drop(last_sent: Option<&str>, id: &str) -> bool {
+    last_sent == Some(id)
 }
 
 /// Numbers handed out in turn; only the newest is current (a copy whose file took longer
@@ -255,6 +268,10 @@ struct Inner {
     copies: Latest,
     /// A drop waiting for its `screenshot_sent`: when it was sent.
     waiting: Cell<Option<Instant>>,
+    /// The id of the last drop, until its answer comes (even after "Appy didn't answer").
+    last_sent: RefCell<Option<String>>,
+    /// When the ✕ was last clicked (`ignores_list`).
+    closed_at: Cell<Option<Instant>>,
     on_send: RefCell<Option<Rc<SendFn>>>,
     on_close: RefCell<Option<Rc<CloseFn>>>,
 }
@@ -350,6 +367,8 @@ impl ShotsCardUi {
             dragging: RefCell::new(None),
             pending: RefCell::new(None),
             waiting: Cell::new(None),
+            last_sent: RefCell::new(None),
+            closed_at: Cell::new(None),
             copies: Latest::default(),
             on_send: RefCell::new(None),
             on_close: RefCell::new(None),
@@ -360,7 +379,9 @@ impl ShotsCardUi {
         // The handlers are set after this: look them up at click time
         let weak = Rc::downgrade(&inner);
         close.connect_clicked(move |_| {
-            let close = weak.upgrade().and_then(|inner| inner.on_close.borrow().clone());
+            let Some(inner) = weak.upgrade() else { return };
+            inner.closed_at.set(Some(Instant::now()));
+            let close = inner.on_close.borrow().clone();
             if let Some(close) = close {
                 close();
             }
@@ -385,9 +406,20 @@ impl ShotsCardUi {
     }
 
     /// A drop onto a target landed (or why not).
-    pub fn sent(&self, to: SendTarget, error: Option<&str>) {
-        self.inner.waiting.set(None);
-        self.inner.show_toast(&sent_text(to, error), TOAST);
+    pub fn sent(&self, id: &str, to: SendTarget, error: Option<&str>) {
+        let inner = &self.inner;
+        if !answers_drop(inner.last_sent.borrow().as_deref(), id) {
+            return;
+        }
+        inner.last_sent.borrow_mut().take();
+        inner.waiting.set(None);
+        inner.show_toast(&sent_text(to, error), TOAST);
+    }
+
+    /// The ✕ was clicked a moment ago: a list arriving now was sent before the brain
+    /// heard of it, and mustn't bring the card back.
+    pub fn just_closed(&self) -> bool {
+        ignores_list(self.inner.closed_at.get(), Instant::now())
     }
 
     /// A thumbnail is being dragged: the card holds still and keeps its grid.
@@ -633,8 +665,14 @@ impl Inner {
         self.targets.remove_css_class("dragging");
         self.targets.set_can_target(false);
         let pending = self.pending.borrow_mut().take();
+        // after this signal has run its course: the tile being dragged may be replaced
         if let Some((items, selected)) = pending {
-            self.apply(&items, selected.as_deref());
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.apply(&items, selected.as_deref());
+                }
+            });
         }
     }
 
@@ -644,6 +682,7 @@ impl Inner {
         let Some(id) = self.dragging.borrow().clone() else {
             return false;
         };
+        *self.last_sent.borrow_mut() = Some(id.clone());
         self.sender()(ClientEvent::ScreenshotSend { id, to, at: Instant::now() });
         self.show_toast("Sending…", SEND_WAIT + TOAST);
         let sent_at = Instant::now();
@@ -675,8 +714,8 @@ impl Inner {
         }
     }
 
-    /// A click on a tile: it's the selected one (the brain hears so), and its full image
-    /// goes on the clipboard.
+    /// A click on a tile: it's the selected one (the brain hears so), and its image goes on
+    /// the clipboard.
     fn click(self: &Rc<Self>, id: &str, widget: &gtk4::Widget) {
         let Some(path) = self.tiles.borrow().iter().find(|t| t.item.id == id).map(|t| t.item.path.clone())
         else {
@@ -880,5 +919,21 @@ mod tests {
         // the first file finishes reading last: it's dropped
         assert!(!copies.is_current(first));
         assert!(copies.is_current(second));
+    }
+
+    #[test]
+    fn a_list_right_after_the_close_button_is_ignored() {
+        // one the brain sent before it heard of the ✕ doesn't bring the card back
+        let t0 = Instant::now();
+        assert!(ignores_list(Some(t0), t0 + Duration::from_millis(400)));
+        assert!(!ignores_list(Some(t0), t0 + Duration::from_millis(1_200)));
+        assert!(!ignores_list(None, t0));
+    }
+
+    #[test]
+    fn only_the_awaited_drop_is_answered() {
+        assert!(answers_drop(Some("m-2"), "m-2"));
+        assert!(!answers_drop(Some("m-2"), "m-1"));
+        assert!(!answers_drop(None, "m-2"));
     }
 }
