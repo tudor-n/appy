@@ -390,6 +390,11 @@ fn make_tile(inner: &Rc<Inner>, item: ScreenshotItem, now: i64) -> Tile {
     thumb.set_overflow(gtk4::Overflow::Hidden);
     thumb.set_child(Some(&frame));
     thumb.add_overlay(&picture);
+    // the selection ring, drawn over the image (an outline would be clipped with it)
+    let ring = GtkBox::new(Orientation::Vertical, 0);
+    ring.add_css_class("shot-ring");
+    ring.set_can_target(false);
+    thumb.add_overlay(&ring);
 
     let meta = Label::builder()
         .xalign(0.0)
@@ -431,7 +436,12 @@ fn drag_source(inner: &Rc<Inner>, item: &ScreenshotItem, thumb: &Overlay) -> Dra
     let source = DragSource::new();
     source.set_actions(gdk::DragAction::COPY);
     let path = item.path.clone();
-    source.connect_prepare(move |_, _, _| {
+    source.connect_prepare(move |source, _, _| {
+        // GTK's Broadway backend (looking at the UI in a browser) has no drag and drop:
+        // a drag there aborts the whole overlay
+        if source.widget().is_some_and(|w| w.display().type_().name() == "GdkBroadwayDisplay") {
+            return None;
+        }
         let (path, mime) = drag_payload(&path)?;
         let files = gdk::FileList::from_array(&[gio::File::for_path(&path)]);
         let mut offers = vec![gdk::ContentProvider::for_value(&files.to_value())];

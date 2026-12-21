@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.6.4
+- The screenshots panel shows up on the overlay now, as a card beside you: his screenshots, your looks, the whiteboard photos and the smartboard pages, newest first. A click on one selects it and copies the image, so he can paste it anywhere; he can drag one out into another app like a file, and while he drags, two targets show up on the card, Smartboard and Tablet: dropping it on one sends it there. Its ✕ closes it, like asking you to.
+
 ## jv4.6.3
 - He has a screenshots panel now, beside you on his monitor: his own screenshots, the ones you took when he asked you to look, the whiteboard photos and the pages that came back from the smartboard, newest first. "Open my screenshots" shows it, "close the screenshots" puts it away. A click copies one; he can drag one into another app.
 - "Send it over to the smartboard" works like the tablet: the smartboard is the Lab Hub's board on the TV. If he has a screenshot selected in the panel, that's the one that goes; otherwise his screen as it is now, or the last one you looked at. He can also drag one onto the Smartboard or Tablet target. Nothing goes anywhere unless he asks.

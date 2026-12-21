@@ -58,6 +58,19 @@ Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and w
 
 `look.py` (the `look` tool: Spectacle screenshot, cropped to the active window's monitor, described by Gemma in a side call), `activity.py` (what Tudor is in, from a KWin script's window events: current app, Claude Code project, today's time, the `now` hint, `is_looking_at` for Claude sessions), `kwin.py` (KWin scripting and the `org.appy.Activity` D-Bus service), `kwin_scripts/` (the watcher, close and raise scripts), `apps.py` (the `apps` tool: open via .desktop matching, close via `closeWindow()`, list). `presence/screen.py` (screen remarks: the stretch, opened-app and back-to-a-project event lines and the `screen` opener kind, said through 4.4's opener machinery in `presence/remarks.py`). Tests never touch the real bus, KWin, Spectacle or the Mac.
 
+## Overlay screenshots card
+
+`appy-ui/src/shots.rs` is the overlay's screenshots card (the `screenshots`, `screenshots_close` and `screenshot_sent` messages in; `screenshot_select`, `screenshot_send` and `screenshots_closed` out): a grid of thumbnails read from the local files a batch per idle callback, a click that selects one and copies its image (GTK's clipboard), a drag that offers the file and its bytes, and the Smartboard and Tablet drop targets that show only during a drag. Look at it without the desktop under GTK's Broadway backend, against the mock, on ports of your own (never 8001-8004; Broadway's page is 8080 + the display number); `dbus-run-session` keeps the test copy from re-activating the running overlay (same application id):
+
+```sh
+gtk4-broadwayd :21 &                                     # http://127.0.0.1:8101/
+MOCK_PORT=8721 .venv/bin/python dev/mock_backend.py --shots &
+cd appy-ui && GDK_BACKEND=broadway BROADWAY_DISPLAY=:21 APPY_WS_URL=ws://127.0.0.1:8721/ws \
+  APPY_PILL_ADDR=127.0.0.1:8722 dbus-run-session -- cargo run
+```
+
+Broadway has no drag and drop (a drag there aborts GTK), so the card starts none there: dragging out and the targets are tried on the desktop. Broadway's clipboard is the page's, never the desktop's.
+
 ## Claude Code
 
 Claude Code sessions and plan usage (`bin/appy-hook` posts hooks and the status line to
