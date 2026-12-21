@@ -16,10 +16,16 @@ A folder is listed again only when its mtime moved (each file is still stat'ed p
 rewritten file gets a new thumb). Thumbnails are made on one background thread, newest first; a
 listing never waits for them (an item without one has `thumb` ""), and a file that can't be read
 (not an image, half written) is remembered until it changes, so it isn't retried in a loop.
+
+The smartboard side: `board_copy` (the PNG the board gets, in the cache), `add_board_page` (a page
+back, checked by its PNG header before anything is written), `mark_sent` and `board_strip` (the
+board's strip: only what was sent to the smartboard or the tablet, from `cache/sent.json` and the
+tablet's SHOWN list).
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 import threading
@@ -29,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from screenshots.thumbs import cache_name, fitted_jpeg
+from screenshots.thumbs import cache_name, fitted_jpeg, fitted_png
 
 MINE_DIR = Path.home() / "Pictures/Screenshots"
 BOARD_DIR = Path.home() / "Pictures/Smartboard"
@@ -38,6 +44,12 @@ EXTS = (".png", ".jpg", ".jpeg", ".webp")
 PANEL_MAX = 120
 THUMB_SIDE = 256
 THUMB_QUALITY = 80
+BOARD_SIDE = 2048       # the copy the smartboard gets: PNG (Tudor: CAD line art stays crisp)
+STRIP_MAX = 8           # the smartboard's strip of recent pictures
+SENT_KEEP = 50          # the sent log keeps this many
+PAGE_MAX = 20 * 1024 * 1024   # a page back from the smartboard: at most this many bytes
+PAGE_SIDE_MAX = 16384         # ...and this many px a side (its PNG header says)
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 NOTIFY_S = 0.4          # the thumbnailer tells on_change at most this often while it works
 
 ITEM_FIELDS = ("id", "source", "label", "title", "at", "path", "thumb")
@@ -60,6 +72,17 @@ def _epoch(iso) -> int | None:
         return None
 
 
+def png_size(data: bytes) -> tuple[int, int]:
+    """(width, height) from a PNG's IHDR. ValueError if it isn't a PNG or a side is over
+    PAGE_SIDE_MAX (read before anything decodes it: a header can claim 50000 x 50000)."""
+    if len(data) < 24 or data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR":
+        raise ValueError("not a PNG")
+    width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if not (0 < width <= PAGE_SIDE_MAX and 0 < height <= PAGE_SIDE_MAX):
+        raise ValueError(f"a PNG of {width} x {height} px: too big a page")
+    return width, height
+
+
 def mine_id(name: str) -> str:
     return "m-" + hashlib.sha1(name.encode("utf-8", "surrogateescape")).hexdigest()[:12]
 
@@ -67,11 +90,13 @@ def mine_id(name: str) -> str:
 class Library:
     def __init__(self, mine_dir: Path, board_dir: Path, cache: Path, store=None,
                  on_change: Callable[[], None] | None = None,
-                 thumbnail: Callable[[Path, Path], None] | None = None):
+                 thumbnail: Callable[[Path, Path], None] | None = None,
+                 clock: Callable[[], float] = time.time):
         self.mine_dir, self.board_dir, self.cache = Path(mine_dir), Path(board_dir), Path(cache)
         self.store = store
         self.on_change = on_change
         self._thumbnail = thumbnail or _default_thumbnail
+        self.clock = clock
         self._lock = threading.Lock()
         self._listed: dict[Path, tuple[int, list[str]]] = {}   # folder -> (mtime_ns, names)
         self._failed: set[str] = set()                          # cache names that can't be read
@@ -239,6 +264,94 @@ class Library:
         rows = self.items()
         digest = hashlib.sha1(repr([(r["id"], r["at"], r["thumb"]) for r in rows]).encode())
         return (len(rows), digest.hexdigest())
+
+    # -- the smartboard ----------------------------------------------------------------------------
+    def board_copy(self, item_id: str) -> Path:
+        """What the smartboard gets: a PNG at most BOARD_SIDE px on its longest side, in the cache
+        (made once per version of the file). KeyError for an unknown id, ValueError for a file
+        that isn't an image."""
+        row = self._row(item_id)
+        dest = self.cache / "board" / f"{row['_cname']}.png"
+        if dest.is_file():
+            return dest
+        data = fitted_png(Path(row["path"]), BOARD_SIDE)[0]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, dest)
+        return dest
+
+    def add_board_page(self, png: bytes) -> dict:
+        """A page sent back from the smartboard: kept as it came, forever, in the board folder
+        (smartboard-YYYYMMDD-HHMMSS.png). ValueError if it isn't a PNG, a side is over
+        PAGE_SIDE_MAX or it's over PAGE_MAX bytes; nothing is written then."""
+        if not isinstance(png, (bytes, bytearray)):
+            raise ValueError("not a PNG")
+        if len(png) > PAGE_MAX:
+            raise ValueError("too big")
+        png_size(png)
+        self.board_dir.mkdir(parents=True, exist_ok=True)
+        stem = f"smartboard-{datetime.fromtimestamp(self.clock()):%Y%m%d-%H%M%S}"
+        for n in range(1, 1000):
+            name = f"{stem}.png" if n == 1 else f"{stem}-{n}.png"
+            try:
+                with open(self.board_dir / name, "xb") as f:
+                    f.write(png)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise ValueError("no free name for the page")
+        item = self.get("b-" + Path(name).stem)
+        self._tell()
+        return item
+
+    def _sent(self) -> list[dict]:
+        try:
+            data = json.loads((self.cache / "sent.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        rows = data.get("sent") if isinstance(data, dict) else None
+        return [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)
+                and isinstance(r.get("at"), (int, float))] if isinstance(rows, list) else []
+
+    def mark_sent(self, item_id: str, to: str) -> None:
+        """What was sent where (the smartboard's strip): the newest SENT_KEEP are kept."""
+        with self._lock:
+            rows = self._sent() + [{"id": item_id, "to": to, "at": self.clock()}]
+            self.cache.mkdir(parents=True, exist_ok=True)
+            tmp = self.cache / "sent.json.tmp"
+            tmp.write_text(json.dumps({"sent": rows[-SENT_KEEP:]}), encoding="utf-8")
+            os.replace(tmp, self.cache / "sent.json")
+
+    def board_strip(self) -> list[dict]:
+        """The smartboard's strip: what was sent to the smartboard or the tablet (never the
+        panel's whole list), newest first, each once, at most STRIP_MAX; {"id", "title",
+        "label", "at"}. What no longer resolves (a file gone, a look pruned) is left out."""
+        sent: dict[str, float] = {}
+        rows = [(r["id"], float(r["at"])) for r in self._sent()]
+        if self.store is not None:
+            for it in self.store.shown():
+                if it.get("type") != "image":
+                    continue
+                at = _epoch(it.get("shown_at"))
+                if at is not None:
+                    rows.append((it.get("origin") or "a-" + str(it.get("id")), float(at)))
+        for item_id, at in rows:
+            sent[item_id] = max(at, sent.get(item_id, at))
+        known = {r["id"]: r for r in self._all()}
+        out = []
+        for item_id, at in sorted(sent.items(), key=lambda kv: -kv[1]):
+            row = known.get(item_id)
+            if row is None:
+                continue
+            out.append({"id": item_id, "title": row["title"], "label": row["label"], "at": round(at)})
+            if len(out) == STRIP_MAX:
+                break
+        return out
+
+    def in_strip(self, item_id: str) -> bool:
+        return any(r["id"] == item_id for r in self.board_strip())
 
     def start(self) -> None:
         """The thumbnailer: the newest PANEL_MAX are warmed first."""

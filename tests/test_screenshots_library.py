@@ -12,7 +12,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from screenshots.library import ITEM_FIELDS, PANEL_MAX, Library
+import re
+import struct
+import zlib
+
+from screenshots.library import (ITEM_FIELDS, PAGE_MAX, PANEL_MAX, STRIP_MAX, Library,
+                                  png_size)
 from screenshots.thumbs import cache_name, fitted_jpeg
 from tablet.store import ShownStore
 
@@ -65,6 +70,126 @@ class LibraryCase(unittest.TestCase):
             if it["id"] == item["id"]:
                 it["created"] = datetime.fromtimestamp(created).isoformat(timespec="seconds")
         return item
+
+
+def crafted_png(width: int, height: int) -> bytes:
+    """A PNG signature and an IHDR claiming width x height (no pixels behind it)."""
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    chunk = struct.pack(">I", len(ihdr)) + b"IHDR" + ihdr + struct.pack(">I", zlib.crc32(b"IHDR" + ihdr))
+    return b"\x89PNG\r\n\x1a\n" + chunk
+
+
+class BoardTests(LibraryCase):
+    def test_board_copy_is_fitted_and_cached(self):
+        self.put("wide.png", data=png(4000, 1000))
+        lib = self.lib()
+        item_id = lib.items()[0]["id"]
+        copy = lib.board_copy(item_id)
+        self.assertEqual(copy.suffix, ".png")  # Tudor: PNG, so CAD line art stays crisp
+        self.assertEqual(copy.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        img = cv2.imread(str(copy))
+        self.assertEqual((img.shape[1], img.shape[0]), (2048, 512))
+        mtime = copy.stat().st_mtime_ns
+        time.sleep(0.01)
+        self.assertEqual(lib.board_copy(item_id), copy)
+        self.assertEqual(copy.stat().st_mtime_ns, mtime)
+        self.assertFalse(str(copy).startswith(str(self.mine)))
+        with self.assertRaises(KeyError):
+            lib.board_copy("m-nothing")
+        self.put("junk.png", data=b"nope", mtime=10)
+        junk = next(i["id"] for i in lib.items() if i["title"] == "junk")
+        with self.assertRaises(ValueError):
+            lib.board_copy(junk)
+
+    def test_a_page_comes_back(self):
+        changed = []
+        lib = self.lib(on_change=lambda: changed.append(1))
+        data = png(300, 200)
+        item = lib.add_board_page(data)
+        files = os.listdir(self.board)
+        self.assertEqual(len(files), 1)
+        self.assertRegex(files[0], r"^smartboard-\d{8}-\d{6}\.png$")
+        self.assertEqual((self.board / files[0]).read_bytes(), data)
+        self.assertEqual(item["source"], "smartboard")
+        self.assertEqual(item["id"], "b-" + files[0][:-4])
+        top = lib.items()[0]
+        self.assertEqual((top["source"], top["label"], top["id"]), ("smartboard", "Smartboard", item["id"]))
+        self.assertTrue(changed)
+        second = lib.add_board_page(png(10, 10))
+        self.assertNotEqual(second["id"], item["id"])
+        self.assertEqual(len(os.listdir(self.board)), 2)
+
+    def test_a_page_makes_its_folder(self):
+        lib = Library(self.mine, self.board / "new", self.cache)
+        self.libs.append(lib)
+        lib.add_board_page(png(10, 10))
+        self.assertEqual(len(os.listdir(self.board / "new")), 1)
+
+    def test_page_refusals(self):
+        lib = self.lib()
+        for bad in (b"GIF89a" + b"\0" * 100, png(30, 30)[:20], crafted_png(50000, 10),
+                    b"\x89PNG\r\n\x1a\n" + b"\0" * (PAGE_MAX - 7)):
+            with self.assertRaises(ValueError):
+                lib.add_board_page(bad)
+        self.assertEqual(os.listdir(self.board), [])
+        self.assertEqual(png_size(png(30, 20)), (30, 20))
+        with self.assertRaises(ValueError):
+            png_size(crafted_png(10, 20000))
+
+    def test_pages_are_never_pruned(self):
+        lib = self.lib()
+        for _ in range(30):
+            lib.add_board_page(png(10, 10))
+        self.assertEqual(len(os.listdir(self.board)), 30)
+        self.assertEqual(sum(1 for i in lib.items() if i["source"] == "smartboard"), 30)
+
+
+class StripTests(LibraryCase):
+    def test_the_strip_lists_only_what_was_sent(self):
+        self.put("a.png", mtime=100)
+        self.put("b.png", mtime=200)
+        self.put("c.png", mtime=300)
+        lib = self.lib()
+        ids = {i["title"]: i["id"] for i in lib.items()}
+        shown = self.look(50, caption="shown one")
+        self.look(60, caption="kept one")
+        self.store.show(shown["id"])
+        time.sleep(1.1)  # the store's shown_at is to the second
+        lib.mark_sent(ids["a"], "smartboard")
+        strip = lib.board_strip()
+        self.assertEqual([r["id"] for r in strip], [ids["a"], "a-" + shown["id"]])
+        self.assertEqual(set(strip[0]), {"id", "title", "label", "at"})
+        self.assertEqual(strip[0]["label"], "Screenshot")
+        self.assertTrue(lib.in_strip(ids["a"]))
+        self.assertFalse(lib.in_strip(ids["b"]))
+        # a copy of his file on the tablet shows under the file's own id, once
+        self.store.add_image("screenshot", png(), "b", show=True, origin=ids["b"])
+        lib.mark_sent(ids["b"], "tablet")
+        strip = lib.board_strip()
+        self.assertEqual([r["id"] for r in strip].count(ids["b"]), 1)
+        self.assertEqual(strip[0]["id"], ids["b"])
+
+    def test_the_strip_is_bounded(self):
+        for n in range(12):
+            self.put(f"s{n}.png", mtime=100 + n)
+        lib = self.lib()
+        for item in lib.items():
+            lib.mark_sent(item["id"], "smartboard")
+        self.assertEqual(len(lib.board_strip()), STRIP_MAX)
+
+    def test_what_no_longer_resolves_is_skipped(self):
+        path = self.put("gone.png", mtime=100)
+        lib = self.lib()
+        lib.mark_sent(lib.items()[0]["id"], "smartboard")
+        path.unlink()
+        self.assertEqual(lib.board_strip(), [])
+
+    def test_the_sent_log_survives_a_new_library(self):
+        self.put("a.png", mtime=100)
+        lib = self.lib()
+        lib.mark_sent(lib.items()[0]["id"], "tablet")
+        self.assertEqual(self.lib().board_strip(), lib.board_strip())
+        self.assertEqual(len(self.lib().board_strip()), 1)
 
 
 class ListTests(LibraryCase):
