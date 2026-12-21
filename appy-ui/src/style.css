@@ -629,6 +629,35 @@ button.shots-close:hover {
     background-color: rgba(0, 0, 0, 0.22);
 }
 
+/* While a thumbnail is dragged: the Smartboard and Tablet targets over the grid's
+   bottom, faded in (opacity only, no layout change) */
+.shots-targets {
+    opacity: 0;
+    margin: 0 0 4px 0;
+    transition: opacity 160ms ease;
+}
+.shots-card.dragging .shots-targets {
+    opacity: 1;
+}
+.shots-target {
+    min-height: 52px;
+    border-radius: 14px;
+    background-color: rgba(36, 38, 38, 0.86);
+    border: 2px dashed rgba(255, 255, 255, 0.35);
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+.shots-target.over {
+    background-color: rgba(10, 132, 255, 0.92);
+    border-color: #ffffff;
+}
+.shots-target-name {
+    color: #ffffff;
+    font-family: "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
 /* Memory review panel: what the consolidator learned, floating above (or below) the
    chat. One proposal per page; fades in with the chat. */
 .memory-panel {

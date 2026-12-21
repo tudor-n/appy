@@ -12,9 +12,11 @@
 //! ```
 //!
 //! A click selects a thumbnail (the brain hears of it: "send it over" then means that one)
-//! and copies its full image to the clipboard. The images are local files (the overlay
-//! runs beside the brain): the thumbnails load a few per idle callback, the full image
-//! only on a click, off the main thread.
+//! and copies its full image to the clipboard. Dragging one out offers the file (and its
+//! bytes as an image) to whatever it's dropped on; while it's dragged, two targets show
+//! over the card's bottom, Smartboard and Tablet, and a drop on one asks the brain to
+//! send it there. The images are local files (the overlay runs beside the brain): the
+//! thumbnails load a few per idle callback, the full image only on a click or a drag.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -23,8 +25,9 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{
-    gdk, gio, glib, Align, Box as GtkBox, Button, ContentFit, FlowBox, GestureClick, Label,
-    Orientation, Overlay, Picture, PolicyType, ScrolledWindow, SelectionMode,
+    gdk, gio, glib, Align, Box as GtkBox, Button, ContentFit, DragSource, DropTarget, FlowBox,
+    GestureClick, Label, Orientation, Overlay, Picture, PolicyType, ScrolledWindow,
+    SelectionMode, WidgetPaintable,
 };
 
 use crate::card::CardShell;
@@ -47,6 +50,8 @@ const TOAST: Duration = Duration::from_millis(2500);
 const COPIED: Duration = Duration::from_millis(1500);
 /// A click outlasts a list the brain sent before it heard of the click.
 const CLICK_HOLD: Duration = Duration::from_secs(1);
+/// A drop onto a target with no `screenshot_sent` by then: "Appy didn't answer".
+const SEND_WAIT: Duration = Duration::from_secs(5);
 
 type SendFn = dyn Fn(ClientEvent);
 type CloseFn = dyn Fn();
@@ -141,6 +146,43 @@ pub fn selection_to_show(
     }
 }
 
+/// The type a dragged file is also offered as (its bytes), by its extension.
+pub fn drag_mime(path: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// What a drag of `path` offers: the file, and its type when it's one an app can take as
+/// image bytes; None (no drag starts) when the file is gone.
+pub fn drag_payload(path: &str) -> Option<(String, Option<&'static str>)> {
+    if path.is_empty() || !std::path::Path::new(path).is_file() {
+        return None;
+    }
+    Some((path.to_string(), drag_mime(path)))
+}
+
+/// The toast after a drop landed, or the brain's reason it didn't.
+pub fn sent_text(to: SendTarget, error: Option<&str>) -> String {
+    match error {
+        Some("") => "Couldn't send it".to_string(),
+        Some(error) => error.to_string(),
+        None => match to {
+            SendTarget::Smartboard => "On the smartboard".to_string(),
+            SendTarget::Tablet => "On the tablet".to_string(),
+        },
+    }
+}
+
+/// A drop sent at `sent_at` has waited too long for its answer.
+pub fn send_wait_expired(sent_at: Instant, answered: bool, now: Instant) -> bool {
+    !answered && now.duration_since(sent_at) >= SEND_WAIT
+}
+
 /// The screenshots card's widgets. `set` shows a new list; clicks go out through the
 /// function given to `set_on_send`, the ✕ through `set_on_close`.
 pub struct ShotsCardUi {
@@ -158,7 +200,14 @@ struct Tile {
     meta: Label,
 }
 
+/// A list that came while a thumbnail was dragged: shown at the drag's end.
+type Pending = (Vec<ScreenshotItem>, Option<String>);
+
 struct Inner {
+    /// The card's root (`.dragging` while a thumbnail is dragged out of it).
+    card: GtkBox,
+    /// The Smartboard and Tablet targets, over the bottom of the grid during a drag.
+    targets: GtkBox,
     count: Label,
     toast: Label,
     /// Bumped by every toast, so an older toast's timer leaves a newer one alone.
@@ -176,6 +225,11 @@ struct Inner {
     queue: RefCell<ThumbQueue>,
     /// The idle loop filling in thumbnails is running.
     loading: Cell<bool>,
+    /// The id of the thumbnail being dragged.
+    dragging: RefCell<Option<String>>,
+    pending: RefCell<Option<Pending>>,
+    /// A drop waiting for its `screenshot_sent`: when it was sent.
+    waiting: Cell<Option<Instant>>,
     on_send: RefCell<Option<Rc<SendFn>>>,
     on_close: RefCell<Option<Rc<CloseFn>>>,
 }
@@ -227,6 +281,16 @@ impl ShotsCardUi {
             .max_content_height(BODY_MAX)
             .child(&flow)
             .build();
+        // The targets float over the grid's bottom (an overlay: the grid keeps its size)
+        let targets = GtkBox::new(Orientation::Horizontal, 8);
+        targets.add_css_class("shots-targets");
+        targets.set_homogeneous(true);
+        targets.set_valign(Align::End);
+        targets.set_can_target(false);
+        let body = Overlay::new();
+        body.set_child(Some(&scrolled));
+        body.add_overlay(&targets);
+
         let empty = Label::new(Some("No screenshots yet"));
         empty.add_css_class("shots-empty");
         empty.set_visible(false);
@@ -234,7 +298,7 @@ impl ShotsCardUi {
         let shell = CardShell::with_size(SHOTS_WIDTH, -1);
         shell.root.add_css_class("shots-card");
         shell.root.append(&header);
-        shell.root.append(&scrolled);
+        shell.root.append(&body);
         shell.root.append(&empty);
 
         let hovered = Rc::new(Cell::new(false));
@@ -246,6 +310,8 @@ impl ShotsCardUi {
         shell.root.add_controller(motion);
 
         let inner = Rc::new(Inner {
+            card: shell.root.clone(),
+            targets: targets.clone(),
             count,
             toast,
             toast_serial: Rc::new(Cell::new(0)),
@@ -258,9 +324,15 @@ impl ShotsCardUi {
             failed: RefCell::new(HashSet::new()),
             queue: RefCell::new(ThumbQueue::new(Vec::new())),
             loading: Cell::new(false),
+            dragging: RefCell::new(None),
+            pending: RefCell::new(None),
+            waiting: Cell::new(None),
             on_send: RefCell::new(None),
             on_close: RefCell::new(None),
         });
+        for (name, to) in [("Smartboard", SendTarget::Smartboard), ("Tablet", SendTarget::Tablet)] {
+            targets.append(&make_target(&inner, name, to));
+        }
         // The handlers are set after this: look them up at click time
         let weak = Rc::downgrade(&inner);
         close.connect_clicked(move |_| {
@@ -283,64 +355,20 @@ impl ShotsCardUi {
     }
 
     /// Show the list (newest first) and which one is selected: in place when it's the
-    /// same screenshots, else made again.
+    /// same screenshots, else made again; while a thumbnail is dragged, at the drag's end.
     pub fn set(&self, items: &[ScreenshotItem], selected: Option<&str>) {
-        let inner = &self.inner;
-        let shown: Vec<String> = inner.tiles.borrow().iter().map(|t| t.item.id.clone()).collect();
-        let new: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        let Some(plan) = update_plan(&shown, &new, self.is_dragging()) else {
-            return;
-        };
-        let now = glib::DateTime::now_local().map(|d| d.to_unix()).unwrap_or(0);
-        inner.count.set_text(&items.len().to_string());
-        inner.empty.set_visible(items.is_empty());
-        inner.scrolled.set_visible(!items.is_empty());
-
-        // Keep only the textures (and failures) this list still uses
-        let thumbs: HashSet<&str> = items.iter().map(|i| i.thumb.as_str()).collect();
-        inner.textures.borrow_mut().retain(|path, _| thumbs.contains(path.as_str()));
-        inner.failed.borrow_mut().retain(|path| thumbs.contains(path.as_str()));
-
-        match plan {
-            UpdatePlan::Rebuild => {
-                while let Some(child) = inner.flow.first_child() {
-                    inner.flow.remove(&child);
-                }
-                let tiles: Vec<Tile> =
-                    items.iter().map(|item| make_tile(inner, item.clone(), now)).collect();
-                for tile in &tiles {
-                    inner.flow.append(&tile.root);
-                }
-                *inner.tiles.borrow_mut() = tiles;
-            }
-            UpdatePlan::InPlace => {
-                for (tile, item) in inner.tiles.borrow_mut().iter_mut().zip(items) {
-                    let thumb_changed = tile.item.thumb != item.thumb;
-                    tile.item = item.clone();
-                    fill_tile(inner, tile, now, thumb_changed);
-                }
-            }
-        }
-
-        let clicked = inner.clicked.borrow().clone();
-        let ring = selection_to_show(
-            clicked.as_ref().map(|(id, at)| (id.as_str(), *at)),
-            selected,
-            Instant::now(),
-        );
-        inner.ring(ring.as_deref());
-        *inner.queue.borrow_mut() = ThumbQueue::new(items.iter().map(|i| i.thumb.clone()));
-        load_thumbs(inner);
+        self.inner.apply(items, selected);
     }
 
     /// A drop onto a target landed (or why not).
-    pub fn sent(&self, _to: SendTarget, error: Option<&str>) {
-        self.inner.show_toast(error.unwrap_or("Sent"), TOAST);
+    pub fn sent(&self, to: SendTarget, error: Option<&str>) {
+        self.inner.waiting.set(None);
+        self.inner.show_toast(&sent_text(to, error), TOAST);
     }
 
     /// A thumbnail is being dragged: the card holds still and keeps its grid.
     pub fn is_dragging(&self) -> bool {
-        false
+        self.inner.dragging.borrow().is_some()
     }
 }
 
@@ -390,10 +418,72 @@ fn make_tile(inner: &Rc<Inner>, item: ScreenshotItem, now: i64) -> Tile {
         }
     });
     root.add_controller(click);
+    root.add_controller(drag_source(inner, &item, &thumb));
 
     let mut tile = Tile { item, root, picture, meta };
     fill_tile(inner, &mut tile, now, true);
     tile
+}
+
+/// Dragging a tile out: the file (and its bytes as an image), the thumbnail as the drag
+/// icon; nothing at all when the file is gone. The targets show for the drag's length.
+fn drag_source(inner: &Rc<Inner>, item: &ScreenshotItem, thumb: &Overlay) -> DragSource {
+    let source = DragSource::new();
+    source.set_actions(gdk::DragAction::COPY);
+    let path = item.path.clone();
+    source.connect_prepare(move |_, _, _| {
+        let (path, mime) = drag_payload(&path)?;
+        let files = gdk::FileList::from_array(&[gio::File::for_path(&path)]);
+        let mut offers = vec![gdk::ContentProvider::for_value(&files.to_value())];
+        if let Some(mime) = mime {
+            if let Ok(bytes) = std::fs::read(&path) {
+                offers.push(gdk::ContentProvider::for_bytes(mime, &glib::Bytes::from_owned(bytes)));
+            }
+        }
+        Some(gdk::ContentProvider::new_union(&offers))
+    });
+    let weak = Rc::downgrade(inner);
+    let (id, thumb) = (item.id.clone(), thumb.clone());
+    source.connect_drag_begin(move |source, _| {
+        source.set_icon(Some(&WidgetPaintable::new(Some(&thumb))), THUMB_W / 2, THUMB_H / 2);
+        if let Some(inner) = weak.upgrade() {
+            inner.drag_started(&id);
+        }
+    });
+    let weak = Rc::downgrade(inner);
+    source.connect_drag_end(move |_, _, _| {
+        if let Some(inner) = weak.upgrade() {
+            inner.drag_ended();
+        }
+    });
+    source
+}
+
+/// A drop target: the thumbnail being dragged goes to `to`.
+fn make_target(inner: &Rc<Inner>, name: &str, to: SendTarget) -> GtkBox {
+    let label = Label::new(Some(name));
+    label.add_css_class("shots-target-name");
+    let target = GtkBox::new(Orientation::Vertical, 0);
+    target.add_css_class("shots-target");
+    target.set_valign(Align::Center);
+    label.set_vexpand(true);
+    target.append(&label);
+
+    let drop = DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    let t = target.clone();
+    drop.connect_enter(move |_, _, _| {
+        t.add_css_class("over");
+        gdk::DragAction::COPY
+    });
+    let t = target.clone();
+    drop.connect_leave(move |_| t.remove_css_class("over"));
+    let (weak, t) = (Rc::downgrade(inner), target.clone());
+    drop.connect_drop(move |_, _, _, _| {
+        t.remove_css_class("over");
+        weak.upgrade().is_some_and(|inner| inner.send_dragged(to))
+    });
+    target.add_controller(drop);
+    target
 }
 
 /// Put the item's text (as text) and thumbnail (if loaded) on the tile.
@@ -448,6 +538,101 @@ fn load_thumbs(inner: &Rc<Inner>) {
 }
 
 impl Inner {
+    /// `ShotsCardUi::set`.
+    fn apply(self: &Rc<Self>, items: &[ScreenshotItem], selected: Option<&str>) {
+        let shown: Vec<String> = self.tiles.borrow().iter().map(|t| t.item.id.clone()).collect();
+        let new: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+        let dragging = self.dragging.borrow().is_some();
+        let Some(plan) = update_plan(&shown, &new, dragging) else {
+            *self.pending.borrow_mut() = Some((items.to_vec(), selected.map(str::to_string)));
+            return;
+        };
+        let now = glib::DateTime::now_local().map(|d| d.to_unix()).unwrap_or(0);
+        self.count.set_text(&items.len().to_string());
+        self.empty.set_visible(items.is_empty());
+        self.scrolled.set_visible(!items.is_empty());
+
+        // Keep only the textures (and failures) this list still uses
+        let thumbs: HashSet<&str> = items.iter().map(|i| i.thumb.as_str()).collect();
+        self.textures.borrow_mut().retain(|path, _| thumbs.contains(path.as_str()));
+        self.failed.borrow_mut().retain(|path| thumbs.contains(path.as_str()));
+
+        match plan {
+            UpdatePlan::Rebuild => {
+                while let Some(child) = self.flow.first_child() {
+                    self.flow.remove(&child);
+                }
+                let tiles: Vec<Tile> =
+                    items.iter().map(|item| make_tile(self, item.clone(), now)).collect();
+                for tile in &tiles {
+                    self.flow.append(&tile.root);
+                }
+                *self.tiles.borrow_mut() = tiles;
+            }
+            UpdatePlan::InPlace => {
+                for (tile, item) in self.tiles.borrow_mut().iter_mut().zip(items) {
+                    let thumb_changed = tile.item.thumb != item.thumb;
+                    tile.item = item.clone();
+                    fill_tile(self, tile, now, thumb_changed);
+                }
+            }
+        }
+
+        let clicked = self.clicked.borrow().clone();
+        let ring = selection_to_show(
+            clicked.as_ref().map(|(id, at)| (id.as_str(), *at)),
+            selected,
+            Instant::now(),
+        );
+        self.ring(ring.as_deref());
+        *self.queue.borrow_mut() = ThumbQueue::new(items.iter().map(|i| i.thumb.clone()));
+        load_thumbs(self);
+    }
+
+    fn drag_started(&self, id: &str) {
+        *self.dragging.borrow_mut() = Some(id.to_string());
+        self.card.add_css_class("dragging");
+        self.targets.set_can_target(true);
+    }
+
+    /// The drag is over (dropped anywhere, or given up): the targets go, and a list that
+    /// came meanwhile is shown.
+    fn drag_ended(self: &Rc<Self>) {
+        self.dragging.borrow_mut().take();
+        self.card.remove_css_class("dragging");
+        self.targets.set_can_target(false);
+        let pending = self.pending.borrow_mut().take();
+        if let Some((items, selected)) = pending {
+            self.apply(&items, selected.as_deref());
+        }
+    }
+
+    /// The dragged thumbnail was dropped on `to`'s target: ask the brain to send it, and
+    /// say "Appy didn't answer" if nothing comes back in `SEND_WAIT`.
+    fn send_dragged(self: &Rc<Self>, to: SendTarget) -> bool {
+        let Some(id) = self.dragging.borrow().clone() else {
+            return false;
+        };
+        self.sender()(ClientEvent::ScreenshotSend { id, to });
+        self.show_toast("Sending…", SEND_WAIT + TOAST);
+        let sent_at = Instant::now();
+        self.waiting.set(Some(sent_at));
+        let weak = Rc::downgrade(self);
+        // a moment past the wait, so the check below can't land a hair early
+        glib::timeout_add_local_once(SEND_WAIT + Duration::from_millis(50), move || {
+            let Some(inner) = weak.upgrade() else { return };
+            // only this drop's wait: a newer drop has its own timer
+            if inner.waiting.get() != Some(sent_at) {
+                return;
+            }
+            if send_wait_expired(sent_at, false, Instant::now()) {
+                inner.waiting.set(None);
+                inner.show_toast("Appy didn't answer", TOAST);
+            }
+        });
+        true
+    }
+
     fn sender(&self) -> Rc<SendFn> {
         self.on_send.borrow().clone().unwrap_or_else(|| Rc::new(|_| {}))
     }
@@ -584,5 +769,55 @@ mod tests {
         assert_eq!(selection_to_show(clicked, Some("m-1"), t0 + Duration::from_secs(3)), Some("m-1".into()));
         assert_eq!(selection_to_show(clicked, None, t0 + Duration::from_secs(3)), None);
         assert_eq!(selection_to_show(None, Some("m-1"), t0), Some("m-1".into()));
+    }
+
+    #[test]
+    fn drag_mime_cases() {
+        assert_eq!(drag_mime("/x/a.png"), Some("image/png"));
+        assert_eq!(drag_mime("/x/a.PNG"), Some("image/png"));
+        assert_eq!(drag_mime("/x/a.jpg"), Some("image/jpeg"));
+        assert_eq!(drag_mime("/x/a.JPEG"), Some("image/jpeg"));
+        assert_eq!(drag_mime("/x/a.webp"), Some("image/webp"));
+        assert_eq!(drag_mime("/x/a.bmp"), None);
+        assert_eq!(drag_mime("/x/png"), None);
+        assert_eq!(drag_mime(""), None);
+    }
+
+    #[test]
+    fn drag_content_needs_a_file() {
+        let dir = std::env::temp_dir().join(format!("appy-shots-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        let bmp = dir.join("b.bmp");
+        std::fs::write(&png, b"not really a png").unwrap();
+        std::fs::write(&bmp, b"bmp").unwrap();
+        let png = png.to_string_lossy().into_owned();
+        let bmp = bmp.to_string_lossy().into_owned();
+        assert_eq!(drag_payload(&png), Some((png.clone(), Some("image/png"))));
+        assert_eq!(drag_payload(&bmp), Some((bmp.clone(), None)));
+        let gone = dir.join("gone.png").to_string_lossy().into_owned();
+        assert_eq!(drag_payload(&gone), None);
+        assert_eq!(drag_payload(""), None);
+        // a directory isn't something to drag either
+        assert_eq!(drag_payload(&dir.to_string_lossy()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sent_text_cases() {
+        assert_eq!(sent_text(SendTarget::Smartboard, None), "On the smartboard");
+        assert_eq!(sent_text(SendTarget::Tablet, None), "On the tablet");
+        assert_eq!(sent_text(SendTarget::Tablet, Some("The tablet isn't set up.")), "The tablet isn't set up.");
+        // an empty error still says something went wrong
+        assert_eq!(sent_text(SendTarget::Smartboard, Some("")), "Couldn't send it");
+    }
+
+    #[test]
+    fn send_wait_expires() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        assert!(!send_wait_expired(t0, true, t0 + ms(60_000)));
+        assert!(!send_wait_expired(t0, false, t0 + ms(4_900)));
+        assert!(send_wait_expired(t0, false, t0 + ms(5_100)));
     }
 }
