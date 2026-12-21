@@ -920,6 +920,83 @@ class RouteTests(unittest.TestCase):
         conn.close()
         return resp.status, resp.getheader("Content-Type"), body
 
+    def post_raw(self, path, body: bytes, ctype="image/png", length=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.t.port, timeout=10)
+        conn.putrequest("POST", path)
+        conn.putheader("Content-Type", ctype)
+        conn.putheader("Content-Length", str(len(body) if length is None else length))
+        conn.endheaders()
+        try:
+            conn.send(body)
+            resp = conn.getresponse()
+            status, data = resp.status, json.loads(resp.read())
+        finally:
+            conn.close()
+        return status, data
+
+    def smartboard(self):
+        from screenshots.library import Library
+        from screenshots.smartboard import Smartboard
+        root = Path(self.tmp.name)
+        self.mine, self.boards = root / "mine", root / "boards"
+        self.mine.mkdir()
+        (self.mine / "wide.png").write_bytes(png(3000, 1500))
+        h = LabHub({})
+        h.library = Library(self.mine, self.boards, root / "cache")
+        h.smartboard = Smartboard(root / "cache" / "pending.json", h.library)
+        self.t.lab_hub = h
+        return h
+
+    def test_the_picture_routes(self):
+        h = self.smartboard()
+        item = h.library.items()[0]["id"]
+        self.assertEqual(self.get(f"/api/tablet/hub/pictures/{item}")[0], 404)
+        self.assertEqual(self.get(f"/api/tablet/hub/pictures/{item}/thumb")[0], 404)
+        push = h.smartboard.push(item)
+        status, ctype, raw = self.get_raw(f"/api/tablet/hub/pictures/{item}")
+        self.assertEqual((status, ctype), (200, "image/png"))
+        img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual((img.shape[1], img.shape[0]), (2048, 1024))
+        status, ctype, raw = self.get_raw(f"/api/tablet/hub/pictures/{item}/thumb")
+        self.assertEqual((status, ctype), (200, "image/jpeg"))
+        self.assertLessEqual(max(cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR).shape[:2]), 256)
+        self.assertEqual(self.post("/api/tablet/hub/smartboard/ack", {"ids": [push["id"]]}),
+                         (200, {"ok": True, "acked": 1}))
+        self.assertEqual(self.post("/api/tablet/hub/smartboard/ack", {"ids": "x"})[0], 400)
+        self.assertEqual(self.post("/api/tablet/hub/smartboard/ack", {"ids": [], "reason": 5})[0], 400)
+        h.smartboard = None
+        self.assertEqual(self.get(f"/api/tablet/hub/pictures/{item}")[0], 404)
+        self.assertEqual(self.post("/api/tablet/hub/smartboard/ack", {"ids": []})[0], 404)
+
+    def test_a_full_board_says_so_in_its_ack(self):
+        h = self.smartboard()
+        fulls = []
+        h.smartboard.on_full = lambda: fulls.append(1)
+        push = h.smartboard.push(h.library.items()[0]["id"])
+        self.assertEqual(self.post("/api/tablet/hub/smartboard/ack", {"ids": [push["id"]], "reason": "full"}),
+                         (200, {"ok": True, "acked": 1}))
+        self.assertEqual(fulls, [1])
+
+    def test_page_upload_refusals(self):
+        from screenshots.library import PAGE_MAX
+        from tests.test_screenshots_library import crafted_png
+        h = self.smartboard()
+        status, body = self.post_raw("/api/tablet/hub/smartboard/page", png(300, 200))
+        self.assertEqual(status, 201)
+        self.assertTrue(body["ok"])
+        self.assertRegex(body["id"], r"^b-smartboard-")
+        self.assertEqual(len(list(self.boards.iterdir())), 1)
+        self.assertEqual(self.post_raw("/api/tablet/hub/smartboard/page", b"GIF89a" + b"\0" * 64)[0], 400)
+        self.assertEqual(self.post_raw("/api/tablet/hub/smartboard/page", crafted_png(50000, 10))[0], 400)
+        status, body = self.post_raw("/api/tablet/hub/smartboard/page", png(10, 10)[:30], length=PAGE_MAX + 1)
+        self.assertEqual(status, 413)
+        self.assertEqual(self.post_raw("/api/tablet/hub/smartboard/page", png(10, 10),
+                                       ctype="application/json")[0], 415)
+        self.assertEqual(len(list(self.boards.iterdir())), 1)
+        h.smartboard = None
+        self.assertEqual(self.post_raw("/api/tablet/hub/smartboard/page", png(10, 10))[0], 404)
+        self.assertEqual(len(list(self.boards.iterdir())), 1)
+
     def test_the_drops_routes(self):
         h = lab_hub.build({}, version="jv", tablet=self.t, parse=BuildTests.parse)
         image = self.t.store.add_image("look", png(), "the laptop screen · 11:52")

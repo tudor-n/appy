@@ -63,6 +63,16 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.g("/api/requests", peer="127.0.0.1", host="127.0.0.1:8003",
                                 method="POST", ctype="text/plain")[0], 415)
 
+    def test_only_the_page_route_takes_a_png(self):
+        page = "/api/tablet/hub/smartboard/page"
+        self.assertIsNone(self.g(page, method="POST", ctype="image/png", paired=True))
+        self.assertEqual(self.g("/api/tablet/hub/ui", method="POST", ctype="image/png", paired=True)[0], 415)
+        self.assertEqual(self.g(page, method="POST", ctype="application/json", paired=True),
+                         (415, "send a PNG"))
+        self.assertEqual(self.g(page, method="POST", ctype="image/png")[0], 401)
+        self.assertEqual(self.g(page, method="POST", ctype="image/png", paired=True,
+                                origin="http://evil.example")[0], 403)
+
     def test_dot_dot(self):
         self.assertEqual(self.g("/tablet/../api/requests")[0], 404)
 
