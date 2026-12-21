@@ -151,7 +151,8 @@ impl App {
     /// Where a card belongs right now: beside Appy, or beside the whole glass panel in
     /// glass mode (so it never sits on top of it). Weather and music share one column,
     /// music on top of weather; the desk card goes further out, clear of that column
-    /// (see `layout::desk_slot`).
+    /// (see `layout::desk_slot`), and the usage and screenshots cards clear of it and of
+    /// each other (`SharedState::big_card_clear_of`).
     pub fn card_slot(&self, s: &SharedState, kind: CardKind) -> layout::Point {
         let (music, weather) = s.stacked();
         let count = (music as usize + weather as usize).max(1);
@@ -172,61 +173,44 @@ impl App {
             self.ui.memory_bounds(),
         );
         let (music_slot, weather_slot) = layout::stack_slots(column, CARD_SIZE, music, weather);
+        let card_rect = |other: CardKind| {
+            s.cards[other.index()].as_ref().map(|card| {
+                let (w, h) = self.ui.card_size(other);
+                Rect { x: card.pos.0, y: card.pos.1, w, h }
+            })
+        };
+        // The bigger cards keep clear of the weather/music column (when it's up), of the
+        // other big cards given, and of the open chat (in glass mode `clear_of` already
+        // is the whole panel)
+        let big_slot = |others: &[CardKind]| {
+            let mut keep_clear: Vec<Rect> = (music || weather)
+                .then_some(Rect {
+                    x: column.0,
+                    y: column.1,
+                    w: column_size.0,
+                    h: column_size.1,
+                })
+                .into_iter()
+                .collect();
+            keep_clear.extend(others.iter().filter_map(|&other| card_rect(other)));
+            if s.chat_open && !s.locked {
+                keep_clear.extend(self.ui.chat_bounds());
+            }
+            layout::desk_slot(
+                body,
+                clear_of,
+                &keep_clear,
+                self.ui.card_size(kind),
+                self.ui.window_size(),
+                s.placement.side,
+                self.ui.memory_bounds(),
+            )
+        };
         match kind {
             CardKind::Music => music_slot,
             CardKind::Weather => weather_slot,
-            CardKind::Usage => {
-                // Clear of the weather/music column, the desk card and the open chat
-                let mut keep_clear: Vec<Rect> = (music || weather)
-                    .then_some(Rect {
-                        x: column.0,
-                        y: column.1,
-                        w: column_size.0,
-                        h: column_size.1,
-                    })
-                    .into_iter()
-                    .collect();
-                if let Some(desk) = s.cards[CardKind::Desk.index()].as_ref() {
-                    let (w, h) = self.ui.card_size(CardKind::Desk);
-                    keep_clear.push(Rect { x: desk.pos.0, y: desk.pos.1, w, h });
-                }
-                if s.chat_open && !s.locked {
-                    keep_clear.extend(self.ui.chat_bounds());
-                }
-                layout::desk_slot(
-                    body,
-                    clear_of,
-                    &keep_clear,
-                    self.ui.card_size(kind),
-                    self.ui.window_size(),
-                    s.placement.side,
-                    self.ui.memory_bounds(),
-                )
-            }
-            CardKind::Desk => {
-                // Clear of the weather/music column, and of the open chat (in glass mode
-                // `clear_of` already is the whole panel)
-                let mut keep_clear: Vec<Rect> = (music || weather)
-                    .then_some(Rect {
-                        x: column.0,
-                        y: column.1,
-                        w: column_size.0,
-                        h: column_size.1,
-                    })
-                    .into_iter()
-                    .collect();
-                if s.chat_open && !s.locked {
-                    keep_clear.extend(self.ui.chat_bounds());
-                }
-                layout::desk_slot(
-                    body,
-                    clear_of,
-                    &keep_clear,
-                    self.ui.card_size(kind),
-                    self.ui.window_size(),
-                    s.placement.side,
-                    self.ui.memory_bounds(),
-                )
+            CardKind::Desk | CardKind::Usage | CardKind::Screenshots => {
+                big_slot(&s.big_card_clear_of(kind))
             }
         }
     }
@@ -291,9 +275,13 @@ impl App {
 
         let shell = self.ui.card_shell(kind);
         let size = self.ui.card_size(kind);
-        if kind == CardKind::Desk && card.leaving_since.is_some() {
+        if card.leaving_since.is_some() {
             // closing under a still pointer may send no "leave": don't hold it next time
-            self.ui.desk.hovered.set(false);
+            match kind {
+                CardKind::Desk => self.ui.desk.hovered.set(false),
+                CardKind::Screenshots => self.ui.shots.hovered.set(false),
+                _ => {}
+            }
         }
         let (target, rate) = if card.leaving_since.is_some() {
             if shell.is_present() {
@@ -304,6 +292,10 @@ impl App {
         } else if kind == CardKind::Desk {
             let hovered = self.ui.desk.hovered.get();
             (layout::desk_target(slot, card.pos, size, self.ui.window_size(), hovered), CARD_EASE)
+        } else if kind == CardKind::Screenshots {
+            // held still under the pointer, and while a thumbnail is dragged out of it
+            let held = self.ui.shots.hovered.get() || self.ui.shots.is_dragging();
+            (layout::desk_target(slot, card.pos, size, self.ui.window_size(), held), CARD_EASE)
         } else {
             (slot, CARD_EASE)
         };

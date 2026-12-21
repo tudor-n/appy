@@ -14,6 +14,7 @@ use gtk4::{Application, glib};
 use gtk4_layer_shell::LayerShell;
 use tokio::sync::mpsc::{self, UnboundedSender};
 
+use crate::card::CardKind;
 use crate::chat::format_live_dots;
 use crate::mascot::{self, Pose};
 use crate::net;
@@ -66,6 +67,19 @@ impl App {
         let tx = app.ws_tx.clone();
         app.ui.desk.set_on_send(move |ev| {
             let _ = tx.send(ev);
+        });
+        let tx = app.ws_tx.clone();
+        app.ui.shots.set_on_send(move |ev| {
+            let _ = tx.send(ev);
+        });
+        app.ui.shots.set_on_close(move || {
+            app.with_state(|s| {
+                if let Some(card) = s.cards[CardKind::Screenshots.index()].as_mut() {
+                    card.dismiss(Instant::now());
+                }
+            });
+            // so the backend forgets the selection and replays a closed panel
+            let _ = app.ws_tx.send(ClientEvent::ScreenshotsClosed);
         });
         app.connect_draw();
         controls::connect(app);

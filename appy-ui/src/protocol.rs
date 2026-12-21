@@ -220,6 +220,8 @@ pub enum BackendEvent {
     ScreenshotsClose,
     /// A screenshot dropped onto a target landed there, or why not (`error`).
     ScreenshotSent {
+        /// Which screenshot (the toast doesn't name it)
+        #[allow(dead_code)]
         id: String,
         to: SendTarget,
         #[serde(default)]

@@ -539,6 +539,55 @@ button.desk-row.struck .desk-text {
     background-color: rgba(0, 0, 0, 0.36);
 }
 
+/* The screenshots card (shots.rs): the cards' colours and pop-in, a header and a grid of
+   thumbnails */
+.shots-card {
+    padding: 12px 12px 10px 12px;
+}
+.shots-header {
+    margin: 0 2px 8px 4px;
+}
+.shots-title {
+    color: #000000;
+    font-family: "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+}
+.shots-count {
+    color: #636366;
+    font-size: 12px;
+    font-weight: 600;
+}
+.shots-toast {
+    color: #000000;
+    background-color: rgba(0, 0, 0, 0.06);
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+button.shots-close {
+    background-image: none;
+    background-color: transparent;
+    color: #636366;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    border-radius: 999px;
+    min-height: 0;
+    min-width: 0;
+    margin: -2px -4px -2px 0;
+    padding: 1px 7px;
+    font-size: 12px;
+    font-weight: 600;
+    transition: background-color 160ms ease, color 160ms ease;
+}
+button.shots-close:hover {
+    background-color: rgba(0, 0, 0, 0.08);
+    color: #000000;
+}
+
 /* Memory review panel: what the consolidator learned, floating above (or below) the
    chat. One proposal per page; fades in with the chat. */
 .memory-panel {

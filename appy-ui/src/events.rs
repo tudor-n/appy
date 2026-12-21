@@ -144,10 +144,19 @@ impl App {
                 self.ui.chat.push_desk(&change, undo);
             }
             BackendEvent::Note { text, at, .. } => self.ui.chat.push_tablet_note(&text, &at),
-            // The screenshots card (shots.rs) comes with the next commit
-            BackendEvent::Screenshots { .. }
-            | BackendEvent::ScreenshotsClose
-            | BackendEvent::ScreenshotSent { .. } => {}
+            // Opens on the first list; later ones refresh it in place
+            BackendEvent::Screenshots { items, selected } => {
+                self.ui.shots.set(&items, selected.as_deref());
+                self.show_card(&mut s, CardKind::Screenshots, now);
+            }
+            BackendEvent::ScreenshotsClose => {
+                if let Some(card) = s.cards[CardKind::Screenshots.index()].as_mut() {
+                    card.dismiss(now);
+                }
+            }
+            BackendEvent::ScreenshotSent { to, error, .. } => {
+                self.ui.shots.sent(to, error.as_deref());
+            }
             BackendEvent::DeskError { text } => {
                 // A failed tick comes back un-struck when the backend re-sends the card
                 self.ui.desk.forget_ticks();

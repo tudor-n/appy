@@ -1,8 +1,8 @@
 //! The pop-out cards Appy throws next to himself (weather, now playing, the desk). Each
 //! has the same look and pop-in/out; tick.rs moves them. Weather and music are small
 //! squares that stack in one column beside Appy when both are up (music on top) and fly
-//! back after a while; the desk card (desk.rs) is bigger, sits further out, and stays
-//! until it's closed.
+//! back after a while; the desk card (desk.rs) and the screenshots card (shots.rs) are
+//! bigger, sit further out, and stay until they're closed.
 
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Orientation};
@@ -18,11 +18,18 @@ pub enum CardKind {
     Desk,
     /// Claude's plan usage (usage.rs): sticky when asked for, flies back when announced.
     Usage,
+    /// Appy's screenshots (shots.rs): stays until it's closed, like the desk card.
+    Screenshots,
 }
 
 impl CardKind {
-    pub const ALL: [CardKind; 4] =
-        [CardKind::Weather, CardKind::Music, CardKind::Desk, CardKind::Usage];
+    pub const ALL: [CardKind; 5] = [
+        CardKind::Weather,
+        CardKind::Music,
+        CardKind::Desk,
+        CardKind::Usage,
+        CardKind::Screenshots,
+    ];
 
     pub fn index(self) -> usize {
         match self {
@@ -30,14 +37,16 @@ impl CardKind {
             CardKind::Music => 1,
             CardKind::Desk => 2,
             CardKind::Usage => 3,
+            CardKind::Screenshots => 4,
         }
     }
 
     /// Flies back on its own after a while (and on a click). The desk card only goes
-    /// when the backend closes it; a usage card asked for (`Card::sticky`) only on a click
-    /// or when the backend closes it.
+    /// when the backend closes it, the screenshots card when its ✕ or the backend does;
+    /// a usage card asked for (`Card::sticky`) only on a click or when the backend
+    /// closes it.
     pub fn times_out(self) -> bool {
-        self != CardKind::Desk
+        !matches!(self, CardKind::Desk | CardKind::Screenshots)
     }
 }
 

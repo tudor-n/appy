@@ -9,6 +9,7 @@
 //! - `mascot`   cairo drawing
 //! - `layout`   where the mascot, chat and weather card go (pure geometry)
 //! - `weather`  the weather card widget
+//! - `shots`    the screenshots card (click to copy, drag out or onto a target)
 //! - `state`    plain-data UI state and animation physics
 //! - `events`   backend event -> state/UI
 //! - `controls` pointer and keyboard handling
@@ -29,6 +30,7 @@ mod memory;
 mod music;
 mod net;
 mod protocol;
+mod shots;
 mod state;
 mod tick;
 mod usage;

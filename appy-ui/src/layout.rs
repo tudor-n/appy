@@ -602,6 +602,24 @@ mod tests {
     }
 
     #[test]
+    fn shots_slot_keeps_clear_of_desk_and_usage() {
+        let body = body_at(800.0, 600.0);
+        let shots = (372.0, 420.0);
+        // the desk card out on the left, the usage card above Appy
+        let desk = Rect { x: 800.0 - 14.0 - 240.0, y: 696.0 - 300.0, w: 240.0, h: 300.0 };
+        let usage = Rect { x: 742.0, y: 600.0 - 14.0 - 100.0, w: 212.0, h: 100.0 };
+        for side in [HSide::Right, HSide::Left] {
+            let p = desk_slot(body, body, &[desk, usage], shots, WIN, side, None);
+            let r = Rect { x: p.0, y: p.1, w: shots.0, h: shots.1 };
+            let case = format!("{side:?}: {p:?}");
+            assert!(on_screen(p, shots), "{case}");
+            assert!(!r.intersects(&desk), "covers the desk card: {case}");
+            assert!(!r.intersects(&usage), "covers the usage card: {case}");
+            assert!(!r.intersects(&body), "covers Appy: {case}");
+        }
+    }
+
+    #[test]
     fn a_tall_desk_card_slides_down_to_stay_on_screen() {
         // Appy near the top: bottom-aligned with him, the card would stick out the top
         let body = body_at(800.0, 40.0);
