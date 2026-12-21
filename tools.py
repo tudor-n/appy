@@ -502,6 +502,26 @@ TABLET_TOOL_SCHEMAS = [
     },
 ]
 
+# Sent to the model only while screenshots are on (main.py, APPY_SCREENSHOTS): screenshots/
+SCREENSHOT_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "send_screenshot",
+            "description": (
+                "Send a screenshot to the Lab Hub's smartboard (the board on the TV) or the "
+                "workbench tablet, only when Tudor asks: the one he selected in his screenshots "
+                "panel, else the screen as it is now, else the last one you looked at."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"to": {"type": "string", "enum": ["smartboard", "tablet"]}},
+                "required": ["to"],
+            },
+        },
+    },
+]
+
 # Sent to the model only while looking is on (main.py, APPY_LOOK): look.py
 LOOK_TOOL_SCHEMAS = [
     {
@@ -935,7 +955,8 @@ def show_on_tablet(what: str = "", text: str | None = None) -> str:
         if wanted == "look" and failed:  # QA 13 Dec: its look failed; the old one isn't the screen now
             return json.dumps({"error": f"Nothing was sent to the tablet: {failed}"})
         if wanted == "look":
-            return _look_and_show(_turn["text"])
+            return _look_then(_turn["text"], lambda: json.loads(_tablet.show("last_look")),
+                              "on the tablet")
     return _tablet.show(what, text)
 
 
@@ -954,26 +975,146 @@ def _latest_look_id() -> str | None:
     return newest and newest.get("id")
 
 
-def _look_and_show(said: str) -> str:
-    """show_on_tablet("last_look") for a turn that means the screen as it is now: a new look
-    first (the look tool's own guards and all), then that screenshot goes to the tablet. If no
-    new screenshot was kept, nothing is sent: never the old one in its place."""
+def _look_then(said: str, send: Callable[[], dict], where: str) -> str:
+    """show_on_tablet("last_look") or send_screenshot for a turn that means the screen as it is
+    now: a new look first (the look tool's own guards and all), then `send` puts that screenshot
+    `where` it goes ("on the tablet"). If no new screenshot was kept, nothing is sent: never the
+    old one in its place."""
     before = _latest_look_id()
     at = "screens" if _BOTH_SCREENS.search(said) else "window" if _A_WINDOW.search(said) else "screen"
     result = look(at)
-    _turn["tools"].insert(len(_turn["tools"]) - 1, "look")  # it ran before this show
+    _turn["tools"].insert(len(_turn["tools"]) - 1, "look")  # it ran before this send
     _turn["tablet_look"] = result
     looked = json.loads(result)
     if _latest_look_id() in (None, before):
         why = looked.get("error") or "the new screenshot wasn't kept"
-        return json.dumps({"error": f"Nothing was sent to the tablet: {why}"})
-    shown = json.loads(_tablet.show("last_look"))
+        return json.dumps({"error": f"Nothing was sent {where.replace('on the', 'to the', 1)}: {why}"})
+    shown = send()
     if "error" not in shown:
-        shown["note"] = "Took a new screenshot just now; it's on the tablet now."
+        shown["note"] = f"Took a new screenshot just now; it's {where} now."
     shown.update({k: looked[k] for k in ("looked_at", "description", "in_front") if k in looked})
     if "error" in looked and "error" not in shown:
         shown["description_error"] = looked["error"]
     return json.dumps(shown)
+
+
+_screenshots = None  # screenshots.Screenshots (library, panel, sender, smartboard), set by main()
+_NO_SCREENSHOTS = json.dumps({"error": "Screenshots aren't set up."})
+# A send goes only where his words aim it: a send verb, then the smartboard or the tablet ("what
+# do you think of this?" never sends his selection anywhere). The anti-goal is anything leaving
+# the workstation without him asking
+_SEND_VERB = r"\b(?:send|put|throw|move|push|stick|pop|drop|share|show|beam|toss|get)\b"
+_SEND_AIMED = re.compile(
+    _SEND_VERB + r"[^.?!;]{0,80}?\b(?:to|on|onto)\s+(?:the\s+|my\s+)?(?P<to>smart\s?-?board|tablet)s?\b",
+    re.IGNORECASE)
+# ...and not when what he names isn't a screenshot: the whiteboard capture is whiteboard's (and
+# show_on_tablet's), the weather, a timer, music and texts aren't pictures of his screen
+_SEND_OTHER = re.compile(
+    r"\bwhite\s?-?boards?\b|\b(?:weather|forecast|timers?|music|songs?|playlists?|reminders?"
+    r"|tasks?|to-?dos?|notes?|text|diagram|code|list)\b", re.IGNORECASE)
+# ...and with a screenshot selected in the open panel, "send it" means that one, unless he names
+# the screen or a new screenshot ("take a new screenshot and send it to the smartboard"). "The
+# smartboard's screen" is the place, not his screen
+_PLACE_SCREEN = re.compile(r"\b(?:smart\s?-?board|tablet|tv|board)(?:'s)?\s+(?:screens?|displays?)\b",
+                           re.IGNORECASE)
+_NAMES_SCREEN = re.compile(
+    r"\b(?:screens?|monitors?|desktop|window)\b(?!\s*(?:shot|grab|cap))"
+    r"|\b(?:take|grab|snap|make)\s+(?:a\s+|another\s+)?(?:new\s+|fresh\s+)?(?:screen\s?shot|screen\s?grab|snapshot)",
+    re.IGNORECASE)
+
+
+def set_screenshots(shots) -> None:
+    global _screenshots
+    _screenshots = shots
+
+
+def send_screenshot(to: str = "") -> str:
+    if _screenshots is None:
+        return _NO_SCREENSHOTS
+    if to not in ("smartboard", "tablet"):
+        return json.dumps({"error": "to must be smartboard or tablet"})
+    said = _turn["text"].replace("\u2019", "'")
+    aimed = {("tablet" if m["to"].lower() == "tablet" else "smartboard")
+             for m in _SEND_AIMED.finditer(said)}
+    if to not in aimed:
+        return json.dumps({"error": f"He didn't ask to send anything to the {to}: nothing was sent."})
+    if _SEND_OTHER.search(said):
+        return json.dumps({"error": "What he wants sent isn't a screenshot (send_screenshot sends only "
+                                    "pictures of his screen): nothing was sent."})
+    selected_id = _screenshots.panel.selected_id()
+    if selected_id and not _NAMES_SCREEN.search(_PLACE_SCREEN.sub(" ", said)):
+        if _screenshots.library.get(selected_id) is None:
+            return json.dumps({"error": "The screenshot he selected in his panel isn't there any "
+                                        "more: nothing was sent. Tell him."})
+        result = _screenshots.sender.send(selected_id, to)
+        if "error" not in result:
+            result["selected"] = True
+        return json.dumps(result)
+    if to == "tablet":
+        return show_on_tablet("last_look")  # today's path, untouched
+    if _screenshots.smartboard is None:
+        return json.dumps({"error": "The smartboard isn't set up."})
+    failed = _turn["look_failed"]
+    if _look is not None and _tablet is not None and ("look" not in _turn["tools"] or failed):
+        stale = _tablet_age("look")
+        wanted = tablet_look_wanted(said, stale is None or stale > _tablet_stale_after())
+        if wanted == "robot":
+            return json.dumps({"error": "Nothing was sent to the smartboard. " + LOOK_ROBOT_ERROR})
+        if wanted == "look" and failed:
+            return json.dumps({"error": f"Nothing was sent to the smartboard: {failed}"})
+        if wanted == "look":
+            return _look_then(said, lambda: _screenshots.sender.send("a-" + _latest_look_id(), "smartboard"),
+                              "on the smartboard")
+    newest = _tablet.store.latest("look") if getattr(_tablet, "store", None) is not None else None
+    if newest is None:
+        from tablet.hub import NO_LOOK
+        return json.dumps({"error": NO_LOOK})
+    result = _screenshots.sender.send("a-" + newest["id"], "smartboard")
+    if "error" not in result:
+        result.update(_tablet._age_note("look", newest, where="on the smartboard"))
+    return json.dumps(result)
+
+
+# "send it over to the smartboard", "put this on the smart board": forced, since the model may
+# answer without the tool. The tablet only while the panel has a selection: without one, "send
+# it to the tablet" stays today's model route (show_on_tablet). The whole turn must be the ask:
+# "grab the whiteboard and put it on the smartboard" is whiteboard's, "remind me in 20 minutes
+# to send it to the smartboard" the desk's, "should I put it on the smartboard?" a question and
+# "tell Fifi to put it on the smartboard" not his ask of Appy. Only words for a screenshot
+# between the verb and the place ("put the weather on the smartboard" is the model's)
+_SEND_WHAT = (r"(?:it|this|that|these|those|one|ones|the|my|a|last|latest|new|newest|selected|same"
+              r"|screen\s?shots?|shots?|pictures?|images?|pics?|photos?|over|up|across|back|right|now"
+              r"|please|quickly|too|also)")
+_SEND_LEAD = (r"^\W*(?:(?:hey|ok(?:ay)?|so|alright|right|and|now|then|yo|appy|bud(?:dy)?)\W+)*"
+              r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|go\s+ahead\s+and\s+|just\s+)?"
+              r"(?:(?:look\s+at\s+(?:this|that|it|my\s+screens?|the\s+screens?)"
+              r"|take\s+a\s+(?:new\s+|fresh\s+|quick\s+)?(?:screen\s?shot|snapshot)"
+              r"(?:\s+of\s+(?:this|that|my\s+screens?|the\s+screens?))?)"
+              r"\s*(?:,\s*|\s+)(?:and\s+|then\s+)*)?")
+_SEND_TO = re.compile(
+    _SEND_LEAD + r"(?:send|put|throw|move|push|stick|pop|drop|share|show|beam|toss|get)"
+    r"(?:\s+" + _SEND_WHAT + r"){0,6}?"
+    r"\s+(?:to|on|onto|over\s+to|up\s+on)\s+(?:the\s+|my\s+)?(?P<to>smart\s?-?board|tablet)s?"
+    r"(?:[\s,]+(?:please|pls|thanks|for\s+me|appy|now|right\s+now))*[\s.!?]*$", re.IGNORECASE)
+_SEND_NOT = re.compile(
+    r"\b(?:don'?t|do\s+not|never|didn'?t|won'?t|wouldn'?t|shouldn'?t|did\s+you|have\s+you|was\s+it"
+    r"|is\s+it|should\s+(?:i|we)|i'?ll|i\s+will|why|remind|remember|tasks?|to-?dos?|tomorrow|later"
+    r"|tonight|in\s+(?:a|an|\d+|a\s+few|\w+)\s+(?:sec|second|min|minute|hour)s?|tell|ask)\b"
+    r"|\bwhite\s?-?boards?\b", re.IGNORECASE)
+_ASKS_YOU = re.compile(r"\b(?:can|could|would|will)\s+you\b", re.IGNORECASE)
+
+
+def screenshot_send_call(text: str) -> ForcedCall | None:
+    if _screenshots is None:
+        return None
+    said = text.replace("\u2019", "'").strip()
+    m = _SEND_TO.match(said)
+    if not m or _SEND_NOT.search(said) or ("?" in said and not _ASKS_YOU.search(said)):
+        return None
+    to = "tablet" if m["to"].lower() == "tablet" else "smartboard"
+    if to == "tablet" and _screenshots.panel.selected_id() is None:
+        return None
+    return ForcedCall("send_screenshot", {"to": to}, pinned=("to",))
 
 
 _claude = None  # claude_watch.ClaudeWatch, set by main()
@@ -1224,6 +1365,7 @@ TOOL_MAP = {
     "printer_status": printer_status,
     "printer_light": printer_light,
     "show_on_tablet": show_on_tablet,
+    "send_screenshot": send_screenshot,
     "look": look,
     "apps": apps,
     "claude_usage": claude_usage,
@@ -2544,6 +2686,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     text = user_text.replace("\u2019", "'")
     if _claude is not None and _claude.asks(text):  # whole messages naming the Claude usage
         return ForcedCall("claude_usage", {})
+    if _screenshots is not None and (sending := screenshot_send_call(text)):  # "...to the smartboard"
+        return sending
     if _whiteboard is not None and (board := whiteboard_call(text)):  # before "file ..." desk routes
         return board
     if desk := desk_call(text, now):

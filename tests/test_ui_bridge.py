@@ -259,5 +259,61 @@ class UiBridgeTests(unittest.TestCase):
         from ui_bridge import MEMORY_KINDS
         self.assertIn("auto", MEMORY_KINDS)
 
+
+class ScreenshotsPanelTests(unittest.TestCase):
+    ITEM = {"id": "m-1", "source": "mine", "label": "Screenshot", "title": "a", "at": 1,
+            "path": "/tmp/a.png", "thumb": ""}
+
+    def test_screenshots_panel_replays_while_open(self):
+        bridge = UiBridge()
+        sent = []
+        bridge.emit = sent.append
+        bridge.screenshots([self.ITEM], "m-1")
+        payload = {"type": "screenshots", "items": [self.ITEM], "selected": "m-1"}
+        self.assertEqual(sent, [payload])
+        self.assertIn(payload, bridge.replay())
+        bridge.screenshots_close()
+        self.assertEqual(sent[-1], {"type": "screenshots_close"})
+        self.assertNotIn(payload, bridge.replay())
+        self.assertIn({"type": "screenshots_close"}, bridge.replay())
+        bridge.screenshot_sent("m-1", "tablet")
+        self.assertEqual(sent[-1], {"type": "screenshot_sent", "id": "m-1", "to": "tablet", "error": None})
+        bridge.screenshot_sent("m-1", "smartboard", "The smartboard isn't set up.")
+        self.assertEqual(sent[-1]["error"], "The smartboard isn't set up.")
+
+    def test_a_new_client_gets_the_open_panel(self):
+        bridge = UiBridge()
+        bridge.emit = lambda payload: None
+        bridge.screenshots([self.ITEM], None)
+        with TestClient(bridge.app).websocket_connect("/ws") as ws:
+            self.assertEqual(receive(ws), {"type": "desk_card_close"})
+            self.assertEqual(receive(ws), {"type": "usage_card_close"})
+            self.assertEqual(receive(ws), {"type": "screenshots", "items": [self.ITEM], "selected": None})
+
+    def test_screenshot_messages_reach_their_callbacks(self):
+        seen = []
+        bridge = UiBridge()
+        bridge.on_screenshot_select = lambda i: seen.append(("select", i))
+        bridge.on_screenshot_send = lambda i, to: seen.append(("send", i, to))
+        bridge.on_screenshots_closed = lambda: seen.append(("closed",))
+        bridge.emit = lambda payload: None
+        bridge.screenshots([self.ITEM], None)
+        bridge.handle({"type": "screenshot_select", "id": "m-1"})
+        bridge.handle({"type": "screenshot_send", "id": "m-1", "to": "smartboard"})
+        bridge.handle({"type": "screenshot_send", "id": "m-1", "to": "fridge"})
+        bridge.handle({"type": "screenshot_select", "id": 3})
+        bridge.handle({"type": "screenshot_send", "id": "", "to": "tablet"})
+        bridge.handle({"type": "screenshots_closed"})
+        self.assertEqual(seen, [("select", "m-1"), ("send", "m-1", "smartboard"), ("closed",)])
+        self.assertIsNone(bridge.last_screenshots)
+        self.assertIn({"type": "screenshots_close"}, bridge.replay())
+
+    def test_without_callbacks_nothing_breaks(self):
+        bridge = UiBridge()
+        bridge.handle({"type": "screenshot_select", "id": "m-1"})
+        bridge.handle({"type": "screenshot_send", "id": "m-1", "to": "tablet"})
+        bridge.handle({"type": "screenshots_closed"})
+
+
 if __name__ == "__main__":
     unittest.main()

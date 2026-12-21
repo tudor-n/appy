@@ -12,6 +12,7 @@ VALID_EFFORTS = ("none", "low", "medium", "high")
 MEMORY_DECISIONS = ("accept", "deny", "edit")
 USAGE_CARD_S = 14.0  # an announced usage card flies back after this (the overlay's CARD_LIFETIME)
 MEMORY_KINDS = ("remember", "forget", "approved", "edited", "undo", "auto")
+SEND_TO = ("smartboard", "tablet")  # where a screenshot can be sent (screenshots/send.py)
 
 
 class UiBridge:
@@ -68,6 +69,13 @@ class UiBridge:
         self.last_status: Optional[dict] = None
         # How full the context is (the input pill's compact ring), replayed the same way
         self.last_context: Optional[dict] = None
+        # The screenshots panel, replayed while it's open (screenshots/panel.py)
+        self.last_screenshots: Optional[dict] = None
+        # Its clicks (screenshots.build sets them): a thumbnail clicked (selected; the overlay
+        # copies the image itself), one dropped on a target, its ✕
+        self.on_screenshot_select: Optional[Callable[[str], None]] = None
+        self.on_screenshot_send: Optional[Callable[[str, str], None]] = None
+        self.on_screenshots_closed: Optional[Callable[[], None]] = None
 
         @self.app.websocket("/ws")
         async def ws_endpoint(ws: WebSocket):
@@ -93,7 +101,8 @@ class UiBridge:
         """What a UI that connects now is told first, so it shows what's going on: the effort
         picker, the mode's resting face, the status (the overlay is usually still reconnecting
         when "booting" goes out), the review list, the settings, the desk and usage cards (or
-        that they're closed: a UI can outlive the brain) and the compact ring."""
+        that they're closed: a UI can outlive the brain), the compact ring and the screenshots
+        panel (or that it's closed)."""
         out = []
         if self.get_effort:
             out.append({"type": "effort", "value": self.get_effort()})
@@ -106,6 +115,7 @@ class UiBridge:
         out.append(self.last_usage or {"type": "usage_card_close"})
         if self.last_context:
             out.append(self.last_context)
+        out.append(self.last_screenshots or {"type": "screenshots_close"})
         return out
 
     def handle(self, data, source: str = "overlay") -> None:
@@ -173,6 +183,18 @@ class UiBridge:
             self.last_usage, self._usage_until = None, 0.0
             if self.on_usage_card_closed:
                 self.on_usage_card_closed()
+        elif kind == "screenshot_select":
+            item_id = data.get("id")
+            if self.on_screenshot_select and isinstance(item_id, str) and item_id:
+                self.on_screenshot_select(item_id)
+        elif kind == "screenshot_send":
+            item_id, to = data.get("id"), data.get("to")
+            if self.on_screenshot_send and isinstance(item_id, str) and item_id and to in SEND_TO:
+                self.on_screenshot_send(item_id, to)
+        elif kind == "screenshots_closed":
+            self.last_screenshots = None
+            if self.on_screenshots_closed:
+                self.on_screenshots_closed()
         elif kind == "set_effort" and self.on_set_effort:
             value = data.get("effort")
             if value in VALID_EFFORTS:
@@ -305,6 +327,19 @@ class UiBridge:
     def desk_error(self, text: str):
         """A desk action failed: shown in the chat."""
         self.emit({"type": "desk_error", "text": text})
+
+    def screenshots(self, items: list, selected: Optional[str]):
+        """Open the screenshots panel, or refresh it in place; replayed while it's open."""
+        self.last_screenshots = {"type": "screenshots", "items": items, "selected": selected}
+        self.emit(self.last_screenshots)
+
+    def screenshots_close(self):
+        self.last_screenshots = None
+        self.emit({"type": "screenshots_close"})
+
+    def screenshot_sent(self, item_id: str, to: str, error: Optional[str] = None):
+        """A screenshot dropped on a target was sent (or why not)."""
+        self.emit({"type": "screenshot_sent", "id": item_id, "to": to, "error": error})
 
     def note(self, note_id: str, text: str, at: str):
         """A note typed on the tablet: a "from the tablet" bubble that copies on click.

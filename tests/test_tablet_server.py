@@ -63,6 +63,16 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.g("/api/requests", peer="127.0.0.1", host="127.0.0.1:8003",
                                 method="POST", ctype="text/plain")[0], 415)
 
+    def test_only_the_page_route_takes_a_png(self):
+        page = "/api/tablet/hub/smartboard/page"
+        self.assertIsNone(self.g(page, method="POST", ctype="image/png", paired=True))
+        self.assertEqual(self.g("/api/tablet/hub/ui", method="POST", ctype="image/png", paired=True)[0], 415)
+        self.assertEqual(self.g(page, method="POST", ctype="application/json", paired=True),
+                         (415, "send a PNG"))
+        self.assertEqual(self.g(page, method="POST", ctype="image/png")[0], 401)
+        self.assertEqual(self.g(page, method="POST", ctype="image/png", paired=True,
+                                origin="http://evil.example")[0], 403)
+
     def test_dot_dot(self):
         self.assertEqual(self.g("/tablet/../api/requests")[0], 404)
 
@@ -136,6 +146,23 @@ class HubTests(unittest.TestCase):
         self.assertIn("the 13:30 screenshot (the laptop screen), 90 min old, not a new one", result["note"])
         self.assertNotIn("now", result["note"])
         self.assertEqual(self.t.state("127.0.0.1:8003", None)["shown"][0]["kind"], "look")
+
+    def test_the_age_note_names_where_it_went(self):
+        with mock.patch("tablet.store._now", return_value="2026-12-12T13:30:00"):
+            old = self.t.store.add_image("look", png(), "the laptop screen · 13:30", show=False)
+        note = self.t._age_note("look", old, where="on the smartboard")["note"]
+        self.assertTrue(note.startswith("It's on the smartboard, but it's the 13:30 screenshot"), note)
+        with mock.patch("tablet.store._now", return_value="2026-12-12T14:59:00"):
+            new = self.t.store.add_image("look", png(), "the screen", show=False)
+        self.assertEqual(self.t._age_note("look", new, where="on the smartboard")["note"],
+                         "It's on the smartboard now.")
+        self.assertEqual(self.t._age_note("look", new)["note"], "It's on the tablet now.")
+
+    def test_a_screenshot_from_the_panel_has_its_own_label(self):
+        self.t.store.add_image("screenshot", png(), "drawing", origin="m-1")
+        self.t.store.add_image("smartboard", png(), "Smartboard page", origin="b-x")
+        labels = [i["label"] for i in self.t.state("127.0.0.1:8003", None)["shown"]]
+        self.assertEqual(labels, ["smartboard", "screenshot"])
 
     def test_the_age_in_words(self):
         for created, words in (("2026-12-12T14:57:30", "2 min old"), ("2026-12-12T11:40:00", "about 3 h old"),

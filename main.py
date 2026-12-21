@@ -31,6 +31,8 @@ from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, loose_
 from presence.turns import READS, printer_busy, set_usb_things, usb_things
 import lab_hub as lab_hub_pkg
 import lab_hosts
+import screenshots as shots_pkg
+from screenshots.voice import route as shots_route
 import tablet as tablet_pkg
 from tablet.clipboard import Copyable, Klipper
 from tablet.mermaid import Diagrams, llm_fixer
@@ -652,6 +654,17 @@ def main():
     tools.set_look(looker)
     tools.set_apps(Apps(app_index, activity=activity, kwin=KWinScripts()))
 
+    # Screenshots (jv4.6.3, APPY_SCREENSHOTS=0 turns them off): one list of his screenshots, Appy's
+    # looks, whiteboard photos and smartboard pages (the overlay's panel), sent to the Lab Hub's
+    # smartboard or the tablet only when he asks; a page back is said in one line
+    shots = shots_pkg.build(
+        os.environ, ui=ui, tablet=tablet,
+        say=lambda t: (queue_self_started("tablet", t)
+                       if presence.is_present() and tools.current_mode() != "focus" else None))
+    tools.set_screenshots(shots)
+    if shots:
+        shots.start()
+
     # Whiteboard capture (APPY_WHITEBOARD=0 turns it off): a background job that reads the board
     # through Dummy's camera, files it, shows it on the tablet and says one line when it's done
     board_job = whiteboard_pkg.build(
@@ -683,6 +696,7 @@ def main():
                + (led_strip.schemas() if led_strip else [])
                + (printer.schemas() if printer else [])
                + (tools.TABLET_TOOL_SCHEMAS if tablet else [])
+               + (tools.SCREENSHOT_TOOL_SCHEMAS if shots else [])
                + (tools.LOOK_TOOL_SCHEMAS if looker else []) + tools.APPS_TOOL_SCHEMAS
                + tools.CLAUDE_TOOL_SCHEMAS
                + (tools.WHITEBOARD_TOOL_SCHEMAS if board_job else [])
@@ -723,6 +737,8 @@ def main():
         if ui.last_context:  # how full the context is, if it was told before the hub's tap
             lab_hub.on_ui(ui.last_context)
         lab_hub.start()
+    if shots and lab_hub:  # the smartboard: pushes through the hub's feed, pages back through its server
+        shots.attach_hub(lab_hub)
     if tablet:  # after the agent: a note typed on the tablet goes to it
         tablet.set_appy_state(status.state)
         tablet.start(os.getenv("APPY_TABLET_HOST", "0.0.0.0").strip() or "0.0.0.0", tablet_pkg.PORT)
@@ -1016,10 +1032,12 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
-            # "pair the tablet", "copy that", "put it away" (the usage card): done in code, said
-            # as a ready-made line ("show my usage" is a model turn: claude_usage, forced)
+            # "pair the tablet", "copy that", "put it away" (the usage card), "open my screenshots":
+            # done in code, said as a ready-made line ("show my usage" is a model turn: claude_usage,
+            # forced)
             if (tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
-                    ready := claude.route(user_input, tools.pinned_expression() or "neutral")):
+                    ready := claude.route(user_input, tools.pinned_expression() or "neutral")) or (
+                    shots and (ready := shots_route(user_input, shots.panel))):
                 turn_times["user"] = time.monotonic()
                 say_ready(user_input, *ready, source=source)
                 continue
@@ -1101,6 +1119,8 @@ def main():
             desk_view.stop()
         if lab_hub:
             lab_hub.stop()
+        if shots:
+            shots.stop()
         if tablet:
             tablet.stop()
         if board_job:

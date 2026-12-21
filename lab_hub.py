@@ -17,6 +17,12 @@ clicks come back as the overlay's own messages, POST /api/tablet/hub/ui (UiBridg
 POST /api/tablet/hub/switch flips a power strip outlet or the LED strip from the strip panel.
 The board's drops are what Appy has put on the tablet (its SHOWN list): `drops` lists them, and
 GET /api/tablet/hub/drops/<id> opens one.
+The smartboard's pictures (screenshots/): Appy tells the board of a picture Tudor sent it with a
+board-only feed message (`smartboard_push`, `UiFeed.push`, repeated in every reset until the
+board acks it), GET /api/tablet/hub/pictures/<id> (and /thumb) serves it, POST
+/api/tablet/hub/smartboard/ack acks it, POST /api/tablet/hub/smartboard/page brings a page back
+(a PNG), and the `pictures` card is the board's strip of what was sent. The overlay's screenshots
+panel messages (OVERLAY_ONLY) never reach the board.
 POST /api/tablet/hub/dummy {"action": "wake"} wakes Dummy up, which moves the arm: it exists only
 with APPY_HUB_WAKE=1, and the board has no button for it until Tudor decides it should.
 
@@ -50,12 +56,17 @@ CHAT_KINDS = ("transcript", "response", "note", "memory_committed", "memory_erro
 UI_ACTIONS = ("user_text", "set_effort", "compact", "memory_decision", "memory_undo",
               "memory_auto_approve", "desk_done", "desk_undone", "desk_open", "desk_projects",
               "desk_undo", "usage_card_closed")
+# The overlay's screenshots panel: for the overlay only (its paths are the workstation's files)
+OVERLAY_ONLY = ("screenshots", "screenshots_close", "screenshot_sent")
 SWITCH_S = 120.0        # a switch still "switching" after this is given up on
 WAKE_S = 240.0          # a wake-up still "waking" after this is given up on (it allows ~2 min)
 # Where a drop came from, by the ShownStore kind that made it: a "look" is a screenshot of the
 # workstation's screen, a "whiteboard" a photo of the lab's whiteboard read by whiteboard/, a
 # "text" what Appy wrote with show_on_tablet. Nothing arrives from the phone yet.
-DROP_FROM = {"look": "workstation", "whiteboard": "whiteboard", "text": "appy"}
+# A "screenshot" is one of Tudor's own put on the tablet from his screenshots panel, a "smartboard"
+# a page that came back from the smartboard (screenshots/send.py)
+DROP_FROM = {"look": "workstation", "whiteboard": "whiteboard", "text": "appy",
+             "screenshot": "workstation", "smartboard": "smartboard"}
 # When Appy started (monotonic), for the board's uptime: main.py imports this module first thing
 STARTED = time.monotonic()
 
@@ -82,9 +93,13 @@ class UiFeed:
         self._cond = threading.Condition()
         self._items: deque[tuple[int, dict]] = deque(maxlen=FEED_KEEP)
         self._history: deque[dict] = deque(maxlen=HISTORY_KEEP)
+        # Board-only messages a reset repeats (screenshots.smartboard.Smartboard.pending)
+        self.board_replay: Callable[[], list[dict]] | None = None
 
     def on_ui(self, payload: dict) -> None:  # a UiBridge tap
         if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
+            return
+        if payload["type"] in OVERLAY_ONLY:
             return
         with self._cond:
             self.seq += 1
@@ -114,8 +129,21 @@ class UiFeed:
                 messages = [p for n, p in self._items if n > since]
                 seq = self.seq
         if fresh:
-            messages += self.bridge.replay()
+            messages += [m for m in self.bridge.replay() if m.get("type") not in OVERLAY_ONLY]
+            if self.board_replay is not None:
+                try:
+                    messages += list(self.board_replay())
+                except Exception as exc:
+                    print(f"[hub] board replay: {type(exc).__name__}: {exc}")
         return {"boot": self.boot, "seq": seq, "reset": fresh, "messages": messages}
+
+    def push(self, payload: dict) -> None:
+        """A message for the board only (a `smartboard_push`): numbered like the others, never
+        sent to the overlay and not part of the chat a reset brings back."""
+        with self._cond:
+            self.seq += 1
+            self._items.append((self.seq, dict(payload)))
+            self._cond.notify_all()
 
     def act(self, message) -> None:
         """A click on the board, as the overlay would send it."""
@@ -160,6 +188,11 @@ class LabHub:
         self._waking: float | None = None        # monotonic: when the wake-up started
         self._wake_n = 0                          # which wake-up is the current one
         self._wake_error: dict | None = None
+        # The screenshots library and the smartboard's pushes (screenshots.Screenshots.attach_hub);
+        # `on_page(item)`: a page came back from the board
+        self.library = None
+        self.smartboard = None
+        self.on_page: Callable[[dict], None] | None = None
         # The NAS and the Mac (lab_hosts.HostPoller): polled on their own threads, started and
         # stopped with the hub; their sources only read what they last got
         self.pollers: list = []
@@ -328,7 +361,46 @@ class LabHub:
             raise KeyError(name)
         return path
 
+    # -- the smartboard's pictures ------------------------------------------------------------------
+    def picture(self, item_id, thumb: bool = False) -> Path:
+        """GET /api/tablet/hub/pictures/<id>[/thumb]: the PNG the board gets, or its thumbnail.
+        Only a picture pushed to the board (pending) or in its strip: KeyError for anything else,
+        so the panel's whole list never leaves Appy this way."""
+        if self.smartboard is None or self.library is None:
+            raise KeyError("no smartboard")
+        if not isinstance(item_id, str) or not self.smartboard.servable(item_id):
+            raise KeyError(item_id)
+        try:
+            if thumb:
+                return self.library.thumb_now(item_id)
+            return self.smartboard.copy(item_id) or self.library.board_copy(item_id)
+        except (ValueError, OSError):
+            raise KeyError(item_id) from None
+
+    def smartboard_ack(self, ids, reason=None) -> int:
+        """POST /api/tablet/hub/smartboard/ack {"ids": [...], "reason"?}."""
+        if self.smartboard is None:
+            raise KeyError("no smartboard")
+        return self.smartboard.ack(ids, reason)
+
+    def smartboard_page(self, png: bytes) -> dict:
+        """POST /api/tablet/hub/smartboard/page: a page drawn on the board, kept in the board
+        folder (ValueError if it isn't a fitting PNG); `on_page` hears of it."""
+        if self.library is None or self.smartboard is None:
+            raise KeyError("no smartboard")
+        item = self.library.add_board_page(png)
+        if self.on_page is not None:
+            try:
+                self.on_page(item)
+            except Exception as exc:  # the page is saved: a hook failing mustn't undo that
+                print(f"[hub] page hook failed: {type(exc).__name__}: {exc}")
+        return item
+
     # -- the sources ---------------------------------------------------------------------------
+    def add_source(self, name: str, read: Callable[[], object], every_s: float = REFRESH_S) -> None:
+        """One more card, read like the others (screenshots' `pictures`, added after build)."""
+        self._sources = self._sources + [Source(name, read, every_s)]
+
     def refresh(self, force: bool = False) -> None:
         """Reads every source that's due (all of them with `force`). The background thread
         calls this every TICK_S; tests call it directly."""

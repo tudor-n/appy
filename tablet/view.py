@@ -12,7 +12,8 @@ NOTE_CHARS = 600
 UNITS = ["mm", "cm", "m", "°", "g", "kg", "V", "A", "mA", "Ω"]
 STATE_LABEL = {"idle": "idle", "listening": "listening", "thinking": "thinking",
                "speaking": "talking", "booting": "starting up", "compacting": "tidying up"}
-KIND_LABEL = {"look": "screen", "whiteboard": "whiteboard", "text": "from Appy"}
+KIND_LABEL = {"look": "screen", "whiteboard": "whiteboard", "text": "from Appy",
+              "screenshot": "screenshot", "smartboard": "smartboard"}
 
 
 def when(value: str | None, now: datetime) -> str:

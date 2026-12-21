@@ -12,7 +12,13 @@ What a client may reach (guard()):
   or localhost.
 - A request with an Origin must come from this page's own origin, and every POST must be JSON:
   a web page elsewhere can neither read nor send to it (a cross-origin JSON POST needs a CORS
-  preflight, which is never approved).
+  preflight, which is never approved). The one exception is PNG_POSTS, the smartboard's page
+  coming back: `image/png` only (also never sent cross-origin without a preflight), at most
+  screenshots.library.PAGE_MAX bytes (413 before the body is read).
+
+The Lab Hub's smartboard (screenshots/): GET /api/tablet/hub/pictures/<id>[/thumb] (a picture
+pushed to it, PNG; its thumb, JPEG), POST /api/tablet/hub/smartboard/ack {"ids", "reason"?},
+POST /api/tablet/hub/smartboard/page (the PNG): 404 while the smartboard isn't set up.
 """
 from __future__ import annotations
 
@@ -37,6 +43,12 @@ MANIFEST = "appy.appcache"
 WAIT_S = 25.0
 REQUEST_WAIT_MAX_S = 60.0
 BODY_MAX = 64 * 1024
+# POSTs whose body is a PNG, not JSON: the smartboard's page coming back
+PNG_POSTS = ("/api/tablet/hub/smartboard/page",)
+
+
+class _Answered(Exception):
+    """The handler has already answered (a refused upload): nothing more to send."""
 
 
 def is_loopback(peer: str) -> bool:
@@ -78,7 +90,11 @@ def guard(method: str, path: str, peer: str, host: str, origin: str | None,
         return 403, "forbidden origin"
     if lan and not lan_path_allowed(path):
         return 403, "not available over Wi-Fi"
-    if method == "POST" and (content_type or "").split(";")[0].strip().lower() != "application/json":
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    if method == "POST" and path in PNG_POSTS:
+        if ctype != "image/png":
+            return 415, "send a PNG"
+    elif method == "POST" and ctype != "application/json":
         return 415, "send JSON"
     if lan and path.startswith("/api/tablet/") and path != "/api/tablet/pair" and not paired:
         return 401, "this tablet isn't paired"
@@ -151,6 +167,23 @@ class _Handler(BaseHTTPRequestHandler):
             raise ValueError("the body must be a JSON object")
         return data
 
+    def _raw_body(self, max_bytes: int) -> bytes:
+        """The body as bytes. Over `max_bytes`, 413 is answered and the connection closed
+        without reading it (_Answered)."""
+        raw_length = (self.headers.get("Content-Length") or "").strip()
+        if not (raw_length.isascii() and raw_length.isdigit()):
+            raise ValueError("bad Content-Length")
+        length = int(raw_length)
+        if length > max_bytes:
+            self.close_connection = True
+            self._send(413, b'{"error": "the page is too big"}', "application/json; charset=utf-8",
+                       {"Connection": "close", "Cache-Control": "no-store"})
+            raise _Answered()
+        data = self.rfile.read(length) if length else b""
+        if len(data) != length:
+            raise ValueError("the body was cut short")
+        return data
+
     def _handle(self) -> None:
         url = urlsplit(self.path)
         path, query = url.path, parse_qs(url.query)
@@ -173,6 +206,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(404, "not found")
         except LookupError as exc:
             self._error(409, str(exc))
+        except _Answered:
+            pass
         except (BrokenPipeError, ConnectionResetError):
             pass  # the tablet gave up on a long-poll
         except Exception as exc:
@@ -231,6 +266,11 @@ class _Handler(BaseHTTPRequestHandler):
             if isinstance(found, dict):
                 return self._json(200, found)
             return self._file(found)
+        if get and (m := re.fullmatch(r"/api/tablet/hub/pictures/([\w-]+)(/thumb)?", path)):
+            if t.lab_hub is None:
+                raise KeyError(path)
+            # no-cache: the same id can name a newer version of the file
+            return self._file(t.lab_hub.picture(m.group(1), thumb=bool(m.group(2))), cache="no-cache")
         if get and path == "/api/tablet/wait":
             try:
                 since = int(query.get("since", [""])[0])
@@ -250,6 +290,13 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, {"request": req})
         if self.command != "POST":
             raise KeyError(path)
+        if path in PNG_POSTS:  # the smartboard's page: a PNG, not JSON
+            from screenshots.library import PAGE_MAX  # here: the server doesn't load OpenCV at import
+            png = self._raw_body(PAGE_MAX)
+            if t.lab_hub is None:
+                raise KeyError(path)
+            item = t.lab_hub.smartboard_page(png)
+            return self._json(201, {"ok": True, "id": item["id"]})
         body = self._body()
         if path == "/api/tablet/pair":
             return self._pair(body)
@@ -277,6 +324,11 @@ class _Handler(BaseHTTPRequestHandler):
                 raise KeyError(path)
             t.lab_hub.switch(body.get("name"), body.get("on"))
             return self._json(202, {"ok": True})
+        if path == "/api/tablet/hub/smartboard/ack":
+            if t.lab_hub is None:
+                raise KeyError(path)
+            acked = t.lab_hub.smartboard_ack(body.get("ids"), body.get("reason"))
+            return self._json(200, {"ok": True, "acked": acked})
         if path == "/api/tablet/hub/dummy":  # wakes Dummy: it moves the arm (APPY_HUB_WAKE=1 only)
             if t.lab_hub is None:
                 raise KeyError(path)
@@ -287,7 +339,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(201, {"request": req})
         raise KeyError(path)
 
-    def _file(self, file: Path) -> None:
+    def _file(self, file: Path, cache: str = "max-age=86400") -> None:
         """A shown item's image. It's read outside the store's lock, so a prune in between
         (something new was shown) makes it a 404, not a 500."""
         try:
@@ -295,7 +347,7 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             raise KeyError(file.name) from None
         ctype = "image/png" if file.suffix == ".png" else "image/jpeg"
-        self._send(200, body, ctype, {"Cache-Control": "max-age=86400"})
+        self._send(200, body, ctype, {"Cache-Control": cache})
 
     def _asset(self, name: str, ctype: str) -> None:
         body = (WEB / name).read_bytes()

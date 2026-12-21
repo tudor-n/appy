@@ -539,6 +539,26 @@ keyboard.
 
    and `ln -s "$PWD/bin/appy-request" ~/.local/bin/appy-request` for the new name.
 
+## Screenshots
+
+One list of every screenshot (`screenshots/`): his own (Spectacle's folder,
+`~/Pictures/Screenshots`, `APPY_SCREENSHOTS_DIR`; read only), the ones Appy took when asked to
+look, the whiteboard photos, and the pages sent back from the Lab Hub's smartboard
+(`~/Pictures/Smartboard`, `APPY_SMARTBOARD_DIR`, kept forever).
+
+- **The panel:** "open my screenshots" shows it as a card in the overlay, "close the
+  screenshots" (or its ✕) hides it. A click selects a screenshot and copies it; drag one into
+  another app, or onto the Smartboard or Tablet target that shows during a drag.
+- **Sending:** "send it over to the smartboard" (the Lab Hub's board on the TV) or "...to the
+  tablet": the selected one, else the screen as it is now, else the last look (with its age).
+  Nothing is sent unless he asks. The board gets a PNG at most 2048 px; it lists what was sent
+  in its strip of recent pictures.
+- **Back from the board:** the board's "Send to workstation" puts the page at the top of the
+  panel, and Appy says one line ("Got the smartboard"). When the board is full of pictures, he
+  says that too.
+- **Switches:** `APPY_SCREENSHOTS=0` turns it all off. Thumbnails and board copies are cached
+  in `~/.local/share/appy/screenshots/`.
+
 ## Screen sight
 
 Appy can look at the laptop screen when asked, knows which app Tudor is in, and opens and closes
