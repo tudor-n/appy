@@ -492,6 +492,49 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(self.feed.wait(first["seq"], first["boot"], 0)["reset"])
         self.assertTrue(self.feed.wait(10 ** 9, first["boot"], 0)["reset"])
 
+    def test_board_only_messages(self):
+        overlay = []
+        self.ui.add_tap(overlay.append)
+        first = self.feed.wait(0, "", 0)
+        m = {"type": "smartboard_push", "id": "p-00000001", "item": "m-1", "title": "a", "at": 1}
+        self.feed.push(m)
+        got = self.feed.wait(first["seq"], first["boot"], 0)
+        self.assertEqual(got["messages"], [m])
+        self.assertEqual(got["seq"], first["seq"] + 1)
+        self.assertEqual(overlay, [])  # never told to the overlay
+        self.assertNotIn(m, self.feed.wait(0, "", 0)["messages"])  # nor kept as the chat
+
+    def test_pending_pushes_ride_every_reset(self):
+        m = {"type": "smartboard_push", "id": "p-00000001", "item": "m-1", "title": "a", "at": 1}
+        self.feed.board_replay = lambda: [m]
+        self.ui.response("Hi.", "happy")
+        for _ in range(2):
+            got = self.feed.wait(0, "", 0)
+            self.assertTrue(got["reset"])
+            self.assertEqual(got["messages"][-1], m)
+
+    def test_a_failing_board_replay_still_resets(self):
+        def broken():
+            raise OSError("disk")
+        self.feed.board_replay = broken
+        got = self.feed.wait(0, "", 0)
+        self.assertTrue(got["reset"])
+        self.assertEqual(got["messages"][-1]["type"], "usage_card_close")
+
+    def test_overlay_only_never_reaches_the_board(self):
+        first = self.feed.wait(0, "", 0)
+        for kind in lab_hub.OVERLAY_ONLY:
+            self.ui.emit({"type": kind, "items": [], "selected": None, "id": "m-1", "to": "tablet"})
+        self.ui.response("Hi.", "happy")
+        got = self.feed.wait(first["seq"], first["boot"], 0)
+        self.assertEqual([m["type"] for m in got["messages"]], ["response"])
+        replay = self.ui.replay
+        self.ui.replay = lambda: replay() + [{"type": "screenshots", "items": [], "selected": None},
+                                             {"type": "screenshots_close"}]
+        kinds = [m["type"] for m in self.feed.wait(0, "", 0)["messages"]]
+        self.assertFalse(set(kinds) & set(lab_hub.OVERLAY_ONLY))
+        self.assertIn("usage_card_close", kinds)
+
     def test_the_boards_clicks_reach_the_brain_like_the_overlays(self):
         seen = []
         ui = bridge(on_user_text=lambda t: seen.append(("text", t)),
@@ -516,6 +559,70 @@ class FeedTests(unittest.TestCase):
         for bad in ({"type": "wake"}, {"type": "response", "text": "x"}, "user_text", None):
             with self.assertRaises(ValueError):
                 feed.act(bad)
+
+
+class PictureTests(unittest.TestCase):
+    """The smartboard's pictures and pages (screenshots/): a real Library and Smartboard on
+    temp dirs; nothing reaches a board."""
+
+    def setUp(self):
+        from screenshots.library import Library
+        from screenshots.smartboard import Smartboard
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.mine = root / "mine"
+        self.mine.mkdir()
+        (self.mine / "wide.png").write_bytes(png(1000, 400))
+        self.library = Library(self.mine, root / "board", root / "cache")
+        self.board = Smartboard(root / "cache" / "pending.json", self.library)
+        self.hub, self.clock = hub({})
+        self.hub.library, self.hub.smartboard = self.library, self.board
+        self.item = self.library.items()[0]["id"]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_only_what_was_pushed_is_served(self):
+        with self.assertRaises(KeyError):
+            self.hub.picture(self.item)
+        with self.assertRaises(KeyError):
+            self.hub.picture(self.item, thumb=True)
+        self.board.push(self.item)
+        full = cv2.imread(str(self.hub.picture(self.item)))
+        self.assertEqual((full.shape[1], full.shape[0]), (1000, 400))
+        thumb = cv2.imread(str(self.hub.picture(self.item, thumb=True)))
+        self.assertLessEqual(max(thumb.shape[:2]), 256)
+        with self.assertRaises(KeyError):
+            LabHub({}).picture(self.item)
+
+    def test_a_source_added_later_is_in_the_snapshot(self):
+        self.hub.add_source("pictures", lambda: {"items": self.library.board_strip()}, 5.0)
+        self.hub.refresh(force=True)
+        self.assertEqual(self.hub.snapshot()["cards"]["pictures"], {"items": []})
+
+    def test_a_page_back(self):
+        seen = []
+        self.hub.on_page = seen.append
+        item = self.hub.smartboard_page(png(30, 20))
+        self.assertEqual(seen, [item])
+        self.assertEqual(item["source"], "smartboard")
+
+        def broken(item):
+            raise RuntimeError("panel gone")
+        self.hub.on_page = broken
+        self.assertEqual(self.hub.smartboard_page(png(30, 20))["source"], "smartboard")
+        with self.assertRaises(ValueError):
+            self.hub.smartboard_page(b"GIF89a")
+        with self.assertRaises(KeyError):
+            LabHub({}).smartboard_page(png(30, 20))
+
+    def test_acks_through_the_hub(self):
+        msg = self.board.push(self.item)
+        self.assertEqual(self.hub.smartboard_ack([msg["id"]]), 1)
+        with self.assertRaises(ValueError):
+            self.hub.smartboard_ack("x")
+        with self.assertRaises(KeyError):
+            LabHub({}).smartboard_ack([msg["id"]])
 
 
 class DeskTests(unittest.TestCase):
