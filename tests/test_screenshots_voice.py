@@ -160,8 +160,29 @@ class ForcedTests(VoiceCase):
                          "put this on the smartboard and tell me the weather"):
                 for strict in (False, True):
                     self.assertIsNone(self.forced(said, strict), (said, strict))
-            self.assertEqual(self.forced("remind me in 20 minutes to send it to the smartboard").name,
-                             "desk_add")
+
+    def test_a_send_with_other_asks_is_the_models(self):
+        """A forced round offers one tool: a turn that also sends something somewhere isn't forced,
+        whichever ask comes first, so nothing in it is lost."""
+        desk = SimpleNamespace(open_spec=lambda: None)
+        printer = SimpleNamespace(summary=lambda: "")
+        tools.set_dj(DJ())
+        self.addCleanup(tools.set_dj, None)
+        with mock.patch.object(tools, "_desk", desk), mock.patch.object(tools, "_printer", printer):
+            for alone in ("play some music", "what's the weather tomorrow", "check the print",
+                          "remind me at 6 to call mom"):
+                self.assertIsNotNone(self.forced(alone), alone)  # forced on their own, as before
+            self.assertEqual(self.forced("play some music").name, "play_music")
+            for said in ("play some music and send it to the smartboard",
+                         "send it to the smartboard and play some music",
+                         "what's the weather tomorrow and put this on the TV",
+                         "put this on the board, then what's the weather tomorrow",
+                         "check the print and put this on the smartboard",
+                         "put this on the tablet and remind me at 6 to call mom",
+                         "remind me at 6 to call mom and show this on my tablet",
+                         "skip this song and throw it on the smart-board"):
+                for strict in (False, True):
+                    self.assertIsNone(self.forced(said, strict), (said, strict))
 
 
 class SendTests(VoiceCase):
@@ -289,6 +310,36 @@ class SendTests(VoiceCase):
         self.assertEqual(self.board.pushed, [])
         self.assertEqual(self.looker.calls, [])
         self.assertEqual(self.tablet.store.shown(), [])
+
+    def test_show_on_tablet_sends_the_selected_one(self):
+        """The model may call show_on_tablet("last_look") for "send it to the tablet": with one
+        selected in his panel, that one goes, as through send_screenshot."""
+        old = self.keep_old_look(minutes=1)
+        item = self.file()
+        self.panel.open()
+        self.panel.select(item)
+        tools.new_turn("send it to the tablet")
+        result = json.loads(tools.run_tool("show_on_tablet", json.dumps({"what": "last_look"})))
+        self.assertTrue(result["selected"])
+        self.assertEqual(self.tablet.store.shown()[0]["origin"], item)
+        self.assertEqual(self.looker.calls, [])
+        # naming the screen still means a look; no selection, a self-started turn: the latest look
+        tools.new_turn("look at my screen and send it to the tablet")
+        result = json.loads(tools.run_tool("show_on_tablet", json.dumps({"what": "last_look"})))
+        self.assertNotIn("selected", result)
+        self.assertEqual(self.looker.calls, ["screen"])
+        newest = self.tablet.store.latest("look")
+        self.assertNotEqual(newest["id"], old["id"])
+        self.assertEqual(self.tablet.store.shown()[0]["id"], newest["id"])
+        tools.new_turn("")
+        result = json.loads(tools.run_tool("show_on_tablet", json.dumps({"what": "last_look"})))
+        self.assertNotIn("selected", result)
+        self.panel.close()
+        tools.new_turn("send it to the tablet")
+        result = json.loads(tools.run_tool("show_on_tablet", json.dumps({"what": "last_look"})))
+        self.assertNotIn("selected", result)
+        self.assertEqual(result["shown"], "last_look")
+        self.assertEqual(self.board.pushed, [])
 
     def test_the_smartboards_screen_isnt_his_screen(self):
         item = self.file()

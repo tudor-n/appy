@@ -948,6 +948,8 @@ def set_tablet(tablet) -> None:
 def show_on_tablet(what: str = "", text: str | None = None) -> str:
     if not _tablet:
         return _NO_TABLET
+    if what == "last_look" and _turn["text"] and (selected := _send_selected("tablet")) is not None:
+        return selected  # "send it to the tablet" with one selected in his panel: that one
     failed = _turn["look_failed"]
     if what == "last_look" and _look is not None and ("look" not in _turn["tools"] or failed):
         stale = _tablet_age("look")
@@ -1009,6 +1011,11 @@ _PLACE_NAMED = {
     "smartboard": re.compile(r"\bsmart\s?-?boards?\b|\b(?:the|my)\s+board\b|\btv\b", re.IGNORECASE),
     "tablet": re.compile(r"\btablets?\b", re.IGNORECASE),
 }
+# A turn that also sends something somewhere ("play some music and send it to the smartboard"):
+# a forced round offers one tool, so no forced route takes it; the model does all of it
+_SEND_AIMED = re.compile(
+    r"\b(?:send|put|throw|move|push|stick|pop|drop|share|show|beam|toss|get)\b[^.?!;]{0,80}?"
+    r"\b(?:to|on|onto)\s+(?:the\s+|my\s+)?(?:smart\s?-?boards?|boards?|tvs?|tablets?)\b", re.IGNORECASE)
 # ...and with a screenshot selected in the open panel, "send it" means that one, unless he names
 # the screen or a new screenshot ("take a new screenshot and send it to the smartboard"). "The
 # smartboard's screen" is the place, not his screen
@@ -1025,6 +1032,23 @@ def set_screenshots(shots) -> None:
     _screenshots = shots
 
 
+def _send_selected(to: str) -> str | None:
+    """With a screenshot selected in his open panel, "send it" means that one, unless his turn
+    names the screen or a new screenshot: sends it `to` the smartboard or the tablet and returns
+    the result, else None (send_screenshot and show_on_tablet("last_look") go on their usual way)."""
+    if _screenshots is None or not (selected_id := _screenshots.panel.selected_id()):
+        return None
+    if _NAMES_SCREEN.search(_PLACE_SCREEN.sub(" ", _turn["text"].replace("\u2019", "'"))):
+        return None
+    if _screenshots.library.get(selected_id) is None:
+        return json.dumps({"error": "The screenshot he selected in his panel isn't there any "
+                                    "more: nothing was sent. Tell him."})
+    result = _screenshots.sender.send(selected_id, to)
+    if "error" not in result:
+        result["selected"] = True
+    return json.dumps(result)
+
+
 def send_screenshot(to: str = "") -> str:
     if _screenshots is None:
         return _NO_SCREENSHOTS
@@ -1033,15 +1057,8 @@ def send_screenshot(to: str = "") -> str:
     said = _turn["text"].replace("\u2019", "'")
     if not _PLACE_NAMED[to].search(said):
         return json.dumps({"error": f"He didn't ask to send anything to the {to}: nothing was sent."})
-    selected_id = _screenshots.panel.selected_id()
-    if selected_id and not _NAMES_SCREEN.search(_PLACE_SCREEN.sub(" ", said)):
-        if _screenshots.library.get(selected_id) is None:
-            return json.dumps({"error": "The screenshot he selected in his panel isn't there any "
-                                        "more: nothing was sent. Tell him."})
-        result = _screenshots.sender.send(selected_id, to)
-        if "error" not in result:
-            result["selected"] = True
-        return json.dumps(result)
+    if (selected := _send_selected(to)) is not None:
+        return selected
     if to == "tablet":
         return show_on_tablet("last_look")  # today's path, untouched
     if _screenshots.smartboard is None:
@@ -2623,6 +2640,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     request to switch to the other mode, a music tool for a clear music command (only
     while the DJ is set up; `strict_music`: see music_call), get_weather for a clear
     weather question, claude_usage for an ask about the Claude usage (claude_watch.asks).
+    None for a turn that also sends something to the smartboard or the tablet (_SEND_AIMED):
+    the model does all of it.
 
     Gemma often answers weather follow-ups from its earlier reply instead of calling the
     tool (no card, and for "in 3 hours" made-up or refused answers), whatever the
@@ -2634,6 +2653,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
+    if _SEND_AIMED.search(text):  # "...and put this on the smartboard": the model's, all of it
+        return None
     if _claude is not None and _claude.asks(text):  # whole messages naming the Claude usage
         return ForcedCall("claude_usage", {})
     if _whiteboard is not None and (board := whiteboard_call(text)):  # before "file ..." desk routes
