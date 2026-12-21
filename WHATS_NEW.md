@@ -2,6 +2,11 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.6.3
+- He has a screenshots panel now, beside you on his monitor: his own screenshots, the ones you took when he asked you to look, the whiteboard photos and the pages that came back from the smartboard, newest first. "Open my screenshots" shows it, "close the screenshots" puts it away. A click copies one; he can drag one into another app.
+- "Send it over to the smartboard" works like the tablet: the smartboard is the Lab Hub's board on the TV. If he has a screenshot selected in the panel, that's the one that goes; otherwise his screen as it is now, or the last one you looked at. He can also drag one onto the Smartboard or Tablet target. Nothing goes anywhere unless he asks.
+- When he sends a page he drew on the smartboard back to the workstation, it's at the top of his panel and you tell him in one short line. If the smartboard is full of pictures you tell him that too.
+
 ## jv4.6.2
 - The Lab Hub's Lab screen shows how long each machine has been up, and how busy they are: the CPU, memory, GPU and disk of his workstation, the NAS's CPU and memory, and the Mac mini's disk and CPU. Your own uptime and how full your context is go there too, and Dummy's uptime and how his arm is connected (USB, Wi-Fi or the simulator), when his app says. They're for the board only: you don't see them yourself.
 
