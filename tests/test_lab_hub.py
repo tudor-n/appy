@@ -240,6 +240,42 @@ class FakeTablet:
         return True
 
 
+class DummyCardTests(unittest.TestCase):
+    def link(self, state, read_at=100.0):
+        return SimpleNamespace(last_state=state, last_state_at=read_at)
+
+    def test_his_uptime_and_arm_link_count_on_from_the_last_state_read(self):
+        link = self.link({"live": True, "uptime_s": 3600, "arm_link": "usb", "arm_up_s": 600})
+        card = lab_hub.dummy_card(True, link, now=lambda: 130.4)
+        self.assertEqual(card, {"up": True, "uptime_s": 3630, "link": "usb", "link_up_s": 630})
+
+    def test_a_lost_or_simulated_arm(self):
+        lost = self.link({"uptime_s": 50, "arm_link": None, "arm_up_s": None})
+        self.assertEqual(lab_hub.dummy_card(True, lost, now=lambda: 100.0),
+                         {"up": True, "uptime_s": 50, "link": None, "link_up_s": None})
+        sim = self.link({"uptime_s": 50, "arm_link": "sim", "arm_up_s": None})
+        self.assertEqual(lab_hub.dummy_card(True, sim, now=lambda: 100.0)["link"], "sim")
+        odd = self.link({"uptime_s": "a while", "arm_link": "bluetooth", "arm_up_s": 5})
+        self.assertEqual(lab_hub.dummy_card(True, odd, now=lambda: 100.0),
+                         {"up": True, "uptime_s": None, "link": None, "link_up_s": None})
+
+    def test_nothing_known_is_null(self):
+        nothing = {"up": True, "uptime_s": None, "link": None, "link_up_s": None}
+        self.assertEqual(lab_hub.dummy_card(True, None), nothing)  # no robots
+        self.assertEqual(lab_hub.dummy_card(True, self.link(None, None)), nothing)  # not read yet
+        self.assertEqual(lab_hub.dummy_card(True, self.link({"live": True})), {**nothing})  # an older one
+        down = lab_hub.dummy_card(False, self.link({"uptime_s": 9, "arm_link": "usb", "arm_up_s": 1}))
+        self.assertEqual(down, {**nothing, "up": False})
+
+    def test_build_reads_the_robots_link(self):
+        link = self.link({"uptime_s": 10, "arm_link": "wifi", "arm_up_s": 4}, read_at=time.monotonic())
+        robots = SimpleNamespace(dummy=SimpleNamespace(link=link))
+        h = lab_hub.build({}, version="jv", tablet=FakeTablet(), robots=robots, parse=BuildTests.parse)
+        h.refresh(force=True)
+        card = h.snapshot()["cards"]["dummy"]
+        self.assertEqual((card["link"], card["uptime_s"] >= 10), ("wifi", True))
+
+
 class BuildTests(unittest.TestCase):
     parse = (lambda js: json.loads(js).get("on"), lambda js, n: json.loads(js)["outlets"].get(n))
 
@@ -262,7 +298,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(sorted(cards), ["dummy", "home", "printer", "strip"])
         self.assertEqual(cards["strip"], {"can_switch": True, "switching": {}, "error": None})
         self.assertEqual(cards["home"], {"led": True, "outlets": {"usb": True, "dummy": False}})
-        self.assertEqual(cards["dummy"], {"up": True})
+        self.assertEqual(cards["dummy"], {"up": True, "uptime_s": None, "link": None, "link_up_s": None})
         self.assertNotIn("plate", cards["printer"])  # a printer without detail(): the old card
         printer.detail = lambda: {"plate": 2, "nozzle_mm": 0.4}
         h = lab_hub.build({}, version="jv", tablet=FakeTablet(), printer=printer, parse=self.parse)

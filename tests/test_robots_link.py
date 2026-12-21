@@ -109,6 +109,19 @@ class RobotLinkTests(unittest.TestCase):
         self.link.state()
         self.assertIsNone(self.link.live)
 
+    def test_state_keeps_the_last_answer_for_the_lab_hub(self):
+        clock = [50.0]
+        link = RobotLink("Dummy", self.robot.url, monotonic=lambda: clock[0])
+        self.assertIsNone(link.last_state)
+        self.robot.answers["/appy/state"] = {"live": True, "uptime_s": 120, "arm_link": "usb", "arm_up_s": 30}
+        link.state()
+        self.assertEqual(link.last_state["arm_link"], "usb")
+        self.assertEqual(link.last_state_at, 50.0)
+        self.robot.answers["/appy/state"] = (500, {"result": "busy"})
+        clock[0] = 60.0
+        link.state()  # an error isn't a state: the last one stays
+        self.assertEqual((link.last_state["uptime_s"], link.last_state_at), (120, 50.0))
+
     def test_an_http_error_is_an_error_with_the_robots_words(self):
         self.robot.answers["/appy/wake"] = (403, {"ok": False, "result": "Appy only, from this computer"})
         self.assertEqual(self.link.wake(), {"error": "Appy only, from this computer"})
@@ -162,6 +175,29 @@ class EventPumpTests(unittest.TestCase):
         self.assertEqual([e["seq"] for e in self.got], [1, 2])
         self.assertEqual(self.pump.since, 2)
         self.assertIn("mode=banter", self.robot.requests[-1][1])
+
+    def test_live_wake_and_bed_events_read_his_state_again(self):
+        # the Lab Hub's DUMMY card shows his arm link from the last state: a Live change (the
+        # link lost, say) reads it again, other events don't
+        self.pump.synced = True
+        self.pump._state_read = True
+        states = lambda: [r for r in self.robot.requests if r[1] == "/appy/state"]
+        self.robot.answers["/appy/events"] = {"seq": 1, "events": [{"seq": 1, "kind": "heard", "text": "hi"}]}
+        self.pump.poll_once()
+        self.assertEqual(states(), [])
+        self.robot.answers["/appy/state"] = {"live": False, "arm_link": None}
+        self.robot.answers["/appy/events"] = {"seq": 2, "events": [{"seq": 2, "kind": "live", "on": False,
+                                                                    "why": "link_lost"}]}
+        self.pump.poll_once()
+        self.assertEqual(len(states()), 1)
+        self.assertEqual(self.pump.link.last_state, {"live": False, "arm_link": None})
+
+    def test_a_robot_that_stops_answering_forgets_its_state(self):
+        self.robot.answers["/appy/state"] = {"uptime_s": 5}
+        self.pump.link.state()
+        self.robot.answers["/appy/events"] = (503, {})
+        self.pump.poll_once()
+        self.assertIsNone(self.pump.link.last_state)
 
     def test_a_restarted_robot_starts_over(self):
         self.pump.synced, self.pump.since = True, 40

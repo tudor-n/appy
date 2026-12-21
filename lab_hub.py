@@ -499,6 +499,28 @@ def agents_card(sessions, now: float) -> list:
     return rows[:AGENTS]
 
 
+ARM_LINKS = ("usb", "wifi", "sim")
+
+
+def dummy_card(up: bool, link=None, now: Callable[[], float] = time.monotonic) -> dict:
+    """The DUMMY card: `up` (his server answers a connect), and from the last /appy/state Appy's
+    robot link read (RobotLink.last_state: never polled for the board) `uptime_s` (his server.py's),
+    `link` ("usb", "wifi", "sim", or null: lost) and `link_up_s` (since the arm link came up; null
+    when lost or simulated), each counted on from when that state was read. All three are null
+    while he's down, before a state was read, or from a RobotArmControl that doesn't say."""
+    card = {"up": up, "uptime_s": None, "link": None, "link_up_s": None}
+    st = getattr(link, "last_state", None) if up else None
+    read_at = getattr(link, "last_state_at", None)
+    if not isinstance(st, dict) or not isinstance(read_at, (int, float)):
+        return card
+    since = max(0, now() - read_at)
+    count = lambda v: round(v + since) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+    card["uptime_s"] = count(st.get("uptime_s"))
+    card["link"] = st.get("arm_link") if st.get("arm_link") in ARM_LINKS else None
+    card["link_up_s"] = count(st.get("arm_up_s")) if card["link"] else None
+    return card
+
+
 def home_card(led: bool | None, outlets: dict[str, bool | None]) -> dict:
     """The HOME tile's chips: the LED strip and the power strip's outlets (None: unknown)."""
     return {"led": led, "outlets": outlets}
@@ -556,7 +578,8 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
             strip = power_strip.status() if power_strip is not None and names else ""
             return home_card(led, {n: outlet_on(strip, n) for n in names})
         sources["home"] = (home, 30.0)
-    sources["dummy"] = (lambda: {"up": bool(tablet.probe(tablet.dummy_url))}, 15.0)
+    dummy_link = getattr(getattr(robots, "dummy", None), "link", None)
+    sources["dummy"] = (lambda: dummy_card(bool(tablet.probe(tablet.dummy_url)), dummy_link), 15.0)
     store = getattr(tablet, "store", None)
     if store is not None:
         sources["drops"] = (lambda: drops_card(store.shown()), 5.0)
