@@ -522,6 +522,22 @@ SCREENSHOT_TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "screenshots_panel",
+            "description": (
+                "Open (open=true) or close (open=false) Tudor's screenshots panel, the card beside "
+                "you on his monitor, when he asks, however he says it; also call any other tools "
+                "he asks for in the same turn. Not for the smartboard or the tablet (send_screenshot)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"open": {"type": "boolean"}},
+                "required": ["open"],
+            },
+        },
+    },
 ]
 
 # Sent to the model only while looking is on (main.py, APPY_LOOK): look.py
@@ -1028,11 +1044,12 @@ _DEFERRED = re.compile(
 _CLAUSE_BREAK = re.compile(r"[.;!?,]|\b(?:and|then|but)\b", re.IGNORECASE)
 
 
-def _said_for_now(said: str) -> str:
-    """His words without the clauses meant for later (_DEFERRED)."""
+def _said_for_now(said: str, verb: re.Pattern = _SEND_VERB) -> str:
+    """His words without the clauses meant for later (_DEFERRED); a clause with a `verb` of its own
+    is a new ask."""
     kept, deferred = [], False
     for clause in _CLAUSE_BREAK.split(said):
-        deferred = bool(_DEFERRED.search(clause)) or (deferred and not _SEND_VERB.search(clause))
+        deferred = bool(_DEFERRED.search(clause)) or (deferred and not verb.search(clause))
         if not deferred:
             kept.append(clause)
     return ", ".join(kept)
@@ -1106,6 +1123,38 @@ def send_screenshot(to: str = "") -> str:
     if "error" not in result:
         result.update(_tablet._age_note("look", newest, where="on the smartboard"))
     return json.dumps(result)
+
+
+# His screenshots panel (the overlay's card, on his monitor), opened and closed by the model however
+# he says it ("show me my screenshots", "pull up my screenshots and play some music"). A turn that
+# names his screenshots now is never forced (forced_call returns None): "play some music and open my
+# screenshots" would lose the panel to play_music. A clause for later ("remind me tomorrow to open
+# my screenshots") goes with the clause before it, as for a send, unless it has a verb of its own
+_PANEL_NAMED = re.compile(r"\bscreen\s?-?shots\b|\bscreen\s?-?shot\s+panel\b", re.IGNORECASE)
+_PANEL_VERB = re.compile(r"\b(?:open|close|show|hide|bring|pull|put|where|see|look|view|check)\b",
+                         re.IGNORECASE)
+
+
+def screenshots_panel(open=True) -> str:
+    if _screenshots is None:
+        return _NO_SCREENSHOTS
+    if isinstance(open, str):
+        open = open.strip().lower() in ("true", "yes", "1", "open")
+    # a self-started turn (a remark, a page back from the smartboard) has no words of his: he
+    # didn't ask, so his panel stays as it is
+    if not _turn["text"].strip():
+        return json.dumps({"error": "He didn't ask: his screenshots panel was left as it is."})
+    panel = _screenshots.panel
+    if open:
+        count = panel.open()
+        if not count:
+            return json.dumps({"open": True, "count": 0, "note": "There aren't any screenshots yet."})
+        return json.dumps({"open": True, "count": count,
+                           "note": f"His screenshots panel is open on his monitor: {count} screenshots."})
+    if not panel.is_open:
+        return json.dumps({"open": False, "note": "It was already put away."})
+    panel.close()
+    return json.dumps({"open": False, "note": "Put away."})
 
 
 _claude = None  # claude_watch.ClaudeWatch, set by main()
@@ -1357,6 +1406,7 @@ TOOL_MAP = {
     "printer_light": printer_light,
     "show_on_tablet": show_on_tablet,
     "send_screenshot": send_screenshot,
+    "screenshots_panel": screenshots_panel,
     "look": look,
     "apps": apps,
     "claude_usage": claude_usage,
@@ -2665,7 +2715,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     while the DJ is set up; `strict_music`: see music_call), get_weather for a clear
     weather question, claude_usage for an ask about the Claude usage (claude_watch.asks).
     None for a turn that also sends something to the smartboard or the tablet now (_SEND_AIMED,
-    not in a clause for later): the model does all of it.
+    not in a clause for later), or names his screenshots now (_PANEL_NAMED, while screenshots are
+    on): the model does all of it.
 
     Gemma often answers weather follow-ups from its earlier reply instead of calling the
     tool (no card, and for "in 3 hours" made-up or refused answers), whatever the
@@ -2679,6 +2730,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     text = user_text.replace("\u2019", "'")
     if _SEND_AIMED.search(_said_for_now(text)):  # "...and put this on the smartboard": the model's
         return None
+    if _screenshots is not None and _PANEL_NAMED.search(_said_for_now(text, _PANEL_VERB)):
+        return None  # "...and open my screenshots": screenshots_panel, the model's
     if _claude is not None and _claude.asks(text):  # whole messages naming the Claude usage
         return ForcedCall("claude_usage", {})
     if _whiteboard is not None and (board := whiteboard_call(text)):  # before "file ..." desk routes
