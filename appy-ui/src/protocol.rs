@@ -235,6 +235,22 @@ pub enum BackendEvent {
     },
 }
 
+impl BackendEvent {
+    /// A sync that shouldn't keep the chat open (it isn't Appy saying anything): the
+    /// settings, the context size, and the screenshots card's list, close and answers.
+    pub fn is_silent_sync(&self) -> bool {
+        matches!(
+            self,
+            BackendEvent::Effort { .. }
+                | BackendEvent::Context { .. }
+                | BackendEvent::Mode { .. }
+                | BackendEvent::Screenshots { .. }
+                | BackendEvent::ScreenshotsClose
+                | BackendEvent::ScreenshotSent { .. }
+        )
+    }
+}
+
 /// One screenshot in the panel (`ITEM_FIELDS` in screenshots/library.py). The overlay
 /// runs on the brain's machine: `path` and `thumb` are local files it reads itself.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1180,6 +1196,24 @@ mod tests {
             panic!("not screenshot_sent");
         };
         assert_eq!(to, SendTarget::Unknown);
+    }
+
+    #[test]
+    fn silent_syncs_leave_the_chat_alone() {
+        // the screenshots card's list, its close (the brain answers every ✕ with one) and
+        // a drop's answer show on the card, not by popping the chat open
+        for json in [
+            r#"{"type":"screenshots","items":[],"selected":null}"#,
+            r#"{"type":"screenshots_close"}"#,
+            r#"{"type":"screenshot_sent","id":"m-1","to":"tablet","error":"not listed"}"#,
+            r#"{"type":"effort","value":"low"}"#,
+            r#"{"type":"context","tokens":1,"limit":2}"#,
+        ] {
+            let ev: BackendEvent = serde_json::from_str(json).unwrap();
+            assert!(ev.is_silent_sync(), "{json}");
+        }
+        let ev: BackendEvent = serde_json::from_str(r#"{"type":"wake"}"#).unwrap();
+        assert!(!ev.is_silent_sync());
     }
 
     #[test]

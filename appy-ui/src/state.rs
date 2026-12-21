@@ -706,6 +706,17 @@ mod tests {
     }
 
     #[test]
+    fn a_second_close_changes_nothing() {
+        // the brain answers the ✕ with screenshots_close: the card keeps flying back as it was
+        let t0 = Instant::now();
+        let mut card = Card::new((0.0, 0.0), t0);
+        card.dismiss(t0);
+        card.dismiss(t0 + ms(150));
+        assert_eq!(card.leaving_since, Some(t0));
+        assert!(card.is_gone(t0 + ms(400)));
+    }
+
+    #[test]
     fn a_closed_shots_card_comes_back_on_new_content() {
         // ✕, then "open my screenshots" again while it's still flying back
         let t0 = Instant::now();

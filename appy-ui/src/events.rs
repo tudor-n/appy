@@ -31,10 +31,7 @@ impl App {
         let mut s = self.state.borrow_mut();
 
         // Activity keeps the chat open for a bit; a silent sync shouldn't
-        if !matches!(
-            ev,
-            BackendEvent::Effort { .. } | BackendEvent::Context { .. } | BackendEvent::Mode { .. }
-        ) {
+        if !ev.is_silent_sync() {
             s.trigger_voice_cooldown(now);
         }
 
@@ -152,6 +149,7 @@ impl App {
                     self.show_card(&mut s, CardKind::Screenshots, now);
                 }
             }
+            // Also the brain's answer to the ✕: a card already leaving or gone is left be
             BackendEvent::ScreenshotsClose => {
                 if let Some(card) = s.cards[CardKind::Screenshots.index()].as_mut() {
                     card.dismiss(now);
