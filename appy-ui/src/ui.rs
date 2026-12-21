@@ -60,6 +60,8 @@ pub struct Ui {
     shell_laid_out: Rc<Cell<(i32, i32, i32, i32)>>,
     card_pos: [Rc<Cell<(i32, i32)>>; 5],
     memory_pos: Rc<Cell<(i32, i32)>>,
+    /// The screenshots card's drop targets (`ShotsCardUi::targets`).
+    shot_targets_pos: Rc<Cell<(i32, i32)>>,
     /// Rewritten every frame while wobbling; layered above the static stylesheet.
     pub wobble_css: CssProvider,
 }
@@ -132,11 +134,14 @@ impl Ui {
         stage.add_overlay(&usage.shell.root);
         stage.add_overlay(&shots.shell.root);
         stage.add_overlay(&memory.root);
+        // above everything: it shows only during a drag, over whatever is beside the card
+        stage.add_overlay(&shots.targets);
 
         let shell_pos = Rc::new(Cell::new((0, 0)));
         let shell_laid_out = Rc::new(Cell::new((0, 0, 0, 0)));
         let card_pos: [Rc<Cell<(i32, i32)>>; 5] = Default::default();
         let memory_pos = Rc::new(Cell::new((0, 0)));
+        let shot_targets_pos = Rc::new(Cell::new((0, 0)));
         stage.connect_get_child_position({
             let (root, card_root, music_root, desk_root, usage_root, shots_root, memory_root) = (
                 root.clone(),
@@ -147,6 +152,7 @@ impl Ui {
                 shots.shell.root.clone(),
                 memory.root.clone(),
             );
+            let (targets_root, shot_targets_pos) = (shots.targets.clone(), shot_targets_pos.clone());
             let (shell_pos, card_pos, memory_pos) =
                 (shell_pos.clone(), card_pos.clone(), memory_pos.clone());
             let shell_laid_out = shell_laid_out.clone();
@@ -165,6 +171,8 @@ impl Ui {
                     card_pos[CardKind::Screenshots.index()].get()
                 } else if child == memory_root.upcast_ref::<gtk4::Widget>() {
                     memory_pos.get()
+                } else if child == targets_root.upcast_ref::<gtk4::Widget>() {
+                    shot_targets_pos.get()
                 } else {
                     return None;
                 };
@@ -206,6 +214,7 @@ impl Ui {
             shell_laid_out,
             card_pos,
             memory_pos,
+            shot_targets_pos,
             wobble_css,
         }
     }
@@ -256,6 +265,20 @@ impl Ui {
         if self.card_pos[kind.index()].replace(pos) != pos {
             self.stage.queue_allocate();
         }
+    }
+
+    /// Place the screenshots card's drop targets.
+    pub fn move_shot_targets(&self, (x, y): (f64, f64)) {
+        let pos = (x.round() as i32, y.round() as i32);
+        if self.shot_targets_pos.replace(pos) != pos {
+            self.stage.queue_allocate();
+        }
+    }
+
+    /// The drop targets' size as laid out.
+    pub fn shot_targets_size(&self) -> (f64, f64) {
+        let (minimum, _) = self.shots.targets.preferred_size();
+        (minimum.width() as f64, minimum.height() as f64)
     }
 
     pub fn move_memory(&self, (x, y): (f64, f64)) {
@@ -462,6 +485,10 @@ impl Ui {
         }
         if self.memory.is_shown() {
             rects.extend(self.bounds_of(self.memory.root.upcast_ref()));
+        }
+        // the drop targets catch the drag only while one is under way
+        if self.shots.is_dragging() {
+            rects.extend(self.bounds_of(self.shots.targets.upcast_ref()));
         }
         rects
     }

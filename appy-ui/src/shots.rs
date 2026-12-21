@@ -14,8 +14,8 @@
 //! A click selects a thumbnail (the brain hears of it: "send it over" then means that one)
 //! and copies its full image to the clipboard. Dragging one out offers the file (and its
 //! bytes as an image) to whatever it's dropped on; while it's dragged, two targets show
-//! over the card's bottom, Smartboard and Tablet, and a drop on one asks the brain to
-//! send it there. The images are local files (the overlay runs beside the brain): the
+//! in a strip just above the card (below it near the top of the screen; never over a
+//! thumbnail), Smartboard and Tablet, and a drop on one asks the brain to send it there. The images are local files (the overlay runs beside the brain): the
 //! thumbnails load a few per idle callback, the full image only on a click or a drag.
 
 use std::cell::{Cell, RefCell};
@@ -189,8 +189,11 @@ pub fn send_wait_expired(sent_at: Instant, answered: bool, now: Instant) -> bool
 /// function given to `set_on_send`, the ✕ through `set_on_close`.
 pub struct ShotsCardUi {
     pub shell: CardShell,
-    /// Whether the pointer is on the card (it holds still then: see `layout::desk_target`).
+    /// Whether the pointer is on the card (it holds still then: see `layout::hold_target`).
     pub hovered: Rc<Cell<bool>>,
+    /// The Smartboard and Tablet drop targets: a strip of their own on the stage, placed
+    /// by tick.rs beside the card (`layout::targets_slot`), shown only during a drag.
+    pub targets: GtkBox,
     inner: Rc<Inner>,
 }
 
@@ -208,7 +211,7 @@ type Pending = (Vec<ScreenshotItem>, Option<String>);
 struct Inner {
     /// The card's root (`.dragging` while a thumbnail is dragged out of it).
     card: GtkBox,
-    /// The Smartboard and Tablet targets, over the bottom of the grid during a drag.
+    /// The Smartboard and Tablet targets (`ShotsCardUi::targets`).
     targets: GtkBox,
     count: Label,
     toast: Label,
@@ -283,15 +286,13 @@ impl ShotsCardUi {
             .max_content_height(BODY_MAX)
             .child(&flow)
             .build();
-        // The targets float over the grid's bottom (an overlay: the grid keeps its size)
+        // The targets are a strip of their own beside the card, not over its thumbnails:
+        // a drag that hardly moved can't land on one
         let targets = GtkBox::new(Orientation::Horizontal, 8);
         targets.add_css_class("shots-targets");
         targets.set_homogeneous(true);
-        targets.set_valign(Align::End);
+        targets.set_size_request(SHOTS_WIDTH, -1);
         targets.set_can_target(false);
-        let body = Overlay::new();
-        body.set_child(Some(&scrolled));
-        body.add_overlay(&targets);
 
         let empty = Label::new(Some("No screenshots yet"));
         empty.add_css_class("shots-empty");
@@ -300,7 +301,7 @@ impl ShotsCardUi {
         let shell = CardShell::with_size(SHOTS_WIDTH, -1);
         shell.root.add_css_class("shots-card");
         shell.root.append(&header);
-        shell.root.append(&body);
+        shell.root.append(&scrolled);
         shell.root.append(&empty);
 
         let hovered = Rc::new(Cell::new(false));
@@ -343,7 +344,7 @@ impl ShotsCardUi {
                 close();
             }
         });
-        Self { shell, hovered, inner }
+        Self { shell, hovered, targets, inner }
     }
 
     /// Where clicks and drops go (the App sends them to the backend).
@@ -604,6 +605,7 @@ impl Inner {
     fn drag_started(&self, id: &str) {
         *self.dragging.borrow_mut() = Some(id.to_string());
         self.card.add_css_class("dragging");
+        self.targets.add_css_class("dragging");
         self.targets.set_can_target(true);
     }
 
@@ -612,6 +614,7 @@ impl Inner {
     fn drag_ended(self: &Rc<Self>) {
         self.dragging.borrow_mut().take();
         self.card.remove_css_class("dragging");
+        self.targets.remove_css_class("dragging");
         self.targets.set_can_target(false);
         let pending = self.pending.borrow_mut().take();
         if let Some((items, selected)) = pending {

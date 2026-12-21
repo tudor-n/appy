@@ -293,15 +293,22 @@ impl App {
             let hovered = self.ui.desk.hovered.get();
             (layout::desk_target(slot, card.pos, size, self.ui.window_size(), hovered), CARD_EASE)
         } else if kind == CardKind::Screenshots {
-            // held still under the pointer, and while a thumbnail is dragged out of it
+            // held right where it is under the pointer, and while a thumbnail is dragged
+            // out of it (both ways: the cards around it may come and go meanwhile)
             let held = self.ui.shots.hovered.get() || self.ui.shots.is_dragging();
-            (layout::desk_target(slot, card.pos, size, self.ui.window_size(), held), CARD_EASE)
+            let win = self.ui.window_size();
+            (if held { layout::hold_target(card.pos, size, win) } else { slot }, CARD_EASE)
         } else {
             (slot, CARD_EASE)
         };
         let (pos, _) = layout::ease_point(card.pos, target, per_frame(rate, frames));
         card.pos = pos;
         self.ui.move_card(kind, pos);
+        if kind == CardKind::Screenshots {
+            let rect = Rect { x: pos.0, y: pos.1, w: size.0, h: size.1 };
+            let strip = self.ui.shot_targets_size();
+            self.ui.move_shot_targets(layout::targets_slot(rect, strip, self.ui.window_size()));
+        }
         false
     }
 

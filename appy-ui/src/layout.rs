@@ -308,6 +308,33 @@ pub fn desk_target(slot: Point, current: Point, desk: Size, win: Size, hovered: 
     (slot.0, clamp_span(current.1, desk.1, win.1))
 }
 
+/// Where a card heads while it's held (the pointer on it, or a thumbnail dragged out of
+/// it): right where it is, both ways, kept on screen; so it doesn't slide when the cards
+/// around it come and go.
+pub fn hold_target(current: Point, size: Size, win: Size) -> Point {
+    (clamp_span(current.0, size.0, win.0), clamp_span(current.1, size.1, win.1))
+}
+
+/// Gap between the screenshots card and its drop targets.
+const TARGETS_GAP: f64 = 10.0;
+
+/// Where the screenshots card's drop targets go during a drag: a strip just above the
+/// card (below it when there's no room above), never over its thumbnails, so a short
+/// wobble can't drop onto one. Kept on screen.
+pub fn targets_slot(card: Rect, strip: Size, win: Size) -> Point {
+    let x = clamp_span(card.x, strip.0, win.0);
+    let above = card.y - TARGETS_GAP - strip.1;
+    let below = card.y + card.h + TARGETS_GAP;
+    let y = if above >= 0.0 {
+        above
+    } else if below + strip.1 <= win.1 {
+        below
+    } else {
+        0.0
+    };
+    (x, y)
+}
+
 /// Where the memory panel goes: above the chat (or below it when there's no room
 /// above), with its outer edge (the one away from Appy) lined up with the chat's, kept
 /// on screen. `sticky` (dragging) adds hysteresis like the chat's left/right flip.
@@ -617,6 +644,32 @@ mod tests {
             assert!(!r.intersects(&usage), "covers the usage card: {case}");
             assert!(!r.intersects(&body), "covers Appy: {case}");
         }
+    }
+
+    #[test]
+    fn shot_targets_sit_above_the_card_or_below_it_near_the_top() {
+        let strip = (372.0, 64.0);
+        // room above: just above it, never over any of it
+        let card = Rect { x: 400.0, y: 500.0, w: 372.0, h: 420.0 };
+        let p = targets_slot(card, strip, WIN);
+        assert_eq!(p, (400.0, 500.0 - 10.0 - 64.0));
+        let r = Rect { x: p.0, y: p.1, w: strip.0, h: strip.1 };
+        assert!(!r.intersects(&card));
+        // at the top of the screen: below it
+        let card = Rect { x: 400.0, y: 20.0, w: 372.0, h: 420.0 };
+        assert_eq!(targets_slot(card, strip, WIN), (400.0, 20.0 + 420.0 + 10.0));
+        // a card as tall as the screen: kept on screen, even if it has to cover some
+        let card = Rect { x: 1700.0, y: 0.0, w: 372.0, h: 1080.0 };
+        let p = targets_slot(card, strip, WIN);
+        assert!(on_screen(p, strip), "{p:?}");
+    }
+
+    #[test]
+    fn a_held_card_holds_both_coordinates() {
+        let size = (372.0, 420.0);
+        assert_eq!(hold_target((300.0, 200.0), size, WIN), (300.0, 200.0));
+        // kept on screen (a window that shrank)
+        assert_eq!(hold_target((1700.0, 900.0), size, WIN), (1920.0 - 372.0, 1080.0 - 420.0));
     }
 
     #[test]

@@ -633,14 +633,16 @@ button.shots-close:hover {
     background-color: rgba(0, 0, 0, 0.22);
 }
 
-/* While a thumbnail is dragged: the Smartboard and Tablet targets over the grid's
-   bottom, faded in (opacity only, no layout change) */
+/* While a thumbnail is dragged: the Smartboard and Tablet targets in a strip of their
+   own just above the card (never over a thumbnail), faded in (opacity only) */
 .shots-targets {
     opacity: 0;
-    margin: 0 0 4px 0;
+    padding: 8px;
+    border-radius: 22px;
+    background-color: rgba(232, 230, 230, 0.91);
     transition: opacity 160ms ease;
 }
-.shots-card.dragging .shots-targets {
+.shots-targets.dragging {
     opacity: 1;
 }
 .shots-target {
