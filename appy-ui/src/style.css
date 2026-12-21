@@ -588,6 +588,47 @@ button.shots-close:hover {
     color: #000000;
 }
 
+/* The grid: three thumbnails a row, a grey placeholder until each one loads; the
+   selected one ringed */
+.shots-grid flowboxchild {
+    padding: 0;
+    background: none;
+    outline: none;
+}
+.shot-thumb {
+    background-color: rgba(0, 0, 0, 0.10);
+    border-radius: 8px;
+}
+.shot:hover .shot-thumb {
+    opacity: 0.88;
+}
+.shot.selected .shot-thumb {
+    outline: 2px solid #0a84ff;
+    outline-offset: -2px;
+}
+.shot-meta {
+    color: #636366;
+    font-size: 10px;
+    font-weight: 500;
+    margin: 0 2px;
+}
+.shot.selected .shot-meta {
+    color: #000000;
+}
+.shots-empty {
+    color: #8e8e93;
+    font-size: 11px;
+    font-weight: 500;
+    margin: 6px 0 4px 0;
+}
+.shots-card scrollbar slider {
+    min-width: 4px;
+    min-height: 24px;
+    border: none;
+    border-radius: 999px;
+    background-color: rgba(0, 0, 0, 0.22);
+}
+
 /* Memory review panel: what the consolidator learned, floating above (or below) the
    chat. One proposal per page; fades in with the chat. */
 .memory-panel {
