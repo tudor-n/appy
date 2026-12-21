@@ -50,7 +50,7 @@ MISSES = 2               # failed polls in a row before a host is "down" (one bl
 RETRY_S = 10.0           # after a first miss the next poll comes sooner, so "down" isn't a minute
                          # late; once it's down, back to the host's own period (no hammering)
 HTTP_TIMEOUT_S = 4.0
-SSH_TIMEOUT_S = 15.0     # the whole ssh call, connect included (the script itself takes ~3 s)
+SSH_TIMEOUT_S = 15.0     # the whole ssh call, connect included (the script itself takes ~4.3 s)
 NAS_METRICS = ("filesys.capacity,filesys.used,filesys.mountdir,kernel.all.uptime,kernel.all.load,"
                "kernel.all.cpu.idle,kernel.all.cpu.wait.total,hinv.ncpu,mem.physmem,mem.util.available")
 LLM_TYPES = ("llm", "vlm")
@@ -344,7 +344,10 @@ def disk_usage(mount: str = "/", statvfs: Callable | None = None) -> dict:
 
 def nvidia_asleep(devices: str = PCI_DEVICES) -> bool:
     """True when every NVIDIA display device is runtime-suspended (a laptop's dGPU with nothing on
-    it). nvidia-smi would wake it up, and asking every few seconds would keep it from sleeping."""
+    it). nvidia-smi would wake it up, and asking every few seconds would keep it from sleeping.
+    Untested on a really suspended GPU (the workstation's was active when this was written), and
+    a guard only: if RTD3's idle delay is longer than WORKSTATION_EVERY_S, an nvidia-smi call
+    while the GPU is merely idle (not yet suspended) may still keep it awake."""
     states = []
     for dev in Path(devices).glob("*"):
         try:
