@@ -707,7 +707,7 @@ def main():
         printer.start()  # its events can queue printer news from now on
     # The Lab Hub (lab_hub.py): the board in the lab reads its cards from the tablet server, and
     # Appy's state and chat from what the overlay is told (APPY_LAB_HUB=0 turns it off)
-    # (its NAS and Mac mini cards: lab_hosts.py, each host polled on its own thread)
+    # (its workstation, NAS and Mac mini cards: lab_hosts.py, each host polled on its own thread)
     lab_hub = lab_hub_pkg.build(os.environ, version=version, tablet=tablet, printer=printer, dj=dj,
                                 desk=desk_client, sessions=claude.sessions, led_strip=led_strip,
                                 hosts=lab_hosts.from_env(os.environ),
@@ -720,6 +720,8 @@ def main():
         lab_hub.desk_build = lambda slug, part: (desk_box["view"]._build("project", None, slug, part, fresh=False)
                                                  if desk_box["view"] else {"error": "the desk is off"})
         lab_hub.on_ui({"type": "status", "state": status.state})
+        if ui.last_context:  # how full the context is, if it was told before the hub's tap
+            lab_hub.on_ui(ui.last_context)
         lab_hub.start()
     if tablet:  # after the agent: a note typed on the tablet goes to it
         tablet.set_appy_state(status.state)

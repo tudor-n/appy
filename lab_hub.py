@@ -3,10 +3,13 @@ second screen. It reads one JSON snapshot of what its cards show from the tablet
 GET /api/tablet/hub, and long-polls GET /api/tablet/hub/wait for Appy's state and chat.
 
 Its sources (the printer, the music, the desk, Claude sessions, the strips, Dummy, what's on
-the tablet, and the NAS and the Mac mini from lab_hosts.py's pollers) are read on a background
+the tablet, and the workstation, the NAS and the Mac mini from lab_hosts.py's pollers) are read on a background
 thread, each on its own schedule and in its own try, so a source that's down or slow never
 holds up the others, and a request never waits on one. A source that failed its last read keeps
 its last good value and is listed in `stale`.
+
+The snapshot's `appy` also carries how long Appy has been up and how full his context is (the
+last `context` the overlay was told), so a board that loads has them before the feed says more.
 
 Appy himself on the board is the overlay's twin: `UiFeed` keeps every message the overlay is
 sent (UiBridge.add_tap) for the board to long-poll, GET /api/tablet/hub/ui, and the board's
@@ -53,6 +56,8 @@ WAKE_S = 240.0          # a wake-up still "waking" after this is given up on (it
 # workstation's screen, a "whiteboard" a photo of the lab's whiteboard read by whiteboard/, a
 # "text" what Appy wrote with show_on_tablet. Nothing arrives from the phone yet.
 DROP_FROM = {"look": "workstation", "whiteboard": "whiteboard", "text": "appy"}
+# When Appy started (monotonic), for the board's uptime: main.py imports this module first thing
+STARTED = time.monotonic()
 
 
 class Source:
@@ -122,9 +127,10 @@ class UiFeed:
 class LabHub:
     def __init__(self, sources: dict[str, tuple[Callable[[], object], float] | Callable[[], object]],
                  version: str | None = None, clock: Callable[[], float] = time.time,
-                 monotonic: Callable[[], float] = time.monotonic):
+                 monotonic: Callable[[], float] = time.monotonic, started: float | None = None):
         self.version_name = version or ""
         self.clock, self.monotonic = clock, monotonic
+        self.started = STARTED if started is None else started  # on `monotonic`'s clock
         self._sources = []
         for name, spec in sources.items():
             read, every = spec if isinstance(spec, tuple) else (spec, REFRESH_S)
@@ -133,6 +139,7 @@ class LabHub:
         self.version = 1
         self._state = "idle"
         self._lines: deque[dict] = deque(maxlen=CHAT_LINES)
+        self._context: dict | None = None     # the last UiBridge.context: {tokens, limit}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.feed: UiFeed | None = None          # set by main.py (the overlay's twin)
@@ -180,6 +187,12 @@ class LabHub:
             with self._cond:
                 if payload["state"] != self._state:
                     self._state = payload["state"]
+                    self._changed()
+        elif kind == "context" and isinstance(payload.get("tokens"), int) and isinstance(payload.get("limit"), int):
+            context = {"tokens": payload["tokens"], "limit": payload["limit"]}
+            with self._cond:
+                if context != self._context:
+                    self._context = context
                     self._changed()
         elif kind == "transcript" and payload.get("is_final", True):
             self._line("you", payload.get("text"))
@@ -340,7 +353,8 @@ class LabHub:
 
     def snapshot(self) -> dict:
         with self._cond:
-            appy = {"state": self._state, "lines": list(self._lines), "version": self.version_name}
+            appy = {"state": self._state, "lines": list(self._lines), "version": self.version_name,
+                    "uptime_s": max(0, round(self.monotonic() - self.started)), "context": self._context}
             version = self.version
         cards = {s.name: s.value for s in self._sources if s.good_at is not None}
         stale = [s.name for s in self._sources if not s.ok]
@@ -485,6 +499,61 @@ def agents_card(sessions, now: float) -> list:
     return rows[:AGENTS]
 
 
+ARM_LINKS = ("usb", "wifi", "sim")
+DUMMY_STATE_S = 60.0    # the DUMMY card's /appy/state older than this is asked for again
+
+
+def dummy_card(up: bool, link=None, now: Callable[[], float] = time.monotonic) -> dict:
+    """The DUMMY card: `up` (his server answers a connect), and from the last /appy/state Appy's
+    robot link read (RobotLink.last_state) `uptime_s` (his server.py's), `link` ("usb", "wifi",
+    "sim", or null: lost) and `link_up_s` (since the arm link came up; null when lost or
+    simulated), each counted on from when that state was read. All three are null while he's
+    down, before a state was read, or from a RobotArmControl that doesn't say."""
+    card = {"up": up, "uptime_s": None, "link": None, "link_up_s": None}
+    last = getattr(link, "last_state", None) if up else None
+    if not isinstance(last, tuple) or len(last) != 2:
+        return card
+    st, read_at = last
+    if not isinstance(st, dict) or not isinstance(read_at, (int, float)):
+        return card
+    since = max(0, now() - read_at)
+    count = lambda v: round(v + since) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+    card["uptime_s"] = count(st.get("uptime_s"))
+    card["link"] = st.get("arm_link") if st.get("arm_link") in ARM_LINKS else None
+    card["link_up_s"] = count(st.get("arm_up_s")) if card["link"] else None
+    return card
+
+
+class DummyState:
+    """Keeps the DUMMY card's state from going stale with a RobotArmControl that has no "arm"
+    event (the event pump re-reads it after "live", "arm" and a wake-up or bedtime's "done"):
+    when the link's last state is older than DUMMY_STATE_S, `nudge()` asks his server for
+    /appy/state on a thread of its own (a GET to his server.py, never the arm), at most once per
+    DUMMY_STATE_S, so the hub's thread and a snapshot never wait on it."""
+
+    def __init__(self, link, every_s: float = DUMMY_STATE_S, monotonic: Callable[[], float] = time.monotonic,
+                 spawn: Callable[[Callable[[], None]], None] | None = None):
+        self.link, self.every_s, self.monotonic = link, every_s, monotonic
+        self.spawn = spawn or (lambda fn: threading.Thread(target=fn, daemon=True, name="hub-dummy-state").start())
+        self._asked: float | None = None
+
+    def nudge(self) -> None:
+        now = self.monotonic()
+        last = getattr(self.link, "last_state", None)
+        if isinstance(last, tuple) and now - last[1] < self.every_s:
+            return
+        if self._asked is not None and now - self._asked < self.every_s:
+            return
+        self._asked = now
+        self.spawn(self._ask)
+
+    def _ask(self) -> None:
+        try:
+            self.link.state()
+        except Exception as exc:  # RobotLink never raises; a fake might
+            print(f"[hub] dummy state: {type(exc).__name__}: {exc}")
+
+
 def home_card(led: bool | None, outlets: dict[str, bool | None]) -> dict:
     """The HOME tile's chips: the LED strip and the power strip's outlets (None: unknown)."""
     return {"led": led, "outlets": outlets}
@@ -542,7 +611,15 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
             strip = power_strip.status() if power_strip is not None and names else ""
             return home_card(led, {n: outlet_on(strip, n) for n in names})
         sources["home"] = (home, 30.0)
-    sources["dummy"] = (lambda: {"up": bool(tablet.probe(tablet.dummy_url))}, 15.0)
+    dummy_link = getattr(getattr(robots, "dummy", None), "link", None)
+    dummy_state = DummyState(dummy_link) if dummy_link is not None else None
+
+    def dummy() -> dict:
+        up = bool(tablet.probe(tablet.dummy_url))
+        if up and dummy_state is not None:
+            dummy_state.nudge()  # a minute-old state is asked for again, off this thread
+        return dummy_card(up, dummy_link)
+    sources["dummy"] = (dummy, 15.0)
     store = getattr(tablet, "store", None)
     if store is not None:
         sources["drops"] = (lambda: drops_card(store.shown()), 5.0)

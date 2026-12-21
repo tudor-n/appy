@@ -20,11 +20,23 @@ RETRY_S = 2.0  # the event pump's pause after the robot didn't answer
 # it heard then was said to the Appy before this one, which acted on it (13 Dec: replayed as new
 # orders, the soldering iron went on); a "done" only claims a job of this Appy's (ids only grow)
 FIRST_CONTACT_KEEP = ("done",)
+# events after which the pump reads the robot's /appy/state again, so `last_state` (the Lab Hub's
+# DUMMY card) doesn't go stale: Live switched, the arm link changed ("arm", from a RobotArmControl
+# that reports its runtime), and a wake-up or bedtime finished ("done" with cmd "wake" / "relax")
+STATE_KINDS = ("live", "arm")
+STATE_DONE_CMDS = ("wake", "relax")
+
+
+def changes_state(ev: dict) -> bool:
+    kind = ev.get("kind") if isinstance(ev, dict) else None
+    return kind in STATE_KINDS or (kind == "done" and ev.get("cmd") in STATE_DONE_CMDS)
 
 
 class RobotLink:
-    def __init__(self, name: str, url: str, timeout: float = TIMEOUT_S):
+    def __init__(self, name: str, url: str, timeout: float = TIMEOUT_S,
+                 monotonic: Callable[[], float] = time.monotonic):
         self.name = name
+        self.monotonic = monotonic
         self.url = url.rstrip("/")
         self.timeout = timeout
         # The intents the robot takes as Appy's talk, never as orders (its /appy/state "talk_intents"),
@@ -33,6 +45,10 @@ class RobotLink:
         # Whether Live is on in his app: from the last state read, then his "live" events
         # (Robots.on_dummy_event). None: not known (not read yet, he's gone, or he doesn't say)
         self.live: bool | None = None
+        # The last /appy/state that answered and when (monotonic): (state, at), for the Lab Hub (his
+        # uptime and arm link). Read when Appy asks anyway and after the events that change it
+        # (changes_state); the hub asks again only when it's a minute old. None once he's gone
+        self.last_state: tuple[dict, float] | None = None
 
     def _call(self, method: str, path: str, body: dict | None = None,
               timeout: float | None = None) -> dict | list:
@@ -57,6 +73,7 @@ class RobotLink:
             talk = st.get("talk_intents")
             self.talk_intents = tuple(i for i in talk if isinstance(i, str)) if isinstance(talk, list) else ()
             self.live = st.get("live") if isinstance(st.get("live"), bool) else None
+            self.last_state = (st, self.monotonic())
         return st
 
     def say(self, text: str, need_wake: bool = False, intent: str = "tudor_asked",
@@ -124,6 +141,7 @@ class EventPump:
             self.up = False
             # gone, perhaps for an update: what it takes as talk isn't known until it's back
             self._state_read, self.link.talk_intents, self.link.live = False, (), None
+            self.link.last_state = None
             return False
         was_up, self.up = self.up, True
         events = got.get("events", [])
@@ -151,6 +169,8 @@ class EventPump:
                 self.on_event(ev)
             except Exception as e:  # one bad event mustn't end the pump
                 print(f"[{self.link.name}] event handler failed: {type(e).__name__}: {e}")
+        if any(changes_state(ev) for ev in events):
+            self.link.state()  # Live, the arm link or his wakefulness may have changed
         return True
 
     def _restarted(self, was_up: bool) -> None:

@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.6.2
+- The Lab Hub's Lab screen shows how long each machine has been up, and how busy they are: the CPU, memory, GPU and disk of his workstation, the NAS's CPU and memory, and the Mac mini's disk and CPU. Your own uptime and how full your context is go there too, and Dummy's uptime and how his arm is connected (USB, Wi-Fi or the simulator), when his app says. They're for the board only: you don't see them yourself.
+
 ## jv4.6.1
 - The Lab Hub's Lab screen shows the NAS and the Mac mini for real now: how full the vault share is and how long the NAS has been up, and on the Mac the model that's loaded (and whether it's generating), the GPU and the memory. You don't see these yourself: they're for the board only. When either stops answering, the board shows it off.
 

@@ -35,6 +35,7 @@ class Clock:
 
 def hub(sources, **kw):
     clock = Clock()
+    kw.setdefault("started", clock.t - 3600)  # Appy has been up an hour (on the monotonic clock)
     h = LabHub(sources, clock=lambda: 1_000_000 + clock.t, monotonic=clock, **kw)
     return h, clock
 
@@ -46,7 +47,29 @@ class SnapshotTests(unittest.TestCase):
         snap = h.snapshot()
         self.assertEqual(snap["cards"], {"printer": {"percent": 46}, "music": None})
         self.assertEqual(snap["stale"], [])
-        self.assertEqual(snap["appy"], {"state": "idle", "lines": [], "version": "jv4.5.7"})
+        self.assertEqual(snap["appy"], {"state": "idle", "lines": [], "version": "jv4.5.7",
+                                        "uptime_s": 3600, "context": None})
+
+    def test_appys_uptime_counts_on(self):
+        h, clock = hub({})
+        before = h.snapshot()["appy"]["uptime_s"]
+        clock.t += 90
+        self.assertEqual(h.snapshot()["appy"]["uptime_s"], before + 90)
+
+    def test_the_context_is_the_last_one_the_overlay_was_told(self):
+        ui = UiBridge()
+        h, _ = hub({})
+        ui.add_tap(h.on_ui)
+        v = h.snapshot()["v"]
+        ui.context(41250, 98000)
+        snap = h.snapshot()
+        self.assertEqual(snap["appy"]["context"], {"tokens": 41250, "limit": 98000})
+        self.assertGreater(snap["v"], v)  # the board fetches it again
+        v = snap["v"]
+        ui.context(41250, 98000)  # the same again: nothing new
+        self.assertEqual(h.snapshot()["v"], v)
+        h.on_ui({"type": "context", "tokens": "lots"})  # not the overlay's shape: ignored
+        self.assertEqual(h.snapshot()["appy"]["context"], {"tokens": 41250, "limit": 98000})
 
     def test_a_source_is_read_on_its_own_schedule(self):
         reads = []
@@ -217,6 +240,89 @@ class FakeTablet:
         return True
 
 
+class DummyCardTests(unittest.TestCase):
+    def link(self, state, read_at=100.0):
+        return SimpleNamespace(last_state=(state, read_at) if state is not None else None)
+
+    def test_his_uptime_and_arm_link_count_on_from_the_last_state_read(self):
+        link = self.link({"live": True, "uptime_s": 3600, "arm_link": "usb", "arm_up_s": 600})
+        card = lab_hub.dummy_card(True, link, now=lambda: 130.4)
+        self.assertEqual(card, {"up": True, "uptime_s": 3630, "link": "usb", "link_up_s": 630})
+
+    def test_a_lost_or_simulated_arm(self):
+        lost = self.link({"uptime_s": 50, "arm_link": None, "arm_up_s": None})
+        self.assertEqual(lab_hub.dummy_card(True, lost, now=lambda: 100.0),
+                         {"up": True, "uptime_s": 50, "link": None, "link_up_s": None})
+        sim = self.link({"uptime_s": 50, "arm_link": "sim", "arm_up_s": None})
+        self.assertEqual(lab_hub.dummy_card(True, sim, now=lambda: 100.0)["link"], "sim")
+        odd = self.link({"uptime_s": "a while", "arm_link": "bluetooth", "arm_up_s": 5})
+        self.assertEqual(lab_hub.dummy_card(True, odd, now=lambda: 100.0),
+                         {"up": True, "uptime_s": None, "link": None, "link_up_s": None})
+
+    def test_nothing_known_is_null(self):
+        nothing = {"up": True, "uptime_s": None, "link": None, "link_up_s": None}
+        self.assertEqual(lab_hub.dummy_card(True, None), nothing)  # no robots
+        self.assertEqual(lab_hub.dummy_card(True, self.link(None, None)), nothing)  # not read yet
+        self.assertEqual(lab_hub.dummy_card(True, self.link({"live": True})), {**nothing})  # an older one
+        down = lab_hub.dummy_card(False, self.link({"uptime_s": 9, "arm_link": "usb", "arm_up_s": 1}))
+        self.assertEqual(down, {**nothing, "up": False})
+
+    def test_build_reads_the_robots_link(self):
+        link = self.link({"uptime_s": 10, "arm_link": "wifi", "arm_up_s": 4}, read_at=time.monotonic())
+        link.state = mock.Mock(side_effect=AssertionError("a fresh state isn't asked for again"))
+        robots = SimpleNamespace(dummy=SimpleNamespace(link=link))
+        h = lab_hub.build({}, version="jv", tablet=FakeTablet(), robots=robots, parse=BuildTests.parse)
+        h.refresh(force=True)
+        card = h.snapshot()["cards"]["dummy"]
+        self.assertEqual((card["link"], card["uptime_s"] >= 10), ("wifi", True))
+
+    def test_build_asks_for_a_stale_state_off_the_hubs_thread(self):
+        asked = threading.Event()
+        link = self.link({"uptime_s": 10, "arm_link": "usb", "arm_up_s": 4},
+                         read_at=time.monotonic() - lab_hub.DUMMY_STATE_S - 1)
+        link.state = lambda: asked.set() or {"live": True}
+        robots = SimpleNamespace(dummy=SimpleNamespace(link=link))
+        h = lab_hub.build({}, version="jv", tablet=FakeTablet(), robots=robots, parse=BuildTests.parse)
+        h.refresh(force=True)
+        self.assertTrue(asked.wait(2))
+
+
+class DummyStateTests(unittest.TestCase):
+    """An older RobotArmControl has no "arm" event: a minute-old state is asked for again."""
+
+    def setUp(self):
+        self.now = [1000.0]
+        self.spawned = []
+        self.link = SimpleNamespace(last_state=None, state=mock.Mock(return_value={}))
+        self.ds = lab_hub.DummyState(self.link, every_s=60.0, monotonic=lambda: self.now[0],
+                                     spawn=self.spawned.append)
+
+    def test_a_fresh_state_is_left_alone(self):
+        self.link.last_state = ({"arm_link": "usb"}, 990.0)
+        self.ds.nudge()
+        self.assertEqual(self.spawned, [])
+
+    def test_a_stale_or_missing_state_is_asked_for_once_a_minute(self):
+        self.ds.nudge()  # none read yet
+        self.assertEqual(len(self.spawned), 1)
+        self.spawned[0]()
+        self.link.state.assert_called_once()
+        self.now[0] += 30
+        self.ds.nudge()  # his server didn't answer (still none): not again within the minute
+        self.assertEqual(len(self.spawned), 1)
+        self.link.last_state = ({"arm_link": "usb"}, 900.0)
+        self.now[0] += 31
+        self.ds.nudge()
+        self.assertEqual(len(self.spawned), 2)
+
+    def test_a_failing_ask_is_printed_not_raised(self):
+        self.link.state = mock.Mock(side_effect=RuntimeError("boom"))
+        self.ds.nudge()
+        with mock.patch("builtins.print") as out:
+            self.spawned[0]()
+        self.assertIn("boom", out.call_args.args[0])
+
+
 class BuildTests(unittest.TestCase):
     parse = (lambda js: json.loads(js).get("on"), lambda js, n: json.loads(js)["outlets"].get(n))
 
@@ -239,7 +345,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(sorted(cards), ["dummy", "home", "printer", "strip"])
         self.assertEqual(cards["strip"], {"can_switch": True, "switching": {}, "error": None})
         self.assertEqual(cards["home"], {"led": True, "outlets": {"usb": True, "dummy": False}})
-        self.assertEqual(cards["dummy"], {"up": True})
+        self.assertEqual(cards["dummy"], {"up": True, "uptime_s": None, "link": None, "link_up_s": None})
         self.assertNotIn("plate", cards["printer"])  # a printer without detail(): the old card
         printer.detail = lambda: {"plate": 2, "nozzle_mm": 0.4}
         h = lab_hub.build({}, version="jv", tablet=FakeTablet(), printer=printer, parse=self.parse)
