@@ -248,5 +248,17 @@ class ProtocolDriftTests(unittest.TestCase):
                          {"overview", "spec", "tasks", "journal", "notes"})
 
 
+    def test_screenshot_item_matches_rust(self):
+        from screenshots import library
+
+        self.assertEqual(rust_struct_fields("ScreenshotItem"), set(library.ITEM_FIELDS))
+
+    def test_screenshot_sources_and_targets(self):
+        import ui_bridge
+        from screenshots.library import LABELS
+
+        self.assertLessEqual(set(LABELS), set(rust_enum("ShotSource").values()))
+        self.assertEqual(set(rust_enum("SendTarget").values()), set(ui_bridge.SEND_TO))
+
 if __name__ == "__main__":
     unittest.main()

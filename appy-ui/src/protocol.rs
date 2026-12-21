@@ -209,6 +209,68 @@ pub enum BackendEvent {
         #[serde(default)]
         at: String,
     },
+    /// Open the screenshots card, or refresh it in place (screenshots/panel.py): the
+    /// list, newest first, and the thumbnail selected in it.
+    Screenshots {
+        items: Vec<ScreenshotItem>,
+        #[serde(default)]
+        selected: Option<String>,
+    },
+    /// The screenshots card was asked to close.
+    ScreenshotsClose,
+    /// A screenshot dropped onto a target landed there, or why not (`error`).
+    ScreenshotSent {
+        id: String,
+        to: SendTarget,
+        #[serde(default)]
+        error: Option<String>,
+    },
+}
+
+/// One screenshot in the panel (`ITEM_FIELDS` in screenshots/library.py). The overlay
+/// runs on the brain's machine: `path` and `thumb` are local files it reads itself.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ScreenshotItem {
+    pub id: String,
+    pub source: ShotSource,
+    /// What the tile says it is ("Screenshot", "Appy", "Whiteboard", "Smartboard").
+    pub label: String,
+    /// The tooltip (a file name, a caption).
+    pub title: String,
+    /// When it was taken (Unix seconds).
+    pub at: i64,
+    /// The full image: copied on a click, dragged out.
+    pub path: String,
+    /// A small JPEG; "" until the brain has made it (a later list carries it).
+    #[serde(default)]
+    pub thumb: String,
+}
+
+/// Where a screenshot came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShotSource {
+    /// Tudor's own screenshots folder.
+    Mine,
+    /// What Appy took when asked to look.
+    Look,
+    /// A camera photo of the physical whiteboard.
+    Whiteboard,
+    /// A page sent back from the Lab Hub's smartboard.
+    Smartboard,
+    /// Anything newer than this UI: shown with its label like the rest.
+    #[serde(other)]
+    Other,
+}
+
+/// Where a screenshot can be sent (`ui_bridge.SEND_TO`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendTarget {
+    /// The Lab Hub's board on the TV.
+    Smartboard,
+    /// The workbench tablet.
+    Tablet,
 }
 
 /// What a desk pill reports (`DESK_KINDS` in desk_view.py).
@@ -520,6 +582,12 @@ pub enum ClientEvent {
     },
     /// The Claude usage card was clicked away, so the backend knows it's no longer up.
     UsageCardClosed,
+    /// A thumbnail was clicked: it's the selected one (the overlay copies the image itself).
+    ScreenshotSelect { id: String },
+    /// A thumbnail was dropped onto the Smartboard or Tablet target.
+    ScreenshotSend { id: String, to: SendTarget },
+    /// The screenshots card's ✕ closed it.
+    ScreenshotsClosed,
 }
 
 /// Snapshot served to the panel pill at `GET /state`.
@@ -1008,6 +1076,47 @@ mod tests {
         assert!(matches!(ev, BackendEvent::UsageCardClose));
         let json = serde_json::to_string(&ClientEvent::UsageCardClosed).unwrap();
         assert_eq!(json, r#"{"type":"usage_card_closed"}"#);
+    }
+
+    #[test]
+    fn screenshots_messages_parse() {
+        let json = r#"{"type":"screenshots","items":[
+            {"id":"m-1","source":"mine","label":"Screenshot","title":"cad","at":100,"path":"/x/a.png","thumb":""},
+            {"id":"a-2","source":"look","label":"Appy","title":"a look","at":90,"path":"/x/b.jpg"},
+            {"id":"p-3","source":"phone","label":"Phone","title":"?","at":80,"path":"/x/c.png","thumb":"/t/c.jpg"}
+        ],"selected":null}"#;
+        let BackendEvent::Screenshots { items, selected } = serde_json::from_str(json).unwrap() else {
+            panic!("not a screenshots list");
+        };
+        assert_eq!(selected, None);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].source, ShotSource::Mine);
+        assert_eq!(items[0].thumb, "");
+        assert_eq!(items[1].thumb, "");
+        assert_eq!(items[1].source, ShotSource::Look);
+        assert_eq!(items[2].source, ShotSource::Other);
+        assert_eq!(items[0].at, 100);
+        let ev: BackendEvent = serde_json::from_str(r#"{"type":"screenshots_close"}"#).unwrap();
+        assert!(matches!(ev, BackendEvent::ScreenshotsClose));
+        let json = r#"{"type":"screenshot_sent","id":"m-1","to":"tablet","error":null}"#;
+        let BackendEvent::ScreenshotSent { id, to, error } = serde_json::from_str(json).unwrap() else {
+            panic!("not screenshot_sent");
+        };
+        assert_eq!((id.as_str(), to, error), ("m-1", SendTarget::Tablet, None));
+    }
+
+    #[test]
+    fn screenshot_client_events_serialize() {
+        let v = serde_json::to_value(ClientEvent::ScreenshotSend {
+            id: "m-1".into(),
+            to: SendTarget::Smartboard,
+        })
+        .unwrap();
+        assert_eq!(v, serde_json::json!({"type":"screenshot_send","id":"m-1","to":"smartboard"}));
+        let v = serde_json::to_value(ClientEvent::ScreenshotsClosed).unwrap();
+        assert_eq!(v, serde_json::json!({"type":"screenshots_closed"}));
+        let v = serde_json::to_value(ClientEvent::ScreenshotSelect { id: "m-1".into() }).unwrap();
+        assert_eq!(v, serde_json::json!({"type":"screenshot_select","id":"m-1"}));
     }
 
     #[test]
