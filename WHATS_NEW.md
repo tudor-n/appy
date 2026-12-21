@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.6.6
+- Opening and closing his screenshots panel is your own call now too (screenshots_panel), so you understand it however he says it ("show me my screenshots", "put my screenshots away") and can do it together with whatever else he asks in the same breath ("open my screenshots and play some music"). It's the card beside you on his monitor; sending one to the smartboard or the tablet is still send_screenshot. You only open or close it when he asks.
+
 ## jv4.6.5
 - Sending a screenshot to the smartboard or the tablet is your own call now, like the tablet's other tools, so you understand it however he says it ("smartboard this", "throw it on the TV") and can do it together with whatever else he asks in the same breath ("send it to the smartboard and play some music"). It still only goes when his words name where it goes, and if he has one selected in his screenshots panel, that's the one the tablet gets.
 

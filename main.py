@@ -32,7 +32,6 @@ from presence.turns import READS, printer_busy, set_usb_things, usb_things
 import lab_hub as lab_hub_pkg
 import lab_hosts
 import screenshots as shots_pkg
-from screenshots.voice import route as shots_route
 import tablet as tablet_pkg
 from tablet.clipboard import Copyable, Klipper
 from tablet.mermaid import Diagrams, llm_fixer
@@ -1032,12 +1031,11 @@ def main():
             else:
                 print(f"You (UI): {user_input}")
 
-            # "pair the tablet", "copy that", "put it away" (the usage card), "open my screenshots":
-            # done in code, said as a ready-made line ("show my usage" is a model turn: claude_usage,
-            # forced)
+            # "pair the tablet", "copy that", "put it away" (the usage card): done in code, said as
+            # a ready-made line ("show my usage" is a model turn: claude_usage, forced; "open my
+            # screenshots" one too: screenshots_panel, never forced)
             if (tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
-                    ready := claude.route(user_input, tools.pinned_expression() or "neutral")) or (
-                    shots and (ready := shots_route(user_input, shots.panel))):
+                    ready := claude.route(user_input, tools.pinned_expression() or "neutral")):
                 turn_times["user"] = time.monotonic()
                 say_ready(user_input, *ready, source=source)
                 continue

@@ -547,7 +547,8 @@ look, the whiteboard photos, and the pages sent back from the Lab Hub's smartboa
 (`~/Pictures/Smartboard`, `APPY_SMARTBOARD_DIR`, kept forever).
 
 - **The panel:** "open my screenshots" shows it as a card in the overlay, "close the
-  screenshots" (or its ✕) hides it. A click selects a screenshot and copies it; drag one into
+  screenshots" (or its ✕) hides it. The model opens and closes it however it's said, and along
+  with anything else in the same breath ("open my screenshots and play some music"). A click selects a screenshot and copies it; drag one into
   another app, or onto the Smartboard or Tablet target that shows during a drag.
 - **Sending:** "send it over to the smartboard" (the Lab Hub's board on the TV) or "...to the
   tablet": the selected one, else the screen as it is now, else the last look (with its age).

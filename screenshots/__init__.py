@@ -4,9 +4,8 @@ panel, and sending any of them to the smartboard or the tablet when he asks.
 
 `library.py` (the sources, ids, thumbnails, board copies, the sent log and the board's strip),
 `thumbs.py` (fitted copies), `smartboard.py` (pushes the board acknowledges), `send.py` (one send
-for voice, click+voice and a drag), `panel.py` (the overlay card's state), `voice.py` ("open my
-screenshots", "close the screenshots"). `build()` wires it into Appy (APPY_SCREENSHOTS=0 turns it
-off); `Screenshots.attach_hub` into the Lab Hub. Tudor's screenshot folder is read only."""
+for voice, click+voice and a drag), `panel.py` (the overlay card's state; by voice the model's
+`tools.screenshots_panel`). `build()` wires it into Appy (APPY_SCREENSHOTS=0 turns it off); `Screenshots.attach_hub` into the Lab Hub. Tudor's screenshot folder is read only."""
 from __future__ import annotations
 
 import threading

@@ -1,6 +1,6 @@
-"""Screenshots by voice (screenshots/voice.py, tools.send_screenshot): opening and closing the panel,
-and sending to the smartboard or the tablet only when Tudor's turn names the place. The model picks
-send_screenshot (no forced route), so it can go with other calls in the same turn.
+"""Screenshots by voice (tools.screenshots_panel, tools.send_screenshot): opening and closing the
+panel, and sending to the smartboard or the tablet only when Tudor's turn names the place. The model
+picks both (no forced route, no ready-made line), so they go with other calls in the same turn.
 A fake looker, a real Tablet, Library and Panel on temp dirs, a recording fake smartboard."""
 import json
 import os
@@ -19,7 +19,6 @@ from screenshots import BOARD_FULL_TURN, GOT_PAGE_TURN
 from screenshots.library import Library
 from screenshots.panel import Panel
 from screenshots.send import Sender
-from screenshots.voice import route
 from tablet.hub import Tablet
 from tests.test_screenshots_library import png
 from tests.test_screenshots_panel import FakeSmartboard, FakeUi
@@ -70,24 +69,69 @@ class VoiceCase(unittest.TestCase):
         return json.loads(tools.run_tool("send_screenshot", json.dumps({"to": to})))
 
 
-class RouteTests(VoiceCase):
-    def test_open_and_close_phrasings(self):
-        for said in ("open my screenshots", "Appy, show me my screenshots please",
-                     "bring up the screenshots panel", "where are my screenshots?"):
-            self.panel.closed()
-            self.assertEqual(route(said, self.panel), ("There aren't any screenshots yet.", "neutral"), said)
-            self.assertTrue(self.panel.is_open, said)
+class PanelTests(VoiceCase):
+    def panel_call(self, said, open=True):
+        tools.new_turn(said)
+        return json.loads(tools.run_tool("screenshots_panel", json.dumps({"open": open})))
+
+    def test_open_and_close(self):
+        self.assertEqual(self.panel_call("show my screenshots"),
+                         {"open": True, "count": 0, "note": "There aren't any screenshots yet."})
+        self.assertTrue(self.panel.is_open)
+        self.assertEqual(self.ui.sent[-1], ("screenshots", [], None))
         self.file()
+        self.file("second.png", mtime=200.0)
         self.panel.closed()
-        self.assertEqual(route("pull up my screenshots", self.panel), ("Here are your screenshots.", "happy"))
-        for said in ("close the screenshots", "put my screenshots away", "hide the screenshots panel"):
-            self.panel.open()
-            self.assertEqual(route(said, self.panel), ("Put away.", "neutral"), said)
-            self.assertFalse(self.panel.is_open, said)
-        self.assertEqual(route("close my screenshots", self.panel), ("They're already put away.", "neutral"))
-        for said in ("take a screenshot", "what's in my screenshots folder called?", "close the desk",
-                     "send my screenshots to the smartboard"):
-            self.assertIsNone(route(said, self.panel), said)
+        result = self.panel_call("pull up my screenshots and play some music")
+        self.assertEqual((result["open"], result["count"]), (True, 2))
+        self.assertIn("2 screenshots", result["note"])
+        self.assertTrue(self.panel.is_open)
+        self.assertEqual(self.panel_call("put them away", open=False), {"open": False, "note": "Put away."})
+        self.assertFalse(self.panel.is_open)
+        self.assertEqual(self.panel_call("close my screenshots", open=False),
+                         {"open": False, "note": "It was already put away."})
+        self.assertEqual(tools._turn["tools"], ["screenshots_panel"])
+
+    def test_closing_forgets_the_selection(self):
+        item = self.file()
+        self.panel_call("open my screenshots")
+        self.panel.select(item)
+        self.panel_call("hide the screenshots", open=False)
+        self.assertIsNone(self.panel.selected_id())
+
+    def test_a_string_argument(self):
+        """A model that writes the boolean as a string still gets what it meant."""
+        tools.new_turn("close the screenshots")
+        self.panel.open()
+        tools.run_tool("screenshots_panel", '{"open": "false"}')
+        self.assertFalse(self.panel.is_open)
+        tools.run_tool("screenshots_panel", '{"open": "true"}')
+        self.assertTrue(self.panel.is_open)
+
+    def test_self_started_turns_never_open_it(self):
+        tools.new_turn("open my screenshots")
+        # GOT_PAGE_TURN names his screenshots panel, but a self-started turn has no words of his
+        self.assertIn("screenshots panel", GOT_PAGE_TURN)
+        tools.new_turn("")
+        for open_ in (True, False):
+            result = json.loads(tools.run_tool("screenshots_panel", json.dumps({"open": open_})))
+            self.assertIn("error", result, open_)
+        self.assertFalse(self.panel.is_open)
+        self.assertNotIn("screenshots", [m[0] for m in self.ui.sent])
+        self.panel.open()
+        self.assertIn("error", json.loads(tools.run_tool("screenshots_panel", '{"open": false}')))
+        self.assertTrue(self.panel.is_open)  # nor closed
+
+    def test_off(self):
+        tools.set_screenshots(None)
+        self.assertEqual(self.panel_call("open my screenshots"), {"error": "Screenshots aren't set up."})
+
+    def test_the_route_is_gone(self):
+        """No ready-made line any more: main hands the turn to the model."""
+        import main
+        self.assertFalse(hasattr(main, "shots_route"))
+        with self.assertRaises(ImportError):
+            import screenshots.voice  # noqa: F401
 
 
 class DJ:
@@ -196,6 +240,76 @@ class ForcedTests(VoiceCase):
                          "skip this song and throw it on the smart-board"):
                 for strict in (False, True):
                     self.assertIsNone(self.forced(said, strict), (said, strict))
+
+
+class PanelForcedTests(VoiceCase):
+    """No forced route takes a turn that names his screenshots now: the model opens or closes the
+    panel (screenshots_panel) and does whatever else the turn asks."""
+    PANEL = (
+        "show my screenshots", "show me my screenshots", "open my screenshots", "open up my screenshots",
+        "Appy, show me my screenshots please", "pull up my screenshots", "bring up the screenshots panel",
+        "where are my screenshots?", "look at my screenshots", "open screenshots", "open the screenshot panel",
+        "close the screenshots", "close my screenshots", "hide the screenshots panel", "put my screenshots away",
+        "open my screenshots and play some music", "play some music and open my screenshots",
+        "play some lofi and show me my screenshots", "skip this song and show my screenshots",
+        "close the screenshots and play some music", "what's the weather tomorrow and open my screenshots",
+        "open my screenshots and what's the weather tomorrow", "check the print and pull up my screenshots",
+        "close the screenshots and look at this", "look at this and open my screenshots",
+        "open my screenshots and remind me at 6 to call mom",
+        "remind me at 6 to call mom and open my screenshots",
+    )
+
+    def setUp(self):
+        super().setUp()
+        tools.set_dj(DJ())
+        # the worst case for "open my screenshots": an app the index would open on that name, and
+        # one open that it would close
+        apps = SimpleNamespace(watching=True, index=SimpleNamespace(confident=lambda name: True),
+                               is_open=lambda name, strong=False: True)
+        tools.set_apps(apps)
+        desk = SimpleNamespace(open_spec=lambda: None)
+        printer = SimpleNamespace(summary=lambda: "")
+        for name, fake in (("_desk", desk), ("_printer", printer), ("_whiteboard", object())):
+            patch = mock.patch.object(tools, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def tearDown(self):
+        tools.set_dj(None)
+        tools.set_apps(None)
+        super().tearDown()
+
+    def forced(self, said, strict=False):
+        return tools.forced_call(said, frozenset(), strict_music=strict)
+
+    def test_nothing_forces_a_panel_turn(self):
+        for said in self.PANEL:
+            for strict in (False, True):
+                call = self.forced(said, strict)
+                self.assertIsNone(call, (said, strict, call and call.name))
+
+    def test_what_took_them_before(self):
+        """Without screenshots (no panel tool), these turns go where they always went: the music,
+        the weather and the apps routes took them."""
+        tools.set_screenshots(None)
+        self.assertEqual(self.forced("play some music and open my screenshots").name, "play_music")
+        self.assertEqual(self.forced("what's the weather tomorrow and open my screenshots").name, "get_weather")
+        self.assertEqual(self.forced("open my screenshots").name, "apps")
+        self.assertEqual(self.forced("close the screenshots").name, "apps")
+
+    def test_the_others_on_their_own_are_still_forced(self):
+        self.assertEqual(self.forced("play some music").name, "play_music")
+        self.assertEqual(self.forced("what's the weather tomorrow").name, "get_weather")
+        self.assertEqual(self.forced("look at this").name, "look")
+        self.assertEqual(self.forced("open the slicer").name, "apps")
+        self.assertEqual(self.forced("show me the last screenshot"), None)
+
+    def test_a_panel_for_later_keeps_its_route(self):
+        """Opening the panel inside a clause for later isn't an ask now: the reminder is forced."""
+        for said in ("remind me tomorrow to open my screenshots",
+                     "remind me in 20 minutes to look at my screenshots"):
+            call = self.forced(said)
+            self.assertEqual(call and call.name, "desk_add", said)
 
 
 class SendTests(VoiceCase):
@@ -435,6 +549,13 @@ class SendTests(VoiceCase):
         self.assertEqual(schema["parameters"]["required"], ["to"])
         self.assertLess(len(schema["description"]), 400)
         self.assertIn("send_screenshot", tools.TOOL_MAP)
+        panel = tools.SCREENSHOT_TOOL_SCHEMAS[1]["function"]
+        self.assertEqual(panel["name"], "screenshots_panel")
+        self.assertEqual(panel["parameters"]["properties"]["open"]["type"], "boolean")
+        self.assertEqual(panel["parameters"]["required"], ["open"])
+        self.assertLess(len(panel["description"]), 400)
+        self.assertIn("screenshots_panel", tools.TOOL_MAP)
+        self.assertEqual(len(tools.SCREENSHOT_TOOL_SCHEMAS), 2)
 
 
 if __name__ == "__main__":
