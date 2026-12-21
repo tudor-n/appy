@@ -21,6 +21,7 @@ use crate::mascot;
 use crate::card::{CardKind, CardShell, CARD_SIZE};
 use crate::desk::DeskCardUi;
 use crate::music::MusicCard;
+use crate::shots::ShotsCardUi;
 use crate::usage::UsageCardUi;
 use crate::weather::WeatherCard;
 
@@ -51,12 +52,16 @@ pub struct Ui {
     pub desk: DeskCardUi,
     /// Claude's plan usage: placed by tick.rs beside the others.
     pub usage: UsageCardUi,
+    /// Appy's screenshots: placed by tick.rs further out, like the desk card.
+    pub shots: ShotsCardUi,
     shell_pos: Rc<Cell<(i32, i32)>>,
     /// The shell's rect (x, y, w, h) in the last layout. Widget bounds on the stage are
     /// from that layout, which lags `shell_pos` by a frame while the shell moves.
     shell_laid_out: Rc<Cell<(i32, i32, i32, i32)>>,
-    card_pos: [Rc<Cell<(i32, i32)>>; 4],
+    card_pos: [Rc<Cell<(i32, i32)>>; 5],
     memory_pos: Rc<Cell<(i32, i32)>>,
+    /// The screenshots card's drop targets (`ShotsCardUi::targets`).
+    shot_targets_pos: Rc<Cell<(i32, i32)>>,
     /// Rewritten every frame while wobbling; layered above the static stylesheet.
     pub wobble_css: CssProvider,
 }
@@ -112,6 +117,7 @@ impl Ui {
         let music_card = MusicCard::new();
         let desk = DeskCardUi::new();
         let usage = UsageCardUi::new();
+        let shots = ShotsCardUi::new();
 
         let filler = GtkBox::new(Orientation::Vertical, 0);
         filler.set_hexpand(true);
@@ -126,21 +132,27 @@ impl Ui {
         stage.add_overlay(&music_card.shell.root);
         stage.add_overlay(&desk.shell.root);
         stage.add_overlay(&usage.shell.root);
+        stage.add_overlay(&shots.shell.root);
         stage.add_overlay(&memory.root);
+        // above everything: it shows only during a drag, over whatever is beside the card
+        stage.add_overlay(&shots.targets);
 
         let shell_pos = Rc::new(Cell::new((0, 0)));
         let shell_laid_out = Rc::new(Cell::new((0, 0, 0, 0)));
-        let card_pos: [Rc<Cell<(i32, i32)>>; 4] = Default::default();
+        let card_pos: [Rc<Cell<(i32, i32)>>; 5] = Default::default();
         let memory_pos = Rc::new(Cell::new((0, 0)));
+        let shot_targets_pos = Rc::new(Cell::new((0, 0)));
         stage.connect_get_child_position({
-            let (root, card_root, music_root, desk_root, usage_root, memory_root) = (
+            let (root, card_root, music_root, desk_root, usage_root, shots_root, memory_root) = (
                 root.clone(),
                 card.shell.root.clone(),
                 music_card.shell.root.clone(),
                 desk.shell.root.clone(),
                 usage.shell.root.clone(),
+                shots.shell.root.clone(),
                 memory.root.clone(),
             );
+            let (targets_root, shot_targets_pos) = (shots.targets.clone(), shot_targets_pos.clone());
             let (shell_pos, card_pos, memory_pos) =
                 (shell_pos.clone(), card_pos.clone(), memory_pos.clone());
             let shell_laid_out = shell_laid_out.clone();
@@ -155,14 +167,19 @@ impl Ui {
                     card_pos[CardKind::Desk.index()].get()
                 } else if child == usage_root.upcast_ref::<gtk4::Widget>() {
                     card_pos[CardKind::Usage.index()].get()
+                } else if child == shots_root.upcast_ref::<gtk4::Widget>() {
+                    card_pos[CardKind::Screenshots.index()].get()
                 } else if child == memory_root.upcast_ref::<gtk4::Widget>() {
                     memory_pos.get()
+                } else if child == targets_root.upcast_ref::<gtk4::Widget>() {
+                    shot_targets_pos.get()
                 } else {
                     return None;
                 };
                 if child == memory_root.upcast_ref::<gtk4::Widget>()
                     || child == desk_root.upcast_ref::<gtk4::Widget>()
                     || child == usage_root.upcast_ref::<gtk4::Widget>()
+                    || child == shots_root.upcast_ref::<gtk4::Widget>()
                 {
                     let (w, h) = natural_height_size(child);
                     return Some(Rectangle::new(x, y, w, h));
@@ -192,10 +209,12 @@ impl Ui {
             music_card,
             desk,
             usage,
+            shots,
             shell_pos,
             shell_laid_out,
             card_pos,
             memory_pos,
+            shot_targets_pos,
             wobble_css,
         }
     }
@@ -218,6 +237,7 @@ impl Ui {
             CardKind::Music => &self.music_card.shell,
             CardKind::Desk => &self.desk.shell,
             CardKind::Usage => &self.usage.shell,
+            CardKind::Screenshots => &self.shots.shell,
         }
     }
 
@@ -232,6 +252,10 @@ impl Ui {
                 let (w, h) = natural_height_size(self.usage.shell.root.upcast_ref());
                 (w as f64, h as f64)
             }
+            CardKind::Screenshots => {
+                let (w, h) = natural_height_size(self.shots.shell.root.upcast_ref());
+                (w as f64, h as f64)
+            }
             _ => (CARD_SIZE, CARD_SIZE),
         }
     }
@@ -241,6 +265,20 @@ impl Ui {
         if self.card_pos[kind.index()].replace(pos) != pos {
             self.stage.queue_allocate();
         }
+    }
+
+    /// Place the screenshots card's drop targets.
+    pub fn move_shot_targets(&self, (x, y): (f64, f64)) {
+        let pos = (x.round() as i32, y.round() as i32);
+        if self.shot_targets_pos.replace(pos) != pos {
+            self.stage.queue_allocate();
+        }
+    }
+
+    /// The drop targets' size as laid out.
+    pub fn shot_targets_size(&self) -> (f64, f64) {
+        let (minimum, _) = self.shots.targets.preferred_size();
+        (minimum.width() as f64, minimum.height() as f64)
     }
 
     pub fn move_memory(&self, (x, y): (f64, f64)) {
@@ -447,6 +485,10 @@ impl Ui {
         }
         if self.memory.is_shown() {
             rects.extend(self.bounds_of(self.memory.root.upcast_ref()));
+        }
+        // the drop targets catch the drag only while one is under way
+        if self.shots.is_dragging() {
+            rects.extend(self.bounds_of(self.shots.targets.upcast_ref()));
         }
         rects
     }

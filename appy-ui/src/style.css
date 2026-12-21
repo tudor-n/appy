@@ -539,6 +539,131 @@ button.desk-row.struck .desk-text {
     background-color: rgba(0, 0, 0, 0.36);
 }
 
+/* The screenshots card (shots.rs): the cards' colours and pop-in, a header and a grid of
+   thumbnails */
+.shots-card {
+    padding: 12px 12px 10px 12px;
+}
+.shots-header {
+    margin: 0 2px 8px 4px;
+}
+.shots-title {
+    color: #000000;
+    font-family: "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+}
+.shots-count {
+    color: #636366;
+    font-size: 12px;
+    font-weight: 600;
+}
+.shots-toast {
+    color: #000000;
+    background-color: rgba(0, 0, 0, 0.06);
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+button.shots-close {
+    background-image: none;
+    background-color: transparent;
+    color: #636366;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    border-radius: 999px;
+    min-height: 0;
+    min-width: 0;
+    margin: -2px -4px -2px 0;
+    padding: 1px 7px;
+    font-size: 12px;
+    font-weight: 600;
+    transition: background-color 160ms ease, color 160ms ease;
+}
+button.shots-close:hover {
+    background-color: rgba(0, 0, 0, 0.08);
+    color: #000000;
+}
+
+/* The grid: three thumbnails a row, a grey placeholder until each one loads; the
+   selected one ringed */
+.shots-grid flowboxchild {
+    padding: 0;
+    background: none;
+    outline: none;
+}
+.shot-thumb {
+    background-color: rgba(0, 0, 0, 0.10);
+    border-radius: 8px;
+}
+.shot:hover .shot-thumb {
+    opacity: 0.88;
+}
+.shot-ring {
+    border-radius: 8px;
+    border: 2px solid transparent;
+}
+.shot.selected .shot-ring {
+    border-color: #0a84ff;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.7);
+}
+.shot-meta {
+    color: #636366;
+    font-size: 10px;
+    font-weight: 500;
+    margin: 0 2px;
+}
+.shot.selected .shot-meta {
+    color: #000000;
+}
+.shots-empty {
+    color: #8e8e93;
+    font-size: 11px;
+    font-weight: 500;
+    margin: 6px 0 4px 0;
+}
+.shots-card scrollbar slider {
+    min-width: 4px;
+    min-height: 24px;
+    border: none;
+    border-radius: 999px;
+    background-color: rgba(0, 0, 0, 0.22);
+}
+
+/* While a thumbnail is dragged: the Smartboard and Tablet targets in a strip of their
+   own just above the card (never over a thumbnail), faded in (opacity only) */
+.shots-targets {
+    opacity: 0;
+    padding: 8px;
+    border-radius: 22px;
+    background-color: rgba(232, 230, 230, 0.91);
+    transition: opacity 160ms ease;
+}
+.shots-targets.dragging {
+    opacity: 1;
+}
+.shots-target {
+    min-height: 52px;
+    border-radius: 14px;
+    background-color: rgba(36, 38, 38, 0.86);
+    border: 2px dashed rgba(255, 255, 255, 0.35);
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+.shots-target.over {
+    background-color: rgba(10, 132, 255, 0.92);
+    border-color: #ffffff;
+}
+.shots-target-name {
+    color: #ffffff;
+    font-family: "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
 /* Memory review panel: what the consolidator learned, floating above (or below) the
    chat. One proposal per page; fades in with the chat. */
 .memory-panel {

@@ -49,7 +49,7 @@ pub struct SharedState {
     pub blink: Blink,
     /// The pop-out cards while they're on screen, by `CardKind::index` (weather, music,
     /// desk).
-    pub cards: [Option<Card>; 4],
+    pub cards: [Option<Card>; 5],
     /// The memory service's auto-approve setting; None until the brain says.
     pub auto_approve: Option<bool>,
     /// Whether the memory panel sits above or below the chat.
@@ -95,6 +95,36 @@ impl SharedState {
         (held(CardKind::Music), held(CardKind::Weather))
     }
 
+    /// The other big cards (desk, usage, screenshots) that `kind` keeps clear of: the
+    /// desk card of none (the others go around it); usage and screenshots of the desk
+    /// card and of each other only when the other came up first. Both avoiding each
+    /// other would leapfrog outward forever; this way the later one moves. A card on its
+    /// way out isn't avoided.
+    pub fn big_card_clear_of(&self, kind: CardKind) -> Vec<CardKind> {
+        // a card flying back into Appy no longer holds a place
+        let opened = |k: CardKind| {
+            self.cards[k.index()]
+                .as_ref()
+                .filter(|c| c.leaving_since.is_none())
+                .map(|c| c.opened)
+        };
+        let others: &[CardKind] = match kind {
+            CardKind::Usage => &[CardKind::Desk, CardKind::Screenshots],
+            CardKind::Screenshots => &[CardKind::Desk, CardKind::Usage],
+            _ => &[],
+        };
+        others
+            .iter()
+            .copied()
+            .filter(|&other| match (opened(other), opened(kind)) {
+                (None, _) => false,
+                (Some(_), _) if other == CardKind::Desk => true,
+                (Some(theirs), Some(mine)) => theirs <= mine,
+                (Some(_), None) => true,
+            })
+            .collect()
+    }
+
     pub fn new(now: Instant) -> Self {
         Self {
             // The overlay comes up before the backend, which replays "booting" (continuing
@@ -118,7 +148,7 @@ impl SharedState {
             placement: Placement::default(),
             wobble: Wobble::default(),
             blink: Blink::new(now),
-            cards: [None, None, None, None],
+            cards: [None, None, None, None, None],
             auto_approve: None,
             memory_side: VSide::default(),
             memory_pos: None,
@@ -331,6 +361,8 @@ pub struct Card {
     pub hovered: bool,
     /// Stays until clicked or closed by the backend (a usage card asked for).
     pub sticky: bool,
+    /// When it popped out (a refresh keeps it): the big cards make way for older ones.
+    pub opened: Instant,
 }
 
 impl Card {
@@ -341,6 +373,7 @@ impl Card {
             leaving_since: None,
             hovered: false,
             sticky: false,
+            opened: now,
         }
     }
 
@@ -627,6 +660,73 @@ mod tests {
         // A fresh weather report brings it back
         card.refresh(t0 + ms(17_100));
         assert!(card.leaving_since.is_none());
+    }
+
+    #[test]
+    fn the_shots_card_stays_until_closed() {
+        for kind in CardKind::ALL {
+            let stays = matches!(kind, CardKind::Desk | CardKind::Screenshots);
+            assert_eq!(kind.times_out(), !stays, "{kind:?}");
+        }
+        assert_eq!(CardKind::ALL.len(), 5);
+        let mut indices: Vec<usize> = CardKind::ALL.iter().map(|k| k.index()).collect();
+        indices.sort();
+        assert_eq!(indices, vec![0, 1, 2, 3, 4]);
+        assert_eq!(CardKind::Screenshots.index(), 4);
+        let t0 = Instant::now();
+        let mut card = Card::new((0.0, 0.0), t0);
+        assert!(!card.is_gone(t0 + ms(60_000)));
+        card.dismiss(t0 + ms(60_000));
+        assert!(card.is_gone(t0 + ms(61_000)));
+    }
+
+    #[test]
+    fn big_cards_keep_clear_of_the_ones_already_up() {
+        // Usage and screenshots each avoiding the other would leapfrog outward forever:
+        // the one opened later moves, the earlier one keeps its spot
+        let t0 = Instant::now();
+        let mut s = SharedState::new(t0);
+        assert!(s.big_card_clear_of(CardKind::Screenshots).is_empty());
+        s.cards[CardKind::Desk.index()] = Some(Card::new((0.0, 0.0), t0));
+        s.cards[CardKind::Usage.index()] = Some(Card::new((0.0, 0.0), t0 + ms(10)));
+        s.cards[CardKind::Screenshots.index()] = Some(Card::new((0.0, 0.0), t0 + ms(20)));
+        assert_eq!(s.big_card_clear_of(CardKind::Screenshots), vec![CardKind::Desk, CardKind::Usage]);
+        assert_eq!(s.big_card_clear_of(CardKind::Usage), vec![CardKind::Desk]);
+        assert!(s.big_card_clear_of(CardKind::Desk).is_empty());
+        // a refresh doesn't make a card newer
+        s.cards[CardKind::Usage.index()].as_mut().unwrap().refresh(t0 + ms(30));
+        assert_eq!(s.big_card_clear_of(CardKind::Usage), vec![CardKind::Desk]);
+        // opened the other way round
+        s.cards[CardKind::Usage.index()] = Some(Card::new((0.0, 0.0), t0 + ms(40)));
+        assert_eq!(s.big_card_clear_of(CardKind::Usage), vec![CardKind::Desk, CardKind::Screenshots]);
+        assert_eq!(s.big_card_clear_of(CardKind::Screenshots), vec![CardKind::Desk]);
+        // a card flying back into Appy no longer holds its place
+        s.cards[CardKind::Desk.index()].as_mut().unwrap().dismiss(t0 + ms(50));
+        assert_eq!(s.big_card_clear_of(CardKind::Screenshots), Vec::<CardKind>::new());
+    }
+
+    #[test]
+    fn a_second_close_changes_nothing() {
+        // the brain answers the ✕ with screenshots_close: the card keeps flying back as it was
+        let t0 = Instant::now();
+        let mut card = Card::new((0.0, 0.0), t0);
+        card.dismiss(t0);
+        card.dismiss(t0 + ms(150));
+        assert_eq!(card.leaving_since, Some(t0));
+        assert!(card.is_gone(t0 + ms(400)));
+    }
+
+    #[test]
+    fn a_closed_shots_card_comes_back_on_new_content() {
+        // ✕, then "open my screenshots" again while it's still flying back
+        let t0 = Instant::now();
+        let mut s = SharedState::new(t0);
+        s.cards[CardKind::Screenshots.index()] = Some(Card::new((0.0, 0.0), t0));
+        let card = s.cards[CardKind::Screenshots.index()].as_mut().unwrap();
+        card.dismiss(t0);
+        card.refresh(t0 + ms(100));
+        assert!(card.leaving_since.is_none());
+        assert!(!card.is_gone(t0 + ms(5_000)));
     }
 
     #[test]

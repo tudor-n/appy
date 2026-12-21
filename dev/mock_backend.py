@@ -13,12 +13,24 @@ looking at the UI. MOCK_MUSIC=paused shows the now-playing card paused.
 the projects, a project's spec and tasks, a few desk pills, then closes it and opens the to-do list again to click
 around in. It answers the card's clicks (tick, un-tick, open a project or tab, a pill's
 Undo) and prints every desk_* event the overlay sends.
+`--shots` opens the screenshots card on connect: 7 sample images made in a temp dir (one
+per source, one 4000x1200) and their thumbnails, plus one whose file is deleted. Typed
+"open" / "close" send `screenshots` / `screenshots_close`, "new" puts a new one on top;
+6 s after connect (MOCK_SHOTS_REFRESH) the list comes again with a new one on top (a
+refresh mid-drag). It
+prints every screenshot_* event and answers `screenshot_send` with `screenshot_sent`.
+MOCK_SHOTS=120 sends 120 items (the 7 images cycled); MOCK_SHOTS_FAIL=1 answers with an
+error; MOCK_SHOTS_SILENT=1 doesn't answer (the card says "Appy didn't answer").
 MOCK_PORT picks the port (default 8001); pair it with the overlay's APPY_WS_URL.
 """
 import asyncio
+import atexit
 import json
 import os
+import shutil
 import sys
+import tempfile
+import time
 import urllib.request
 from typing import List, Dict
 
@@ -169,6 +181,118 @@ async def memory_demo(ws: WebSocket, data: dict, items: list) -> None:
             await ws.send_json({"type": "memory_committed", "kind": kind,
                                 "summary": item["summary"], **facts(item)})
     await ws.send_json({"type": "memory_proposals", "items": items})
+
+
+# --shots: a made-up screenshots library, answered like screenshots/panel.py would
+SHOTS_DEMO = "--shots" in sys.argv
+SHOT_LABELS = {"mine": "Screenshot", "look": "Appy", "whiteboard": "Whiteboard",
+               "smartboard": "Smartboard"}
+
+
+class MockShots:
+    """Sample images in a temp dir; `items()` is the panel's list, newest first."""
+
+    # (source, title, width, height, colour BGR)
+    SAMPLES = [
+        ("mine", "bracket-v3 CAD", 1920, 1080, (200, 120, 40)),
+        ("look", "the soldering station", 1280, 720, (60, 160, 60)),
+        ("whiteboard", "Whiteboard photo", 1600, 1200, (240, 240, 240)),
+        ("smartboard", "Smartboard page", 1920, 1080, (40, 40, 40)),
+        ("mine", "panorama of the bench", 4000, 1200, (30, 90, 200)),
+        ("mine", "gear ratios", 800, 1400, (150, 60, 150)),
+        ("look", "the arm's gripper", 1024, 768, (20, 180, 200)),
+    ]
+
+    def __init__(self):
+        import cv2  # only --shots needs OpenCV
+        import numpy as np
+
+        self.cv2, self.np = cv2, np
+        # one temp dir for the whole process (every connection shares it), gone at exit
+        self.dir = tempfile.mkdtemp(prefix="appy-mock-shots-")
+        # (uvicorn ends a SIGTERM by re-raising it, which skips atexit: clean up at the
+        # server's shutdown too)
+        atexit.register(shutil.rmtree, self.dir, ignore_errors=True)
+        app.router.on_shutdown.append(lambda: shutil.rmtree(self.dir, ignore_errors=True))
+        self.images = [self._make(i, *sample) for i, sample in enumerate(self.SAMPLES)]
+        # one whose file (and thumbnail) were deleted since the list was made
+        gone = self._make(99, "mine", "deleted since", 640, 480, (0, 0, 255))
+        os.remove(gone["path"])
+        os.remove(gone["thumb"])
+        self.gone = gone
+        self.extra = 0
+        self.selected = None
+        print(f"[shots] sample images in {self.dir}")
+
+    def _make(self, n: int, source: str, title: str, w: int, h: int, colour) -> dict:
+        cv2, np = self.cv2, self.np
+        img = np.full((h, w, 3), colour, np.uint8)
+        cv2.circle(img, (w // 3, h // 2), min(w, h) // 4, (255 - colour[0], 200, colour[2]), -1)
+        cv2.rectangle(img, (w // 2, h // 5), (w - w // 8, h - h // 5), (255, 255, 255), max(4, w // 200))
+        cv2.putText(img, f"{n}", (w // 2 + 20, h // 2), cv2.FONT_HERSHEY_SIMPLEX, min(w, h) / 200,
+                    (0, 0, 0), max(2, w // 300))
+        path = os.path.join(self.dir, f"shot-{n}.png")
+        cv2.imwrite(path, img)
+        scale = 256 / max(w, h)
+        thumb = os.path.join(self.dir, f"shot-{n}.thumb.jpg")
+        cv2.imwrite(thumb, cv2.resize(img, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA))
+        return {"source": source, "title": title, "path": path, "thumb": thumb}
+
+    def items(self) -> list:
+        count = int(os.getenv("MOCK_SHOTS", "8"))
+        now = int(time.time())
+        base = [*self.images, self.gone]
+        out = []
+        for i in range(self.extra):  # the newest ones on top
+            image = base[i % len(self.images)]
+            out.append({**image, "title": f"new one {self.extra - i}", "source": "smartboard"})
+        for i in range(max(count, 0)):
+            out.append(dict(base[i % len(base)]))
+        listed = []
+        for i, item in enumerate(out):
+            listed.append({
+                "id": f"m-{len(out) - i:04d}",
+                "source": item["source"],
+                "label": SHOT_LABELS[item["source"]],
+                "title": item["title"],
+                "at": now - i * 7 * 3600,  # today, then the days before
+                "path": item["path"],
+                "thumb": item["thumb"],
+            })
+        return listed
+
+    async def show(self, ws: WebSocket) -> None:
+        await ws.send_json({"type": "screenshots", "items": self.items(), "selected": self.selected})
+
+    async def refresh_later(self, ws: WebSocket) -> None:
+        await asyncio.sleep(float(os.getenv("MOCK_SHOTS_REFRESH", "6")))
+        self.extra += 1
+        print("[shots] -> a new one on top")
+        await self.show(ws)
+
+    async def received(self, ws: WebSocket, data: dict) -> None:
+        kind = data.get("type")
+        if kind == "screenshot_select":
+            self.selected = data.get("id")
+        elif kind == "screenshots_closed":
+            self.selected = None
+        elif kind == "screenshot_send":
+            if os.getenv("MOCK_SHOTS_SILENT"):
+                return
+            await asyncio.sleep(0.4)
+            error = "The tablet isn't set up." if os.getenv("MOCK_SHOTS_FAIL") else None
+            await ws.send_json({"type": "screenshot_sent", "id": data.get("id"),
+                                "to": data.get("to"), "error": error})
+
+
+_SHOTS: list = []
+
+
+def mock_shots() -> MockShots:
+    """The process's one sample library (made on the first connection)."""
+    if not _SHOTS:
+        _SHOTS.append(MockShots())
+    return _SHOTS[0]
 
 
 # --desk: a made-up desk, answered like desk_view.py would
@@ -425,6 +549,10 @@ async def websocket_endpoint(ws: WebSocket):
     desk = MockDesk()
     if DESK_DEMO:
         asyncio.create_task(play_desk(ws, desk))
+    shots = mock_shots() if SHOTS_DEMO else None
+    if shots:
+        await shots.show(ws)
+        asyncio.create_task(shots.refresh_later(ws))
     proposals = [dict(p) for p in SAMPLE_PROPOSALS] if MEMORY_DEMO else []
     if "--busy" in sys.argv:
         await ws.send_json({"type": "status", "state": "thinking", "label": "thinking"})
@@ -444,6 +572,24 @@ async def websocket_endpoint(ws: WebSocket):
                 print(f"[desk] <- {raw_msg}")
                 if DESK_DEMO:
                     await desk.clicked(ws, data)
+                continue
+
+            if str(data.get("type", "")).startswith("screenshot"):
+                print(f"[shots] <- {raw_msg}", flush=True)
+                if shots:
+                    await shots.received(ws, data)
+                continue
+
+            if shots and data.get("type") == "user_text" and data.get("text", "").strip() in (
+                    "open", "close", "new"):
+                word = data["text"].strip()
+                if word == "close":
+                    shots.selected = None
+                    await ws.send_json({"type": "screenshots_close"})
+                else:
+                    shots.extra += word == "new"
+                    await shots.show(ws)
+                await ws.send_json({"type": "status", "state": "idle", "label": "idle"})
                 continue
 
             if MEMORY_DEMO and data.get("type") in ("memory_decision", "memory_undo",

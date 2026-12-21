@@ -31,10 +31,7 @@ impl App {
         let mut s = self.state.borrow_mut();
 
         // Activity keeps the chat open for a bit; a silent sync shouldn't
-        if !matches!(
-            ev,
-            BackendEvent::Effort { .. } | BackendEvent::Context { .. } | BackendEvent::Mode { .. }
-        ) {
+        if !ev.is_silent_sync() {
             s.trigger_voice_cooldown(now);
         }
 
@@ -144,6 +141,23 @@ impl App {
                 self.ui.chat.push_desk(&change, undo);
             }
             BackendEvent::Note { text, at, .. } => self.ui.chat.push_tablet_note(&text, &at),
+            // Opens on the first list; later ones refresh it in place
+            BackendEvent::Screenshots { items, selected } => {
+                // one sent before the brain heard of the ✕ doesn't bring the card back
+                if !self.ui.shots.just_closed() {
+                    self.ui.shots.set(&items, selected.as_deref());
+                    self.show_card(&mut s, CardKind::Screenshots, now);
+                }
+            }
+            // Also the brain's answer to the ✕: a card already leaving or gone is left be
+            BackendEvent::ScreenshotsClose => {
+                if let Some(card) = s.cards[CardKind::Screenshots.index()].as_mut() {
+                    card.dismiss(now);
+                }
+            }
+            BackendEvent::ScreenshotSent { id, to, error } => {
+                self.ui.shots.sent(&id, to, error.as_deref());
+            }
             BackendEvent::DeskError { text } => {
                 // A failed tick comes back un-struck when the backend re-sends the card
                 self.ui.desk.forget_ticks();
