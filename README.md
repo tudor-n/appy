@@ -551,7 +551,8 @@ look, the whiteboard photos, and the pages sent back from the Lab Hub's smartboa
   another app, or onto the Smartboard or Tablet target that shows during a drag.
 - **Sending:** "send it over to the smartboard" (the Lab Hub's board on the TV) or "...to the
   tablet": the selected one, else the screen as it is now, else the last look (with its age).
-  Nothing is sent unless he asks. The board gets a PNG at most 2048 px; it lists what was sent
+  The model picks it however it's said, and along with anything else in the same breath ("send
+  it to the smartboard and play some music"). Nothing is sent unless his words name the place. The board gets a PNG at most 2048 px; it lists what was sent
   in its strip of recent pictures.
 - **Back from the board:** the board's "Send to workstation" puts the page at the top of the
   panel, and Appy says one line ("Got the smartboard"). When the board is full of pictures, he

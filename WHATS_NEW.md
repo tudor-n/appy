@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.6.5
+- Sending a screenshot to the smartboard or the tablet is your own call now, like the tablet's other tools, so you understand it however he says it ("smartboard this", "throw it on the TV") and can do it together with whatever else he asks in the same breath ("send it to the smartboard and play some music"). It still only goes when his words name where it goes.
+
 ## jv4.6.4
 - The screenshots panel shows up on the overlay now, as a card beside you: his screenshots, your looks, the whiteboard photos and the smartboard pages, newest first. A click on one selects it and copies the image, so he can paste it anywhere; he can drag one out into another app like a file, and while he drags, two targets show up on the card, Smartboard and Tablet: dropping it on one sends it there. Its ✕ closes it, like asking you to.
 

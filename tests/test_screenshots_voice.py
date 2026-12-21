@@ -1,5 +1,6 @@
-"""Screenshots by voice (screenshots/voice.py, tools.send_screenshot, tools.screenshot_send_call):
-opening and closing the panel, and sending to the smartboard or the tablet only when Tudor asks.
+"""Screenshots by voice (screenshots/voice.py, tools.send_screenshot): opening and closing the panel,
+and sending to the smartboard or the tablet only when Tudor's turn names the place. The model picks
+send_screenshot (no forced route), so it can go with other calls in the same turn.
 A fake looker, a real Tablet, Library and Panel on temp dirs, a recording fake smartboard."""
 import json
 import os
@@ -14,6 +15,7 @@ import cv2
 import numpy as np
 
 import tools
+from screenshots import BOARD_FULL_TURN, GOT_PAGE_TURN
 from screenshots.library import Library
 from screenshots.panel import Panel
 from screenshots.send import Sender
@@ -88,82 +90,78 @@ class RouteTests(VoiceCase):
             self.assertIsNone(route(said, self.panel), said)
 
 
-class ForcedTests(VoiceCase):
-    def forced(self, said):
-        return tools.forced_call(said, frozenset())
+class DJ:
+    """Enough of a DJ for music_call: playing, no artists or playlists of his."""
+    riff_state = staticmethod(lambda: "playing")
+    names_artist = staticmethod(lambda words: False)
+    names_playlist = staticmethod(lambda words: False)
 
-    def test_forced_send_phrasings(self):
-        for said in ("send it over to the smartboard", "look at this and send it over to the smartboard",
-                     "put this on the smart board", "throw it on the smart-board please",
-                     "Appy, can you send the last screenshot to my smartboard?"):
-            call = self.forced(said)
-            self.assertIsNotNone(call, said)
-            self.assertEqual((call.name, call.fallback_args, call.pinned),
-                             ("send_screenshot", {"to": "smartboard"}, ("to",)), said)
-        for said in ("don't send it to the smartboard", "did you send it to the smartboard?",
-                     "what's on the smartboard?", "put the weather on the smartboard"):
-            call = self.forced(said)
-            self.assertFalse(call and call.name == "send_screenshot", said)
-        self.assertIsNone(tools.screenshot_send_call("send it to the tablet"))
+
+class ForcedTests(VoiceCase):
+    """No forced route: the model decides, as with show_on_tablet."""
+    def forced(self, said, strict=False):
+        return tools.forced_call(said, frozenset(), strict_music=strict)
+
+    # what the old forced route took, and what it refused
+    ONCE_FORCED = (
+        "send it over to the smartboard", "look at this and send it over to the smartboard",
+        "put this on the smart board", "throw it on the smart-board please",
+        "Appy, can you send the last screenshot to my smartboard?", "send it to the smartboard",
+        "OK, put it on the smartboard please", "take a screenshot and send it to the smartboard",
+        "look at my screen and put it on the smart board", "could you send this over to the smartboard?",
+        "and push that up on the smartboard", "send it to the tablet", "send this one to the tablet",
+    )
+    NEVER_FORCED = (
+        "grab the whiteboard and put it on the smartboard",
+        "remind me in 20 minutes to send it to the smartboard",
+        "should I put it on the smartboard?",
+        "tell Fifi to put it on the smartboard",
+        "put the weather on the smartboard",
+    )
+    COMBINED = (
+        "send it to the smartboard and play some music",
+        "put this on the smartboard and tell me the weather",
+        "smartboard this please",
+        "throw my last screenshot on the TV",
+    )
+
+    def test_nothing_forces_a_send(self):
+        self.assertFalse(hasattr(tools, "screenshot_send_call"))
         item = self.file()
         self.panel.open()
-        self.panel.select(item)
-        call = tools.screenshot_send_call("send it to the tablet")
-        self.assertEqual((call.name, call.fallback_args), ("send_screenshot", {"to": "tablet"}))
-        tools.set_screenshots(None)
-        self.assertIsNone(tools.screenshot_send_call("send it over to the smartboard"))
+        self.panel.select(item)  # the old route forced the tablet only with a selection
+        for said in self.ONCE_FORCED + self.NEVER_FORCED + self.COMBINED:
+            call = self.forced(said)
+            self.assertFalse(call and call.name == "send_screenshot", said)
 
     def test_the_whiteboard_keeps_its_route(self):
         with mock.patch.object(tools, "_whiteboard", object()):
             self.assertEqual(self.forced("grab the whiteboard").name, "whiteboard")
 
-    NOT_FORCED = (
-        "grab the whiteboard and put it on the smartboard",
-        "take a photo of the whiteboard and send it to the smartboard",
-        "read the whiteboard and send it to the tablet",
-        "remind me in 20 minutes to send it to the smartboard",
-        "remember to send it to the smartboard",
-        "remind me tomorrow to put this on the smartboard",
-        "should I put it on the smartboard?",
-        "I'll put it on the smartboard later",
-        "tell Fifi to put it on the smartboard",
-        "the arm is done, I didn't send it to the smartboard",
-        "why did you send it to the smartboard",
-        "put the weather on the smartboard",
-        "we won't put it on the smartboard",
-    )
-
-    def test_what_isnt_a_send_isnt_forced(self):
-        item = self.file()
-        self.panel.open()
-        self.panel.select(item)  # even with a selection (the tablet's route needs one)
-        for said in self.NOT_FORCED:
-            self.assertIsNone(tools.screenshot_send_call(said), said)
-
-    def test_those_reach_what_they_reached_before(self):
+    def test_the_same_as_without_screenshots(self):
+        """Screenshots being on changes no forced call: the turn reaches what it would anyway."""
         item = self.file()
         self.panel.open()
         self.panel.select(item)
         desk = SimpleNamespace(open_spec=lambda: None)
+        tools.set_dj(DJ())
+        self.addCleanup(tools.set_dj, None)
         with mock.patch.object(tools, "_whiteboard", object()), mock.patch.object(tools, "_desk", desk):
-            for said in self.NOT_FORCED:
-                tools.set_screenshots(self.shots)
-                with_shots = self.forced(said)
-                tools.set_screenshots(None)
-                without = self.forced(said)
-                self.assertEqual(with_shots, without, said)
-        tools.set_screenshots(self.shots)
-        # the whiteboard ones go to the model (it calls whiteboard), as before; a reminder is the desk's
-        with mock.patch.object(tools, "_desk", desk):
-            self.assertEqual(self.forced("remind me in 20 minutes to send it to the smartboard").name, "desk_add")
-
-    def test_still_forced(self):
-        for said in ("send it to the smartboard", "OK, put it on the smartboard please",
-                     "take a screenshot and send it to the smartboard",
-                     "look at my screen and put it on the smart board",
-                     "could you send this over to the smartboard?", "and push that up on the smartboard"):
-            call = tools.screenshot_send_call(said)
-            self.assertEqual(call and call.fallback_args, {"to": "smartboard"}, said)
+            for said in self.ONCE_FORCED + self.NEVER_FORCED + self.COMBINED:
+                for strict in (False, True):
+                    tools.set_screenshots(self.shots)
+                    with_shots = self.forced(said, strict)
+                    tools.set_screenshots(None)
+                    without = self.forced(said, strict)
+                    self.assertEqual(with_shots, without, (said, strict))
+            tools.set_screenshots(self.shots)
+            # the model gets both asks: no music or weather route takes the turn for itself
+            for said in ("send it to the smartboard and play some music",
+                         "put this on the smartboard and tell me the weather"):
+                for strict in (False, True):
+                    self.assertIsNone(self.forced(said, strict), (said, strict))
+            self.assertEqual(self.forced("remind me in 20 minutes to send it to the smartboard").name,
+                             "desk_add")
 
 
 class SendTests(VoiceCase):
@@ -235,17 +233,59 @@ class SendTests(VoiceCase):
         self.assertIn("error", result)
         self.assertEqual(self.board.pushed, [])
 
-    def test_the_model_cant_send_what_wasnt_aimed(self):
+    def test_naming_the_place_is_enough(self):
+        """However he says it, and whatever else he asks for in the same turn."""
+        item = self.file()
+        self.panel.open()
+        self.panel.select(item)
+        for said in ForcedTests.COMBINED:
+            result = self.send(said)
+            self.assertNotIn("error", result, said)
+            self.assertTrue(result["selected"], said)
+        self.assertEqual(self.board.pushed, [item] * len(ForcedTests.COMBINED))
+        self.assertEqual(self.looker.calls, [])
+        for said in ("send it to the smart-board", "put it on the board", "show this on my smart board"):
+            self.assertNotIn("error", self.send(said), said)
+        result = self.send("put it on the tablet and play some music", to="tablet")
+        self.assertTrue(result["selected"])
+        self.assertEqual(self.tablet.store.shown()[0]["origin"], item)
+
+    def test_combined_without_a_selection(self):
+        old = self.keep_old_look(minutes=1)
+        result = self.send("send it to the smartboard and play some music")
+        self.assertNotIn("error", result)
+        self.assertEqual(self.board.pushed, ["a-" + old["id"]])
+
+    def test_not_naming_the_place_isnt_sent(self):
         self.keep_old_look()
         item = self.file()
         self.panel.open()
         self.panel.select(item)
-        for said in ("grab the whiteboard and put it on the smartboard", "put the weather on the smartboard",
-                     "the smartboard looks great today", "start a timer and show it on the smartboard",
-                     "what's on the tablet?"):
+        for said in ("what do you think of this?", "send it over", "send it", "play some music"):
             for to in ("smartboard", "tablet"):
-                self.assertIn("error", self.send(said, to=to), (said, to))
+                result = self.send(said, to=to)
+                self.assertEqual(result, {"error": f"He didn't ask to send anything to the {to}: "
+                                                   "nothing was sent."}, (said, to))
         self.assertIn("error", self.send("send it to the smartboard", to="tablet"))
+        self.assertIn("error", self.send("put it on the tablet", to="smartboard"))
+        self.assertIn("error", self.send("look at the whiteboard"))  # "whiteboard" isn't "the board"
+        self.assertEqual(self.board.pushed, [])
+        self.assertEqual(self.looker.calls, [])
+        self.assertEqual(self.tablet.store.shown(), [])
+
+    def test_self_started_turns_never_send(self):
+        self.keep_old_look()
+        item = self.file()
+        self.panel.open()
+        self.panel.select(item)
+        tools.new_turn("send it to the smartboard and the tablet")
+        # main starts GOT_PAGE_TURN, BOARD_FULL_TURN and the other self-started lines with
+        # new_turn(""): the line goes to the model, never into the turn's words (his last words
+        # stay "before"), even when the line names the smartboard
+        self.assertIn("smartboard", GOT_PAGE_TURN + BOARD_FULL_TURN)
+        tools.new_turn("")
+        for to in ("smartboard", "tablet"):
+            self.assertIn("error", json.loads(tools.run_tool("send_screenshot", json.dumps({"to": to}))), to)
         self.assertEqual(self.board.pushed, [])
         self.assertEqual(self.looker.calls, [])
         self.assertEqual(self.tablet.store.shown(), [])
