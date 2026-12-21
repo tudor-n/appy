@@ -12,11 +12,12 @@
 //! ```
 //!
 //! A click selects a thumbnail (the brain hears of it: "send it over" then means that one)
-//! and copies its full image to the clipboard. Dragging one out offers the file (and its
-//! bytes as an image) to whatever it's dropped on; while it's dragged, two targets show
+//! and copies its image to the clipboard. Dragging one out offers the file to whatever
+//! it's dropped on; while it's dragged, two targets show
 //! in a strip just above the card (below it near the top of the screen; never over a
 //! thumbnail), Smartboard and Tablet, and a drop on one asks the brain to send it there. The images are local files (the overlay runs beside the brain): the
-//! thumbnails load a few per idle callback, the full image only on a click or a drag.
+//! thumbnails load a few per idle callback; a click reads the file's bytes off the main
+//! thread and copies them as they are; a drag offers the file.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -158,8 +159,8 @@ pub fn drag_mime(path: &str) -> Option<&'static str> {
     }
 }
 
-/// What a drag of `path` offers: the file, and its type when it's one an app can take as
-/// image bytes; None (no drag starts) when the file is gone.
+/// What a drag or a copy of `path` offers: the file, and its type when it's one an app can
+/// take as image bytes; None (no drag starts) when the file is gone.
 pub fn drag_payload(path: &str) -> Option<(String, Option<&'static str>)> {
     if path.is_empty() || !std::path::Path::new(path).is_file() {
         return None;
@@ -183,6 +184,23 @@ pub fn sent_text(to: SendTarget, error: Option<&str>) -> String {
 /// A drop sent at `sent_at` has waited too long for its answer.
 pub fn send_wait_expired(sent_at: Instant, answered: bool, now: Instant) -> bool {
     !answered && now.duration_since(sent_at) >= SEND_WAIT
+}
+
+/// Numbers handed out in turn; only the newest is current (a copy whose file took longer
+/// to read than a later click's is dropped).
+#[derive(Default)]
+pub struct Latest(Cell<u64>);
+
+impl Latest {
+    pub fn next(&self) -> u64 {
+        let n = self.0.get().wrapping_add(1);
+        self.0.set(n);
+        n
+    }
+
+    pub fn is_current(&self, n: u64) -> bool {
+        self.0.get() == n
+    }
 }
 
 /// The screenshots card's widgets. `set` shows a new list; clicks go out through the
@@ -233,6 +251,8 @@ struct Inner {
     /// The id of the thumbnail being dragged.
     dragging: RefCell<Option<String>>,
     pending: RefCell<Option<Pending>>,
+    /// The newest click's copy (`Latest`).
+    copies: Latest,
     /// A drop waiting for its `screenshot_sent`: when it was sent.
     waiting: Cell<Option<Instant>>,
     on_send: RefCell<Option<Rc<SendFn>>>,
@@ -330,6 +350,7 @@ impl ShotsCardUi {
             dragging: RefCell::new(None),
             pending: RefCell::new(None),
             waiting: Cell::new(None),
+            copies: Latest::default(),
             on_send: RefCell::new(None),
             on_close: RefCell::new(None),
         });
@@ -433,8 +454,9 @@ fn make_tile(inner: &Rc<Inner>, item: ScreenshotItem, now: i64) -> Tile {
     tile
 }
 
-/// Dragging a tile out: the file (and its bytes as an image), the thumbnail as the drag
-/// icon; nothing at all when the file is gone. The targets show for the drag's length.
+/// Dragging a tile out: the file (a file list: text/uri-list, which browsers and file
+/// managers take), the thumbnail as the drag icon; nothing at all when the file is gone.
+/// Nothing is read here: `prepare` runs on the main thread as the drag starts. The targets show for the drag's length.
 fn drag_source(inner: &Rc<Inner>, item: &ScreenshotItem, thumb: &Overlay) -> DragSource {
     let source = DragSource::new();
     source.set_actions(gdk::DragAction::COPY);
@@ -445,15 +467,9 @@ fn drag_source(inner: &Rc<Inner>, item: &ScreenshotItem, thumb: &Overlay) -> Dra
         if source.widget().is_some_and(|w| w.display().type_().name() == "GdkBroadwayDisplay") {
             return None;
         }
-        let (path, mime) = drag_payload(&path)?;
+        let (path, _) = drag_payload(&path)?;
         let files = gdk::FileList::from_array(&[gio::File::for_path(&path)]);
-        let mut offers = vec![gdk::ContentProvider::for_value(&files.to_value())];
-        if let Some(mime) = mime {
-            if let Ok(bytes) = std::fs::read(&path) {
-                offers.push(gdk::ContentProvider::for_bytes(mime, &glib::Bytes::from_owned(bytes)));
-            }
-        }
-        Some(gdk::ContentProvider::new_union(&offers))
+        Some(gdk::ContentProvider::for_value(&files.to_value()))
     });
     let weak = Rc::downgrade(inner);
     let (id, thumb) = (item.id.clone(), thumb.clone());
@@ -672,18 +688,38 @@ impl Inner {
         self.copy(path, widget.clipboard());
     }
 
-    /// Load the image off the main thread, then put it on the clipboard.
+    /// Read the file off the main thread, then put it on the clipboard as it is: its
+    /// bytes as an image (no decoding, no re-encoding) and the file itself. A read that
+    /// finishes after a newer click's is dropped.
     fn copy(self: &Rc<Self>, path: String, clipboard: gdk::Clipboard) {
+        let n = self.copies.next();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let loaded = gio::spawn_blocking(move || gdk::Texture::from_filename(&path)).await;
+            let read = gio::spawn_blocking(move || {
+                let bytes = drag_payload(&path).map(|_| std::fs::read(&path));
+                (path, bytes)
+            })
+            .await;
             let Some(inner) = weak.upgrade() else { return };
-            match loaded {
-                Ok(Ok(texture)) => {
-                    clipboard.set_texture(&texture);
-                    inner.show_toast("Copied", COPIED);
+            if !inner.copies.is_current(n) {
+                return;
+            }
+            let copied = match read {
+                Ok((path, Some(Ok(bytes)))) => {
+                    let files = gdk::FileList::from_array(&[gio::File::for_path(&path)]);
+                    let mut offers = Vec::new();
+                    if let Some(mime) = drag_mime(&path) {
+                        offers.push(gdk::ContentProvider::for_bytes(mime, &glib::Bytes::from_owned(bytes)));
+                    }
+                    offers.push(gdk::ContentProvider::for_value(&files.to_value()));
+                    clipboard.set_content(Some(&gdk::ContentProvider::new_union(&offers))).is_ok()
                 }
-                _ => inner.show_toast("Couldn't copy", TOAST),
+                _ => false,
+            };
+            if copied {
+                inner.show_toast("Copied", COPIED);
+            } else {
+                inner.show_toast("Couldn't copy", TOAST);
             }
         });
     }
@@ -834,5 +870,15 @@ mod tests {
         assert!(!send_wait_expired(t0, true, t0 + ms(60_000)));
         assert!(!send_wait_expired(t0, false, t0 + ms(4_900)));
         assert!(send_wait_expired(t0, false, t0 + ms(5_100)));
+    }
+
+    #[test]
+    fn an_older_copy_never_overwrites_a_newer_one() {
+        let copies = Latest::default();
+        let first = copies.next();
+        let second = copies.next();
+        // the first file finishes reading last: it's dropped
+        assert!(!copies.is_current(first));
+        assert!(copies.is_current(second));
     }
 }
