@@ -3,7 +3,14 @@
 //!
 //! Keep these in sync with `ui_bridge.py` / `streaming.py` and `PROTOCOL.md`.
 
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
+
+/// A screenshot click or drop that couldn't be written within this long (the socket was
+/// down) is dropped: the card already said "Appy didn't answer", and a send minutes
+/// later, switching the TV, would be a surprise.
+pub const SCREENSHOT_EVENT_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -273,6 +280,9 @@ pub enum SendTarget {
     Smartboard,
     /// The workbench tablet.
     Tablet,
+    /// A target newer than this UI (in `screenshot_sent`): the toast just says it went.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a desk pill reports (`DESK_KINDS` in desk_view.py).
@@ -585,11 +595,34 @@ pub enum ClientEvent {
     /// The Claude usage card was clicked away, so the backend knows it's no longer up.
     UsageCardClosed,
     /// A thumbnail was clicked: it's the selected one (the overlay copies the image itself).
-    ScreenshotSelect { id: String },
+    /// `at` (not sent) is when, for `is_stale`.
+    ScreenshotSelect {
+        id: String,
+        #[serde(skip)]
+        at: Instant,
+    },
     /// A thumbnail was dropped onto the Smartboard or Tablet target.
-    ScreenshotSend { id: String, to: SendTarget },
+    ScreenshotSend {
+        id: String,
+        to: SendTarget,
+        #[serde(skip)]
+        at: Instant,
+    },
     /// The screenshots card's ✕ closed it.
     ScreenshotsClosed,
+}
+
+impl ClientEvent {
+    /// Too old to send when the socket finally writes it (a screenshot click or drop past
+    /// `SCREENSHOT_EVENT_TTL`); everything else goes out whenever it can.
+    pub fn is_stale(&self, now: Instant) -> bool {
+        match self {
+            ClientEvent::ScreenshotSelect { at, .. } | ClientEvent::ScreenshotSend { at, .. } => {
+                now.saturating_duration_since(*at) >= SCREENSHOT_EVENT_TTL
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Snapshot served to the panel pill at `GET /state`.
@@ -1112,13 +1145,42 @@ mod tests {
         let v = serde_json::to_value(ClientEvent::ScreenshotSend {
             id: "m-1".into(),
             to: SendTarget::Smartboard,
+            at: std::time::Instant::now(),
         })
         .unwrap();
         assert_eq!(v, serde_json::json!({"type":"screenshot_send","id":"m-1","to":"smartboard"}));
         let v = serde_json::to_value(ClientEvent::ScreenshotsClosed).unwrap();
         assert_eq!(v, serde_json::json!({"type":"screenshots_closed"}));
-        let v = serde_json::to_value(ClientEvent::ScreenshotSelect { id: "m-1".into() }).unwrap();
+        let v = serde_json::to_value(ClientEvent::ScreenshotSelect {
+            id: "m-1".into(),
+            at: std::time::Instant::now(),
+        })
+        .unwrap();
         assert_eq!(v, serde_json::json!({"type":"screenshot_select","id":"m-1"}));
+    }
+
+    #[test]
+    fn stale_screenshot_events_are_dropped() {
+        // a drop that already said "Appy didn't answer" isn't carried out on reconnect
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let send = ClientEvent::ScreenshotSend { id: "m-1".into(), to: SendTarget::Tablet, at: t0 };
+        assert!(!send.is_stale(t0 + Duration::from_millis(4_900)));
+        assert!(send.is_stale(t0 + Duration::from_millis(5_100)));
+        let select = ClientEvent::ScreenshotSelect { id: "m-1".into(), at: t0 };
+        assert!(select.is_stale(t0 + Duration::from_secs(6)));
+        // everything else keeps today's behaviour: sent whenever the socket is back
+        assert!(!ClientEvent::ScreenshotsClosed.is_stale(t0 + Duration::from_secs(600)));
+        assert!(!ClientEvent::UserText { text: "yo".into() }.is_stale(t0 + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn an_unknown_send_target_still_parses() {
+        let json = r#"{"type":"screenshot_sent","id":"m-1","to":"fridge","error":null}"#;
+        let BackendEvent::ScreenshotSent { to, .. } = serde_json::from_str(json).unwrap() else {
+            panic!("not screenshot_sent");
+        };
+        assert_eq!(to, SendTarget::Unknown);
     }
 
     #[test]

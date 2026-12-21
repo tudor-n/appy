@@ -258,7 +258,8 @@ class ProtocolDriftTests(unittest.TestCase):
         from screenshots.library import LABELS
 
         self.assertLessEqual(set(LABELS), set(rust_enum("ShotSource").values()))
-        self.assertEqual(set(rust_enum("SendTarget").values()), set(ui_bridge.SEND_TO))
+        # "unknown" is the UI's catch-all for a newer target, never sent
+        self.assertEqual(set(rust_enum("SendTarget").values()) - {"unknown"}, set(ui_bridge.SEND_TO))
 
 if __name__ == "__main__":
     unittest.main()

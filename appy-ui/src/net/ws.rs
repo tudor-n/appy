@@ -1,6 +1,6 @@
 //! Auto-reconnecting WebSocket client for the Python backend.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -17,18 +17,20 @@ pub async fn run(
     mut outgoing: UnboundedReceiver<ClientEvent>,
 ) {
     let url = std::env::var("APPY_WS_URL").unwrap_or_else(|_| WS_URL.to_string());
-    // A message that found the connection dead goes out first on the next one
-    let mut unsent: Option<String> = None;
+    // A message that found the connection dead goes out first on the next one (unless
+    // it's gone stale meanwhile: see `ClientEvent::is_stale`)
+    let mut unsent: Option<ClientEvent> = None;
     loop {
         let Ok((stream, _)) = connect_async(url.as_str()).await else {
             tokio::time::sleep(RECONNECT_DELAY).await;
             continue;
         };
         let (mut write, mut read) = stream.split();
-        if let Some(json) = unsent.take()
-            && write.send(WsMsg::Text(json.clone().into())).await.is_err()
+        if let Some(ev) = unsent.take().filter(|ev| !ev.is_stale(Instant::now()))
+            && let Ok(json) = serde_json::to_string(&ev)
+            && write.send(WsMsg::Text(json.into())).await.is_err()
         {
-            unsent = Some(json);
+            unsent = Some(ev);
             tokio::time::sleep(RECONNECT_DELAY).await;
             continue;
         }
@@ -48,10 +50,15 @@ pub async fn run(
                 },
                 ev = outgoing.recv() => {
                     let Some(ev) = ev else { return }; // the UI is gone
+                    // queued while the socket was down: a screenshot click or drop too old
+                    // to act on now
+                    if ev.is_stale(Instant::now()) {
+                        continue;
+                    }
                     if let Ok(json) = serde_json::to_string(&ev)
-                        && write.send(WsMsg::Text(json.clone().into())).await.is_err()
+                        && write.send(WsMsg::Text(json.into())).await.is_err()
                     {
-                        unsent = Some(json);
+                        unsent = Some(ev);
                         break;
                     }
                 }

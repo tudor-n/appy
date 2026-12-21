@@ -32,7 +32,7 @@ use gtk4::{
 
 use crate::card::CardShell;
 use crate::input::set_class;
-use crate::protocol::{ClientEvent, ScreenshotItem, SendTarget};
+use crate::protocol::{ClientEvent, SCREENSHOT_EVENT_TTL, ScreenshotItem, SendTarget};
 
 /// The card's width; its height follows the grid (up to `BODY_MAX`).
 pub const SHOTS_WIDTH: i32 = 372;
@@ -50,8 +50,9 @@ const TOAST: Duration = Duration::from_millis(2500);
 const COPIED: Duration = Duration::from_millis(1500);
 /// A click outlasts a list the brain sent before it heard of the click.
 const CLICK_HOLD: Duration = Duration::from_secs(1);
-/// A drop onto a target with no `screenshot_sent` by then: "Appy didn't answer".
-const SEND_WAIT: Duration = Duration::from_secs(5);
+/// A drop onto a target with no `screenshot_sent` by then: "Appy didn't answer". The
+/// socket drops the drop itself past the same time (`ClientEvent::is_stale`).
+const SEND_WAIT: Duration = SCREENSHOT_EVENT_TTL;
 
 type SendFn = dyn Fn(ClientEvent);
 type CloseFn = dyn Fn();
@@ -174,6 +175,7 @@ pub fn sent_text(to: SendTarget, error: Option<&str>) -> String {
         None => match to {
             SendTarget::Smartboard => "On the smartboard".to_string(),
             SendTarget::Tablet => "On the tablet".to_string(),
+            SendTarget::Unknown => "Sent".to_string(),
         },
     }
 }
@@ -623,7 +625,7 @@ impl Inner {
         let Some(id) = self.dragging.borrow().clone() else {
             return false;
         };
-        self.sender()(ClientEvent::ScreenshotSend { id, to });
+        self.sender()(ClientEvent::ScreenshotSend { id, to, at: Instant::now() });
         self.show_toast("Sending…", SEND_WAIT + TOAST);
         let sent_at = Instant::now();
         self.waiting.set(Some(sent_at));
@@ -663,7 +665,7 @@ impl Inner {
         };
         *self.clicked.borrow_mut() = Some((id.to_string(), Instant::now()));
         self.ring(Some(id));
-        self.sender()(ClientEvent::ScreenshotSelect { id: id.to_string() });
+        self.sender()(ClientEvent::ScreenshotSelect { id: id.to_string(), at: Instant::now() });
         self.copy(path, widget.clipboard());
     }
 
