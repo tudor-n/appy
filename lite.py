@@ -53,6 +53,7 @@ from handover import Handover
 from led_strip import LedStrip
 from lite_music import LiteMusic
 from memory_client import MemoryClient, system_prompt
+from memory_review import MemoryReview
 from note_attach import NoteAttacher, combine
 from power_strip import ALL, PowerStrip
 from printer import Printer
@@ -202,6 +203,7 @@ class Lite:
         self.version = startup.read_version()
         self.role = Role(clock)
         self.turns: queue.Queue[tuple] = queue.Queue()
+        self.review: MemoryReview | None = None  # one per stint: it asks the Mac now and then
         self._away_at = -math.inf      # when the last stint ended
         self._was_active = False       # on the worker's side: what it last prepared for
         self._busy = False             # an announcement is queued or being made
@@ -219,6 +221,9 @@ class Lite:
 
         self.ui = UiBridge(on_user_text=self._typed, on_set_effort=self._set_effort,
                            get_effort=lambda: self.effort, get_mode=tools.current_mode,
+                           on_memory_decision=lambda *a: self.review and self.review.decide(*a),
+                           on_memory_undo=lambda commits=None: self.review and self.review.undo(commits),
+                           on_memory_auto_approve=lambda on: self.review and self.review.set_auto_approve(on),
                            on_compact=lambda: self.turns.put(("compact",)),
                            on_desk_done=lambda i: self.desk and self.desk.clicked_done(i),
                            on_desk_undone=lambda i: self.desk and self.desk.clicked_undone(i),
@@ -361,7 +366,17 @@ class Lite:
             return json.dumps({"error": f"{name} needs the workstation, which is off"})
         return tools.run_tool(name, arguments)
 
+    def _memory_changed(self, line: str) -> None:
+        """Undone, approved or edited on the board, or saved by the Mac itself (the review's thread)."""
+        self.agent.note_memory_change(line)
+        if notes := self.notes:
+            notes.refresh()
+        if self.music:
+            self.music.note.refresh()
+
     def _tool_card(self, name: str, result: str) -> None:
+        if self.review:  # the "Remembered: ..." pill, with Undo
+            self.review.tool_committed(name, result)
         if name == "get_weather" and (card := tools.weather_card(result)):
             self.ui.widget(card)
         if self.music and (card := self.music.dj.music_card(name, result)):
@@ -424,6 +439,10 @@ class Lite:
         log.start(model=self.model, effort=self.effort)
         if self.memory:
             self.memory.session_id = self.desk_client.session_id = log.session_id
+            self.review = MemoryReview(self.memory, self.ui.memory_proposals, self.ui.memory_committed,
+                                       emit_error=self.ui.memory_error, emit_settings=self.ui.memory_settings,
+                                       on_change=self._memory_changed)
+            self.review.start()
         self._trim()
         self._load()
         if self._preheat:
@@ -469,6 +488,10 @@ class Lite:
         if not self._was_active:
             return
         self._was_active, self._away_at = False, self.clock()
+        if self.review:
+            review, self.review = self.review, None
+            review.stop()
+            self.ui.last_proposals = None  # answered on the workstation maybe: asked for again next time
         if self.desk:
             self.desk.run("close")  # or the next takeover shows this stint's card again, as it was
         if self.music:
