@@ -270,6 +270,62 @@ class ActiveTests(LiteCase):
         self.assertNotIn(["off", "dummy"], self.strip_calls)
 
 
+class GoodbyeTests(LiteCase):
+    def feed(self):
+        return [m for _, m in self.lite.hub.feed._items if m["type"] in ("response", "goodbye")]
+
+    def test_a_typed_goodbye_is_told_after_the_reply(self):
+        self.role()
+        self.type("Good night, Appy")
+        self.run_for(1)
+        self.assertEqual([m["type"] for m in self.feed()], ["response", "goodbye"])
+        self.assertEqual(self.feed()[1]["why"], "said")
+        self.assertAlmostEqual(self.feed()[1]["at"], time.time(), delta=5)
+        fresh = self.lite.hub.feed.wait(-1, "", 0)  # a board that loads later isn't told again
+        self.assertNotIn("goodbye", [m["type"] for m in fresh["messages"]])
+
+    def test_anything_else_isnt(self):
+        self.role()
+        for text in ("good night's sleep", "good night, and set an alarm for seven"):
+            self.type(text)
+            self.run_for(1)
+        self.assertNotIn("goodbye", [m["type"] for m in self.feed()])
+
+    def test_not_after_a_failed_turn(self):
+        def answer(kw):
+            raise ConnectionError("no Mac")
+        self.client.responder = answer
+        self.role()
+        self.type("bye")
+        self.run_for(1)
+        self.assertEqual([m["type"] for m in self.feed()], ["response"])  # the apology
+
+    def test_not_when_he_typed_more(self):
+        self.role()
+        self.type("bye")
+        self.type("wait, how's the print?")
+        self.run_for(1)
+        self.assertEqual([m["type"] for m in self.feed()], ["response", "response"])
+
+    def test_not_when_the_board_was_handed_back_meanwhile(self):
+        def answer(kw):
+            self.role(active=False)
+            return iter([text_chunk("[neutral] Night.")])
+        self.client.responder = answer
+        self.role()
+        self.type("good night")
+        self.run_for(1)
+        self.assertEqual([m["type"] for m in self.feed()], ["response"])
+
+    def test_a_failure_to_tell_never_breaks_the_turn(self):
+        self.role()
+        with mock.patch.object(self.lite.hub.feed, "push", side_effect=RuntimeError("no")):
+            self.type("bye")
+            self.run_for(1)
+        self.assertEqual(self.said, ["Sure thing."])
+        self.assertEqual(self.lite.status.state, "idle")
+
+
 class TellingTests(LiteCase):
     REMINDER = {"id": "t-1", "text": "call the dentist", "remind": "2026-12-22 11:30", "project": None}
 

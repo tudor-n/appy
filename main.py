@@ -16,6 +16,7 @@ import activity as activity_pkg
 import address
 import bambu_model
 import claude_watch
+import farewell
 import greeting_seeds
 import startup
 import look as look_pkg
@@ -142,6 +143,12 @@ def self_started_waits(pending: list[str], talking_since: float | None, now: flo
     if queued_at is not None and now - queued_at > TALKING_WAIT_MAX_S:
         return False
     return talking_since is not None and now - talking_since < TALKING_S
+
+
+def his_next_waits(turn_queue: queue.Queue, *also: str) -> bool:
+    """Whether something Tudor said or typed (or a turn from `also`) already waits its turn."""
+    with turn_queue.mutex:
+        return any(item[0] in ("voice", "text", *also) for item in turn_queue.queue)
 
 
 def load_system_prompt() -> str:
@@ -944,6 +951,8 @@ def main():
                     ear.resume(grace=ECHO_GRACE_S)
                     robots.turn_done()
                     turn_done()
+                if not his_next_waits(turn_queue, "presence"):  # a hello waiting: he's back already
+                    farewell.tell_board(lab_hub, "left")
                 continue
             if source in SELF_STARTED:
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
@@ -1078,7 +1087,8 @@ def main():
                 if source == "voice" and count is not None and count == ear.utterance:
                     on_speech_discarded()
                 continue
-            if source == "dummy_ear":
+            dummys_ear = source == "dummy_ear"  # it may be hearing anybody: never a goodbye
+            if dummys_ear:
                 source = "voice"  # from here on, a spoken line like his own ear's
 
             talking["since"] = None  # his turn is in
@@ -1138,6 +1148,11 @@ def main():
                 robots.turn_done(agent.last_reply())  # a dig at Dummy goes to him (robots/banter.py)
                 ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
                 turn_done()
+            # A goodbye answered: the board goes to sleep. Not a line that may be the music's
+            # (verdict), nor when he already said more
+            if (not dummys_ear and verdict == "ok" and agent.last_turn_ok and agent.last_reply()
+                    and farewell.is_farewell(user_input) and not his_next_waits(turn_queue)):
+                farewell.tell_board(lab_hub, "said")
             # Between turns, once Appy has finished speaking; anything said meanwhile is
             # queued in turn_queue, not lost
             agent.maybe_compact()
