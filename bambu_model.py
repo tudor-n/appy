@@ -23,7 +23,9 @@ How it lays things out is Bambu Studio's own (src/libslic3r/Format/bbs_3mf.cpp, 
   from disk"), so it isn't applied again.
 - Several plates share one world, in a grid with a fifth of a plate between them.
 
-`printing` is never a guess: the printer's file has to have the open project's name. From then on
+`printing` is never a guess: the printer's file has to have the open project's name, or that and
+one plate's (`<project>_plate_2`, `<project>_<the plate's name>`: what Bambu Studio calls a job
+from a project with several, Plater.cpp's get_export_gcode_filename). From then on
 the job keeps that geometry (printing.json beside the STLs, so also when Appy restarts), whatever
 Bambu Studio opens next."""
 from __future__ import annotations
@@ -84,7 +86,7 @@ class Scene:
     """What's on one plate: meshes and where each goes (a 4x4 on row vectors)."""
     placed: list[tuple[Mesh, np.ndarray]]
     name: str = ""         # what Bambu Studio calls it, which is what the printer is told
-    plates: int = 1
+    plates: dict[int, str] = field(default_factory=lambda: {1: ""})  # number -> its name, if it has one
 
 
 def _mesh(vertices, faces) -> Mesh:
@@ -265,6 +267,7 @@ class _Settings:
     names: dict = field(default_factory=dict)     # object id -> name
     parts: dict = field(default_factory=dict)     # object id -> [(part id, subtype)]
     plates: dict = field(default_factory=dict)    # plate number -> {(object id, instance)}
+    plate_names: dict = field(default_factory=dict)  # plate number -> its name, or ""
 
 
 def _parse_settings(stream) -> _Settings:
@@ -278,7 +281,7 @@ def _parse_settings(stream) -> _Settings:
         elif tag == "part":
             s.parts.setdefault(obj[0], []).append((a.get("id"), a.get("subtype", "normal_part")))
         elif tag == "plate":
-            plate[0] = {"n": len(s.plates) + 1, "on": []}
+            plate[0] = {"n": len(s.plates) + 1, "name": "", "on": []}
         elif tag == "model_instance":
             plate[0]["on"].append({})
         elif tag == "metadata":
@@ -287,6 +290,8 @@ def _parse_settings(stream) -> _Settings:
                 s.names[obj[0]] = value
             elif parent == "plate" and key == "plater_id":
                 plate[0]["n"] = int(value)
+            elif parent == "plate" and key == "plater_name":
+                plate[0]["name"] = value
             elif parent == "model_instance":
                 plate[0]["on"][-1][key] = value
 
@@ -294,6 +299,7 @@ def _parse_settings(stream) -> _Settings:
         path.pop()
         if tag == "plate":
             s.plates[plate[0]["n"]] = {(i.get("object_id"), int(i.get("instance_id", 0))) for i in plate[0]["on"]}
+            s.plate_names[plate[0]["n"]] = plate[0]["name"]
     _parse_xml(stream, start, end)
     return s
 
@@ -413,7 +419,7 @@ def read_project(folder: Path, plate: int | None) -> Scene:
             name = PurePosixPath(origin.read_text(encoding="utf-8", errors="replace")[:4096].strip()).name
         if not name and model.items:  # never saved: it goes by its first object
             name = settings.names.get(model.items[0][1], "")
-        return Scene(placed, name[:200], max(1, count))
+        return Scene(placed, name[:200], settings.plate_names or {1: ""})
     finally:
         files.close()
 
@@ -510,12 +516,23 @@ def stem(name) -> str:
     return name
 
 
+def plate_named(file, project: str, plates: dict[int, str]) -> int | None:
+    """The plate a job's file name says after the project's name: `_plate_<number>`, or `_<its name>`.
+    None when it says none, one that isn't there, or could mean two."""
+    # a file name's without these (get_export_gcode_filename)
+    clean = lambda text: re.sub(r'[<>\[\]:/\\|?*"]', "", text)
+    said = stem(file)
+    fits = {number for number, name in plates.items() for base in {clean(project), stem(clean(project))}
+            for end in (f"plate_{number}", clean(name)) if end and stem(f"{base}_{end}") == said}
+    return fits.pop() if stem(project) and len(fits) == 1 else None
+
+
 @dataclass
 class _Loaded:
     signature: tuple
     model: dict | None = None
     name: str = ""
-    plates: int = 1
+    plates: dict[int, str] = field(default_factory=dict)
     tries: int = 0         # reads of `signature` that failed; 0: this is what the files say
 
 
@@ -571,12 +588,19 @@ class BambuModel:
         if job:
             matches = first is not None and bool(stem(job.get("file"))) and stem(first.name) == stem(job["file"])
             plate = job.get("plate") if isinstance(job.get("plate"), int) and job["plate"] > 0 else None
+            name = None
+            if first is not None and not matches:  # the whole name goes first: a project can be "x_plate_1"
+                named = plate_named(job.get("file"), first.name, first.plates)
+                if named is not None and plate in (None, named):
+                    matches, plate, name = True, named, str(job["file"])
             of_job = first
             if matches and plate not in (None, 1):
                 of_job = self._load(plate)
                 if of_job.model:
                     shown = of_job
-            printing = self._printing(job, plate, of_job if matches else None)
+                if of_job.signature != first.signature:  # saved in between: the names were the old one's
+                    matches = False
+            printing = self._printing(job, plate, of_job if matches else None, name)
         card = {"open": shown.model if shown else None, "printing": printing}
         self._prune({m["id"] for m in (*card.values(), (self._bound or {}).get("model")) if m})
         with self._lock:
@@ -614,9 +638,10 @@ class BambuModel:
         return have
 
     # -- the print --------------------------------------------------------------------------------
-    def _printing(self, job: dict, plate: int | None, now: _Loaded | None) -> dict | None:
+    def _printing(self, job: dict, plate: int | None, now: _Loaded | None,
+                  name: str | None = None) -> dict | None:
         """The job's model: the one it was tied to, or `now` (the open project, its name being the
-        job's) from here on."""
+        job's) from here on, called `name` when the job's name has the plate in it."""
         key = f"{job.get('job') or ''}\n{stem(job.get('file'))}"
         bound = self._bound
         if bound and bound["key"] == key and self._served(bound["model"]):
@@ -625,9 +650,10 @@ class BambuModel:
                 return bound["model"]
         if now is None or now.model is None or now.tries:
             return None
-        self._bound = {"key": key, "plate": plate, "plates": now.plates, "model": now.model}
+        model = {**now.model, "name": name} if name else now.model
+        self._bound = {"key": key, "plate": plate, "plates": len(now.plates), "model": model}
         self._write(self._note, json.dumps(self._bound).encode())
-        return now.model
+        return model
 
     def _recall(self) -> dict | None:
         try:

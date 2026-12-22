@@ -76,8 +76,9 @@ def model_xml(objects="", items=()):
             f"<build>{rows}</build></model>")
 
 
-def config_xml(objects, plates=()):
-    """objects: {id: (name, [(part id, subtype, matrix)])}; plates: [[(object id, instance id)]]"""
+def config_xml(objects, plates=(), names=None):
+    """objects: {id: (name, [(part id, subtype, matrix)])}; plates: [[(object id, instance id)]];
+    names: {plate number: its name}"""
     out = ["<config>"]
     for oid, (name, parts) in objects.items():
         out.append(f'<object id="{oid}"><metadata key="name" value="{name}"/>')
@@ -86,7 +87,8 @@ def config_xml(objects, plates=()):
                        f'<metadata key="matrix" value="{matrix}"/></part>')
         out.append("</object>")
     for n, instances in enumerate(plates, 1):
-        out.append(f'<plate><metadata key="plater_id" value="{n}"/>')
+        out.append(f'<plate><metadata key="plater_id" value="{n}"/>'
+                   f'<metadata key="plater_name" value="{(names or {}).get(n, "")}"/>')
         out += [f'<model_instance><metadata key="object_id" value="{o}"/>'
                 f'<metadata key="instance_id" value="{i}"/></model_instance>' for o, i in instances]
         out.append("</plate>")
@@ -542,7 +544,8 @@ class PrintingTests(Bench):
             card = self.poll()
             self.assertEqual(card["printing"], card["open"] if shown else None, state)
         for file, shown in (("part", True), ("PART.gcode.3mf", True), ("part.gcode", True), ("part2.stl", False),
-                            ("", False), (".stl", False), ("part_plate_1", False)):
+                            ("", False), (".stl", False), ("part_plate_1", True), ("part_plate_2", False),
+                            ("part_plate_", False), ("part_", False), ("another_plate_1", False)):
             self.prints(file, job=f"job {file}")
             self.assertEqual(self.poll()["printing"] is not None, shown, file)
 
@@ -609,6 +612,81 @@ class PrintingTests(Bench):
         card = self.poll()
         self.assertIsNotNone(card["open"])
         self.assertIsNone(card["printing"])
+
+
+class PlateNameTests(Bench):
+    """A job from a project with several plates: Bambu Studio adds the plate's number or name."""
+    SMALL, BIG = [2, 4, 6], [9, 9, 9]
+
+    def setUp(self):
+        super().setUp()
+        self.studio()
+        self.dir = self.folder()
+
+    def two(self, names=None, name="part.stl", small=(2, 4, 6), big=(9, 9, 9)):
+        """A box on each of two plates."""
+        self.save(self.dir, {
+            "3D/3dmodel.model": model_xml(mesh_xml(1, box(*small)) + mesh_xml(2, box(*big)),
+                                          [(1, at(10, 20)), (2, at(307.2 + 30, 40))]),
+            "Metadata/model_settings.config": config_xml({1: (name, []), 2: ("other", [])},
+                                                         [[(1, 0)], [(2, 0)]], names)})
+
+    def size(self, file, job=None, plate=None):
+        self.prints(file, job=job or file, plate=plate)
+        printing = self.poll()["printing"]
+        return printing and printing["size"]
+
+    def test_the_plate_in_the_jobs_name(self):
+        self.two()
+        self.assertEqual(self.size("part.stl_plate_1"), self.SMALL)
+        for file in ("part_plate_2", "part.stl_plate_2", "PART_Plate_2.gcode.3mf"):
+            self.assertEqual(self.size(file), self.BIG, file)
+            card = self.models.read()
+            self.assertEqual(card["printing"]["name"], file)  # what the board compares
+            self.assertEqual(bounds(self.stl(card["printing"])), [30, 40, 0, 39, 49, 9])
+            # `open` as for any plate known to be printing: that plate, by the project's name
+            self.assertEqual(card["open"], {**card["printing"], "name": "part.stl"})
+
+    def test_a_plate_that_isnt_there(self):
+        self.two()
+        for file in ("part_plate_3", "part_plate_0", "part_plate_02", "part_plate_-1", "part_plate_2x", "part_lid"):
+            self.assertIsNone(self.size(file), file)
+            card = self.models.read()["open"]
+            self.assertEqual((card["name"], card["size"]), ("part.stl", self.SMALL))
+
+    def test_a_named_plate(self):
+        self.two({2: "Lid: left/right"})
+        self.assertEqual(self.size("part_lid leftright"), self.BIG)  # without what a file name can't have
+        self.assertEqual(self.size("part_plate_2"), self.BIG)
+        self.assertIsNone(self.size("part_lid"))
+
+    def test_names_that_fit_two_plates(self):
+        self.two({1: "lid", 2: "Lid"})
+        self.assertIsNone(self.size("part_lid"))
+        self.assertEqual(self.models.read()["open"]["size"], self.SMALL)
+        self.two({1: "plate_2"})
+        self.assertIsNone(self.size("part_plate_2"))
+
+    def test_the_printer_naming_another_plate(self):
+        self.two()
+        self.assertIsNone(self.size("part_plate_2", plate=1))
+        self.assertEqual(self.size("part_plate_2", plate=2), self.BIG)
+
+    def test_a_project_called_that_itself(self):
+        self.two(name="part_plate_2")
+        self.assertEqual(self.size("part_plate_2"), self.SMALL)  # its whole name, so the first plate
+        self.assertEqual(self.models.read()["printing"]["name"], "part_plate_2")
+        self.assertEqual(self.size("part_plate_2_plate_2"), self.BIG)
+
+    def test_it_stays_that_plate(self):
+        self.two()
+        self.assertEqual(self.size("part_plate_2", job="j1"), self.BIG)
+        first = self.models.read()["printing"]
+        self.two({1: "lid", 2: "lid"}, big=(5, 5, 5))
+        self.assertEqual(self.size("part_plate_2", job="j1"), self.BIG)
+        self.close()
+        self.models = self.make()
+        self.assertEqual(self.poll(), {"open": None, "printing": first})
 
 
 class CacheTests(Bench):
