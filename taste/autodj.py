@@ -47,6 +47,7 @@ RIFF_GRACE_S = 10.0
 QUEUED_LIMIT = 200  # radio songs remembered (for "never twice"); the 2-hour rule does the rest
 # Spotify's "what's playing" can lag the player by a moment after a change
 CATCH_UP_TRIES, CATCH_UP_WAIT_S = 3, 1.0
+LATE_TRIES = 5  # then on the ticks after it, every few seconds
 DISCOVERY_EVERY = 5  # one new song in every 5 lined up, when one is ready
 DISCOVERY_LOW = 2  # fewer new songs than this left to use: find more in the background
 
@@ -78,6 +79,7 @@ class AutoDJ:
         self._queued: list[str] = []  # what's in Appy Radio since the start, in order
         self._started_at = 0.0
         self._paused_since: float | None = None
+        self._late, self._late_tries = None, 0  # a song change Spotify did not show yet
         self._last_uri: str | None = None
         self._tagging: dict[str, int] = {}  # artist -> the session its tagging is for
         self._discovery = discovery
@@ -266,7 +268,11 @@ class AutoDJ:
     # the player watcher
 
     def tick(self, own_playing: bool, riff_playing: bool) -> None:
-        """Every few seconds: the pause and Riff stop rules."""
+        """Every few seconds: the pause and Riff stop rules, and a song change Spotify was late for."""
+        with self._lock:
+            late, self._late = self._late, None
+        if late and own_playing:
+            self.on_track_change(late)
         with self._lock:
             if not self._active:
                 return
@@ -401,11 +407,20 @@ class AutoDJ:
     def _now_playing(self, expected: dict | None) -> dict | None:
         now = self._spotify.currently_playing()
         for _ in range(CATCH_UP_TRIES - 1):
-            if not expected or (now and now.get("title") == expected.get("title")):
+            if self._is(now, expected):
                 break
             self._sleep(CATCH_UP_WAIT_S)
             now = self._spotify.currently_playing()
-        return now
+        # still on the song before: taken as it is, the radio looked replaced and stopped itself.
+        # tick() looks again; after LATE_TRIES it's what Spotify says it is
+        with self._lock:
+            late = not self._is(now, expected) and self._late_tries < LATE_TRIES
+            self._late, self._late_tries = (expected, self._late_tries + 1) if late else (None, 0)
+        return None if late else now
+
+    @staticmethod
+    def _is(now: dict | None, expected: dict | None) -> bool:
+        return not expected or bool(now and now.get("title") == expected.get("title"))
 
     def _on_track_change(self, expected: dict | None) -> dict | None:
         if self._held("player") is not None:

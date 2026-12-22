@@ -1197,10 +1197,36 @@ class FakePicker:
         self.added.append((song, artist))
 
 
+class Songs(FakeRiff):
+    """Plays `songs` one after another; like spotifyd, a skip keeps the pause, and after the last
+    song it's stopped and Play does nothing."""
+
+    def __init__(self, songs, **kw):
+        super().__init__(now=songs[0] if songs else None, **kw)
+        self.songs = list(songs)
+
+    def next(self):
+        super().next()
+        self.songs = self.songs[1:]
+        if self.songs:
+            self.now = self.songs[0]
+        else:
+            self._status = "Stopped"
+
+    def play(self):
+        self._record("play")
+        if self._status == "Paused":
+            self._status = "Playing"
+
+
+def a_song(title, artist):
+    return {"title": title, "artist": artist, "album": "x"}
+
+
 class DislikeTests(DJTestCase):
     def disliker(self, memory="default", now="default", **kw):
         now = {"title": "Hello", "artist": "Adele", "album": "25"} if now == "default" else now
-        dj = self.dj(FakeRiff(now=now, **kw))
+        dj = self.dj(Songs([now, a_song("Creep", "Radiohead")] if now else [], **kw))
         self.memory = FakeMemory() if memory == "default" else memory
         self.pickers = [FakePicker(), FakePicker()]
         self.refreshed = []
@@ -1262,6 +1288,28 @@ class DislikeTests(DJTestCase):
         self.assertTrue(out["skipped"])
         self.assertIn(("next",), self.riff.calls)
 
+    def test_the_song_after_a_dislike_plays_and_is_named(self):
+        dj = self.disliker(status="Paused")
+        out = self.run_tool(dj.music_dislike, "song")
+        self.assertEqual((out["title"], out["state"], self.riff._status), ("Creep", "playing", "Playing"))
+
+    def test_a_disliked_artists_next_songs_are_skipped_too(self):
+        dj = self.disliker()
+        self.riff.songs = [self.riff.now, a_song("Skyfall", "Adele"), a_song("Someone Like You", "Adele"), a_song("Creep", "Radiohead")]
+        self.assertEqual(self.run_tool(dj.music_dislike, "artist")["title"], "Creep")
+
+    def test_a_dislike_whose_skip_didnt_take_says_so(self):
+        dj = self.disliker()
+        self.riff.next = lambda: None
+        out = self.run_tool(dj.music_dislike, "song")
+        self.assertIn("couldn't skip the song: The player is still on Hello", out["error"])
+        self.assertEqual(out["commit"], "abc123")
+
+    def test_disliking_the_last_song_says_nothing_plays(self):
+        dj = self.disliker()
+        self.riff.songs = self.riff.songs[:1]
+        self.assertIn("That was the last song", self.run_tool(dj.music_dislike, "song")["error"])
+
     def test_artist_unknown_saves_nothing(self):
         dj = self.disliker(now={"title": "Hello", "artist": "", "album": ""})
         out = self.run_tool(dj.music_dislike, "artist")
@@ -1317,6 +1365,10 @@ FRESH = {"uri": "spotify:track:riders", "context_uri": None, "progress_ms": 0,
          "is_playing": True}
 
 
+NOTHING_LOADED = ("Nothing's loaded on my player yet. Name a song, an artist or a mood, or say your "
+                  "liked songs.")
+
+
 class OwnPlayerSongTests(DJTestCase):
     """What's playing on Appy's own player comes from the Web API (exact, fresh) when it
     reports his device; MPRIS otherwise. Riff's MPRIS was seen ahead of the Web API."""
@@ -1352,10 +1404,52 @@ class OwnPlayerSongTests(DJTestCase):
                 self.spotify.now, self.memory = now, FakeMemory()
                 self.assertIn('"Para Machuchar Meu Coracao" by "Stan Getz"', self.disliked())
 
-    def test_the_web_api_is_asked_briefly_and_once(self):
+    def test_the_web_api_is_asked_briefly_and_few_times(self):
+        self.own.now = {k: FRESH[k] for k in ("title", "artist", "album")}
         self.disliked()
-        self.assertEqual(self.spotify_calls("currently_playing"),
-                         [("currently_playing", {"timeout": 2.0, "retry": False})])
+        calls = self.spotify_calls("currently_playing")
+        self.assertEqual(set(map(str, calls)), {str(("currently_playing", {"timeout": 2.0, "retry": False}))})
+        self.assertLessEqual(len(calls), 2)  # the song, and whether the skip took
+
+    def test_a_dislike_just_after_a_song_change_waits_for_the_two_to_agree(self):
+        dj = self.make()
+        self.own.now = a_song("Hello", "Adele")  # the Web API still has the song before
+        dj._sleep = lambda s: setattr(self.spotify, "now", {**FRESH, "title": "Hello", "artist": "Adele"})
+        dj.music_dislike("song")
+        self.assertIn('"Hello" by "Adele"', self.memory.calls[0][0])
+
+    def play(self, kind="playlist", **now):
+        self.spotify._playlists = [{"name": "gym", "uri": "spotify:playlist:gym", "tracks": 3}]
+        self.spotify.now = {**FRESH, "title": STALE["title"], **now}
+        return self.run_tool(self.make().play_music, "gym", kind)
+
+    def test_a_play_that_never_took_is_an_error(self):
+        out = self.play(context_uri="spotify:playlist:old")
+        self.assertIn("still on Para Machuchar", out["error"])
+        self.assertNotIn("playing", out)
+
+    def test_a_playlist_that_starts_with_the_same_song_isnt(self):
+        self.assertEqual(self.play(context_uri="spotify:playlist:gym")["playing"], "gym")
+
+    def test_liked_songs_that_start_with_the_same_song_arent_either(self):
+        self.assertEqual(self.play("liked", context_uri="spotify:user:tudor:collection")["playing"], "your liked songs")
+        self.assertIn("error", self.play("liked", context_uri="spotify:playlist:old"))
+
+    def test_a_song_loaded_but_paused_is_started(self):
+        self.own._status = "Paused"
+        self.assertEqual(self.play(context_uri="spotify:playlist:gym")["playing"], "gym")
+        self.assertEqual(self.own._status, "Playing")
+
+    def test_a_resume_that_does_nothing_is_an_error(self):
+        self.own._status = "Paused"
+        self.own.play = lambda: None
+        self.assertIn("error", self.run_tool(self.make().music_control, "resume"))
+
+    def test_a_song_queued_while_nothing_plays_says_so(self):
+        self.spotify._search = {"track": [HELLO]}
+        self.assertNotIn("note", self.run_tool(self.make().play_music, "hello", "track", True))
+        self.own._status = "Paused"
+        self.assertIn("Nothing's playing", self.run_tool(self.make().play_music, "hello", "track", True)["note"])
 
     def test_a_slow_web_api_means_mpris(self):
         import httpx
@@ -1395,7 +1489,7 @@ class OwnPlayerSongTests(DJTestCase):
             with self.subTest(now=now):
                 self.spotify.now = now
                 self.assertEqual(self.run_tool(dj.music_control, "now_playing"),
-                                 {"error": "No music player is open."})
+                                 {"error": NOTHING_LOADED})
 
     def test_restart_on_his_player_plays_the_song_again_in_its_context(self):
         # seen live: a song that never started (spotifyd lost its audio key) had no way to
@@ -1434,7 +1528,7 @@ class OwnPlayerSongTests(DJTestCase):
         self.own.running = self.tudors.running = False
         self.spotify.now = None
         self.assertEqual(self.run_tool(self.make().music_control, "restart"),
-                         {"error": "No music player is open."})
+                         {"error": NOTHING_LOADED})
         self.spotify.now = {**FRESH, "context_uri": "spotify:playlist:radio"}
         self.spotify.play_error = SpotifyError("Spotify didn't answer.")
         self.assertEqual(self.run_tool(self.make().music_control, "restart"),
