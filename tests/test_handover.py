@@ -156,7 +156,23 @@ class ReceiveTests(unittest.TestCase):
 class HoldTests(unittest.TestCase):
     def test_the_greeting_waits_for_the_first_handover(self):
         self.assertEqual(GREETING_WAIT_S, 3.0)
-        self.assertTrue(hold_self_started(received=False, paired=True, waited_s=2.9))
-        self.assertFalse(hold_self_started(received=False, paired=True, waited_s=3.0))
-        self.assertFalse(hold_self_started(received=True, paired=True, waited_s=0))
-        self.assertFalse(hold_self_started(received=False, paired=False, waited_s=0))
+        self.assertTrue(hold_self_started(received=False, asked=True, waited_s=2.9))
+        self.assertFalse(hold_self_started(received=False, asked=True, waited_s=3.0))
+        self.assertFalse(hold_self_started(received=True, asked=True, waited_s=0))
+        # no board that hands over (none asked for the document): never late
+        self.assertFalse(hold_self_started(received=False, asked=False, waited_s=0))
+        h = make()
+        h.export()
+        self.assertFalse(h.asked)
+        h.wait(-1, 0)
+        self.assertTrue(h.asked)
+
+
+class WiringTests(unittest.TestCase):
+    """main.py's side, read from its source: main() can't run in a test (it boots the voice)."""
+
+    def test_said_goodbye_before_anything_slow_and_ready_after_the_alarms(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        self.assertLess(source.index("handover.bye()"), source.index("background.stop()  # before"))
+        self.assertLess(source.index("alarms.start()"), source.index("handover.set_ready()"))
+        self.assertLess(source.index("handover.set_ready()"), source.index("source, user_input, *heard_meta = turn_queue.get()"))

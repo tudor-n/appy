@@ -29,10 +29,11 @@ KNOWN_KEEP = 1000         # ids remembered, so an entry that left the chat isn't
 GREETING_WAIT_S = 3.0     # his greeting waits this long for the board's chat
 
 
-def hold_self_started(received: bool, paired: bool, waited_s: float) -> bool:
+def hold_self_started(received: bool, asked: bool, waited_s: float) -> bool:
     """Whether a turn Appy starts himself should wait for the first handover: only when a board
-    is paired, and only for a moment. Tudor's own turns never wait."""
-    return paired and not received and waited_s < GREETING_WAIT_S
+    that hands over is there (it has `asked` for this Appy's document), and only for a moment.
+    Tudor's own turns never wait."""
+    return asked and not received and waited_s < GREETING_WAIT_S
 
 
 def _entry(raw) -> dict:
@@ -70,6 +71,7 @@ class Handover:
         self.boot = secrets.token_hex(4)
         self.rev = 1
         self.first = threading.Event()     # set once the first document is in
+        self.asked = False                 # someone reads the document: a board that hands over
         self._cond = threading.Condition()
         self._receiving = threading.Lock()  # one document at a time, so callbacks keep their order
         self._state, self._ready, self._bye = "booting", False, False
@@ -141,6 +143,7 @@ class Handover:
     def wait(self, since: int, timeout: float) -> dict:
         """The document, once `rev` isn't `since` any more or after `timeout` seconds."""
         with self._cond:
+            self.asked = True
             self._cond.wait_for(lambda: self.rev != since, timeout)
         return self.export()
 
