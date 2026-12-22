@@ -6,7 +6,6 @@ from pathlib import Path
 from collections import deque
 from datetime import datetime
 
-import httpx
 import openai
 
 from compaction import (
@@ -145,7 +144,7 @@ def model_client(base_url: str, api_key: str) -> openai.OpenAI:
     return openai.OpenAI(
         base_url=base_url,
         api_key=api_key,
-        timeout=httpx.Timeout(MODEL_IDLE_TIMEOUT_S, connect=10.0),
+        timeout=openai.Timeout(MODEL_IDLE_TIMEOUT_S, connect=10.0),  # its own: newer ones refuse httpx's
     )
 
 
