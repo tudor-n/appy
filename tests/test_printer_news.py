@@ -42,6 +42,34 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(source, "printer")
         self.assertIn("dummy_gripper_v3", text)
 
+    def test_news_another_appy_kept_is_told_here_once(self):
+        raw = {"kind": "finished", "job": "J1", "file": "gripper", "reason": None, "at": 5.0}
+        self.news.take_over(raw)
+        self.news.take_over(raw)
+        self.run_for(10)
+        self.assertEqual(len(self.queued), 1)
+        self.news.result(True)
+        self.news.take_over(raw)  # told by now
+        self.assertEqual(self.news.untold(), [])
+
+    def test_a_kept_pause_that_is_over_or_told_isnt_news(self):
+        raw = {"kind": "paused", "job": "J1", "file": "gripper", "reason": "out of filament", "at": 5.0}
+        self.now = {"job": "J1", "state": "printing"}
+        self.news.take_over(raw)
+        self.assertEqual(self.news.untold(), [])
+        self.now = {"job": "J1", "state": "paused"}
+        self.news.take_over(raw)
+        self.assertEqual([(e["kind"], e["at"]) for e in self.news.untold()], [("paused", 5.0)])
+        self.news.told("J1", "paused@6")
+        self.news.take_over(raw)
+        self.assertEqual(self.news.untold(), [])
+
+    def test_a_malformed_one_is_ignored(self):
+        for raw in ({}, {"kind": "started", "job": "J", "file": "f", "at": 1}, {"kind": "failed", "job": 3, "file": "f", "at": 1},
+                    {"kind": "failed", "job": "J", "file": "f", "at": True}):
+            self.news.take_over(raw)
+        self.assertEqual(self.news.untold(), [])
+
     def test_never_over_him(self):
         self.run_for(10)
         self.news.turn_started()

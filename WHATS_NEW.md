@@ -2,6 +2,12 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.5
+- What you asked right before the board switched, and never got an answer to, isn't lost: you're told he asked it, so ask him whether he still wants it.
+- The chat from before a switch has its day on it, so an answer from last week doesn't pass for today's.
+- A print that finished or stopped while he was out is told by whichever of you he comes back to.
+- On the lab board you know you can't reach Dummy there: no more "he's up" or switching his outlet on for a wave. Over a long stay you read your memory again after tidying the conversation, and an old desk card no longer comes back.
+
 ## jv4.7.4
 - "LEDs off", "turn on the lamp" and the like always do it now, instead of sometimes only saying so.
 - "Can you turn off the printer?" no longer just reads the print's status, "set the LEDs to snow white" no longer brings the weather, "turn it up" right after the LEDs is about the LEDs, and "play the music" plays on instead of looking for a song called that.

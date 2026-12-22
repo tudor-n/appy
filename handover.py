@@ -26,6 +26,7 @@ FORMAT = 1
 CHAT_KEEP = 40
 TEXT_MAX = 1000
 BYTES_MAX = 48 * 1024     # encoded; the tablet server takes at most 64 KiB
+NEWS_MAX = 20
 KNOWN_KEEP = 1000         # ids remembered, so an entry that left the chat isn't new again
 AT_MAX = 1e11             # epoch seconds, not milliseconds
 ASK_WAIT_S = 1.5          # hub-server looks for him every second
@@ -61,7 +62,8 @@ class Handover:
 
     `on_exchange(entries)`: new chat for the model, complete (it ends with Appy's words): a
     question nobody answered yet waits for its answer. `on_chat(entries)`: every new entry, for
-    the board. `on_told(job, kind)`: a print event the other one told. `adopt`: whose mode and
+    the board. `on_told(job, kind)`: a print event the other one told. `on_news(event)`: one it kept
+    for him and never told (`news`, its PrinterNews). `adopt`: whose mode and
     effort count. "first": taken from the first document, unless Tudor has already spoken here;
     "always": from every one (the lite Appy)."""
 
@@ -70,12 +72,14 @@ class Handover:
                  on_chat: Callable[[list], None] | None = None,
                  on_settings: Callable[[str, str], None] | None = None,
                  on_told: Callable[[str, str], None] | None = None,
+                 on_news: Callable[[dict], None] | None = None,
                  adopt: str = "first", clock: Callable[[], float] = time.time,
                  mark: Path | None = None):
         self._mode, self._effort = mode, effort
         self.told, self.alarms = told, alarms
         self.on_exchange, self.on_chat = on_exchange, on_chat
         self.on_settings, self.on_told = on_settings, on_told
+        self.news, self.on_news = None, on_news
         self._adopt, self._clock = adopt, clock
         self.boot = secrets.token_hex(4)
         self.rev = 1
@@ -157,11 +161,12 @@ class Handover:
         rev = self.rev  # first: anything told from here on moves it past this document
         told = {"prints": self.told.export() if self.told else {},
                 "reminders": self.alarms.export() if self.alarms else {}}
+        news = self.news.untold() if self.news else []
         mode, effort = self._mode(), self._effort()
         with self._cond:
             doc = {"format": FORMAT, "boot": self.boot, "rev": rev, "state": self._state,
                    "ready": self._ready, "bye": self._bye, "mode": mode, "effort": effort,
-                   "chat": list(self._chat), "told": told}
+                   "chat": list(self._chat), "told": told, "news": news}
         while doc["chat"] and len(json.dumps(doc)) > BYTES_MAX:
             del doc["chat"][0]
         return doc
@@ -189,10 +194,21 @@ class Handover:
         if not (isinstance(prints, dict) and all(isinstance(v, list) for v in prints.values())
                 and isinstance(reminders, dict)):
             raise ValueError("told must be prints and reminders")
+        news = data.get("news", [])
+        if not (isinstance(news, list) and all(isinstance(e, dict) for e in news)):
+            raise ValueError("news must be a list of print events")
         with self._receiving:
-            return self._take(data, entries, prints, reminders)
+            return self._take(data, entries, prints, reminders, news)
 
-    def _take(self, data: dict, entries: list[dict], prints: dict, reminders: dict) -> int:
+    def take_unanswered(self) -> list[dict]:
+        """His words the other Appy never answered (it crashed, or the switch cut it off), for
+        the model before its next turn: only then is it sure that no answer is coming."""
+        with self._cond:
+            left, self._unanswered = self._unanswered, []
+        return left
+
+    def _take(self, data: dict, entries: list[dict], prints: dict, reminders: dict,
+              news: list[dict]) -> int:
         with self._cond:
             new = []
             for entry in entries:
@@ -215,6 +231,9 @@ class Handover:
         if self.on_told:
             for job, kind in fresh:
                 self.on_told(job, kind)
+        if self.on_news:  # after what was told
+            for event in news[:NEWS_MAX]:
+                self.on_news(event)
         if new and self.on_chat:
             self.on_chat(new)
         if exchange and self.on_exchange:

@@ -46,7 +46,9 @@ _CLAIMS_FILED = re.compile(
     re.IGNORECASE)
 # Chat the other Appy had, in this one's history (Agent.take_over)
 RECORD_NOTE = ("a record of what you and Tudor said there, not a message from him. The tools you used aren't "
-               "shown. All of it is over: whatever he asks from now on needs its own tool call")
+               "shown. All of it is over: whatever he asks from now on needs its own tool call, and what you "
+               "couldn't do there you may be able to do here")
+NEVER_ANSWERED = "(You were cut off here: he got no answer, and you don't know whether it was done.)"
 RECORD_REPLY = "[neutral] Got it."
 RECORD_MAX = 4000  # characters: then a new one, so old chat can still be dropped piece by piece
 SKIPPED_FORCED_REPLY = {
@@ -286,19 +288,22 @@ class Agent:
         self.ui.response(reply, expression)
         self.log.assistant(text=reply, expression=expression)
 
-    def take_over(self, entries: list[dict], where: str = "on the lab board") -> None:
-        """Chat the other Appy had (handover.py: {"who", "at", "text"}, oldest first, ending with
-        an Appy line), added to the history so he knows about it. Between turns only. At the end
+    def take_over(self, entries: list[dict], where: str = "on the lab board or here") -> None:
+        """Chat the other Appy had (handover.py: {"who", "at", "text"}, oldest first; it ends with
+        an Appy line, unless he never answered: handover.take_unanswered), added to the history so he knows about it. Between turns only. At the end
         rather than sorted in by time: the history before it stays as the model's cache has it.
 
         As a record in one message, never as turns: the tool calls behind the other's answers aren't
         in it, and a history of "turn off the LEDs" answered "The LEDs are off, sir." with no call
         teaches the model to do the same (live 22 Dec 2026; measured: 5 of 30 asks called their tool
         with turns, all of them with a record)."""
-        lines = [f"{datetime.fromtimestamp(e['at']).strftime('%H:%M')} {'Tudor' if e['who'] == 'you' else 'You'}: "
+        # with the day: it can be days old, and it stays in the history for more
+        lines = [f"{datetime.fromtimestamp(e['at']).strftime('%a %-d %b %H:%M')} {'Tudor' if e['who'] == 'you' else 'You'}: "
                  + " ".join(e["text"].split()) for e in entries]
         if not lines:
             return
+        if entries[-1]["who"] == "you":
+            lines.append(NEVER_ANSWERED)
         head = f"[Earlier, {where}: {RECORD_NOTE}]"
         last = self.messages[-2]["content"] if len(self.messages) > 2 else None
         if (isinstance(last, str) and last.startswith(head) and self.messages[-1].get("content") == RECORD_REPLY

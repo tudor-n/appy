@@ -752,7 +752,9 @@ def main():
             on_chat=lambda entries: (lab_hub.feed.take(entries), lab_hub.take(entries)),
             on_settings=adopt_settings,
             on_told=lambda job, kind: news.told(job, kind) if news else None,
+            on_news=lambda event: news.take_over(event) if news else None,
             mark=Path.home() / ".local/share/appy/board-asked")
+        handover.news = news
         ui.add_tap(handover.on_ui)
         handover.on_ui({"type": "status", "state": status.state})
         lab_hub.on_ui({"type": "status", "state": status.state})
@@ -906,6 +908,8 @@ def main():
                 later.daemon = True
                 later.start()
                 continue
+            if handover and source not in SELF_STARTED:  # what he asked the board's one before it was cut off
+                agent.take_over(handover.take_unanswered())
             if source == "bye":  # presence: he just walked out; said at once, no model
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
                 if self_started_is_stale(source, queued_at, turn_times["user"], time.monotonic()):
