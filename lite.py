@@ -696,6 +696,14 @@ def _changed(path: Path) -> Callable[[], bool]:
     return lambda: mtime() not in (None, first)
 
 
+def lab_pollers(env) -> list:
+    """The NAS and the Mac (this machine isn't the workstation). The Mac over ssh only with
+    LITE_MAC_SSH, the ssh host whose key can only run the stats script (lab-hub's lite-stats.sh sets
+    it); MAC_SSH is the workstation's own login and is never used here."""
+    env = {**env, "MAC_SSH": env.get("LITE_MAC_SSH", "")}
+    return [h for h in lab_hosts.from_env(env) if h.name != "workstation"]
+
+
 def main() -> None:
     load_dotenv()
 
@@ -704,14 +712,12 @@ def main() -> None:
     signal.signal(signal.SIGTERM, interrupt)
     data = Path(os.getenv("LITE_DATA") or DATA).expanduser()
     prompt = Path(os.getenv("PROMPT_FILE", "prompt.txt")).read_text(encoding="utf-8").strip()
-    # no ssh from the board's laptop to the Mac; and this machine isn't the workstation
-    hosts = [h for h in lab_hosts.from_env({**os.environ, "MAC_SSH": ""}) if h.name != "workstation"]
     client = model_client(base_url=os.getenv("BASE_URL") or "http://127.0.0.1:1234/v1",
                           api_key=os.getenv("API_KEY", "ollama"))
     model = os.getenv("MODEL", "google/gemma-4-26b-a4b")
     lite = Lite(
         client=client, model=model, prompt=prompt, music=LiteMusic.from_env(client, model),
-        memory=MemoryClient.from_env("0000-00-00_000000"), data=data, hosts=hosts,
+        memory=MemoryClient.from_env("0000-00-00_000000"), data=data, hosts=lab_pollers(os.environ),
         printer=Printer.from_env(data=data, client_id="appy-lite"),
         power_strip=PowerStrip.from_env(), led_strip=LedStrip.from_env())
     port = int(os.getenv("LITE_PORT", str(PORT)))

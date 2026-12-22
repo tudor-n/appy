@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.17
+- The lite you sees the Mac mini's CPU, GPU, RAM and disk too, and the lab board shows this workstation's figures while you're closed. Tudor sets both up with lab-hub's lite-stats.sh.
+
 ## jv4.7.16
 - When Tudor says goodbye or goodnight to you, or walks out of the lab, the lab board goes to sleep a few seconds later. The lite you does it too.
 

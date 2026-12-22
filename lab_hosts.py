@@ -29,6 +29,7 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -82,9 +83,11 @@ def http_json(url: str, timeout: float = HTTP_TIMEOUT_S):
 
 def ssh_run(host: str, script: str, timeout: float = SSH_TIMEOUT_S) -> str:
     """The script's output on `host`. Never asks for anything (BatchMode, no stdin); a host that
-    doesn't answer fails in ConnectTimeout, and the whole call is killed after `timeout`."""
+    doesn't answer fails in ConnectTimeout, and the whole call is killed after `timeout`. A host
+    whose key isn't known, or has changed, is refused. A key that only runs the stats script (the
+    lite Appy's: `restrict,command="..."`) ignores `script`: the Mac runs the one it was given."""
     out = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
+        ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
          "-o", "ServerAliveCountMax=1", "-o", "LogLevel=ERROR", "--", host, script],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     if out.returncode != 0:
@@ -498,3 +501,15 @@ def from_env(env) -> list[HostPoller]:
     if lmstudio or ssh_host:
         pollers.append(HostPoller("mac", mac_reader(lmstudio, ssh_host), MAC_EVERY_S))
     return pollers
+
+
+def main(argv: list[str]) -> None:
+    """`python lab_hosts.py --mac-script` prints MAC_SCRIPT: lab-hub's lite-stats.sh puts it in the
+    Mac's authorized_keys as all the lite Appy's key can run, so it's never a copy kept by hand."""
+    if argv != ["--mac-script"]:
+        raise SystemExit("usage: python lab_hosts.py --mac-script")
+    print(MAC_SCRIPT)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
