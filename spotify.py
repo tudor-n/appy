@@ -425,9 +425,10 @@ class Spotify:
 
     def play(self, device_id: str | None, context_uri: str | None = None,
              uris: list[str] | None = None, offset_uri: str | None = None,
-             timeout: float | None = None, retry: bool = True) -> None:
+             timeout: float | None = None, retry: bool = True, position_ms: int = 0) -> None:
         """Play a context (album, playlist, artist; from `offset_uri` if given) or a list
         of tracks. spotifyd can't play bare tracks, so a track goes in its album.
+        `position_ms`: how far into the first song to start.
         `timeout` (seconds) and `retry=False` for a caller that must not wait long."""
         if context_uri:
             body = {"context_uri": context_uri}
@@ -435,6 +436,8 @@ class Spotify:
                 body["offset"] = {"uri": offset_uri}
         else:
             body = {"uris": list(uris or [])}
+        if position_ms > 0:
+            body["position_ms"] = int(position_ms)
         extra = {"timeout": timeout} if timeout is not None else {}
         self._request("PUT", "/me/player/play", params=self._device(device_id), json=body,
                       retry=retry, **extra)

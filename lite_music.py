@@ -33,6 +33,7 @@ from player import BackgroundPlayer, _die_with_parent
 from riff import SPOTIFYD_OWN_PREFIX, SPOTIFYD_PREFIX, ActivePlayer, RiffError, SpotifydPlayer
 from spotify import Spotify, SpotifyError
 from spotify_auth import TokenStore
+from song_carry import SongCarry
 from taste.autodj import AutoDJ
 from taste.discovery import Discovery
 from taste.history import History
@@ -231,6 +232,7 @@ class LiteMusic:
                      playlists=Playlists(spotify, library, playlist_picker, history, llm=llm, discovery=discovery),
                      device_name=background.name)
         self.maintenance = Maintenance(library, matcher, tags, self.note)
+        self.carry = SongCarry(self.dj, [self.own], waiting=self._waiting)  # from and to the workstation's Appy
 
     @classmethod
     def from_env(cls, client, model: str, env=os.environ, asound: Path = ASOUND) -> "LiteMusic | None":
@@ -266,7 +268,11 @@ class LiteMusic:
                 return
             self.active, self._away_since, self._paused_at = True, None, None
         self._start_player()
+        self.carry.take_over(here=False)  # it plays once he's there: presence, within a moment
         self._wake.set()
+
+    def _waiting(self) -> bool:
+        return self._paused_at is not None and self._clock() - self._paused_at < RESUME_S
 
     def sleep(self) -> None:
         """The workstation's Appy has it: the song ends, and nothing runs."""
@@ -274,6 +280,7 @@ class LiteMusic:
             if not self.active:
                 return
             self.active = False
+        self.carry.stopped()
         self.auto_dj.stop("the workstation is back")
         self.background.stop()
         self.bus.stop()
@@ -301,6 +308,7 @@ class LiteMusic:
         try:
             if here:
                 self._away_since = None
+                self.carry.there()
                 if self._paused_at is not None:
                     paused, self._paused_at = self._paused_at, None
                     if now - paused < RESUME_S and self.own.is_running() and not self.own.is_playing():
@@ -328,6 +336,7 @@ class LiteMusic:
     def watch_once(self) -> None:
         self.player.tick(self._song_changed,
                          lambda: self.auto_dj.tick(own_playing=self.own.is_playing(), riff_playing=False))
+        self.carry.watch()
 
     def _maintain(self) -> None:
         while not self._stop.is_set():

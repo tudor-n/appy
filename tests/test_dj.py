@@ -37,6 +37,10 @@ class FakeRiff:
         self._require()
         self.calls.append((name, *args))
 
+    def loaded(self):
+        self._require()
+        return {"uri": None, "position_s": 0.0, "length_s": 0.0, "playing": self.is_playing(), **(self.now or {})}
+
     def play(self):
         self._record("play")
         self._status = "Playing"

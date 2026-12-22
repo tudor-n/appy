@@ -232,6 +232,28 @@ class InLiteTests(LiteCase):
         with mock.patch.object(sys.modules["tests.test_lite"], "Lite", lambda **kw: real(**kw, music=self.music)):
             self.make()
 
+    def test_the_workstations_song_goes_on_once_hes_in_the_room(self):
+        song = {"uri": "spotify:track:creep", "context": "spotify:album:pablo", "title": "Creep", "artist": "Radiohead",
+                "radio": False, "playing": True, "position_s": 60.0, "length_s": 240.0, "at": time.time()}
+        music = self.lite.music
+        music.dj._sleep, music.carry._spawn, music.own._status = lambda s: None, lambda fn: fn(), "Stopped"
+        plays = lambda: [c[1:] for c in music.dj.spotify.calls if c[0] == "play"]
+        self.lite.handover.receive({"format": 1, "chat": [], "song": song})
+        self.run_for(2)
+        self.assertIsNone(self.lite.handover.export()["song"])
+        self.assertEqual(plays(), [])  # on standby
+        self.role(here=False)
+        self.run_for(2)
+        self.assertEqual(plays(), [])
+        self.role(here=True)
+        self.run_for(2)
+        self.assertEqual(plays(), [("lab", "spotify:album:pablo", None, "spotify:track:creep")])
+        music.own.now, music.own._status = {**song, "position_s": 90.0}, "Playing"
+        music.watch_once()
+        self.assertEqual(self.lite.handover.export()["song"]["uri"], "spotify:track:creep")
+        self.role(active=False)
+        self.assertIsNone(self.lite.handover.export()["song"])
+
     def test_he_has_the_music_tools_and_uses_them(self):
         self.run_for(2)
         self.assertEqual(self.music.background.calls, [])  # standby
