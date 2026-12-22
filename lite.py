@@ -74,20 +74,24 @@ STANDBY_CARDS = ("printer", "nas", "mac", "drops")  # the ones read on standby t
 OFFERED = ("get_weather", "set_mode")               # of tools.TOOL_SCHEMAS; the rest is music
 KEEP_DUMMY_ON = ("Dummy's outlet stays on while the workstation is off: he may be holding himself "
                  "up, and nobody can check that he's limp.")
-NO_MUSIC = "I can't play music from here. That needs the workstation, and it's off."
+# Why the workstation's Appy is away, as hub-server sees it (Lite.away): the machine is off, or it's on
+# and only he is closed
+OFF = "Tudor's workstation is off"
+CLOSED = "Tudor's workstation is on, but the Appy on it is closed"
+NO_MUSIC = "I can't play music from here. The Appy on your workstation can, once he's back."
 # about music, but not a clear command: the model answers, told again right by the question
 ABOUT_MUSIC = re.compile(r"\b(?:music|songs?|tracks?|albums?|playlists?|spotify|riff|tunes?|play(?:ing)?"
                          r"|pause|resume|unpause|skip|volume|louder|quieter|jazz|rock|metal|pop|rap|techno|lo-?fi"
                          r"|put\s+(?:on|some))\b", re.IGNORECASE)
 NO_MUSIC_HINT = ("[You have no music here: nothing plays, and you can't start, change or stop it. If he's "
-                 "asking for that, say it needs the workstation, which is off.]")
+                 "asking for that, say it needs the Appy on the workstation, who isn't running.]")
 # Dummy himself, not his outlet or his project on the desk. Asked to wake him, the model says he's up,
 # or switches his outlet on for "dummy, wave" (live, and measured on it: 22 Dec 2026)
 ABOUT_DUMMY = re.compile(r"\bdummy\b", re.IGNORECASE)
 DUMMY_ELSEWHERE = re.compile(r"\b(?:outlet|socket|plug|power|strip|(?:turn|switch)(?:ed)?|on|off|project|tasks?|specs?|notes?|todo"
                              r"|to-?do|ideas?|remind\w*|add|log|bugs?|parts?|desk|remember|forget|left|print\w*|fix\w*"
                              r"|finish\w*|done)\b", re.IGNORECASE)
-DUMMY_HINT = ("[Dummy can't be reached from here: his program is on the workstation, which is off. You can't wake him, "
+DUMMY_HINT = ("[Dummy can't be reached from here: he runs with the Appy on the workstation, who is away. You can't wake him, "
               "move him, put him to sleep, tell him anything or know how he is; if that's what this asks, say so "
               "plainly and call nothing.]")
 THERE = "on the workstation or here"  # where the chat handed over was had
@@ -97,18 +101,18 @@ STANDBY = "the workstation's Appy is here: this one is on standby"
 
 LITE_PROMPT = (
     "[Right now]\n"
-    "Tudor's workstation is off, so you're running as a lite version of yourself on the lab "
+    "{away}, so you're running as a lite version of yourself on the lab "
     "board's laptop, on the big TV. You're the same Appy. He types to you from his phone and reads "
     "your answers on the TV: you have no voice and no ears here. You have the desk, memory, the "
     "weather, the 3D printer{music} and the strips. You can't {no_music}see his screen, open apps, take "
-    "screenshots, read the whiteboard, check Claude Code or move Dummy until the workstation is "
-    "back. If he asks for one of those, say so in a few plain words; never pretend you did it. "
+    "screenshots, read the whiteboard, check Claude Code or move Dummy until the Appy "
+    "there is back. If he asks for one of those, say so in a few plain words; never pretend you did it. "
     "Don't bring any of this up unless it matters to what he asked."
 )
 
 
-def lite_prompt(music: bool) -> str:
-    return LITE_PROMPT.format(music=", music (it plays on the TV)" if music else "",
+def lite_prompt(music: bool, away: str = OFF) -> str:
+    return LITE_PROMPT.format(away=away, music=", music (it plays on the TV)" if music else "",
                               no_music="" if music else "play music, ")
 
 
@@ -203,6 +207,8 @@ class Lite:
         self.version = startup.read_version()
         self.role = Role(clock)
         self.turns: queue.Queue[tuple] = queue.Queue()
+        self.away = self._said_away = OFF
+        self._prompt = ""              # the system prompt without the part about being the lite one
         self.review: MemoryReview | None = None  # one per stint: it asks the Mac now and then
         self._away_at = -math.inf      # when the last stint ended
         self._was_active = False       # on the worker's side: what it last prepared for
@@ -313,6 +319,8 @@ class Lite:
         active, here, planned = (body.get(k) for k in ("active", "here", "planned"))
         if not (isinstance(active, bool) and isinstance(here, bool)):
             raise ValueError("active and here must be true or false")
+        if isinstance(body.get("machine"), bool):
+            self.away = CLOSED if body["machine"] else OFF
         with self._role_lock:
             new = active and not self.role.active
             self.role.update(active, here, planned is not False)
@@ -363,7 +371,7 @@ class Lite:
 
     def _run_tool(self, name: str, arguments: str) -> str:
         if name not in self.offered:
-            return json.dumps({"error": f"{name} needs the workstation, which is off"})
+            return json.dumps({"error": f"{name} needs the Appy on the workstation. {self.away}."})
         return tools.run_tool(name, arguments)
 
     def _memory_changed(self, line: str) -> None:
@@ -468,13 +476,19 @@ class Lite:
             prompt += "\n\n" + line
         if self.desk:
             prompt += "\n\n" + projects_block(self.desk.projects())
-        self.agent.messages[0]["content"] = prompt + "\n\n" + lite_prompt(bool(self.music))
+        self._prompt = prompt
+        self._say_why()
         # new ones each time: what was attached in an earlier stint may have changed since
         self.notes = NoteAttacher(self.memory, context["index"]) if context else None
         self.specs = SpecAttacher(self.desk) if self.desk else None
         self.agent.note_attacher = combine(self.notes, self.specs)
         if self._preheat:
             self.agent.preheat_async()
+
+    def _say_why(self) -> None:
+        """The prompt, with why the workstation's Appy is away."""
+        self._said_away = self.away
+        self.agent.messages[0]["content"] = self._prompt + "\n\n" + lite_prompt(bool(self.music), self._said_away)
 
     def _trim(self) -> None:
         """Only the recent chat stays (and the summary, if there is one). No model call: he hears
@@ -520,6 +534,10 @@ class Lite:
     def _answer(self, text: str) -> None:
         tools.new_turn(text)
         self.agent.take_over(self.handover.take_unanswered(), where=THERE)
+        # looked at only when he asks: a shutdown closes Appy first, then the machine goes, and a new
+        # prompt costs the model its cache
+        if self._prompt and self.away != self._said_away:
+            self._say_why()
         self.agent.log.user(text=text, source="text")
         if self.memory:  # the Mac's consolidator yields to live chat
             threading.Thread(target=self.memory.activity, daemon=True).start()

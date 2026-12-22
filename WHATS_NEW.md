@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.12
+- As the lite you on the lab board, you know whether his workstation is off or only the you on it is closed, and say which.
+
 ## jv4.7.11
 - jv4.8.0 is called jv4.7.1 now, and you tell him what is new after it again.
 
