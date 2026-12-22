@@ -881,7 +881,7 @@ class DJ:
         the skip as done (QA: "you didn't skip it" was denied 7/10). A "previous" that left
         the song on is sent once more: a few seconds into a song, Spotify-style players
         start it over instead, and the second one goes back; if that leaves it on too, it's
-        the first song, started over. When the player can't say, or only the Web API moved
+        the first song, started over. Either way the song plays, also when it was paused. When the player can't say, or only the Web API moved
         on (it lags too), no song is named."""
         player = self._player()
         try:
@@ -901,7 +901,13 @@ class DJ:
                 song = f"{before['title']} by {before['artist']}" if before.get("artist") else before["title"]
                 return _error(f"The player is still on {song}: the skip didn't go through.")
             result.update(restarted=True, title=before["title"], artist=before.get("artist", ""))
-        result["state"] = player.status().lower()
+        if not player.is_playing():
+            # a skip while paused loads the next song and keeps the pause (seen live, 22 Dec 2026:
+            # "Lying from You is playing", and silence): asked for another song, he wants to hear it
+            player.play()
+            result["state"] = "playing"
+        else:
+            result["state"] = player.status().lower()
         return json.dumps(result)
 
     def _moved_to(self, player, before: dict | None) -> dict | None:
