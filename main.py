@@ -14,6 +14,7 @@ load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
 import activity as activity_pkg
 import address
+import bambu_model
 import claude_watch
 import greeting_seeds
 import startup
@@ -734,10 +735,12 @@ def main():
 
     # The Lab Hub (lab_hub.py): the board in the lab reads its cards from the tablet server, and
     # Appy's state and chat from what the overlay is told (APPY_LAB_HUB=0 turns it off)
-    # (its workstation, NAS and Mac mini cards: lab_hosts.py, each host polled on its own thread)
+    # (its workstation, NAS and Mac mini cards: lab_hosts.py, each host polled on its own thread;
+    # its 3D model, from Bambu Studio on this machine: bambu_model.py)
     lab_hub = lab_hub_pkg.build(os.environ, version=version, tablet=tablet, printer=printer, dj=dj,
                                 desk=desk_client, sessions=claude.sessions, led_strip=led_strip,
                                 hosts=lab_hosts.from_env(os.environ),
+                                models=bambu_model.from_env(os.environ, printer),
                                 power_strip=power_strip, robots=robots)  # Dummy's wake: APPY_HUB_WAKE=1
     if lab_hub:
         ui.add_tap(lab_hub.on_ui)

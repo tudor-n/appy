@@ -17,6 +17,8 @@ clicks come back as the overlay's own messages, POST /api/tablet/hub/ui (UiBridg
 POST /api/tablet/hub/switch flips a power strip outlet or the LED strip from the strip panel.
 The board's drops are what Appy has put on the tablet (its SHOWN list): `drops` lists them, and
 GET /api/tablet/hub/drops/<id> opens one.
+The `model` card is what's open in Bambu Studio and what's printing (bambu_model.py, on its own
+thread); GET /api/tablet/hub/model/<id> is its STL.
 The smartboard's pictures (screenshots/): Appy tells the board of a picture Tudor sent it with a
 board-only feed message (`smartboard_push`, `UiFeed.push`, repeated in every reset until the
 board acks it), GET /api/tablet/hub/pictures/<id> (and /thumb) serves it, POST
@@ -224,8 +226,10 @@ class LabHub:
         self.library = None
         self.smartboard = None
         self.on_page: Callable[[dict], None] | None = None
-        # The NAS and the Mac (lab_hosts.HostPoller): polled on their own threads, started and
-        # stopped with the hub; their sources only read what they last got
+        # What's open in Bambu Studio and what's printing (a bambu_model.BambuModel; build() sets it)
+        self.models = None
+        # The NAS and the Mac (lab_hosts.HostPoller), and the model: polled on their own threads,
+        # started and stopped with the hub; their sources only read what they last got
         self.pollers: list = []
 
     # -- the feed the board long-polls ---------------------------------------------------------
@@ -405,6 +409,13 @@ class LabHub:
         if path is None:
             raise KeyError(name)
         return path
+
+    def model(self, model_id) -> Path:
+        """GET /api/tablet/hub/model/<id>: the STL of a model the `model` card named. KeyError for
+        any other id, and for one that was too big."""
+        if self.models is None:
+            raise KeyError("no models")
+        return self.models.path(model_id)
 
     # -- the smartboard's pictures ------------------------------------------------------------------
     def picture(self, item_id, thumb: bool = False) -> Path:
@@ -719,11 +730,13 @@ def strip_switch(led_strip, power_strip, name: str, on: bool) -> str | None:
 
 
 def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None, sessions=None,
-          led_strip=None, power_strip=None, robots=None, hosts=None, parse=None) -> LabHub | None:
+          led_strip=None, power_strip=None, robots=None, hosts=None, models=None,
+          parse=None) -> LabHub | None:
     """The hub with a source for each part that's there, or None without the tablet (it's
     served by the tablet's server) or with APPY_LAB_HUB=0. `parse`: (led_on, outlet_on), the
     strip readers from presence/state.py (tests pass their own). `hosts`: the NAS and the Mac's
-    pollers (lab_hosts.from_env), each card read from what its own thread last got. Dummy's
+    pollers (lab_hosts.from_env), each card read from what its own thread last got. `models`: the
+    `model` card (bambu_model.from_env), read the same way. Dummy's
     wake-up (`robots`, it moves the arm) only with APPY_HUB_WAKE=1: off until Tudor decides the
     board may."""
     if tablet is None or env.get("APPY_LAB_HUB", "1").strip() == "0":
@@ -768,11 +781,12 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
     store = getattr(tablet, "store", None)
     if store is not None:
         sources["drops"] = (lambda: drops_card(store.shown()), 5.0)
-    for poller in hosts or ():
+    pollers = [*(hosts or ()), *([models] if models is not None else [])]
+    for poller in pollers:
         sources[poller.name] = (poller.read, REFRESH_S)
     hub = LabHub(sources, version=version)
     hub.store = store
-    hub.pollers = list(hosts or ())
+    hub.pollers, hub.models = pollers, models
     if (robots is not None and getattr(robots, "dummy", None) is not None
             and env.get("APPY_HUB_WAKE", "0").strip() == "1"):
         hub._waker = robots.wake_for_hub

@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.15
+- The lab board can show the 3D model that's open in Bambu Studio, and the one being printed, each part where it sits on the plate.
+
 ## jv4.7.14
 - On the lab TV your music and the board's own sounds play at the same time, and the board's volume bar sets both.
 

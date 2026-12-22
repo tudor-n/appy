@@ -355,6 +355,26 @@ class BuildTests(unittest.TestCase):
         self.assertIsNone(h.snapshot()["cards"]["printer"]["speed"])
         self.assertIsNone(h.store)  # a tablet without a store has no drops
 
+    def test_the_model_is_read_on_its_own_thread_and_goes_with_the_hub(self):
+        card = {"open": None, "printing": None}
+        calls = []
+        models = SimpleNamespace(name="model", read=lambda: card, start=lambda: calls.append("start"),
+                                 stop=lambda: calls.append("stop"), path=lambda i: Path(f"/x/{i}.stl"))
+        host = SimpleNamespace(name="nas", read=lambda: {"up": True}, start=lambda: None, stop=lambda: None)
+        h = lab_hub.build({}, version="jv", tablet=FakeTablet(), hosts=[host], models=models, parse=self.parse)
+        self.assertEqual(calls, [])
+        h.refresh(force=True)
+        self.assertEqual(h.snapshot()["cards"]["model"], card)
+        self.assertEqual(h.snapshot()["cards"]["nas"], {"up": True})
+        self.assertEqual(h.model("abc"), Path("/x/abc.stl"))
+        h.start()
+        h.stop()
+        self.assertEqual(calls, ["start", "stop"])
+        h = lab_hub.build({}, version="jv", tablet=FakeTablet(), parse=self.parse)  # as lite's
+        h.refresh(force=True)
+        self.assertNotIn("model", h.snapshot()["cards"])
+        self.assertRaises(KeyError, h.model, "abc")
+
     def test_drops_come_from_the_tablets_store(self):
         with tempfile.TemporaryDirectory() as tmp:
             tablet = FakeTablet()
@@ -1027,6 +1047,24 @@ class RouteTests(unittest.TestCase):
         h.smartboard = Smartboard(root / "cache" / "pending.json", h.library)
         self.t.lab_hub = h
         return h
+
+    def test_the_model_route(self):
+        from bambu_model import BambuModel
+        root = Path(self.tmp.name) / "models"
+        root.mkdir()
+        (root / "0123456789abcdef.stl").write_bytes(b"\x00stl\xff")
+        (root / "printing.json").write_text("{}")
+        h = LabHub({})
+        self.t.lab_hub = h
+        route = "/api/tablet/hub/model/"
+        self.assertEqual(self.get(route + "0123456789abcdef")[0], 404)  # no Bambu Studio reader
+        h.models = BambuModel(lambda: None, cache=root, proc=Path(self.tmp.name) / "proc")
+        self.assertEqual(self.get_raw(route + "0123456789abcdef"),
+                         (200, "application/octet-stream", b"\x00stl\xff"))
+        for bad in ("f" * 16, "0123", "printing.json", "", "../models/printing", "0123456789abcdef.stl"):
+            self.assertEqual(self.get(route + bad)[0], 404, bad)
+        self.t.lab_hub = None
+        self.assertEqual(self.get(route + "0123456789abcdef")[0], 404)
 
     def test_the_picture_routes(self):
         h = self.smartboard()
