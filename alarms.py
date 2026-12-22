@@ -79,7 +79,8 @@ class Alarms:
 
     def __init__(self, agenda: Callable[[], dict | None], is_present: Callable[[], bool],
                  mode: Callable[[], str], queue: Callable[[str], None], store: Path = STORE,
-                 clock: Callable[[], datetime] = datetime.now):
+                 clock: Callable[[], datetime] = datetime.now, first_run_s: float = FIRST_RUN_S):
+        self._first_run_s = first_run_s  # the first run ever: what was due longer ago isn't news
         self._agenda, self._is_present, self._mode = agenda, is_present, mode
         self._queue, self._store, self._clock = queue, Path(store), clock
         self._first_run = not self._store.exists()
@@ -132,7 +133,7 @@ class Alarms:
                     continue
                 # the first run ever: weeks of past reminders aren't news (review); the last
                 # hour's still are
-                if self._first_run and (now - at).total_seconds() > FIRST_RUN_S:
+                if self._first_run and (now - at).total_seconds() > self._first_run_s:
                     old[key] = remind
                     continue
                 due.append(item)

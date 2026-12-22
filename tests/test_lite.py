@@ -11,13 +11,16 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import lite as lite_mod
+import printer_news
 import tools
 from handover import Handover
 from lite import KEEP_DUMMY_ON, LEASE_S, QUIET_S, GuardedStrip, Lite
 from power_strip import PowerStrip
 from printer import Event, Told
+from printer_news import PrinterNews
 from tests.fakes import FakeClient, capture_stdout, text_chunk
 
 FINISHED = Event("finished", "J1", "gripper_v3", 0, None)
@@ -44,10 +47,12 @@ class FakeHttp:
     """The memory service (desk and memory) on the Mac: every call is recorded."""
 
     def __init__(self, items=()):
-        self.calls, self.items = [], list(items)
+        self.calls, self.items, self.down = [], list(items), False
 
     def _answer(self, method, path, **kw):
         self.calls.append((method, path))
+        if self.down:
+            raise ConnectionError("no Mac")
         body = {"core": "He likes tea.", "index": "", "items": self.items, "projects": [], "view": "agenda"}
         return SimpleNamespace(status_code=200, is_success=True, text="", json=lambda: body,
                                raise_for_status=lambda: None)
@@ -184,11 +189,12 @@ class ActiveTests(LiteCase):
 
     def test_a_forced_call_is_only_for_what_he_has(self):
         self.role()
-        for text in ("play some jazz", "look at my screen", "wake up dummy"):
-            self.type(text)
-        self.run_for(1)
-        self.assertEqual(len(self.client.calls), 3)
-        self.assertTrue(all(c.get("tool_choice") in (None, "auto") for c in self.client.calls))
+        for name, forced in (("look", False), ("printer_status", True)):
+            before = len(self.client.calls)
+            with mock.patch.object(tools, "forced_call", lambda *a, **k: tools.ForcedCall(name, {})):
+                self.type("go on")
+                self.run_for(1)
+            self.assertEqual(self.client.calls[before].get("tool_choice") == "required", forced, name)
 
     def test_the_cards_are_there_before_he_has_read_them(self):
         home = {"led": None, "outlets": {"lamp": True, "dummy": True}}
@@ -233,7 +239,7 @@ class ActiveTests(LiteCase):
 
 
 class TellingTests(LiteCase):
-    REMINDER = {"id": "t-1", "text": "call the dentist", "remind": "2026-12-22 13:30", "project": None}
+    REMINDER = {"id": "t-1", "text": "call the dentist", "remind": "2026-12-22 11:30", "project": None}
 
     def announced(self):
         return [c["messages"][-1]["content"] for c in self.client.calls]
@@ -253,7 +259,7 @@ class TellingTests(LiteCase):
         self.assertIn("call the dentist", self.announced()[0])
         self.assertNotIn("while he was out", self.announced()[0])
         self.assertEqual(self.lite.handover.export()["told"],
-                         {"prints": {"J1": ["finished"]}, "reminders": {"t-1": "2026-12-22 13:30"}})
+                         {"prints": {"J1": ["finished"]}, "reminders": {"t-1": "2026-12-22 11:30"}})
         self.run_for(300)
         self.assertEqual(len(self.client.calls), 1)
 
@@ -318,6 +324,140 @@ class TellingTests(LiteCase):
         self.assertEqual(len(self.said), 2, self.said)  # that the model is out of reach, and the news
         self.assertEqual(self.said[-1], "The 3D printer finished gripper_v3.")
         self.assertTrue(self.printer.told.has("J1", "finished"))
+
+
+    def test_told_as_the_workstation_takes_over_counts(self):
+        def answer(kw):
+            self.role(active=False, here=True)
+            return iter([text_chunk("[neutral] Print's done.")])
+        self.client.responder = answer
+        self.role()
+        self.printer.on_event(FINISHED)
+        self.run_for(2)
+        self.assertEqual(self.said, ["Print's done."])
+        self.assertEqual(self.lite.handover.export()["told"]["prints"], {"J1": ["finished"]})
+
+    def test_a_pause_the_workstation_told_isnt_told_again_but_the_next_one_is(self):
+        paused = Event("paused", "J1", "gripper_v3", 40, "out of filament")
+        self.printer.state = "paused"
+        self.printer.on_event(paused)
+        self.run_for(1)
+        there = Told(self.data / "there.json")
+        news = PrinterNews(lambda *a: None, lambda: "banter", lambda: True, there, quiet_s=0)
+        with mock.patch.object(printer_news, "SETTLE_S", 0):
+            news.event(paused)
+            news.tick()
+            news.result(True)
+        self.lite.handover.receive(Handover(mode=lambda: "banter", effort=lambda: "none", told=there).export())
+        self.role()
+        self.run_for(60)
+        self.assertEqual(self.client.calls, [])
+        self.lite.news._wall = lambda: time.time() + 60
+        self.printer.on_event(paused)
+        self.lite.news.told("J1", there.export()["J1"][0])  # the old pause's mark, come late
+        self.run_for(10)
+        self.assertEqual(len(self.client.calls), 1)
+
+    def test_a_start_since_cancelled_is_old_news(self):
+        self.role(here=False)
+        self.printer.on_event(Event("started", "J1", "gripper_v3", 40, None))
+        self.run_for(10)
+        self.printer.state = "cancelled"
+        self.role(here=True)
+        self.run_for(10)
+        self.assertEqual(self.client.calls, [])
+
+    def test_focus_keeps_a_finish_for_banter(self):
+        tools.set_mode("focus")
+        self.role()
+        self.printer.on_event(FINISHED)
+        self.run_for(30)
+        self.assertEqual(self.client.calls, [])
+        tools.set_mode("banter")
+        self.run_for(5)
+        self.assertEqual(len(self.client.calls), 1)
+
+
+class StintTests(LiteCase):
+    """What must hold over weeks: one stint after another."""
+
+    def test_the_mac_away_at_the_takeover_is_asked_again(self):
+        self.http.down = True
+        self.role()
+        self.run_for(5)
+        self.http.down = False
+        self.run_for(70)
+        self.type("hi")
+        self.run_for(1)
+        self.assertIn("He likes tea.", self.client.calls[0]["messages"][0]["content"])
+        calls = len(self.http.calls)
+        self.run_for(200)
+        self.assertNotIn(("GET", "/context"), self.http.calls[calls:])
+
+    def test_the_history_stays_small_without_a_model_call(self):
+        for day in range(30):
+            self.lite.turns.put(("handover", [{"who": w, "at": 1e9 + day * 1000 + i, "text": f"line {day} " + "word " * 60}
+                                              for i in range(20) for w in ("you", "appy")]))
+            self.lite.step()
+        self.assertEqual(self.client.calls, [])
+        self.assertLess(self.lite.agent.context_tokens(), self.lite.agent.compact_at)
+        self.assertIn("line 29", self.lite.agent.messages[-1]["content"])
+        self.assertEqual([m["role"] for m in self.lite.agent.messages[:3]], ["system", "user", "assistant"])
+
+    def test_after_a_stint_standby_is_quiet_and_its_cards_old(self):
+        self.role(cards={"home": {"led": None, "outlets": {"lamp": True}}})
+        self.type("hi")
+        self.type("turn the lamp off")
+        first = self.client.responder
+
+        def answer(kw):
+            self.role(active=False)
+            return first(kw)
+        self.client.responder = answer
+        self.lite.hub.refresh()
+        self.run_for(1)
+        self.assertEqual(self.said, ["Sure thing.", lite_mod.JUST_LEFT])
+        self.assertEqual(self.lite.status.state, "idle")
+        self.assertIn("home", self.lite.hub.snapshot()["stale"])
+        with self.assertRaises(LookupError):
+            self.lite.hub.desk("fifi", "spec")
+        time.sleep(0.1)  # the log's upload, on its own thread
+        before = len(self.client.calls), len(self.http.calls), len(self.strip_calls)
+        self.run_for(60)
+        self.lite.hub.refresh()
+        self.assertEqual((len(self.client.calls), len(self.http.calls), len(self.strip_calls)), before)
+
+    def test_what_he_attached_in_one_stint_attaches_again_in_the_next(self):
+        self.role()
+        self.run_for(1)
+        first = self.lite.specs
+        self.role(active=False)
+        self.run_for(1)
+        self.role()
+        self.run_for(1)
+        self.assertIsNot(self.lite.specs, first)
+
+    def test_logs_wait_for_the_mac_without_holding_him_up(self):
+        logs = self.data / "logs"
+        logs.mkdir()
+        for i in range(20):
+            (logs / f"2026-12-01_0000{i:02}.jsonl").write_text("{}\n")
+        self.http.down = True
+        self.lite._upload()
+        for _ in range(100):
+            if self.http.calls and not self.lite._uploading.locked():
+                break
+            time.sleep(0.02)
+        self.assertLessEqual(len(self.http.calls), 2)  # gave up at the first
+        self.assertEqual(len(list(logs.iterdir())), 20)
+
+    def test_a_turn_that_breaks_leaves_him_idle(self):
+        self.role()
+        with mock.patch.object(tools, "forced_call", side_effect=RuntimeError("boom")):
+            self.type("hi")
+            threading.Timer(0.5, self.lite._stop.set).start()
+            self.lite.run()
+        self.assertEqual(self.lite.status.state, "idle")
 
 
 class RouteTests(LiteCase):

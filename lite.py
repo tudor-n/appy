@@ -42,7 +42,7 @@ import tablet as tablet_pkg
 import tools
 from agent import Agent, model_client
 from alarms import Alarms, reminder_lines
-from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
+from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET, split
 from desk_attach import SpecAttacher
 from desk_client import DeskClient, projects_block
 from desk_view import DeskView
@@ -62,11 +62,14 @@ DATA = Path.home() / ".local/share/appy-lite"
 LEASE_S = 30.0
 QUIET_S = 60.0
 ALARMS_EVERY_S = 30.0
+FIRST_ALARMS_S = 7 * 86400.0  # his very first run: a reminder due longer ago than this isn't news
+LOAD_EVERY_S = 60.0       # memory or the desk couldn't be read at a takeover: tried again this often
 TICK_S = 0.5
 STANDBY_CARDS = ("printer", "nas", "mac", "drops")  # the ones read on standby too
 OFFERED = ("get_weather", "set_mode")               # of tools.TOOL_SCHEMAS; the rest is music
 KEEP_DUMMY_ON = ("Dummy's outlet stays on while the workstation is off: he may be holding himself "
                  "up, and nobody can check that he's limp.")
+JUST_LEFT = "The workstation's back, so the full me has the board again. Send me that once more?"
 STANDBY = "the workstation's Appy is here: this one is on standby"
 
 LITE_PROMPT = (
@@ -138,6 +141,13 @@ class Role:
         with self._lock:
             return self._here and self._active and self._clock() < self._until
 
+    @property
+    def in_view(self) -> bool:
+        """The screensaver was off when last heard, whoever's board it is by now: what's on the
+        screen is seen."""
+        with self._lock:
+            return self._here
+
     def may_announce(self) -> bool:
         with self._lock:
             now = self._clock()
@@ -161,6 +171,8 @@ class Lite:
         self._was_active = False       # on the worker's side: what it last prepared for
         self._busy = False             # an announcement is queued or being made
         self._allowed, self._alarms_at = False, 0.0
+        self._loaded, self._loading, self._load_at = False, False, 0.0
+        self._uploading = threading.Lock()
         self._stop = threading.Event()
         self._role_lock = threading.Lock()
         self._told_active = False
@@ -199,7 +211,7 @@ class Lite:
         if self.desk_client and env.get("APPY_ALARMS", "1").strip() != "0":
             self.alarms = Alarms(agenda=self.desk_client.agenda, is_present=self.role.may_announce,
                                  mode=tools.current_mode, queue=lambda text: None,
-                                 store=self.data / "alarms.json", clock=now)
+                                 store=self.data / "alarms.json", clock=now, first_run_s=FIRST_ALARMS_S)
 
         schemas = ([s for s in tools.TOOL_SCHEMAS if s["function"]["name"] in OFFERED]
                    + (tools.MEMORY_TOOL_SCHEMAS if memory else [])
@@ -251,10 +263,11 @@ class Lite:
         if not (isinstance(active, bool) and isinstance(here, bool)):
             raise ValueError("active and here must be true or false")
         with self._role_lock:
+            new = active and not self.role.active
             self.role.update(active, here, planned is not False)
             self._follow_role()
         cards = body.get("cards")  # the other Appy's last ones, so none is empty until it's read
-        if active and isinstance(cards, dict):
+        if new and isinstance(cards, dict):
             for name, value in cards.items():
                 if name not in STANDBY_CARDS:
                     self.hub.seed(name, value)
@@ -265,12 +278,14 @@ class Lite:
         if self.role.active != self._told_active:
             self._told_active = self.role.active
             print(f"[lite] {'the board is his' if self._told_active else 'standby'}")
+            if not self._told_active:
+                self.hub.expire()
             self.turns.put(("role", self._told_active))
 
     # -- the board's side ------------------------------------------------------------------------
     def _typed(self, text: str) -> None:
+        self.status.queue_turn()  # first: the worker may take it at once
         self.turns.put(("text", text))
-        self.status.queue_turn()
 
     def _set_effort(self, value: str) -> None:
         self.effort = value
@@ -317,12 +332,24 @@ class Lite:
             self._prepare() if rest[0] else self._put_away()
         elif kind == "handover":
             self.agent.take_over(rest[0], where="on the workstation")
+            self._compact() if self.role.active else self._trim()
+        elif kind == "load":
+            try:
+                if self._was_active and not self._loaded and self.role.active:
+                    self._load()
+            finally:
+                self._loading = False
         elif kind == "compact":
             if self.role.active:
                 self.agent.maybe_compact(force=True)
                 self.agent.report_context()
         elif kind == "text":
-            self._answer(rest[0])
+            if self.role.active:
+                self._answer(rest[0])
+            else:  # the board was handed back while this waited: nothing runs on standby
+                self.status.begin_turn(queued=True)
+                self.ui.response(JUST_LEFT)
+                self.status.set_phase("idle")
         elif kind == "announce":
             self._announce(*rest)
         return True
@@ -334,22 +361,39 @@ class Lite:
         self._was_active = True
         self.agent.log = log = SessionLogger(self.data / "logs")
         log.start(model=self.model, effort=self.effort)
-        context = None
         if self.memory:
             self.memory.session_id = self.desk_client.session_id = log.session_id
-            context = self.memory.context()
+        self._trim()
+        self._load()
+        if self._preheat:
+            tools.prefetch()
+
+    def _load(self) -> None:
+        """His memory and projects, into the prompt. What the Mac didn't answer is asked for again
+        later (tick): a stint can last weeks, and after a power cut he's up before the Mac."""
+        context = self.memory.context() if self.memory else None
+        projects = self.desk.refresh_projects() if self.desk else True
+        self._loaded = projects and (context is not None or not self.memory)
+        self._load_at = self.clock()
         prompt = system_prompt(self.base_prompt, context)
         if line := startup.version_line(self.version):
             prompt += "\n\n" + line
         if self.desk:
-            self.desk.refresh_projects()
             prompt += "\n\n" + projects_block(self.desk.projects())
         self.agent.messages[0]["content"] = prompt + "\n\n" + LITE_PROMPT
+        # new ones each time: what was attached in an earlier stint may have changed since
         self.notes = NoteAttacher(self.memory, context["index"]) if context else None
+        self.specs = SpecAttacher(self.desk) if self.desk else None
         self.agent.note_attacher = combine(self.notes, self.specs)
         if self._preheat:
             self.agent.preheat_async()
-            tools.prefetch()
+
+    def _trim(self) -> None:
+        """Only the recent chat stays (and the summary, if there is one). No model call: he hears
+        all the workstation's chat on standby, for weeks."""
+        if parts := split(self.agent.messages, self.agent.tail_budget):
+            _, middle, tail = parts
+            self.agent.messages[-len(tail) - len(middle):] = tail
 
     def _put_away(self) -> None:
         """The workstation's Appy is back: this stint's log goes to the memory service."""
@@ -358,8 +402,20 @@ class Lite:
         self._was_active = False
         log, self.agent.log = self.agent.log, NullLogger()
         log.end(reason="standby")
+        if not self._stop.is_set():  # quitting: the next start sends it
+            self._upload()
+
+    def _upload(self) -> None:
+        """Finished logs go to the memory service, on a thread of their own: with the Mac away it
+        only waits, and he may be needed again meanwhile."""
+        def run():
+            if self._uploading.acquire(blocking=False):
+                try:
+                    self.memory.upload_leftovers(self.data / "logs", self.data / "logs" / "none")
+                finally:
+                    self._uploading.release()
         if self.memory:
-            self.memory.upload_leftovers(self.data / "logs", self.data / "logs" / "none")
+            threading.Thread(target=run, daemon=True, name="lite-logs").start()
 
     def _stamp(self) -> str:
         now = tools.turn_time() or self.now()
@@ -374,7 +430,10 @@ class Lite:
         force = tools.forced_call(text, self.agent.recent_tools)
         self.agent.run_turn(text, hint=self.titles.pick(tools.current_mode()), stamp=self._stamp(),
                             effort=self.effort, force=force if force and force.name in self.offered else None)
-        if self.role.active:
+        self._compact()
+
+    def _compact(self) -> None:
+        if self.role.active:  # a model call: never on standby
             self.agent.maybe_compact()
 
     # -- what he says on his own -------------------------------------------------------------------
@@ -388,6 +447,10 @@ class Lite:
         allowed, before = self.role.may_announce(), self._allowed
         self._allowed = allowed
         now = self.clock()
+        if (self._was_active and self.role.active and not self._loaded and not self._loading
+                and now - self._load_at >= LOAD_EVERY_S):
+            self._loading = True
+            self.turns.put(("load",))
         if not allowed or self._busy or not self.turns.empty():
             return
         due = []
@@ -417,7 +480,7 @@ class Lite:
             self.agent.run_turn(text, stamp=self._stamp(), effort=self.effort, act=False)
             if not (self.agent.last_turn_ok and self.agent.last_reply()):  # no model (the Mac's off?)
                 self.agent.record_said(text, _plain(lines), "neutral", stamp=self._stamp())
-            said = self.role.here  # told: it's on the board, and he's still in front of it
+            said = self.role.in_view  # told: it's on the screen, and he's still in front of it
         finally:
             if news:
                 self.news.hello_result(said)
@@ -425,6 +488,7 @@ class Lite:
                 self.alarms.result(said)
             self._busy = False
             self.handover.touch()
+        self._compact()
 
     # -- running ---------------------------------------------------------------------------------
     def start(self, host: str = HOST, port: int = PORT) -> bool:
@@ -435,6 +499,7 @@ class Lite:
         if self.printer:
             self.printer.start()
         self.hub.start()
+        self._upload()  # a crash's log
 
         def ticker():
             while not self._stop.wait(TICK_S):
@@ -456,6 +521,7 @@ class Lite:
                     return
             except Exception as exc:  # one bad turn mustn't take the board's Appy down
                 print(f"[lite] turn failed: {type(exc).__name__}: {exc}")
+                self.status.set_phase("idle")
 
     def stop(self) -> None:
         self._stop.set()

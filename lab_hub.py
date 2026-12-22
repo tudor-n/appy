@@ -371,6 +371,7 @@ class LabHub:
             raise KeyError("no desk")
         if not isinstance(slug, str) or not slug.strip():
             raise ValueError("slug is missing")
+        self.allow()
         part = part if part in ("overview", "spec", "tasks", "journal", "notes") else "overview"
         return self.desk_build(slug.strip(), part)
 
@@ -447,6 +448,13 @@ class LabHub:
                 src.value, src.ok, src.good_at, src.read_at = value, False, round(self.clock()), 0.0
                 with self._cond:
                     self._changed()
+
+    def expire(self) -> None:
+        """The cards that may not be read now (`gate`) are old from here on: `stale`, and read
+        first thing when they may be again."""
+        for src in self._sources:
+            if not self.gate(src.name):
+                src.ok, src.read_at = False, 0.0
 
     def refresh(self, force: bool = False) -> None:
         """Reads every source that's due (all of them with `force`). The background thread
