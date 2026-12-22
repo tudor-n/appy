@@ -54,6 +54,7 @@ from desk_client import DeskClient, projects_block
 from desk_view import DeskView
 from alarms import Alarms
 from handover import Handover, hold_self_started
+from handwriting import Reader, artist_hints
 from note_attach import NoteAttacher, combine
 from led_strip import LedStrip
 from power_strip import PowerStrip
@@ -751,6 +752,8 @@ def main():
                                 power_strip=power_strip, robots=robots)  # Dummy's wake: APPY_HUB_WAKE=1
     if lab_hub:
         ui.add_tap(lab_hub.on_ui)
+        # what he writes on the board with the pen, as text (his artists help with the names)
+        lab_hub.reader = Reader(client, os.getenv("MODEL", "google/gemma-4-26b-a4b"), lambda: artist_hints(library))
         lab_hub.feed = lab_hub_pkg.UiFeed(ui)  # Appy on the board: the overlay's twin
         ui.add_tap(lab_hub.feed.on_ui)
         # its PROJECTS card opens a project in place (the desk card's payload, shown nowhere else)

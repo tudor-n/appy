@@ -52,6 +52,7 @@ from desk_attach import SpecAttacher
 from desk_client import DeskClient, projects_block
 from desk_view import DeskView
 from handover import Handover
+from handwriting import Reader, artist_hints
 from led_strip import LedStrip
 from lite_music import LiteMusic
 from lite_voice import LiteVoice, NoVoice
@@ -294,6 +295,7 @@ class Lite:
                                      dj=music.dj if music else None,
                                      desk=self.desk_client, led_strip=led_strip,
                                      power_strip=self.power, hosts=list(hosts))
+        self.hub.reader = Reader(client, model, lambda: artist_hints(getattr(self.music, "library", None)))
         self.hub.drop_source("dummy")  # his server is on the workstation: unknown, not down
         self.hub.gate = lambda name: self.role.active or name in STANDBY_CARDS
         self.hub.allow = self._only_active

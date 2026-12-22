@@ -249,7 +249,7 @@ class LiteMusic:
         self.own = own if own is not None else LitePlayer(pid=background.pid)
         self.player = ActivePlayer([self.own])
         paths = paths or {}
-        library = Library(spotify=spotify, **({"path": paths["library"]} if "library" in paths else {}))
+        self.library = library = Library(spotify=spotify, **({"path": paths["library"]} if "library" in paths else {}))
         llm = LiteLLM(client, model)
         llm.allowed = lambda: self.active
         if isinstance(spotify, LiteSpotify):

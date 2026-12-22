@@ -1102,6 +1102,23 @@ class RouteTests(unittest.TestCase):
                          (200, {"ok": True, "acked": 1}))
         self.assertEqual(fulls, [1])
 
+    def test_reading_handwriting(self):
+        from handwriting import READ_MAX, Reader
+        from tests.test_look import FakeClient
+        url = "/api/tablet/hub/read"
+        self.assertEqual(self.post_raw(url, png(30, 20))[0], 404)
+        h = self.t.lab_hub = LabHub({})
+        self.assertEqual(self.post_raw(url, png(30, 20))[0], 404)
+        h.reader = Reader(FakeClient(reply="play Intro"), "gemma")
+        self.assertEqual(self.post_raw(url, png(30, 20)), (200, {"text": "play Intro"}))
+        self.assertEqual(h.snapshot()["appy"]["lines"], [])  # not in the chat
+        self.assertEqual(self.post_raw(url, b"GIF89a" + bytes(40))[0], 400)
+        self.assertEqual(self.post_raw(url, png(30, 20), ctype="application/json")[0], 415)
+        self.assertEqual(self.post_raw(url, png(10, 10)[:30], length=READ_MAX + 1)[0], 413)
+        h.reader = Reader(FakeClient(error=TimeoutError()), "gemma")
+        self.assertEqual(self.post_raw(url, png(30, 20)), (502, {"error": "couldn't read it"}))
+        self.assertEqual(guard("POST", url, "192.168.0.69", "192.168.0.200:8003", None, "image/png", False)[0], 401)
+
     def test_page_upload_refusals(self):
         from screenshots.library import PAGE_MAX
         from tests.test_screenshots_library import crafted_png

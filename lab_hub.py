@@ -25,6 +25,8 @@ board acks it), GET /api/tablet/hub/pictures/<id> (and /thumb) serves it, POST
 /api/tablet/hub/smartboard/ack acks it, POST /api/tablet/hub/smartboard/page brings a page back
 (a PNG), and the `pictures` card is the board's strip of what was sent. The overlay's screenshots
 panel messages (OVERLAY_ONLY) never reach the board.
+POST /api/tablet/hub/read (a PNG of handwriting, handwriting.py) answers with its text: nothing is
+said or kept, the board sends it as `user_text` once Tudor has checked it.
 POST /api/tablet/hub/dummy {"action": "wake"} wakes Dummy up, which moves the arm: it exists only
 with APPY_HUB_WAKE=1, and the board has no button for it until Tudor decides it should.
 
@@ -226,6 +228,8 @@ class LabHub:
         self.library = None
         self.smartboard = None
         self.on_page: Callable[[dict], None] | None = None
+        # Tudor's handwriting on the board -> text (a handwriting.Reader; main.py and lite.py set it)
+        self.reader = None
         # What's open in Bambu Studio and what's printing (a bambu_model.BambuModel; build() sets it)
         self.models = None
         # The NAS and the Mac (lab_hosts.HostPoller), and the model: polled on their own threads,
@@ -438,6 +442,13 @@ class LabHub:
         if self.smartboard is None:
             raise KeyError("no smartboard")
         return self.smartboard.ack(ids, reason)
+
+    def read_ink(self, png: bytes) -> str:
+        """POST /api/tablet/hub/read: what Tudor wrote on the board, as text for him to check and
+        send ("" when it isn't legible). ValueError: not a fitting PNG; handwriting.ReadError."""
+        if self.reader is None:
+            raise KeyError("no reader")
+        return self.reader.read(png)
 
     def smartboard_page(self, png: bytes) -> dict:
         """POST /api/tablet/hub/smartboard/page: a page drawn on the board, kept in the board
