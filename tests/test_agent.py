@@ -48,6 +48,21 @@ def run_quietly(agent: Agent, text: str, **kwargs):
         agent.run_turn(text, **kwargs)
 
 
+class TakeOverTests(unittest.TestCase):
+    def test_roles_alternate_and_say_where_it_came_from(self):
+        agent, _, _, _ = make_agent([])
+        at = time.mktime((2026, 12, 22, 14, 5, 0, 0, 0, -1))
+        agent.take_over([
+            {"who": "you", "at": at, "text": "hi"}, {"who": "you", "at": at, "text": "you there?"},
+            {"who": "appy", "at": at, "text": "Here."},
+            {"who": "appy", "at": at + 60, "text": "Print's done."}])
+        self.assertEqual(agent.messages[1:], [
+            {"role": "user", "content": "[Earlier, on the lab board, 14:05] hi\nyou there?"},
+            {"role": "assistant", "content": "Here."},
+            {"role": "user", "content": "[14:06] [You said this on your own]"},
+            {"role": "assistant", "content": "Print's done."}])
+
+
 class AgentTurnTests(unittest.TestCase):
     def test_pinned_expression_overrides_the_tag(self):
         agent, _, _, ui = make_agent([[text_chunk("[happy] Done.")]], pinned_expression=lambda: "focused")
