@@ -45,7 +45,6 @@ PLAYER_DEVICE_NAME = DEVICE_NAME
 VOLUME_STEP = 0.15
 DEVICE_POLLS = 5  # spotifyd may still be connecting: look this many times, 1 s apart
 NOW_PLAYING_WAIT_S = 4.0  # a playlist can take >2 s to load on spotifyd (seen live)
-PLAY_WAIT_S = 3.0  # how long a resume waits for the player to be playing
 SKIP_WAIT_S = 3.0  # how long next/previous wait for the player to show the new song
 WEB_NOW_TIMEOUT_S = 2.0  # asking the Web API what Appy's player plays; MPRIS is the fallback
 # After an Appy Radio start: look for its first song on the Web API for CONFIRM_S, every
@@ -56,8 +55,6 @@ WEB_NOW_TIMEOUT_S = 2.0  # asking the Web API what Appy's player plays; MPRIS is
 CONFIRM_S, CONFIRM_STEP_S = 5.0, 1.0
 REPLAY_TIMEOUT_S = 4.0
 LIKED_FALLBACK = 100
-ARTIST_SKIPS = 4  # disliking an artist: at most this many of their songs skipped in a row
-SETTLE_STEP_S = 1.0
 ARTIST_SONGS = 3  # an artist play: this many of their songs first, then the auto-DJ
 QUEUED_KEPT = 20  # songs Appy queued, remembered so an artist's next song isn't one of them
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
@@ -242,18 +239,15 @@ class DJ:
         if queue:
             self.spotify.queue(uri, device)
             self._queued.append((hit or {}).get("name") or label)
-            result = {"playing": label, "queued": True}
-            if not self.riff.is_playing():
-                result["note"] = "Nothing's playing right now: it comes on once the music does."
-            return json.dumps(result)
+            return json.dumps({"playing": label, "queued": True})
         before = self._now()
         self._repeat_off()
         if kind == "artist" and (first := self._artist_radio(name, device)) is not None:
             self._pause_others()
-            return json.dumps(self._radio_result(first.label, first, self._radio_plays(first, device)))
+            return json.dumps(self._radio_result(first.label, first, self._radio_started(first, device)))
         if kind == "track" and (first := self._on_radio(uri, hit, device)) is not None:
             self._pause_others()  # the auto-DJ carries on after it
-            return json.dumps(self._radio_result(label, first, self._radio_plays(first, device)))
+            return json.dumps(self._radio_result(label, first, self._radio_started(first, device)))
         web_before = self._web_before()
         if kind == "track" and hit.get("album_uri"):
             self.spotify.play(device, context_uri=hit["album_uri"], offset_uri=uri)
@@ -264,7 +258,7 @@ class DJ:
             self._auto_dj_off(f"Tudor asked for the {kind} {name}")
         self._pause_others()
         return self._started(label, before, hit, context, artist=name if kind == "artist" else None,
-                             web_before=web_before, context_uri=None if hit else uri)
+                             web_before=web_before)
 
     def _artist_songs(self, name: str) -> list[dict]:
         """Track hits by `name` for an artist play: up to ARTIST_SONGS of their most popular
@@ -361,32 +355,6 @@ class DJ:
             return {"error": f"Spotify hasn't confirmed {first.label} started: my player "
                              "showed another song instead."}
         return {"playing": label, "queued": False, "title": first.title, "artist": first.artist}
-
-    def _radio_plays(self, first, device: str) -> bool:
-        return self._radio_started(first, device) and self._own_plays()
-
-    def _own_plays(self) -> bool:
-        """After a play: a song that's loaded but paused is started (seen live after a skip, 22 Dec
-        2026). False only when Appy's player says it still isn't playing."""
-        try:
-            if self._own is None or not self._own.is_running() or self._own.now_playing() is None:
-                return True  # nothing here can say
-            return self._plays(self._own)
-        except RiffError:
-            return True
-
-    def _plays(self, player) -> bool:
-        """`player` playing, told to if it isn't, within PLAY_WAIT_S (it says so a moment later)."""
-        if player.is_playing():
-            return True
-        player.play()
-        waited = 0.0
-        while not player.is_playing():
-            if waited >= PLAY_WAIT_S:
-                return False
-            self._sleep(0.25)
-            waited += 0.25
-        return True
 
     def _radio_started(self, first, device: str) -> bool:
         """Whether Appy Radio's start took: `first` shows on Appy's player within a few
@@ -731,7 +699,6 @@ class DJ:
             self.spotify.shuffle(True, device)
         self._auto_dj_off("Tudor asked for his liked songs")
         self._pause_others()
-        # (its uri isn't compared: Spotify may name the collection another way)
         return self._started("your liked songs", before, None, "Liked Songs")
 
     def _repeat_off(self) -> None:
@@ -754,7 +721,7 @@ class DJ:
 
     def _started(self, label: str, before: dict | None, hit: dict | None,
                  context: str | None = None, artist: str | None = None,
-                 web_before: dict | None = None, context_uri: str | None = None) -> str:
+                 web_before: dict | None = None) -> str:
         """The play_music result, naming the track the player actually started. A track
         that never changed from `before` is the old one still showing: left out, never
         reported as the new one (seen live: a playlist reported the previous song); for a
@@ -782,10 +749,6 @@ class DJ:
             changed = False  # another old song still showing, not the one asked for
         if changed and artist and normalize(now.get("artist") or "") != normalize(artist):
             changed = False  # someone else's song: an old one still showing
-        if not changed and self._still_the_old(before, hit, context_uri):
-            return _error(f"Spotify took it, but my player is still on {before['title']}: it didn't start.")
-        if not self._own_plays():
-            return _error("It's loaded, but my player isn't playing it.")
         if not changed:
             now = {"title": hit["name"], "artist": hit.get("artist", "")} if hit else None
         result = {"playing": label, "queued": False}
@@ -794,22 +757,6 @@ class DJ:
         if context:
             result["context"] = context
         return json.dumps(result)
-
-    def _still_the_old(self, before: dict | None, hit: dict | None, context_uri: str | None) -> bool:
-        """Whether a play never took: Appy's player and the Web API both still on the song from
-        before it. False when either can't say, for the very song asked for, and for a playlist or
-        album (`context_uri`) the Web API says is on: it may start with that song."""
-        if self._own is None or self.spotify is None or not before or not before.get("title") or \
-                (hit and _same_title(hit["name"], before["title"])):
-            return False
-        try:
-            web = self.spotify.currently_playing(timeout=WEB_NOW_TIMEOUT_S, retry=False)
-        except Exception:
-            return False
-        if not web or str(web.get("device") or "").strip().lower() != self._device_name or \
-                (context_uri and web.get("context_uri") in (context_uri, None)):
-            return False
-        return _same_title(web.get("title") or "", before["title"]) and self._now() == before
 
     # music_playlist
 
@@ -856,8 +803,7 @@ class DJ:
             if action == "pause":
                 self.riff.pause()
             elif action == "resume":
-                if not self._plays(self._player()):
-                    return _error("The player didn't start: nothing's playing. Name something to play.")
+                self.riff.play()
             elif action in ("next", "previous"):
                 return self._skip(action)
             elif action in ("volume_up", "volume_down"):
@@ -881,11 +827,6 @@ class DJ:
                 if state != "stopped" and (song := self._song_now()):
                     result.update(title=song["title"], artist=song.get("artist", ""))
             return json.dumps(result)
-        except RiffNotRunning as e:
-            if self._own is not None and self._player_running():  # up, with no song yet (just switched)
-                return _error("Nothing's loaded on my player yet. Name a song, an artist or a mood, or "
-                              "say your liked songs.")
-            return _error(str(e))
         except (RiffError, ValueError, TypeError) as e:
             return _error(str(e) if isinstance(e, RiffError) else f"Bad value for {action}.")
 
@@ -895,7 +836,7 @@ class DJ:
         target = str(target or "song").strip().lower()
         if target not in ("song", "artist"):
             return _error("target is song or artist.")
-        now = self._settled_song()
+        now = self._song_now()
         title = str((now or {}).get("title") or "").strip()
         artist = str((now or {}).get("artist") or "").strip()
         if not title or (target == "artist" and not artist):
@@ -924,37 +865,13 @@ class DJ:
         # a rate limit kept Appy Radio as it was: said, so a lined-up song isn't a surprise
         extra = {"note": note} if isinstance(note, str) and note else {}
         try:
-            skipped = json.loads(self._skip("next"))
-            for _ in range(ARTIST_SKIPS - 1):  # an artist's album: the next one is theirs too
-                if target != "artist" or normalize(skipped.get("artist") or "") != normalize(artist):
-                    break
-                skipped = json.loads(self._skip("next"))
-        except RiffError as e:
-            skipped = {"error": str(e)}
-        if "error" in skipped:  # saved, so the line and commit stay for the memory chip
-            return json.dumps({"error": f"I saved that you don't like it, but couldn't skip the song: "
-                                        f"{skipped['error']}",
+            self.riff.next()
+        except RiffError as e:  # saved, so the line and commit stay for the memory chip
+            return json.dumps({"error": f"I saved that you don't like it, but couldn't skip the song: {e}",
                                "slug": saved.get("slug"), "line": saved["line"],
                                "commit": saved.get("commit"), **extra})
-        started = {k: skipped[k] for k in ("title", "artist", "state") if k in skipped}
         return json.dumps({"slug": saved.get("slug"), "line": saved["line"],
-                           "commit": saved.get("commit"), "skipped": True, **started, **extra})
-
-    def _settled_song(self) -> dict | None:
-        """_song_now, once Appy's player and the Web API agree (right after a song change one of
-        them lags, and a dislike would go to the song before), within SKIP_WAIT_S; else as ever."""
-        now, waited = self._song_now(), 0.0
-        try:
-            if self._own is None or self._player() is not self._own:
-                return now
-            while waited < SKIP_WAIT_S and now and (own := self._own.now_playing()) and \
-                    not _same_title(own.get("title") or "", now.get("title") or ""):
-                self._sleep(SETTLE_STEP_S)
-                waited += SETTLE_STEP_S
-                now = self._song_now()
-        except RiffError:
-            pass
-        return now
+                           "commit": saved.get("commit"), "skipped": True, **extra})
 
     def _skip(self, action: str) -> str:
         """next / previous, naming the song that started once the player shows a new one
@@ -987,7 +904,8 @@ class DJ:
         if not player.is_playing():
             # a skip while paused loads the next song and keeps the pause (seen live, 22 Dec 2026:
             # "Lying from You is playing", and silence): asked for another song, he wants to hear it
-            result["state"] = "playing" if self._plays(player) else player.status().lower()
+            player.play()
+            result["state"] = "playing"
         else:
             result["state"] = player.status().lower()
         return json.dumps(result)
@@ -1056,7 +974,7 @@ class DJ:
         if not now or not now.get("uri") or \
                 str(now.get("device") or "").strip().lower() != self._device_name:
             return None
-        device = self._player_device() if self._player_running() else None
+        device = self._player_device()
         if device is None:
             return None
         context = now.get("context_uri") or ""

@@ -308,8 +308,8 @@ class LiteMusic:
             elif self._away_since is None:
                 self._away_since = now
             elif now - self._away_since >= AWAY_S and self.own.is_playing():  # also one started since
-                self._paused_at = now  # first: the pause can work and its answer still be late
                 self.own.pause()
+                self._paused_at = now
         except RiffError as exc:
             print(f"[music] screensaver: {exc}", flush=True)
 
