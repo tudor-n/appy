@@ -129,6 +129,19 @@ class StandbyTests(LiteCase):
         self.assertEqual((self.client.calls, self.http.calls, self.strip_calls), ([], [], []))
         self.assertIn("printer", self.lite.hub.snapshot()["cards"])
 
+    def test_its_defaults_dont_replace_the_workstations_settings(self):
+        got = []
+        there = Handover(mode=lambda: "focus", effort=lambda: "low", on_settings=lambda *a: got.append(a))
+        there.receive(self.lite.handover.export())  # lite just started
+        self.assertEqual(got, [])
+        self.lite.handover.receive(there.export())
+        doc = self.lite.handover.export()
+        self.assertEqual((doc["mode"], doc["effort"]), ("focus", "low"))
+        self.lite._set_effort("high")
+        back = Handover(mode=lambda: "banter", effort=lambda: "none", on_settings=lambda *a: got.append(a))
+        back.receive(self.lite.handover.export())
+        self.assertEqual(got, [("focus", "high")])
+
     def other(self):
         other = Handover(mode=lambda: "focus", effort=lambda: "low")
         other.on_ui({"type": "transcript", "text": "my cat is Mia"})

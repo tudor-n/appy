@@ -178,6 +178,9 @@ class Lite:
         self._told_active = False
         effort = env.get("REASONING_EFFORT", "none").strip().lower()
         self.effort = effort if effort in VALID_EFFORTS else "none"
+        # whether the mode and effort come from him or from the workstation's Appy: just started,
+        # they're only defaults, and handed over they'd replace the ones the workstation has
+        self._settings_his = False
 
         self.ui = UiBridge(on_user_text=self._typed, on_set_effort=self._set_effort,
                            get_effort=lambda: self.effort, get_mode=tools.current_mode,
@@ -244,7 +247,8 @@ class Lite:
         if self.desk:
             self.hub.desk_build = lambda slug, part: self.desk._build("project", None, slug, part, fresh=False)
         self.hub.handover = self.handover = Handover(
-            mode=tools.current_mode, effort=lambda: self.effort,
+            mode=lambda: tools.current_mode() if self._settings_his else None,
+            effort=lambda: self.effort if self._settings_his else None,
             told=printer.told if printer else None, alarms=self.alarms,
             on_exchange=lambda entries: self.turns.put(("handover", entries)),
             on_chat=lambda entries: (self.hub.feed.take(entries), self.hub.take(entries)),
@@ -288,11 +292,12 @@ class Lite:
         self.turns.put(("text", text))
 
     def _set_effort(self, value: str) -> None:
-        self.effort = value
+        self.effort, self._settings_his = value, True
         self.ui.effort(value)
         self.handover.touch()
 
     def _adopt(self, mode: str, effort: str) -> None:
+        self._settings_his = True
         if mode in tools.VALID_MODES and mode != tools.current_mode():
             tools.set_mode(mode)
             self.ui.mode(mode)
@@ -314,6 +319,7 @@ class Lite:
         if name == "get_weather" and (card := tools.weather_card(result)):
             self.ui.widget(card)
         if name == "set_mode":
+            self._settings_his = True
             self.ui.mode(tools.current_mode())
         if name in ("memory_remember", "memory_forget") and self.notes:
             threading.Thread(target=self.notes.refresh, daemon=True).start()
