@@ -54,6 +54,7 @@ AWAY_S = 3.0               # the screensaver on this long before the song pauses
                            # reads as "on" for a moment)
 RESUME_S = 30 * 60.0       # away longer than this: the song stays paused
 ASOUND = Path("/proc/asound")
+SHARED = "labhub"          # the board's own mixed output (lab-hub laptop/sound.py writes ~/.asoundrc)
 
 
 def tv_output(root: Path = ASOUND) -> tuple[str, int] | None:
@@ -101,6 +102,31 @@ def unmute_tv(card: int) -> bool:
             alsa.snd_mixer_close(mixer)
     except (OSError, AttributeError) as exc:
         print(f"[music] couldn't unmute the TV: {type(exc).__name__}: {exc}", flush=True)
+        return False
+
+
+def shared_output(rc: Path | None = None, opens: Callable[[str], bool] | None = None) -> str | None:
+    """The output the board shares with him, so its sounds and his music play at once, under one
+    volume; None when it isn't set up or doesn't open: then straight to the TV."""
+    try:
+        if f"pcm.{SHARED} " not in (rc or Path.home() / ".asoundrc").read_text(errors="replace"):
+            return None
+    except OSError:
+        return None
+    return SHARED if (opens or pcm_opens)(SHARED) else None
+
+
+def pcm_opens(name: str) -> bool:
+    try:
+        alsa, handle = ctypes.CDLL("libasound.so.2"), ctypes.c_void_p()
+        alsa.snd_pcm_open.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+        alsa.snd_pcm_close.argtypes = [ctypes.c_void_p]
+        if alsa.snd_pcm_open(ctypes.byref(handle), name.encode(), 0, 1) < 0:  # to play, without waiting
+            return False
+        alsa.snd_pcm_close(handle)
+        return True
+    except (OSError, AttributeError) as exc:
+        print(f"[music] couldn't try {name}: {type(exc).__name__}: {exc}", flush=True)
         return False
 
 
@@ -247,11 +273,12 @@ class LiteMusic:
 
         def find_output() -> None:  # at each start: the TV may have been off, or the card late, before
             device, card = (chosen, None) if chosen else tv_output(asound) or ("default", None)
+            if card is not None:
+                unmute_tv(card)
+                device = shared_output() or device
             background.output = ("--backend", "alsa", "--device", device, "--audio-format", "s16",
                                  "--volume-controller", "soft-volume", "--initial-volume", str(VOLUME))
             print(f"[music] playing through {device}", flush=True)
-            if card is not None:
-                unmute_tv(card)
         print("[music] on")
         return cls(client, model, background=background, spotify=LiteSpotify(tokens), bus=PrivateBus(),
                    before_start=find_output)
