@@ -199,7 +199,7 @@ class ActiveTests(LiteCase):
         for absent in ("play_music", "music_control", "look", "apps", "send_screenshot", "claude_usage",
                        "whiteboard", "dummy", "dummy_power", "show_on_tablet", "take_break"):
             self.assertNotIn(absent, names)
-        self.assertIn("needs the workstation", self.lite._run_tool("look", "{}"))
+        self.assertIn("needs the Appy on the workstation", self.lite._run_tool("look", "{}"))
 
     def test_a_forced_call_is_only_for_what_he_has(self):
         self.role()
@@ -542,6 +542,24 @@ class StintTests(LiteCase):
         self.run_for(1)
         self.assertIsNot(self.lite.review, first)
         self.lite._put_away()
+
+    def test_he_knows_if_only_the_other_appy_is_closed(self):
+        self.role(machine=True)
+        self.run_for(1)
+        self.role(machine=True)
+        self.type("why are you the lite one?")
+        self.lite.step()
+        prompt = lambda: self.client.calls[-1]["messages"][0]["content"]
+        self.assertIn(lite_mod.CLOSED, prompt())
+        self.assertIn("is on, but", self.lite._run_tool("look", "{}"))
+        self.role(machine=False)  # then the workstation shut down
+        self.type("and now?")
+        self.lite.step()
+        self.assertIn(lite_mod.OFF, prompt())
+        self.assertNotIn(lite_mod.CLOSED, prompt())
+        self.assertIn("He likes tea.", prompt())
+        self.role()  # an older hub-server doesn't say
+        self.assertEqual(self.lite.away, lite_mod.OFF)
 
     def test_print_news_kept_here_goes_to_the_workstation(self):
         self.role(here=False)
