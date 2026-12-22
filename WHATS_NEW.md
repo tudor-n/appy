@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.10
+- Your music on the lab TV starts at full volume: he turns it up and down with the TV's buttons.
+
 ## jv4.7.9
 - "I don't like this song" right after a song change no longer lands on the song before, even when Spotify is slow to notice. If you can't tell which one is on, you save and skip nothing and say so.
 
