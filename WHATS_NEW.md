@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.16
+- When Tudor says goodbye or goodnight to you, or walks out of the lab, the lab board goes to sleep a few seconds later. The lite you does it too.
+
 ## jv4.7.15
 - The lab board can show the 3D model that's open in Bambu Studio, and the one being printed, each part where it sits on the plate.
 

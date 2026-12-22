@@ -38,6 +38,7 @@ from typing import Callable
 from dotenv import load_dotenv
 
 import address
+import farewell
 import lab_hosts
 import lab_hub as lab_hub_pkg
 import startup
@@ -563,7 +564,17 @@ class Lite:
             if music or ABOUT_MUSIC.search(text):
                 hint = "\n".join(part for part in (hint, NO_MUSIC_HINT) if part)
         self.agent.run_turn(text, hint=hint, stamp=self._stamp(), effort=self.effort, force=force)
+        self._goodbye(text)  # before the compaction: that can take a while
         self._compact()
+
+    def _goodbye(self, text: str) -> None:
+        """His goodbye was answered: the board goes to sleep (and `here` with it: a song pauses). Not
+        when he typed more meanwhile: lite's reply doesn't wake the board, so he'd never see it."""
+        with self.turns.mutex:
+            more = any(item[0] == "text" for item in self.turns.queue)
+        if (self.agent.last_turn_ok and self.agent.last_reply() and self.role.active and not more
+                and farewell.is_farewell(text)):
+            farewell.tell_board(self.hub, "said")
 
     def _compact(self) -> None:
         if self.role.active and self.agent.maybe_compact():  # a model call: never on standby
