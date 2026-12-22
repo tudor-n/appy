@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.3
+- Asked for something after the board had switched between you and the lite you, you often said it was done without doing it (the LEDs, the lamp, a skip). The other one's chat now reaches you as a record, not as if you had answered without your tools, so you use them again.
+
 ## jv4.7.2
 - Skipping a song (or going back one) while the music is paused now starts the new song. Before, it stayed paused while you said it was playing.
 

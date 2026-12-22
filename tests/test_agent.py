@@ -14,7 +14,7 @@ import openai
 import agent as agent_mod
 import tools
 import compaction
-from agent import Agent, prune_old_tool_outputs
+from agent import RECORD_MAX, RECORD_REPLY, Agent, prune_old_tool_outputs
 from status import SpeechActivity, StatusTracker
 from compaction import estimate_tokens
 from tools import ForcedCall
@@ -49,18 +49,31 @@ def run_quietly(agent: Agent, text: str, **kwargs):
 
 
 class TakeOverTests(unittest.TestCase):
-    def test_roles_alternate_and_say_where_it_came_from(self):
-        agent, _, _, _ = make_agent([])
+    def entries(self, *said):
         at = time.mktime((2026, 12, 22, 14, 5, 0, 0, 0, -1))
-        agent.take_over([
-            {"who": "you", "at": at, "text": "hi"}, {"who": "you", "at": at, "text": "you there?"},
-            {"who": "appy", "at": at, "text": "Here."},
-            {"who": "appy", "at": at + 60, "text": "Print's done."}])
-        self.assertEqual(agent.messages[1:], [
-            {"role": "user", "content": "[Earlier, on the lab board, 14:05] hi\nyou there?"},
-            {"role": "assistant", "content": "Here."},
-            {"role": "user", "content": "[14:06] [You said this on your own]"},
-            {"role": "assistant", "content": "Print's done."}])
+        return [{"who": who, "at": at + 60 * i, "text": text} for i, (who, text) in enumerate(said)]
+
+    def test_its_a_record_not_turns(self):
+        # as turns, "The LEDs are off, sir." with no tool call taught him to say it and not do it
+        agent, _, _, _ = make_agent([])
+        agent.take_over(self.entries(("you", "leds off"), ("appy", "The LEDs\nare off.")))
+        _, record, reply = agent.messages
+        self.assertEqual((record["role"], reply), ("user", {"role": "assistant", "content": RECORD_REPLY}))
+        self.assertTrue(record["content"].startswith("[Earlier, on the lab board: a record"))
+        self.assertTrue(record["content"].endswith("]\n14:05 Tudor: leds off\n14:06 You: The LEDs are off."))
+        agent.take_over([])
+        self.assertEqual(len(agent.messages), 3)
+
+    def test_records_in_a_row_are_one_up_to_a_size(self):
+        agent, _, _, _ = make_agent([])
+        for i in range(3):
+            agent.take_over(self.entries(("appy", f"line {i}")))
+        self.assertEqual(len(agent.messages), 3)
+        self.assertEqual(agent.messages[1]["content"].count("\n"), 3)
+        agent.take_over(self.entries(("appy", "x" * RECORD_MAX)))
+        agent.take_over(self.entries(("appy", "after")))
+        agent.take_over(self.entries(("appy", "elsewhere")), where="on the workstation")
+        self.assertEqual([m["role"] for m in agent.messages[1:]], ["user", "assistant"] * 3)
 
 
 class AgentTurnTests(unittest.TestCase):
