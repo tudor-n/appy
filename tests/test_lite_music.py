@@ -14,6 +14,7 @@ from unittest import mock
 import lite as lite_mod
 import lite_music
 import tools
+from riff import RiffError
 from lite_music import AWAY_S, RESUME_S, LiteMusic, PrivateBus, tv_output
 from player import BackgroundPlayer
 from spotify import SpotifyError
@@ -115,6 +116,19 @@ class RunningTests(unittest.TestCase):
         self.assertEqual(self.own.calls, [("pause",), ("play",)])
         self.music.presence(True)
         self.assertEqual(len(self.own.calls), 2)
+
+    def test_a_pause_whose_answer_was_late_is_still_undone(self):
+        self.music.wake()
+        pause = self.own.pause
+
+        def late():
+            pause()
+            raise RiffError("Riff didn't answer.")
+        self.own.pause = late
+        self.away(AWAY_S)
+        self.t += 60
+        self.music.presence(True)
+        self.assertEqual(self.own.calls, [("pause",), ("play",)])
 
     def test_a_song_that_starts_while_hes_away_waits_too(self):
         self.music.wake()

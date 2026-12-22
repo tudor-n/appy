@@ -2,6 +2,11 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.6
+- With music you only say it plays when it does: a song that loaded but stayed paused is started, and one that never came on is said so. The same goes for "resume" and "I don't like this song", which now also plays and names the next one.
+- "I don't like this artist" skips on until it's someone else. Right after a song change, a dislike waits to be sure which song you mean.
+- Your own radio no longer stops by itself when Spotify is slow to notice a new song, and the music comes back more surely after the screensaver.
+
 ## jv4.7.5
 - What you asked right before the board switched, and never got an answer to, isn't lost: you're told he asked it, so ask him whether he still wants it.
 - The chat from before a switch has its day on it, so an answer from last week doesn't pass for today's.

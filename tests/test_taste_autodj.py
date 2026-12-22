@@ -7,7 +7,7 @@ import unittest
 
 from dj import DJ
 from spotify import SpotifyError, SpotifyRateLimited
-from taste.autodj import PAUSE_STOP_S, RIFF_GRACE_S, AutoDJ
+from taste.autodj import LATE_TRIES, PAUSE_STOP_S, RIFF_GRACE_S, AutoDJ
 from taste.history import History
 from taste.library import Track
 from taste.picker import NOT_READY, Picker, TasteNotReady
@@ -388,6 +388,24 @@ class HistoryTests(AutoDJTestCase):
 
 
 class StopRuleTests(AutoDJTestCase):
+    def test_spotify_late_with_a_song_change_doesnt_stop_the_radio(self):
+        self.auto.start(SEED, set(), "appy-id")
+        self.now(track(99), "spotify:playlist:gym")  # the song and playlist from before the start
+        self.assertIsNone(self.auto.on_track_change({"title": SEED.title, "artist": "Radiohead"}))
+        self.assertTrue(self.auto.active)
+        self.now(SEED)
+        self.auto.tick(own_playing=True, riff_playing=False)  # looks again: Spotify has it now
+        self.assertTrue(self.auto.active)
+        self.assertEqual(self.auto._last_uri, SEED.uri)
+
+    def test_another_playlist_still_stops_it_in_the_end(self):
+        self.auto.start(SEED, set(), "appy-id")
+        self.now(track(99), "spotify:playlist:gym")
+        self.auto.on_track_change({"title": "Another title for it", "artist": "x"})
+        for _ in range(LATE_TRIES):
+            self.auto.tick(own_playing=True, riff_playing=False)
+        self.assertFalse(self.auto.active)
+
     def dj(self, own=None):
         self.own = own or FakeRiff(now={"title": "Karma Police", "artist": "Radiohead"})
         self.sp._search = {"track": [HELLO],
