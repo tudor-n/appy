@@ -3,6 +3,8 @@ nvidia-smi, pmproxy, LM Studio and the Mac's ssh script say becomes the `worksta
 `mac` cards, the poller never makes the hub wait and marks a host down only after it missed
 twice, and the config. Every file read, nvidia-smi, fetch and ssh call is a fake: nothing here
 reads this machine's /proc, runs nvidia-smi, or reaches the NAS, the Mac or the network."""
+import contextlib
+import io
 import json
 import threading
 import unittest
@@ -226,6 +228,19 @@ class MacTests(unittest.TestCase):
         self.assertNotIn("sudo", lab_hosts.MAC_SCRIPT)
         self.assertIn("top -l 2 -n 0", lab_hosts.MAC_SCRIPT)  # two samples, no process list
 
+    def test_the_script_is_printed_for_the_installer(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            lab_hosts.main(["--mac-script"])
+        self.assertEqual(out.getvalue(), lab_hosts.MAC_SCRIPT + "\n")
+        with self.assertRaises(SystemExit):
+            lab_hosts.main([])
+
+    def test_the_script_fits_an_authorized_keys_command(self):
+        # one line, and nothing sshd's quoting would read otherwise: only \" is an escape there
+        self.assertNotIn("\n", lab_hosts.MAC_SCRIPT)
+        self.assertNotIn("\\", lab_hosts.MAC_SCRIPT)
+
     def test_ssh_never_asks_and_never_hangs(self):
         done = mock.Mock(returncode=0, stdout="@lms\n", stderr="")
         with mock.patch("lab_hosts.subprocess.run", return_value=done) as run:
@@ -233,6 +248,7 @@ class MacTests(unittest.TestCase):
         args, kw = run.call_args
         self.assertIn("BatchMode=yes", args[0])
         self.assertIn("ConnectTimeout=5", args[0])
+        self.assertIn("StrictHostKeyChecking=yes", args[0])  # an unknown host key is refused, not asked or kept
         self.assertEqual(args[0][-3:], ["--", "macmini", "true"])  # the host is never an option
         self.assertEqual(kw["timeout"], lab_hosts.SSH_TIMEOUT_S)
         failed = mock.Mock(returncode=255, stdout="", stderr="Permission denied")

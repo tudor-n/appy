@@ -119,6 +119,31 @@ class LiteCase(unittest.TestCase):
         self.lite.hub.feed.act({"type": "user_text", "text": text})
 
 
+class LabPollersTests(unittest.TestCase):
+    """The NAS's and the Mac's cards: ssh to the Mac only with LITE_MAC_SSH."""
+
+    def mac(self, env):
+        hosts = []
+        with mock.patch("lab_hosts.http_json", return_value={"data": []}), \
+                mock.patch("lab_hosts.ssh_run", side_effect=lambda host, s: hosts.append(host) or ""):
+            pollers = lite_mod.lab_pollers({"NAS_URL": "", **env})
+            for p in pollers:
+                p.poll()
+        return [p.name for p in pollers], hosts
+
+    def test_no_ssh_by_default(self):
+        self.assertEqual(self.mac({}), (["mac"], []))
+        self.assertEqual(self.mac({"MAC_SSH": "macmini"}), (["mac"], []))  # the workstation's own login
+        self.assertEqual(self.mac({"LITE_MAC_SSH": " "}), (["mac"], []))
+
+    def test_ssh_with_a_key_of_his_own(self):
+        self.assertEqual(self.mac({"LITE_MAC_SSH": "macmini-stats", "MAC_SSH": "macmini"}),
+                         (["mac"], ["macmini-stats"]))
+
+    def test_never_the_workstation(self):
+        self.assertEqual([p.name for p in lite_mod.lab_pollers({})], ["nas", "mac"])
+
+
 class StandbyTests(LiteCase):
     def test_a_quiet_minute_calls_nothing(self):
         self.printer.on_event(FINISHED)
