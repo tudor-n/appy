@@ -751,7 +751,8 @@ def main():
             on_exchange=lambda entries: turn_queue.put(("handover", entries)),
             on_chat=lambda entries: (lab_hub.feed.take(entries), lab_hub.take(entries)),
             on_settings=adopt_settings,
-            on_told=lambda job, kind: news.told(job, kind) if news else None)
+            on_told=lambda job, kind: news.told(job, kind) if news else None,
+            mark=Path.home() / ".local/share/appy/board-asked")
         ui.add_tap(handover.on_ui)
         handover.on_ui({"type": "status", "state": status.state})
         lab_hub.on_ui({"type": "status", "state": status.state})
@@ -895,9 +896,11 @@ def main():
                 continue
             if source == "handover":  # the chat the board's lite Appy had; between turns
                 agent.take_over(user_input)
+                agent.maybe_compact()  # a long one on top of a long talk could be too much
                 continue
             if source in SELF_STARTED and handover and hold_self_started(
-                    handover.first.is_set(), handover.asked, time.monotonic() - ready_at):
+                    handover.first.is_set(), handover.asked, time.monotonic() - ready_at,
+                    before=handover.asked_before):
                 # his hello waits a moment for the board's chat; Tudor's own turns never do
                 later = threading.Timer(0.25, turn_queue.put, args=((source, user_input, *heard_meta),))
                 later.daemon = True
@@ -955,6 +958,9 @@ def main():
                         claude_news.result(False)  # needs-you comes again; finished is gone
                     elif source == "presence" and claude_news:
                         claude_news.hello_result(False)
+                    continue
+                if source == "printer" and news and not news.waiting():
+                    print("[printer] dropped: told meanwhile (by the board's lite Appy)")
                     continue
                 if source == "alarm" and alarms and not presence.is_present():
                     print("[alarm] held: he left the room; it comes again when he's back")

@@ -19,6 +19,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from typing import Callable
 
 FORMAT = 1
@@ -26,14 +27,18 @@ CHAT_KEEP = 40
 TEXT_MAX = 1000
 BYTES_MAX = 48 * 1024     # encoded; the tablet server takes at most 64 KiB
 KNOWN_KEEP = 1000         # ids remembered, so an entry that left the chat isn't new again
+AT_MAX = 1e11             # epoch seconds, not milliseconds
+ASK_WAIT_S = 1.5          # hub-server looks for him every second
 GREETING_WAIT_S = 3.0     # his greeting waits this long for the board's chat
 
 
-def hold_self_started(received: bool, asked: bool, waited_s: float) -> bool:
+def hold_self_started(received: bool, asked: bool, waited_s: float, before: bool = False) -> bool:
     """Whether a turn Appy starts himself should wait for the first handover: only when a board
     that hands over is there (it has `asked` for this Appy's document), and only for a moment.
-    Tudor's own turns never wait."""
-    return asked and not received and waited_s < GREETING_WAIT_S
+    `before`: a board asked last time but not yet this time, so it gets a moment to. Tudor's own
+    turns never wait."""
+    limit = GREETING_WAIT_S if asked else ASK_WAIT_S if before else 0.0
+    return not received and waited_s < limit
 
 
 def _entry(raw) -> dict:
@@ -43,9 +48,12 @@ def _entry(raw) -> dict:
     key, at, who, text = (raw.get(k) for k in ("id", "at", "who", "text"))
     if not (isinstance(key, str) and 0 < len(key) <= 40 and who in ("you", "appy")
             and isinstance(text, str) and text.strip()
-            and isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at)):
+            and isinstance(at, (int, float)) and not isinstance(at, bool)
+            and math.isfinite(at) and 0 <= at <= AT_MAX):
         raise ValueError("a chat entry needs id, at, who and text")
-    return {"id": key, "at": at, "who": who, "text": text[:TEXT_MAX]}
+    # half a surrogate pair can't be sent to the model, and history is kept: no turn would work
+    text = text[:TEXT_MAX].encode("utf-8", "replace").decode("utf-8")
+    return {"id": key, "at": at, "who": who, "text": text}
 
 
 class Handover:
@@ -62,7 +70,8 @@ class Handover:
                  on_chat: Callable[[list], None] | None = None,
                  on_settings: Callable[[str, str], None] | None = None,
                  on_told: Callable[[str, str], None] | None = None,
-                 adopt: str = "first", clock: Callable[[], float] = time.time):
+                 adopt: str = "first", clock: Callable[[], float] = time.time,
+                 mark: Path | None = None):
         self._mode, self._effort = mode, effort
         self.told, self.alarms = told, alarms
         self.on_exchange, self.on_chat = on_exchange, on_chat
@@ -72,6 +81,8 @@ class Handover:
         self.rev = 1
         self.first = threading.Event()     # set once the first document is in
         self.asked = False                 # someone reads the document: a board that hands over
+        self._mark = mark                  # a file that's there when one did last time
+        self.asked_before = mark is not None and mark.exists()
         self._cond = threading.Condition()
         self._receiving = threading.Lock()  # one document at a time, so callbacks keep their order
         self._state, self._ready, self._bye = "booting", False, False
@@ -121,6 +132,20 @@ class Handover:
         with self._cond:
             self._bye = True
             self._moved()
+        if not self.asked:
+            self._remember(False)
+
+    def _remember(self, asked: bool) -> None:
+        if self._mark is None:
+            return
+        try:
+            if asked:
+                self._mark.parent.mkdir(parents=True, exist_ok=True)
+                self._mark.touch()
+            else:
+                self._mark.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"[handover] couldn't note whether a board asked: {type(exc).__name__}")
 
     def touch(self) -> None:
         """Something was told, or a setting changed: the document is worth fetching again."""
@@ -129,11 +154,12 @@ class Handover:
 
     # -- the document --------------------------------------------------------------------------
     def export(self) -> dict:
+        rev = self.rev  # first: anything told from here on moves it past this document
         told = {"prints": self.told.export() if self.told else {},
                 "reminders": self.alarms.export() if self.alarms else {}}
         mode, effort = self._mode(), self._effort()
         with self._cond:
-            doc = {"format": FORMAT, "boot": self.boot, "rev": self.rev, "state": self._state,
+            doc = {"format": FORMAT, "boot": self.boot, "rev": rev, "state": self._state,
                    "ready": self._ready, "bye": self._bye, "mode": mode, "effort": effort,
                    "chat": list(self._chat), "told": told}
         while doc["chat"] and len(json.dumps(doc)) > BYTES_MAX:
@@ -142,8 +168,10 @@ class Handover:
 
     def wait(self, since: int, timeout: float) -> dict:
         """The document, once `rev` isn't `since` any more or after `timeout` seconds."""
-        with self._cond:
+        if not self.asked:
             self.asked = True
+            self._remember(True)
+        with self._cond:
             self._cond.wait_for(lambda: self.rev != since, timeout)
         return self.export()
 

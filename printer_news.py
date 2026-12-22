@@ -174,9 +174,19 @@ class PrinterNews:
                 self._told.add(e.job, e.kind)
 
     def told(self, job: str, kind: str) -> None:
-        """Said elsewhere (the corner remark): told, and not said again."""
+        """Said elsewhere (the corner remark, the board's lite Appy): told, and not said again,
+        a queued line for it included (`waiting`)."""
         self._told.add(job, kind)
         with self._lock:
             for box in (self._pending, self._kept):
                 if job in box and box[job].kind == kind:
                     del box[job]
+            if self._in_flight and (self._in_flight[0].job, self._in_flight[0].kind) == (job, kind):
+                self._in_flight = None
+            self._hello = [e for e in self._hello if (e.job, e.kind) != (job, kind)]
+
+    def waiting(self) -> bool:
+        """Whether the last queued printer line is still to be said: not once it was told
+        elsewhere, or given up on (it's queued again then)."""
+        with self._lock:
+            return self._in_flight is not None

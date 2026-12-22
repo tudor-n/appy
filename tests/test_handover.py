@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from alarms import Alarms
-from handover import BYTES_MAX, GREETING_WAIT_S, Handover, hold_self_started
+from handover import ASK_WAIT_S, BYTES_MAX, GREETING_WAIT_S, Handover, hold_self_started
 from printer import Told
 
 
@@ -108,6 +108,24 @@ class ReceiveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.b.receive(bad)
 
+    def test_a_time_or_text_that_would_break_him_later_never_gets_in(self):
+        def doc(at=1000.0, text="hi"):
+            return {**self.a.export(), "chat": [{"id": "x1", "at": at, "who": "appy", "text": text}]}
+        for at in (1.7665e12, 1e300, -1, float("inf"), True):  # milliseconds, nonsense
+            with self.assertRaises(ValueError):
+                self.b.receive(doc(at=at))
+        self.assertEqual((self.models, self.chats, self.b.first.is_set()), ([], [], False))
+        self.assertEqual(self.b.receive(doc(text="ok \ud83d")), 1)  # refused ones weren't "seen"
+        self.models[0][0]["text"].encode("utf-8")  # half an emoji would fail every later request
+
+    def test_rev_never_runs_ahead_of_what_was_told(self):
+        class Slow:
+            def export(self):
+                a.touch()  # something is told while the document is being put together
+                return {}
+        a = make(told=Slow())
+        self.assertLess(a.export()["rev"], a.rev)
+
     def test_settings_come_from_the_first_only(self):
         doc = self.a.export()
         self.b.receive({**doc, "mode": "focus"})
@@ -161,11 +179,23 @@ class HoldTests(unittest.TestCase):
         self.assertFalse(hold_self_started(received=True, asked=True, waited_s=0))
         # no board that hands over (none asked for the document): never late
         self.assertFalse(hold_self_started(received=False, asked=False, waited_s=0))
-        h = make()
-        h.export()
-        self.assertFalse(h.asked)
-        h.wait(-1, 0)
-        self.assertTrue(h.asked)
+        # one did last time: a moment for it to ask again (hub-server looks every second)
+        self.assertEqual(ASK_WAIT_S, 1.5)
+        self.assertTrue(hold_self_started(received=False, asked=False, waited_s=1.4, before=True))
+        self.assertFalse(hold_self_started(received=False, asked=False, waited_s=1.5, before=True))
+
+    def test_whether_a_board_asked_last_time_is_remembered(self):
+        with tempfile.TemporaryDirectory() as d:
+            mark = Path(d) / "sub" / "board-asked"
+            h = make(mark=mark)
+            h.export()
+            self.assertEqual((h.asked, h.asked_before), (False, False))
+            h.wait(-1, 0)
+            self.assertTrue(h.asked)
+            h = make(mark=mark)
+            self.assertEqual((h.asked, h.asked_before), (False, True))
+            h.bye()  # a whole run without the board: forgotten, so no later greeting waits
+            self.assertFalse(make(mark=mark).asked_before)
 
 
 class WiringTests(unittest.TestCase):
