@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from dj import DJ
+from dj import DJ, Ducker
 from player import BackgroundPlayer, _die_with_parent
 from riff import SPOTIFYD_OWN_PREFIX, SPOTIFYD_PREFIX, ActivePlayer, RiffError, SpotifydPlayer
 from spotify import Spotify, SpotifyError
@@ -128,6 +128,16 @@ def pcm_opens(name: str) -> bool:
     except (OSError, AttributeError) as exc:
         print(f"[music] couldn't try {name}: {type(exc).__name__}: {exc}", flush=True)
         return False
+
+
+def find_output(chosen: str = "", asound: Path = ASOUND) -> str:
+    """The ALSA output to play to now, unmuted: `chosen` (LITE_AUDIO_DEVICE), the shared one, or the TV's
+    own. Looked for at each start: the TV may have been off, or the card late, before."""
+    device, card = (chosen, None) if chosen else tv_output(asound) or ("default", None)
+    if card is not None:
+        unmute_tv(card)
+        device = shared_output() or device
+    return device
 
 
 class PrivateBus:
@@ -257,6 +267,9 @@ class LiteMusic:
                      start_player=self._start_player, matcher=matcher, auto_dj=self.auto_dj,
                      playlists=Playlists(spotify, library, playlist_picker, history, llm=llm, discovery=discovery),
                      device_name=background.name)
+        # quieter while he talks (lite_voice.py). A new spotifyd starts at VOLUME: nothing to recover
+        self.ducker = Ducker(self.player, **({} if threads else {"run": lambda job: job()}))
+        self.dj.set_volume_hook(self.ducker.on_volume_change, self.ducker.saved_volume)
         self.maintenance = Maintenance(library, matcher, tags, self.note)
         self.carry = SongCarry(self.dj, [self.own], waiting=self._waiting)  # from and to the workstation's Appy
 
@@ -271,17 +284,14 @@ class LiteMusic:
             return None
         chosen = env.get("LITE_AUDIO_DEVICE", "").strip()
 
-        def find_output() -> None:  # at each start: the TV may have been off, or the card late, before
-            device, card = (chosen, None) if chosen else tv_output(asound) or ("default", None)
-            if card is not None:
-                unmute_tv(card)
-                device = shared_output() or device
+        def use_output() -> None:
+            device = find_output(chosen, asound)
             background.output = ("--backend", "alsa", "--device", device, "--audio-format", "s16",
                                  "--volume-controller", "soft-volume", "--initial-volume", str(VOLUME))
             print(f"[music] playing through {device}", flush=True)
         print("[music] on")
         return cls(client, model, background=background, spotify=LiteSpotify(tokens), bus=PrivateBus(),
-                   before_start=find_output)
+                   before_start=use_output)
 
     # -- his side ----------------------------------------------------------------------------------
     def set_memory(self, memory) -> None:
@@ -309,6 +319,7 @@ class LiteMusic:
             self.active = False
         self.carry.stopped()
         self.auto_dj.stop("the workstation is back")
+        self.ducker.restore_now()
         self.background.stop()
         self.bus.stop()
 

@@ -920,6 +920,11 @@ appy_voice/deploy/deploy.sh        # on the workstation, in Appy's folder: insta
 ssh macmini tail -f appy-voice/service.log    # loaded, unloaded and why; never what he says
 ```
 
+On the board (`lite_voice.py`) he starts about a second after his text shows. He's silent with the screensaver on,
+with the voice button by the board's volume bar off, and once the workstation's Appy is back; typing cuts him
+short, and "stop" while he talks only silences him. After the install, lab-hub's `./lite-settings.sh` gives lite
+the address and key.
+
 The first run copies Kokoro's two files (about 350 MB), makes the service's key and adds
 `LITE_VOICE_URL` and `LITE_VOICE_TOKEN` to `.env`. The service listens on `MEMORY_URL`'s address, the
 Mac's Tailscale one.

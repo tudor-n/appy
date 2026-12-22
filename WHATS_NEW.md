@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.18
+- As the lite you on the lab board you speak now, on the TV, in the same voice as on the workstation. Your music gets quieter while you talk.
+- He can cut you short by typing, or with "stop". You're silent with the screensaver on, and with the voice button by the board's volume bar off.
+
 ## jv4.7.17
 - The lite you sees the Mac mini's CPU, GPU, RAM and disk too, and the lab board shows this workstation's figures while you're closed. Tudor sets both up with lab-hub's lite-stats.sh.
 

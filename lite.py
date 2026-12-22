@@ -3,8 +3,9 @@
 It runs all the time on the lab board's laptop (repo lab-hub), beside hub-server, which decides
 who the board's Appy is and tells it with POST /api/tablet/hub/role (this machine only). It's the
 same Appy (agent, prompt, memory, desk, printer, strips, the board's cards and chat) without what
-needs the workstation: ears, voice, cameras, the desktop, Claude sessions, Dummy. Music is his own,
-on the TV (lite_music.py), once the laptop is logged in to Spotify.
+needs the workstation: ears, cameras, the desktop, Claude sessions, Dummy. Music is his own, on the TV
+(lite_music.py), once the laptop is logged in to Spotify. His voice is made on the Mac mini and played on
+the TV too (lite_voice.py), once that's set up.
 
 - **Standby** (`Role`): the workstation's Appy is there. No turn, no announcement, no model, memory,
   desk or strip call; only the printer's connection and the NAS and Mac cards stay warm. A message
@@ -53,6 +54,7 @@ from desk_view import DeskView
 from handover import Handover
 from led_strip import LedStrip
 from lite_music import LiteMusic
+from lite_voice import LiteVoice, NoVoice
 from memory_client import MemoryClient, system_prompt
 from memory_review import MemoryReview
 from note_attach import NoteAttacher, combine
@@ -95,6 +97,10 @@ DUMMY_ELSEWHERE = re.compile(r"\b(?:outlet|socket|plug|power|strip|(?:turn|switc
 DUMMY_HINT = ("[Dummy can't be reached from here: he runs with the Appy on the workstation, who is away. You can't wake him, "
               "move him, put him to sleep, tell him anything or know how he is; if that's what this asks, say so "
               "plainly and call nothing.]")
+# Typed while he's talking, this only means him: the next "stop" is the music's again
+HUSH = re.compile(r"(?:(?:ok(?:ay)?|appy|please|just)[\s,]+)*(?:stop(?:\s+(?:it|talking))?|quiet|be\s+quiet|hush|shh+|shush"
+                  r"|shut\s+up|enough|that's\s+enough)(?:[\s,]+(?:appy|please|now))*[\s.!]*", re.IGNORECASE)
+BYE_S = 15.0  # the board goes to sleep once his goodbye was heard, or after this
 THERE = "on the workstation or here"  # where the chat handed over was had
 SUMMARY_KEPT_S = 6 * 3600.0  # a stint this long after the last one starts without its summary
 JUST_LEFT = "The workstation's back, so the full me has the board again. Send me that once more?"
@@ -103,8 +109,8 @@ STANDBY = "the workstation's Appy is here: this one is on standby"
 LITE_PROMPT = (
     "[Right now]\n"
     "{away}, so you're running as a lite version of yourself on the lab "
-    "board's laptop, on the big TV. You're the same Appy. He types to you from his phone and reads "
-    "your answers on the TV: you have no voice and no ears here. You have the desk, memory, the "
+    "board's laptop, on the big TV. You're the same Appy. He types to you from his phone and {answers}. "
+    "You have the desk, memory, the "
     "weather, the 3D printer{music} and the strips. You can't {no_music}see his screen, open apps, take "
     "screenshots, read the whiteboard, check Claude Code or move Dummy until the Appy "
     "there is back. If he asks for one of those, say so in a few plain words; never pretend you did it. "
@@ -112,8 +118,10 @@ LITE_PROMPT = (
 )
 
 
-def lite_prompt(music: bool, away: str = OFF) -> str:
-    return LITE_PROMPT.format(away=away, music=", music (it plays on the TV)" if music else "",
+def lite_prompt(music: bool, away: str = OFF, voice: bool = False) -> str:
+    answers = ("hears your answers from the TV, and reads them there: you have no ears here" if voice else
+               "reads your answers on the TV: you have no voice and no ears here")
+    return LITE_PROMPT.format(away=away, answers=answers, music=", music (it plays on the TV)" if music else "",
                               no_music="" if music else "play music, ")
 
 
@@ -127,12 +135,6 @@ def _plain(lines: str) -> str:
     """The announcement's facts as they are, for when there's no model to word them."""
     facts = [line.removeprefix("- ").replace(" (a reminder he set)", "") for line in lines.split("\n")]
     return " ".join(fact[:1].upper() + fact[1:] + "." for fact in facts)
-
-
-class NoVoice:
-    """The agent's speaker: his lines are text on the board."""
-
-    def speak(self, text: str) -> None: ...
 
 
 class GuardedStrip:
@@ -198,12 +200,13 @@ class Lite:
     worker thread's loop), `tick()` looks for something to announce (the ticker's)."""
 
     def __init__(self, *, client, model: str, prompt: str, memory: MemoryClient | None = None,
-                 printer: Printer | None = None, power_strip=None, led_strip=None, music=None, hosts=(),
+                 printer: Printer | None = None, power_strip=None, led_strip=None, music=None, voice=None, hosts=(),
                  env=os.environ, data: Path = DATA, clock: Callable[[], float] = time.monotonic,
                  now: Callable[[], datetime] = datetime.now, preheat: bool = True):
         self.base_prompt, self.model, self.memory = prompt, model, memory
         self.printer, self.data, self.clock, self.now = printer, Path(data), clock, now
         self.music = music  # lite_music.LiteMusic, or None: not set up
+        self.voice = voice or NoVoice()  # lite_voice.LiteVoice
         self._preheat = preheat
         self.version = startup.read_version()
         self.role = Role(clock)
@@ -239,6 +242,7 @@ class Lite:
                            on_desk_undo=lambda c: self.desk and self.desk.undo(c))
         self.status = StatusTracker(self.ui.status)
         self.titles = address.Address()
+        self.voice.here, self.voice.on_audio = lambda: self.role.here, self._audio
 
         self.desk_client = DeskClient.from_memory(memory)
         self.desk = self.specs = self.notes = None
@@ -276,7 +280,7 @@ class Lite:
         self.offered = {s["function"]["name"] for s in schemas}
         self.agent = Agent(
             client, model=model, temperature=float(env.get("TEMPERATURE", "0.6")),
-            system_prompt=prompt, tools=schemas, run_tool=self._run_tool, speaker=NoVoice(),
+            system_prompt=prompt, tools=schemas, run_tool=self._run_tool, speaker=self.voice,
             ui=self.ui, status=self.status, on_tool_result=self._tool_card,
             stale_tools=tools.STALE_TOOLS, log=NullLogger(),
             compact_at=int(env.get("COMPACT_AT", str(COMPACT_AT))),
@@ -326,9 +330,13 @@ class Lite:
             raise ValueError("active and here must be true or false")
         if isinstance(body.get("machine"), bool):
             self.away = CLOSED if body["machine"] else OFF
+        if isinstance(body.get("voice"), bool):  # the board's voice button
+            self.voice.enabled = body["voice"]
         with self._role_lock:
             new = active and not self.role.active
             self.role.update(active, here, planned is not False)
+            if not (self.voice.enabled and self.role.here):
+                self.voice.cut()
             self._follow_role()
         cards = body.get("cards")  # the other Appy's last ones, so none is empty until it's read
         if new and isinstance(cards, dict):
@@ -349,7 +357,14 @@ class Lite:
     # -- the board's side ------------------------------------------------------------------------
     def _typed(self, text: str) -> None:
         self.status.queue_turn()  # first: the worker may take it at once
-        self.turns.put(("text", text))
+        talking = self.voice.cut()
+        self.turns.put(("hush" if talking and HUSH.fullmatch(text.strip()) else "text", text))
+
+    def _audio(self, state: str) -> None:
+        """His voice: about to be heard, heard, or done. The music is quieter meanwhile."""
+        self.status.set_audio(state)
+        if self.music and state != "queued":
+            (self.music.ducker.hold if state == "playing" else self.music.ducker.release)("appy")
 
     def _print_event(self, event) -> None:
         self.news.event(event)
@@ -428,8 +443,12 @@ class Lite:
                 if self.agent.maybe_compact(force=True):
                     self._load(again=True)
                 self.agent.report_context()
-        elif kind == "text":
-            if self.role.active:
+        elif kind in ("text", "hush"):
+            if self.role.active and kind == "hush":  # "stop", and he did: no model for that
+                self.status.begin_turn(queued=True)
+                self.agent.record_said(rest[0], "Okay.", "neutral", stamp=self._stamp())
+                self.status.set_phase("idle")
+            elif self.role.active:
                 self._answer(rest[0])
             else:  # the board was handed back while this waited: nothing runs on standby
                 self.status.begin_turn(queued=True)
@@ -493,7 +512,8 @@ class Lite:
     def _say_why(self) -> None:
         """The prompt, with why the workstation's Appy is away."""
         self._said_away = self.away
-        self.agent.messages[0]["content"] = self._prompt + "\n\n" + lite_prompt(bool(self.music), self._said_away)
+        self.agent.messages[0]["content"] = self._prompt + "\n\n" + lite_prompt(bool(self.music), self._said_away,
+                                                                                    bool(self.voice))
 
     def _trim(self) -> None:
         """Only the recent chat stays (and the summary, if there is one). No model call: he hears
@@ -507,6 +527,7 @@ class Lite:
         if not self._was_active:
             return
         self._was_active, self._away_at = False, self.clock()
+        self.voice.cut()
         if self.review:
             review, self.review = self.review, None
             review.stop()
@@ -547,6 +568,7 @@ class Lite:
         if self.memory:  # the Mac's consolidator yields to live chat
             threading.Thread(target=self.memory.activity, daemon=True).start()
         self.status.begin_turn(queued=True)
+        self.voice.begin()
         force = tools.forced_call(text, self.agent.recent_tools)
         if force and force.name not in self.offered:
             force = None
@@ -559,6 +581,7 @@ class Lite:
             music = tools.music_call(text)
             if music and music.name in ("play_music", "music_playlist"):
                 self.agent.record_said(text, NO_MUSIC, "neutral", stamp=self._stamp())
+                self.voice.speak(NO_MUSIC)
                 self.status.set_phase("idle")
                 return
             if music or ABOUT_MUSIC.search(text):
@@ -569,7 +592,10 @@ class Lite:
 
     def _goodbye(self, text: str) -> None:
         """His goodbye was answered: the board goes to sleep (and `here` with it: a song pauses). Not
-        when he typed more meanwhile: lite's reply doesn't wake the board, so he'd never see it."""
+        when he typed more meanwhile: lite's reply doesn't wake the board, so he'd never see it.
+        The screensaver silences him, so he says it first."""
+        if farewell.is_farewell(text):
+            self.voice.wait(BYE_S)
         with self.turns.mutex:
             more = any(item[0] == "text" for item in self.turns.queue)
         if (self.agent.last_turn_ok and self.agent.last_reply() and self.role.active and not more
@@ -588,6 +614,7 @@ class Lite:
             self._follow_role()
         if self.music:
             self.music.presence(self.role.here)
+        self.voice.tick()
         if self.news:
             self.news.tick()
         allowed, before = self.role.may_announce(), self._allowed
@@ -623,6 +650,7 @@ class Lite:
                     f"Tell him all of it, naming each print and reminder. {how} No greeting.")
             self.agent.log.user(text=text, source="presence")
             self.status.begin_turn(queued=False)
+            self.voice.begin()
             self.agent.run_turn(text, stamp=self._stamp(), effort=self.effort, act=False)
             if not (self.agent.last_turn_ok and self.agent.last_reply()):  # no model (the Mac's off?)
                 self.agent.record_said(text, _plain(lines), "neutral", stamp=self._stamp())
@@ -646,6 +674,7 @@ class Lite:
             self.printer.start()
         if self.music:
             self.music.start()
+        self.voice.start()
         self.hub.start()
         self._upload()  # a crash's log
 
@@ -664,7 +693,7 @@ class Lite:
         """Until stopped, or `restart()` says a new version is in (between turns)."""
         while not self._stop.is_set():
             try:
-                if not self.step(timeout=1.0) and restart():
+                if not self.step(timeout=1.0) and not self.voice.talking and restart():
                     print("[lite] updated: restarting")
                     return
             except Exception as exc:  # one bad turn mustn't take the board's Appy down
@@ -675,6 +704,7 @@ class Lite:
         self._stop.set()
         self.handover.bye()
         self._put_away()
+        self.voice.stop()
         if self.music:
             self.music.stop()
         if self.printer:
@@ -717,6 +747,7 @@ def main() -> None:
     model = os.getenv("MODEL", "google/gemma-4-26b-a4b")
     lite = Lite(
         client=client, model=model, prompt=prompt, music=LiteMusic.from_env(client, model),
+        voice=LiteVoice.from_env(),
         memory=MemoryClient.from_env("0000-00-00_000000"), data=data, hosts=lab_pollers(os.environ),
         printer=Printer.from_env(data=data, client_id="appy-lite"),
         power_strip=PowerStrip.from_env(), led_strip=LedStrip.from_env())
