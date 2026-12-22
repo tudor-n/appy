@@ -75,7 +75,7 @@ class LiteCase(unittest.TestCase):
         self.data = Path(tmp.name)
         self.addCleanup(tools.reset_mode)
         for setter in (tools.set_memory, tools.set_desk, tools.set_power_strip, tools.set_led_strip,
-                       tools.set_printer):
+                       tools.set_printer, tools.set_dj):
             self.addCleanup(setter, None)
         self.t = 1000.0
         self.strip_calls = []
@@ -189,7 +189,7 @@ class ActiveTests(LiteCase):
         self.assertEqual(self.said[-1], "Sure thing.")
         sent = self.client.calls[0]["messages"]
         self.assertIn("He likes tea.", sent[0]["content"])
-        self.assertIn(lite_mod.LITE_PROMPT, sent[0]["content"])
+        self.assertIn(lite_mod.lite_prompt(False), sent[0]["content"])
         self.assertIn("[Earlier, on the workstation,", sent[1]["content"])
         self.assertEqual(tools.current_mode(), "focus")  # as the workstation's was left
         names = {t["function"]["name"] for t in self.client.calls[0]["tools"]}

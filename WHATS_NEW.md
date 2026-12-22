@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.0
+- The lite you on the lab board can play music now, with the same tools and taste as you, through the TV: songs, artists, playlists, vibes, his liked songs. It needs the laptop logged in to Spotify once (lab-hub's lite-spotify.sh). A song pauses while the board's screensaver is on, and ends when the workstation's you is back.
+
 ## jv4.7.1
 - The lite you on the lab board no longer says he's playing something when he can't: asked for music with the workstation off, he says it needs the workstation.
 
