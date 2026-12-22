@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.7
+- When the power strip drops off the Wi-Fi, the rest of the lab board keeps updating, and the sockets keep their last known state instead of going blank. After a tap, a socket no longer jumps back for a moment.
+
 ## jv4.7.6
 - With music you only say it plays when it does: a song that loaded but stayed paused is started, and one that never came on is said so. The same goes for "resume" and "I don't like this song", which now also plays and names the next one.
 - "I don't like this artist" skips on until it's someone else. Right after a song change, a dislike waits to be sure which song you mean.

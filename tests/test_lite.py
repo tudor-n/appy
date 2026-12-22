@@ -90,7 +90,7 @@ class LiteCase(unittest.TestCase):
 
         def run(cmd, **kw):
             self.strip_calls.append(cmd[2:])
-            out = {"soldering_iron": False, "dummy": True, "lamp": True}
+            out = {"outlets": {"soldering_iron": False, "dummy": True, "lamp": True}}
             return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
         strip = PowerStrip("strip", [{"name": n} for n in ("soldering_iron", "dummy", "lamp")], run=run)
         self.printer = FakePrinter(self.data)
