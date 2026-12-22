@@ -80,6 +80,8 @@ class Handover:
         self.on_exchange, self.on_chat = on_exchange, on_chat
         self.on_settings, self.on_told = on_settings, on_told
         self.news, self.on_news = None, on_news
+        self.song: Callable[[], dict | None] = lambda: None       # what plays here (song_carry.py)
+        self.on_song: Callable[[object], None] = lambda song: None  # what played at the other one
         self._adopt, self._clock = adopt, clock
         self.boot = secrets.token_hex(4)
         self.rev = 1
@@ -162,11 +164,11 @@ class Handover:
         told = {"prints": self.told.export() if self.told else {},
                 "reminders": self.alarms.export() if self.alarms else {}}
         news = self.news.untold() if self.news else []
-        mode, effort = self._mode(), self._effort()
+        mode, effort, song = self._mode(), self._effort(), self.song()
         with self._cond:
             doc = {"format": FORMAT, "boot": self.boot, "rev": rev, "state": self._state,
                    "ready": self._ready, "bye": self._bye, "mode": mode, "effort": effort,
-                   "chat": list(self._chat), "told": told, "news": news}
+                   "chat": list(self._chat), "told": told, "news": news, "song": song}
         while doc["chat"] and len(json.dumps(doc)) > BYTES_MAX:
             del doc["chat"][0]
         return doc
@@ -234,6 +236,7 @@ class Handover:
         if self.on_news:  # after what was told
             for event in news[:NEWS_MAX]:
                 self.on_news(event)
+        self.on_song(data.get("song"))
         if new and self.on_chat:
             self.on_chat(new)
         if exchange and self.on_exchange:

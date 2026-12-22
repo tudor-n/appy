@@ -118,7 +118,7 @@ class AppyRadio:
                 self._id = self._uri = self._trusted_at = None
                 return write(self.ensure()["id"])
 
-    def start(self, seed, upcoming, device) -> None:
+    def start(self, seed, upcoming, device, position_ms: int = 0) -> None:
         """Make Appy Radio exactly `seed` then `upcoming` (Tracks) and play it from the
         seed on `device`. Always looks the radio up first (the client's list is at most a
         minute old): replacing a playlist Tudor renamed to keep would wipe his songs."""
@@ -126,7 +126,8 @@ class AppyRadio:
             self.ensure(refresh=True)
             uris = list(dict.fromkeys([seed.uri] + [t.uri for t in upcoming]))
             self._on_radio(lambda pid: self._spotify.replace_playlist(pid, uris))
-            self._spotify.play(device, context_uri=self._uri, offset_uri=seed.uri)
+            self._spotify.play(device, context_uri=self._uri, offset_uri=seed.uri,
+                               **({"position_ms": position_ms} if position_ms else {}))
 
     def append(self, tracks) -> None:
         uris = [t.uri for t in tracks]

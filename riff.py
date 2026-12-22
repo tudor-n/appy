@@ -206,6 +206,21 @@ class MprisPlayer:
         spotifyd's is "/spotify/track/<id>"), or None if it has no Spotify track id."""
         return _track_uri(self._get("Metadata"))
 
+    def loaded(self) -> dict | None:
+        """The song loaded, for the other Appy (song_carry.py): {uri (None: it has no Spotify id),
+        title, artist, position_s (None: it can't say), length_s (0: unknown), playing}, or None."""
+        now = self.now_playing()
+        if now is None:
+            return None
+        meta = self._get("Metadata") or {}
+        try:
+            position = max(0, int(self._get("Position") or 0)) / 1e6
+        except RiffError:
+            position = None
+        return {"uri": _track_uri(meta), "title": now["title"], "artist": now["artist"],
+                "position_s": position,
+                "length_s": max(0, int(meta.get("mpris:length") or 0)) / 1e6, "playing": self.is_playing()}
+
     def now_playing(self) -> dict | None:
         meta = self._get("Metadata") or {}
         title = meta.get("xesam:title")

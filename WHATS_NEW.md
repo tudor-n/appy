@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.13
+- Your music goes along when the lab board switches between you and the lite you: the same song, from about where it was. Paused stays paused, and "resume" plays it.
+
 ## jv4.7.12
 - As the lite you on the lab board, you know whether his workstation is off or only the you on it is closed, and say which.
 

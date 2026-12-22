@@ -122,7 +122,7 @@ class AutoDJ:
 
     # turns
 
-    def start(self, seed, vibes, device, then=()):
+    def start(self, seed, vibes, device, then=(), position_ms: int = 0):
         """Fill Appy Radio and play it on `device`: `seed` (a Track, or anything with its
         uri/title/artists), then the Tracks `then` (an artist play: more of theirs), then
         picks in its vibe up to 2 ahead; or with no seed 3 picks for `vibes`.
@@ -150,7 +150,7 @@ class AutoDJ:
         if not picks:
             return None
         try:
-            self._radio.start(first, upcoming, device)
+            self._radio.start(first, upcoming, device, **({"position_ms": position_ms} if position_ms else {}))
         except SpotifyError as e:
             if seed is not None:
                 raise

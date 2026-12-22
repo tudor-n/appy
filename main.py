@@ -55,6 +55,7 @@ from handover import Handover, hold_self_started
 from note_attach import NoteAttacher, combine
 from led_strip import LedStrip
 from power_strip import PowerStrip
+from song_carry import SongCarry
 from printer import Printer
 from printer_news import PrinterNews
 import robots as robots_pkg
@@ -304,6 +305,7 @@ def main():
             own_player=appy_player, start_player=restart_player, matcher=matcher,
             playlists=playlists, auto_dj=auto_dj)
     tools.set_dj(dj)
+    song_carry = SongCarry(dj, [appy_player, riff])  # to and from the board's lite Appy
     # the lab power strip, over the local network (see power_strip.py)
     power_strip = PowerStrip.from_env()
     tools.set_power_strip(power_strip)
@@ -355,6 +357,7 @@ def main():
         own, riffs = appy_player.is_playing(), riff.is_playing()
         if auto_dj is not None:  # the pause and moved-to-Riff stop rules
             auto_dj.tick(own_playing=own, riff_playing=riffs)
+        song_carry.watch()
         music_now["playing"] = own or riffs
         if music_now["hub"] is not None:  # a stop right after a turn of his was his own
             music_now["hub"].music(own or riffs, by_him=time.monotonic() - turn_times["user"] < 20)
@@ -755,6 +758,8 @@ def main():
             on_news=lambda event: news.take_over(event) if news else None,
             mark=Path.home() / ".local/share/appy/board-asked")
         handover.news = news
+        handover.song, song_carry.touch = song_carry.export, handover.touch
+        handover.on_song = lambda song: song_carry.receive(song, play=True)
         ui.add_tap(handover.on_ui)
         handover.on_ui({"type": "status", "state": status.state})
         lab_hub.on_ui({"type": "status", "state": status.state})

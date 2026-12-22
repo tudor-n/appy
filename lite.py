@@ -307,6 +307,10 @@ class Lite:
             on_news=lambda event: self.news and self.news.take_over(event),
             adopt="always")
         self.handover.news = self.news
+        if music:
+            self.handover.song = lambda: music.carry.export() if self.role.active else None
+            self.handover.on_song = lambda song: music.carry.receive(song, play=False)
+            music.carry.touch = self.handover.touch
         for tap in (self.hub.on_ui, self.hub.feed.on_ui, self.handover.on_ui):
             self.ui.add_tap(tap)
 

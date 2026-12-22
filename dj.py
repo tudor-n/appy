@@ -143,6 +143,8 @@ class DJ:
         self._auto_dj = auto_dj
         self._sleep = sleep
         self._clock = clock  # how long a Web API read took, for the start check's bound
+        self.asked = 0  # plays asked for: a song carried over from the other Appy gives way (song_carry.py)
+        self.on_resume: Callable[[], dict | None] = lambda: None
         self._memory = None  # for music_dislike (set_taste)
         self._pickers: list = []
         self._refresh_note: Callable[[], None] = lambda: None
@@ -215,6 +217,7 @@ class DJ:
     # play_music
 
     def play_music(self, query: str = "", kind: str = "track", queue: bool = False) -> str:
+        self.asked += 1
         query, kind = str(query or "").strip(), str(kind or "track").strip().lower()
         if kind not in PLAY_KINDS:
             return _error(f"Unknown kind {kind}; use one of {', '.join(PLAY_KINDS)}.")
@@ -242,6 +245,37 @@ class DJ:
             return self._play_found(kind, target, device, queue)
         except (SpotifyError, SpotifyAuthError, RiffError) as e:
             return _error(str(e))
+
+    def play_on(self, song: dict, position_s: float, wanted: Callable[[], bool] = lambda: True) -> bool:
+        """Go on with `song` ({uri, context, title, artist, radio}) from the other Appy, `position_s`
+        into it: Appy Radio with the auto-DJ after it, or the album or playlist it was playing from.
+        False when it can't, or isn't `wanted` any more once the player is there."""
+        if self.spotify is None or (not self._player_running() and not self._start_player()):
+            return False
+        device = self._player_device()
+        if device is None or not wanted():
+            return False
+        track = Track(uri=song["uri"], title=song["title"], artists=(song["artist"],) if song["artist"] else (),
+                      album="", album_uri="", liked=False, playlists=())
+        ms = int(position_s * 1000)
+        self._repeat_off()
+        if song["context"] and not song["radio"]:
+            try:
+                self.spotify.play(device, context_uri=song["context"], offset_uri=song["uri"], position_ms=ms)
+                return True
+            except SpotifyError as e:  # an artist's or a made-up mix can't start at a song
+                print(f"[music] can't go on in {song['context']} ({e})", flush=True)
+        if self._auto_dj is not None:
+            try:
+                if self._auto_dj.start(track, set(), device, position_ms=ms) is not None:
+                    return True
+            except Exception as e:  # the taste isn't ready, or the radio failed: the song on its own
+                print(f"[music] Appy Radio can't go on ({type(e).__name__}: {e})", flush=True)
+        if song["context"] and song["radio"]:
+            self.spotify.play(device, context_uri=song["context"], offset_uri=song["uri"], position_ms=ms)
+        else:
+            self.spotify.play(device, uris=[song["uri"]], position_ms=ms)
+        return True
 
     def _play_found(self, kind: str, target, device: str, queue: bool = False) -> str:
         """Play (or queue) a _find result of `kind`."""
@@ -866,6 +900,8 @@ class DJ:
             if action == "pause":
                 self.riff.pause()
             elif action == "resume":
+                if not self.riff.is_running() and (song := self.on_resume()):
+                    return json.dumps({"ok": True, "state": "playing", "title": song["title"], "artist": song["artist"]})
                 if not self._plays(self._player()):
                     return _error("The player didn't start: nothing's playing. Name something to play.")
             elif action in ("next", "previous"):
