@@ -534,6 +534,22 @@ class MusicControlTests(DJTestCase):
         result = self.run_tool(dj.music_control, "previous")
         self.assertEqual((result["title"], result["artist"]), ("Enter Sandman", "Metallica"))
 
+    def test_a_skip_while_paused_plays_the_new_song(self):
+        class Changing(FakeRiff):
+            def next(self):
+                super().next()
+                self.now = {"title": "Lying from You", "artist": "Linkin Park"}
+            previous = next
+
+        for action in ("next", "previous"):
+            riff = Changing(status="Paused", now={"title": "Riot", "artist": "Three Days Grace"})
+            result = self.run_tool(self.dj(riff=riff).music_control, action)
+            self.assertEqual((result["title"], result["state"]), ("Lying from You", "playing"))
+            self.assertEqual(riff.calls, [("next",), ("play",)])
+        riff = Changing(now={"title": "Riot", "artist": "Three Days Grace"})  # playing: just the skip
+        self.run_tool(self.dj(riff=riff).music_control, "next")
+        self.assertEqual(riff.calls, [("next",)])
+
     def test_a_skip_the_player_never_shows_is_an_error(self):
         # the old song still showing is never reported as the new one, nor as a skip that
         # worked (report 1: "you didn't skip it" -> Appy insisted it had, 7/10)
