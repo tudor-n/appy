@@ -3,14 +3,15 @@
 It runs all the time on the lab board's laptop (repo lab-hub), beside hub-server, which decides
 who the board's Appy is and tells it with POST /api/tablet/hub/role (this machine only). It's the
 same Appy (agent, prompt, memory, desk, printer, strips, the board's cards and chat) without what
-needs the workstation: ears, voice, cameras, the desktop, music, Claude sessions, Dummy.
+needs the workstation: ears, voice, cameras, the desktop, Claude sessions, Dummy. Music is his own,
+on the TV (lite_music.py), once the laptop is logged in to Spotify.
 
 - **Standby** (`Role`): the workstation's Appy is there. No turn, no announcement, no model, memory,
   desk or strip call; only the printer's connection and the NAS and Mac cards stay warm. A message
   or a tick from the board is refused (409): hub-server sends those to the active one.
 - **Active**: typed chat, and print news and reminders while Tudor is there. There are no zones:
   the board's screensaver says whether he is (`here`, Tudor 2026-12-22). On: all of it is held.
-  Off: what was held is told in one message. "Told" means shown with the screensaver off.
+  A song playing pauses with it. Off: what was held is told in one message. "Told" means shown with the screensaver off.
 - hub-server repeats the role every few seconds; silent for LEASE_S, lite is on standby again.
 - After an unplanned takeover (the workstation went silent rather than saying goodbye) nothing is
   announced for QUIET_S: he may still be there behind a Wi-Fi drop, telling the same things.
@@ -49,6 +50,7 @@ from desk_client import DeskClient, projects_block
 from desk_view import DeskView
 from handover import Handover
 from led_strip import LedStrip
+from lite_music import LiteMusic
 from memory_client import MemoryClient, system_prompt
 from note_attach import NoteAttacher, combine
 from power_strip import ALL, PowerStrip
@@ -85,11 +87,16 @@ LITE_PROMPT = (
     "Tudor's workstation is off, so you're running as a lite version of yourself on the lab "
     "board's laptop, on the big TV. You're the same Appy. He types to you from his phone and reads "
     "your answers on the TV: you have no voice and no ears here. You have the desk, memory, the "
-    "weather, the 3D printer and the strips. You can't play music, see his screen, open apps, take "
+    "weather, the 3D printer{music} and the strips. You can't {no_music}see his screen, open apps, take "
     "screenshots, read the whiteboard, check Claude Code or move Dummy until the workstation is "
     "back. If he asks for one of those, say so in a few plain words; never pretend you did it. "
     "Don't bring any of this up unless it matters to what he asked."
 )
+
+
+def lite_prompt(music: bool) -> str:
+    return LITE_PROMPT.format(music=", music (it plays on the TV)" if music else "",
+                              no_music="" if music else "play music, ")
 
 
 def _plain(lines: str) -> str:
@@ -167,11 +174,12 @@ class Lite:
     worker thread's loop), `tick()` looks for something to announce (the ticker's)."""
 
     def __init__(self, *, client, model: str, prompt: str, memory: MemoryClient | None = None,
-                 printer: Printer | None = None, power_strip=None, led_strip=None, hosts=(),
+                 printer: Printer | None = None, power_strip=None, led_strip=None, music=None, hosts=(),
                  env=os.environ, data: Path = DATA, clock: Callable[[], float] = time.monotonic,
                  now: Callable[[], datetime] = datetime.now, preheat: bool = True):
         self.base_prompt, self.model, self.memory = prompt, model, memory
         self.printer, self.data, self.clock, self.now = printer, Path(data), clock, now
+        self.music = music  # lite_music.LiteMusic, or None: not set up
         self._preheat = preheat
         self.version = startup.read_version()
         self.role = Role(clock)
@@ -212,6 +220,10 @@ class Lite:
         tools.set_power_strip(self.power)
         tools.set_led_strip(led_strip)
         tools.set_printer(printer)
+        tools.set_dj(music.dj if music else None)
+        if music:
+            music.on_card = self.ui.widget
+            music.set_memory(memory)
 
         self.news = None
         if printer:  # nobody is ever "present" to it: it keeps the news, tick() tells it
@@ -224,7 +236,7 @@ class Lite:
                                  mode=tools.current_mode, queue=lambda text: None,
                                  store=self.data / "alarms.json", clock=now, first_run_s=FIRST_ALARMS_S)
 
-        schemas = ([s for s in tools.TOOL_SCHEMAS if s["function"]["name"] in OFFERED]
+        schemas = ([s for s in tools.TOOL_SCHEMAS if music or s["function"]["name"] in OFFERED]
                    + (tools.MEMORY_TOOL_SCHEMAS if memory else [])
                    + (tools.DESK_TOOL_SCHEMAS if self.desk else [])
                    + (self.power.schemas() if self.power else [])
@@ -244,6 +256,7 @@ class Lite:
 
         self.tablet = tablet_pkg.build(env={}, root=self.data)
         self.hub = lab_hub_pkg.build({}, version=self.version, tablet=self.tablet, printer=printer,
+                                     dj=music.dj if music else None,
                                      desk=self.desk_client, led_strip=led_strip,
                                      power_strip=self.power, hosts=list(hosts))
         self.hub.drop_source("dummy")  # his server is on the workstation: unknown, not down
@@ -281,7 +294,7 @@ class Lite:
         cards = body.get("cards")  # the other Appy's last ones, so none is empty until it's read
         if new and isinstance(cards, dict):
             for name, value in cards.items():
-                if name not in STANDBY_CARDS:
+                if name not in STANDBY_CARDS and name != "music":  # that song ended with him
                     self.hub.seed(name, value)
         return {"ok": True, "active": self.role.active}
 
@@ -326,11 +339,15 @@ class Lite:
     def _tool_card(self, name: str, result: str) -> None:
         if name == "get_weather" and (card := tools.weather_card(result)):
             self.ui.widget(card)
+        if self.music and (card := self.music.dj.music_card(name, result)):
+            self.ui.widget(card)
         if name == "set_mode":
             self._settings_his = True
             self.ui.mode(tools.current_mode())
-        if name in ("memory_remember", "memory_forget") and self.notes:
+        if name in ("memory_remember", "memory_forget", "music_dislike") and self.notes:
             threading.Thread(target=self.notes.refresh, daemon=True).start()
+        if name in ("memory_remember", "memory_forget") and self.music:  # the music note may have changed
+            threading.Thread(target=self.music.note.refresh, daemon=True).start()
         if name in ("desk_add", "desk") and self.specs:
             for project in self.desk.projects():  # a spec may have changed: attach it afresh
                 self.specs.changed(str(project.get("slug") or ""))
@@ -373,6 +390,8 @@ class Lite:
         if self._was_active or not self.role.active:
             return
         self._was_active = True
+        if self.music:
+            self.music.wake()
         self.agent.log = log = SessionLogger(self.data / "logs")
         log.start(model=self.model, effort=self.effort)
         if self.memory:
@@ -394,7 +413,7 @@ class Lite:
             prompt += "\n\n" + line
         if self.desk:
             prompt += "\n\n" + projects_block(self.desk.projects())
-        self.agent.messages[0]["content"] = prompt + "\n\n" + LITE_PROMPT
+        self.agent.messages[0]["content"] = prompt + "\n\n" + lite_prompt(bool(self.music))
         # new ones each time: what was attached in an earlier stint may have changed since
         self.notes = NoteAttacher(self.memory, context["index"]) if context else None
         self.specs = SpecAttacher(self.desk) if self.desk else None
@@ -414,6 +433,8 @@ class Lite:
         if not self._was_active:
             return
         self._was_active = False
+        if self.music:
+            self.music.sleep()
         log, self.agent.log = self.agent.log, NullLogger()
         log.end(reason="standby")
         if not self._stop.is_set():  # quitting: the next start sends it
@@ -468,6 +489,8 @@ class Lite:
         he may tell it: all of it in one message."""
         with self._role_lock:
             self._follow_role()
+        if self.music:
+            self.music.presence(self.role.here)
         if self.news:
             self.news.tick()
         allowed, before = self.role.may_announce(), self._allowed
@@ -524,6 +547,8 @@ class Lite:
             self.desk.start()
         if self.printer:
             self.printer.start()
+        if self.music:
+            self.music.start()
         self.hub.start()
         self._upload()  # a crash's log
 
@@ -553,6 +578,8 @@ class Lite:
         self._stop.set()
         self.handover.bye()
         self._put_away()
+        if self.music:
+            self.music.stop()
         if self.printer:
             self.printer.stop()
         if self.desk:
@@ -582,10 +609,11 @@ def main() -> None:
     prompt = Path(os.getenv("PROMPT_FILE", "prompt.txt")).read_text(encoding="utf-8").strip()
     # no ssh from the board's laptop to the Mac; and this machine isn't the workstation
     hosts = [h for h in lab_hosts.from_env({**os.environ, "MAC_SSH": ""}) if h.name != "workstation"]
+    client = model_client(base_url=os.getenv("BASE_URL") or "http://127.0.0.1:1234/v1",
+                          api_key=os.getenv("API_KEY", "ollama"))
+    model = os.getenv("MODEL", "google/gemma-4-26b-a4b")
     lite = Lite(
-        client=model_client(base_url=os.getenv("BASE_URL") or "http://127.0.0.1:1234/v1",
-                            api_key=os.getenv("API_KEY", "ollama")),
-        model=os.getenv("MODEL", "google/gemma-4-26b-a4b"), prompt=prompt,
+        client=client, model=model, prompt=prompt, music=LiteMusic.from_env(client, model),
         memory=MemoryClient.from_env("0000-00-00_000000"), data=data, hosts=hosts,
         printer=Printer.from_env(data=data, client_id="appy-lite"),
         power_strip=PowerStrip.from_env(), led_strip=LedStrip.from_env())

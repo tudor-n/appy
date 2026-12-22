@@ -42,7 +42,12 @@ def _cmdline(pid: int) -> str:
 class BackgroundPlayer:
     def __init__(self, binary: Path = DEFAULT_BINARY, cache: Path = DEFAULT_CACHE,
                  popen: Callable = subprocess.Popen, cmdline: Callable[[int], str] = _cmdline,
-                 kill: Callable[[int, int], None] = os.kill):
+                 kill: Callable[[int, int], None] = os.kill, name: str = DEVICE_NAME,
+                 output: tuple[str, ...] = ("--backend", "pulseaudio")):
+        """`name`: the device's name in Spotify; `output`: spotifyd's arguments for where the
+        sound goes (the lite Appy's are his own, lite_music.py)."""
+        self.name = name
+        self.output = tuple(output)
         self.binary = Path(binary)
         self.cache = Path(cache)
         self._popen = popen
@@ -54,8 +59,8 @@ class BackgroundPlayer:
     def command(self) -> list[str]:
         return [
             str(self.binary), "--no-daemon", "--use-mpris",
-            "--device-name", DEVICE_NAME, "--device-type", "computer",
-            "--backend", "pulseaudio", "--bitrate", "320", "--volume-normalisation",
+            "--device-name", self.name, "--device-type", "computer",
+            *self.output, "--bitrate", "320", "--volume-normalisation",
             "--disable-discovery", "--cache-path", str(self.cache),
         ]
 

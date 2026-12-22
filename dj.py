@@ -108,12 +108,14 @@ class DJ:
                  own_player=None,
                  start_player: Callable[[], bool] = lambda: False,
                  matcher: Matcher | None = None, playlists=None, auto_dj=None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, device_name: str = PLAYER_DEVICE_NAME):
         """`riff`: the MPRIS side (an ActivePlayer in main); `player_running()`: whether
         the background player process is up (no point waiting for its device if not);
         `matcher`: Tudor's library, for names Whisper misheard (None: Spotify only);
         `playlists`: a taste.playlists.Playlists for music_playlist (None: not set up);
-        `auto_dj`: a taste.autodj.AutoDJ (None: songs play the old way, no vibes)."""
+        `auto_dj`: a taste.autodj.AutoDJ (None: songs play the old way, no vibes);
+        `device_name`: the background player's name in Spotify."""
+        self._device_name = device_name.strip().lower()
         self.riff = riff
         self._player_running = player_running
         self._start_player = start_player  # brings spotifyd back if it died mid-session
@@ -413,7 +415,7 @@ class DJ:
             return None, True
         if not now:
             return None, False
-        on_appy = str(now.get("device") or "").strip().lower() in ("", PLAYER_DEVICE_NAME.lower())
+        on_appy = str(now.get("device") or "").strip().lower() in ("", self._device_name)
         return on_appy and (now.get("uri") == first.uri or
                             _same_title(now.get("title") or "", first.title)), False
 
@@ -502,7 +504,7 @@ class DJ:
             if attempt:
                 self._sleep(1.0)
             for d in self.spotify.devices():
-                if d["name"].strip().lower() == PLAYER_DEVICE_NAME.lower() and d.get("id"):
+                if d["name"].strip().lower() == self._device_name and d.get("id"):
                     return d["id"]
         return None
 
@@ -964,7 +966,7 @@ class DJ:
             print(f"[music] couldn't ask Spotify what's playing ({type(e).__name__}: {e})", flush=True)
             return None
         if not now or not now.get("uri") or \
-                str(now.get("device") or "").strip().lower() != PLAYER_DEVICE_NAME.lower():
+                str(now.get("device") or "").strip().lower() != self._device_name:
             return None
         device = self._player_device()
         if device is None:
@@ -1061,7 +1063,7 @@ class DJ:
                   "using the player's own", flush=True)
             return None
         if not now or not now.get("title") or \
-                str(now.get("device") or "").strip().lower() != PLAYER_DEVICE_NAME.lower():
+                str(now.get("device") or "").strip().lower() != self._device_name:
             return None
         song = {"title": now["title"], "artist": now.get("artist") or "", "album": now.get("album") or ""}
         if with_state:
