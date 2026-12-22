@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.4
+- "LEDs off", "turn on the lamp" and the like always do it now, instead of sometimes only saying so.
+- "Can you turn off the printer?" no longer just reads the print's status, "set the LEDs to snow white" no longer brings the weather, "turn it up" right after the LEDs is about the LEDs, and "play the music" plays on instead of looking for a song called that.
+
 ## jv4.7.3
 - Asked for something after the board had switched between you and the lite you, you often said it was done without doing it (the LEDs, the lamp, a skip). The other one's chat now reaches you as a record, not as if you had answered without your tools, so you use them again.
 
