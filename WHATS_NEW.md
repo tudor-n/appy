@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.21
+- Tudor can write to you with the pen on the lab board: you read his handwriting, he checks the text and sends it. It comes to you like anything he types. The lite you reads it too.
+
 ## jv4.7.20
 - On the lab TV you start talking about 0.4 seconds sooner.
 
