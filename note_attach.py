@@ -46,6 +46,10 @@ class NoteAttacher:
         context = self.client.context()
         if context is not None:
             self._set_index(context.get("index", ""))
+        self.forget_attached()
+
+    def forget_attached(self) -> None:
+        """What was attached isn't in the conversation any more: let it attach again."""
         with self._lock:
             self._attached.clear()
 

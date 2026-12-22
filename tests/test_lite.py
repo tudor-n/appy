@@ -16,6 +16,7 @@ from unittest import mock
 import lite as lite_mod
 import printer_news
 import tools
+from compaction import SUMMARY_ACK, SUMMARY_PREFIX
 from handover import Handover
 from lite import KEEP_DUMMY_ON, LEASE_S, QUIET_S, GuardedStrip, Lite
 from power_strip import PowerStrip
@@ -190,7 +191,7 @@ class ActiveTests(LiteCase):
         sent = self.client.calls[0]["messages"]
         self.assertIn("He likes tea.", sent[0]["content"])
         self.assertIn(lite_mod.lite_prompt(False), sent[0]["content"])
-        self.assertIn("[Earlier, on the workstation: a record", sent[1]["content"])
+        self.assertIn("[Earlier, on the workstation or here: a record", sent[1]["content"])
         self.assertEqual(tools.current_mode(), "focus")  # as the workstation's was left
         names = {t["function"]["name"] for t in self.client.calls[0]["tools"]}
         self.assertIn("desk_add", names)
@@ -434,6 +435,79 @@ class StintTests(LiteCase):
         self.assertLess(self.lite.agent.context_tokens(), self.lite.agent.compact_at)
         self.assertIn("line 29", self.lite.agent.messages[-2]["content"])
         self.assertEqual([m["role"] for m in self.lite.agent.messages[:3]], ["system", "user", "assistant"])
+
+    def test_a_question_cut_off_by_the_switch_reaches_the_next_turn(self):
+        there = Handover(mode=lambda: "banter", effort=lambda: "none")
+        there.on_ui({"type": "transcript", "text": "add solder to my list"})
+        self.lite.handover.receive(there.export())
+        self.role()
+        self.run_for(1)
+        self.assertEqual(self.client.calls, [])  # not run again by itself: it may have been done
+        self.type("did you add it?")
+        self.run_for(1)
+        sent = [str(m["content"]) for m in self.client.calls[0]["messages"]]
+        self.assertTrue(any("add solder to my list\n(You were cut off here" in m for m in sent))
+        self.type("hm")
+        self.run_for(1)
+        self.assertEqual(str(self.client.calls[1]["messages"]).count("You were cut off here"), 1)
+
+    def summary(self):
+        self.lite.agent.messages[1:1] = [{"role": "user", "content": SUMMARY_PREFIX + "GOAL: the gripper tonight"},
+                                         {"role": "assistant", "content": SUMMARY_ACK}]
+
+    def test_an_old_stints_summary_is_dropped_a_fresh_one_kept(self):
+        for away, kept in ((60, True), (lite_mod.SUMMARY_KEPT_S, False)):
+            self.role()
+            self.run_for(1)
+            if away == 60:
+                self.summary()
+            self.role(active=False)
+            self.run_for(1)
+            self.run_for(away, step=away / 4)
+            self.role()
+            self.run_for(1)
+            self.assertEqual("GOAL: the gripper" in str(self.lite.agent.messages), kept)
+            self.role(active=False)
+            self.run_for(1)
+
+    def test_a_compaction_reads_the_memory_again(self):
+        self.role()
+        self.run_for(1)
+        notes, calls = self.lite.notes, len(self.http.calls)
+        self.lite.agent.maybe_compact = lambda force=False: True
+        self.lite._compact()
+        self.assertIn(("GET", "/context"), self.http.calls[calls:])
+        self.assertIsNot(self.lite.notes, notes)
+        self.http.down, notes = True, self.lite.notes
+        notes._attached.add("cat")
+        self.lite._compact()
+        self.assertIn("He likes tea.", self.lite.agent.messages[0]["content"])
+        self.assertIs(self.lite.notes, notes)
+        self.assertEqual(notes._attached, set())
+
+    def test_the_desk_card_isnt_shown_again_next_time(self):
+        self.role()
+        self.run_for(1)
+        self.lite.desk.run("agenda")
+        self.assertIsNotNone(self.lite.ui.last_desk)
+        self.role(active=False)
+        self.run_for(1)
+        self.assertIsNone(self.lite.ui.last_desk)
+
+    def test_print_news_kept_here_goes_to_the_workstation(self):
+        self.role(here=False)
+        self.printer.on_event(FINISHED)
+        self.run_for(5)
+        self.assertEqual([e["kind"] for e in self.lite.handover.export()["news"]], ["finished"])
+        self.assertEqual(self.said, [])
+
+    def test_dummy_cant_be_reached_and_he_is_told_so(self):
+        self.role()
+        for text, hinted in (("wake up dummy", True), ("dummy, wave", True), ("turn on dummy's outlet", False),
+                             ("add a task to dummy: tighten the elbow", False), ("what's left on dummy?", False)):
+            self.type(text)
+            self.run_for(1)
+            self.assertEqual("Dummy can't be reached" in self.client.calls[-1]["messages"][-1]["content"], hinted, text)
 
     def test_after_a_stint_standby_is_quiet_and_its_cards_old(self):
         self.role(cards={"home": {"led": None, "outlets": {"lamp": True}}})

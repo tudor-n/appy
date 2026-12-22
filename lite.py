@@ -24,6 +24,7 @@ Design: lab-hub docs/superpowers/specs/2026-12-22-lite-appy-design.md.
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import re
@@ -44,7 +45,7 @@ import tablet as tablet_pkg
 import tools
 from agent import Agent, model_client
 from alarms import Alarms, reminder_lines
-from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET, split
+from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, SUMMARY_PREFIX, TAIL_BUDGET, split
 from desk_attach import SpecAttacher
 from desk_client import DeskClient, projects_block
 from desk_view import DeskView
@@ -79,6 +80,17 @@ ABOUT_MUSIC = re.compile(r"\b(?:music|songs?|tracks?|albums?|playlists?|spotify|
                          r"|put\s+(?:on|some))\b", re.IGNORECASE)
 NO_MUSIC_HINT = ("[You have no music here: nothing plays, and you can't start, change or stop it. If he's "
                  "asking for that, say it needs the workstation, which is off.]")
+# Dummy himself, not his outlet or his project on the desk. Asked to wake him, the model says he's up,
+# or switches his outlet on for "dummy, wave" (live, and measured on it: 22 Dec 2026)
+ABOUT_DUMMY = re.compile(r"\bdummy\b", re.IGNORECASE)
+DUMMY_ELSEWHERE = re.compile(r"\b(?:outlet|socket|plug|power|strip|(?:turn|switch)(?:ed)?|on|off|project|tasks?|specs?|notes?|todo"
+                             r"|to-?do|ideas?|remind\w*|add|log|bugs?|parts?|desk|remember|forget|left|print\w*|fix\w*"
+                             r"|finish\w*|done)\b", re.IGNORECASE)
+DUMMY_HINT = ("[Dummy can't be reached from here: his program is on the workstation, which is off. You can't wake him, "
+              "move him, put him to sleep, tell him anything or know how he is; if that's what this asks, say so "
+              "plainly and call nothing.]")
+THERE = "on the workstation or here"  # where the chat handed over was had
+SUMMARY_KEPT_S = 6 * 3600.0  # a stint this long after the last one starts without its summary
 JUST_LEFT = "The workstation's back, so the full me has the board again. Send me that once more?"
 STANDBY = "the workstation's Appy is here: this one is on standby"
 
@@ -99,9 +111,15 @@ def lite_prompt(music: bool) -> str:
                               no_music="" if music else "play music, ")
 
 
+def drop_summary(messages: list[dict]) -> None:
+    """The compaction summary out of the history, if there is one."""
+    if len(messages) >= 3 and str(messages[1].get("content") or "").startswith(SUMMARY_PREFIX):
+        del messages[1:3]
+
+
 def _plain(lines: str) -> str:
     """The announcement's facts as they are, for when there's no model to word them."""
-    facts = [line.removeprefix("- ").replace(" (a reminder he set, due now)", "") for line in lines.split("\n")]
+    facts = [line.removeprefix("- ").replace(" (a reminder he set)", "") for line in lines.split("\n")]
     return " ".join(fact[:1].upper() + fact[1:] + "." for fact in facts)
 
 
@@ -184,6 +202,7 @@ class Lite:
         self.version = startup.read_version()
         self.role = Role(clock)
         self.turns: queue.Queue[tuple] = queue.Queue()
+        self._away_at = -math.inf      # when the last stint ended
         self._was_active = False       # on the worker's side: what it last prepared for
         self._busy = False             # an announcement is queued or being made
         self._allowed, self._alarms_at = False, 0.0
@@ -229,7 +248,7 @@ class Lite:
         if printer:  # nobody is ever "present" to it: it keeps the news, tick() tells it
             self.news = PrinterNews(lambda source, text: None, tools.current_mode, lambda: False,
                                     printer.told, clock=clock, current=printer.summary)
-            printer.on_event = self.news.event
+            printer.on_event = self._print_event
         self.alarms = None
         if self.desk_client and env.get("APPY_ALARMS", "1").strip() != "0":
             self.alarms = Alarms(agenda=self.desk_client.agenda, is_present=self.role.may_announce,
@@ -274,7 +293,9 @@ class Lite:
             on_exchange=lambda entries: self.turns.put(("handover", entries)),
             on_chat=lambda entries: (self.hub.feed.take(entries), self.hub.take(entries)),
             on_settings=self._adopt, on_told=lambda job, kind: self.news and self.news.told(job, kind),
+            on_news=lambda event: self.news and self.news.take_over(event),
             adopt="always")
+        self.handover.news = self.news
         for tap in (self.hub.on_ui, self.hub.feed.on_ui, self.handover.on_ui):
             self.ui.add_tap(tap)
 
@@ -311,6 +332,10 @@ class Lite:
     def _typed(self, text: str) -> None:
         self.status.queue_turn()  # first: the worker may take it at once
         self.turns.put(("text", text))
+
+    def _print_event(self, event) -> None:
+        self.news.event(event)
+        self.handover.touch()  # kept for him: the workstation's Appy may be the one to say it
 
     def _set_effort(self, value: str) -> None:
         self.effort, self._settings_his = value, True
@@ -362,7 +387,7 @@ class Lite:
         if kind == "role":
             self._prepare() if rest[0] else self._put_away()
         elif kind == "handover":
-            self.agent.take_over(rest[0], where="on the workstation")
+            self.agent.take_over(rest[0], where=THERE)
             self._compact() if self.role.active else self._trim()
         elif kind == "load":
             try:
@@ -372,7 +397,8 @@ class Lite:
                 self._loading = False
         elif kind == "compact":
             if self.role.active:
-                self.agent.maybe_compact(force=True)
+                if self.agent.maybe_compact(force=True):
+                    self._load(again=True)
                 self.agent.report_context()
         elif kind == "text":
             if self.role.active:
@@ -390,6 +416,8 @@ class Lite:
         if self._was_active or not self.role.active:
             return
         self._was_active = True
+        if self.clock() - self._away_at >= SUMMARY_KEPT_S:
+            drop_summary(self.agent.messages)  # "getting the gripper print done tonight", days ago
         if self.music:
             self.music.wake()
         self.agent.log = log = SessionLogger(self.data / "logs")
@@ -401,10 +429,18 @@ class Lite:
         if self._preheat:
             tools.prefetch()
 
-    def _load(self) -> None:
+    def _load(self, again: bool = False) -> None:
         """His memory and projects, into the prompt. What the Mac didn't answer is asked for again
-        later (tick): a stint can last weeks, and after a power cut he's up before the Mac."""
+        later (tick): a stint can last weeks, and after a power cut he's up before the Mac.
+        `again`: after a compaction, which dropped the notes attached before and what he was told to
+        remember or forget (the model's cache is gone then anyway); no answer keeps what's there."""
         context = self.memory.context() if self.memory else None
+        if again and self.memory and context is None:
+            if self.notes:
+                self.notes.forget_attached()
+            self.specs = SpecAttacher(self.desk) if self.desk else None
+            self.agent.note_attacher = combine(self.notes, self.specs)
+            return
         projects = self.desk.refresh_projects() if self.desk else True
         self._loaded = projects and (context is not None or not self.memory)
         self._load_at = self.clock()
@@ -432,7 +468,9 @@ class Lite:
         """The workstation's Appy is back: this stint's log goes to the memory service."""
         if not self._was_active:
             return
-        self._was_active = False
+        self._was_active, self._away_at = False, self.clock()
+        if self.desk:
+            self.desk.run("close")  # or the next takeover shows this stint's card again, as it was
         if self.music:
             self.music.sleep()
         log, self.agent.log = self.agent.log, NullLogger()
@@ -458,6 +496,7 @@ class Lite:
 
     def _answer(self, text: str) -> None:
         tools.new_turn(text)
+        self.agent.take_over(self.handover.take_unanswered(), where=THERE)
         self.agent.log.user(text=text, source="text")
         if self.memory:  # the Mac's consolidator yields to live chat
             threading.Thread(target=self.memory.activity, daemon=True).start()
@@ -466,6 +505,8 @@ class Lite:
         if force and force.name not in self.offered:
             force = None
         hint = self.titles.pick(tools.current_mode())
+        if not force and ABOUT_DUMMY.search(text) and not DUMMY_ELSEWHERE.search(text):
+            hint = "\n".join(part for part in (hint, DUMMY_HINT) if part)
         if not force and "play_music" not in self.offered:
             # the chat before is full of songs he did start, on the workstation: asked for one here,
             # the model says "playing it now" whatever the prompt says (live, 22 Dec 2026)
@@ -480,8 +521,8 @@ class Lite:
         self._compact()
 
     def _compact(self) -> None:
-        if self.role.active:  # a model call: never on standby
-            self.agent.maybe_compact()
+        if self.role.active and self.agent.maybe_compact():  # a model call: never on standby
+            self._load(again=True)
 
     # -- what he says on his own -------------------------------------------------------------------
     def tick(self) -> None:
@@ -510,7 +551,7 @@ class Lite:
         if not kept and not due:
             return
         lines = [f"- {line}" for line in (kept or "").replace(" while he was out", "").split("; ") if line]
-        lines += [f"{line} (a reminder he set, due now)" for line in reminder_lines(due, self.now())]
+        lines += [f"{line} (a reminder he set)" for line in reminder_lines(due, self.now())]
         self._busy = True
         self.turns.put(("announce", "\n".join(lines), bool(kept), bool(due)))
 

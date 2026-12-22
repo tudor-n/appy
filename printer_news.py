@@ -14,6 +14,7 @@ import time
 from datetime import datetime
 from typing import Callable
 
+from printer import Event
 from presence.turns import kept_line, printer_turn
 
 HELLO_WAIT_S = 10.0   # back in the room: the hello has this long to take the kept news
@@ -80,6 +81,38 @@ class PrinterNews:
             self._pending.pop(event.job, None)
             self._pending[event.job] = event
             self._seen[event.job], self._seen_at[event.job] = self._clock(), self._wall()
+
+    def untold(self) -> list[dict]:
+        """The finishes, failures and pauses not said yet, for the other Appy (handover.py): he
+        may come back to that one, whose printer only shows the print after it."""
+        with self._lock:
+            events = {**self._kept, **self._pending}
+            return [{"kind": e.kind, "job": e.job, "file": e.file, "reason": e.reason,
+                     "at": self._seen_at.get(e.job, 0)} for e in events.values() if e.kind != "started"]
+
+    def take_over(self, raw: dict) -> None:
+        """One of the other Appy's `untold`: news here too, unless it was told, is known, or isn't
+        so any more. Anything malformed is ignored."""
+        kind, job, file, reason, at = (raw.get(k) for k in ("kind", "job", "file", "reason", "at"))
+        if not (kind in ("finished", "failed", "paused") and isinstance(job, str) and job and isinstance(file, str)
+                and (reason is None or isinstance(reason, str))
+                and isinstance(at, (int, float)) and not isinstance(at, bool)):
+            return
+        event = Event(kind, job[:200], file[:200], 0, reason and reason[:300])
+        if self._told_already(event, at) or self._over(event):
+            return
+        with self._lock:
+            if job in self._pending or job in self._kept or any(e.job == job for e in self._hello) or (
+                    self._in_flight and self._in_flight[0].job == job):
+                return
+            self._pending[job] = event
+            self._seen[job], self._seen_at[job] = self._clock(), at
+
+    def _told_already(self, event, at: float) -> bool:
+        if event.kind != "paused":
+            return self._told.has(event.job, event.kind)
+        return any((until := _told_until(kind)) is not None and at <= until + 1
+                   for kind in self._told.export().get(event.job, ()))
 
     def tick(self) -> None:
         now = self._clock()

@@ -14,7 +14,7 @@ import openai
 import agent as agent_mod
 import tools
 import compaction
-from agent import RECORD_MAX, RECORD_REPLY, Agent, prune_old_tool_outputs
+from agent import NEVER_ANSWERED, RECORD_MAX, RECORD_REPLY, Agent, prune_old_tool_outputs
 from status import SpeechActivity, StatusTracker
 from compaction import estimate_tokens
 from tools import ForcedCall
@@ -59,10 +59,15 @@ class TakeOverTests(unittest.TestCase):
         agent.take_over(self.entries(("you", "leds off"), ("appy", "The LEDs\nare off.")))
         _, record, reply = agent.messages
         self.assertEqual((record["role"], reply), ("user", {"role": "assistant", "content": RECORD_REPLY}))
-        self.assertTrue(record["content"].startswith("[Earlier, on the lab board: a record"))
-        self.assertTrue(record["content"].endswith("]\n14:05 Tudor: leds off\n14:06 You: The LEDs are off."))
+        self.assertTrue(record["content"].startswith("[Earlier, on the lab board or here: a record"))
+        self.assertTrue(record["content"].endswith("]\nTue 22 Dec 14:05 Tudor: leds off\nTue 22 Dec 14:06 You: The LEDs are off."))
         agent.take_over([])
         self.assertEqual(len(agent.messages), 3)
+
+    def test_a_question_he_never_answered_says_so(self):
+        agent, _, _, _ = make_agent([])
+        agent.take_over(self.entries(("you", "add solder to my list")))
+        self.assertTrue(agent.messages[1]["content"].endswith("add solder to my list\n" + NEVER_ANSWERED))
 
     def test_records_in_a_row_are_one_up_to_a_size(self):
         agent, _, _, _ = make_agent([])
