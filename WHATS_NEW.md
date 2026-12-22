@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.9
+- "I don't like this song" right after a song change no longer lands on the song before, even when Spotify is slow to notice. If you can't tell which one is on, you save and skip nothing and say so.
+
 ## jv4.7.8
 - On the lab board without the workstation, what you save to memory has its Undo too, and the review card for what was learned works there.
 

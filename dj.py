@@ -59,6 +59,7 @@ LIKED_FALLBACK = 100
 LIKED_CONTEXT = ":collection"  # how the Web API names the liked songs ends
 ARTIST_SKIPS = 4  # disliking an artist: at most this many of their songs skipped in a row
 SETTLE_STEP_S = 1.0
+MPRIS_STALE_S = 15.0  # the Web API is hardly ever this late: the player may be stuck
 ARTIST_SONGS = 3  # an artist play: this many of their songs first, then the auto-DJ
 QUEUED_KEPT = 20  # songs Appy queued, remembered so an artist's next song isn't one of them
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
@@ -104,6 +105,14 @@ def _error(message: str) -> str:
     return json.dumps({"error": message})
 
 
+class UnsureSong(Exception):
+    """Appy's player and the Web API name different songs, and which one is on can't be told."""
+
+    def __init__(self, own: dict, web: dict):
+        super().__init__(" or ".join(f"{s['title']} by {s['artist']}" if s.get("artist") else s["title"]
+                                     for s in (own, web)))
+
+
 class DJ:
     def __init__(self, riff, spotify: Spotify | None,
                  sleep: Callable[[float], None] = time.sleep,
@@ -139,6 +148,7 @@ class DJ:
         self._refresh_note: Callable[[], None] = lambda: None
         self._volume_hook: Callable[[float], bool] | None = None
         self._volume_source: Callable[[], float | None] | None = None
+        self._shown: deque[tuple] = deque(maxlen=8)  # (player, title, when it was first seen on)
         self._seen: deque[tuple] = deque(maxlen=8)  # (player, title, artist), newest last
         self._queued: deque[str] = deque(maxlen=QUEUED_KEPT)  # titles Appy queued, newest last
         self._rng = random.Random()
@@ -895,7 +905,11 @@ class DJ:
         target = str(target or "song").strip().lower()
         if target not in ("song", "artist"):
             return _error("target is song or artist.")
-        now = self._settled_song()
+        try:
+            now = self._settled_song()
+        except UnsureSong as e:
+            return _error(f"The song just changed, and I can't tell yet if {e} is on. I saved and skipped "
+                          "nothing: he can say it again in a few seconds.")
         title = str((now or {}).get("title") or "").strip()
         artist = str((now or {}).get("artist") or "").strip()
         if not title or (target == "artist" and not artist):
@@ -941,20 +955,36 @@ class DJ:
                            "commit": saved.get("commit"), "skipped": True, **started, **extra})
 
     def _settled_song(self) -> dict | None:
-        """_song_now, once Appy's player and the Web API agree (right after a song change one of
-        them lags, and a dislike would go to the song before), within SKIP_WAIT_S; else as ever."""
+        """_song_now, sure which song it is, as a dislike is saved for good. Appy's player (MPRIS)
+        and the Web API can each be behind right after a song change. When they differ:
+        - the player only just changed, from the song the Web API still names: the player is right;
+        - they're looked at again for SKIP_WAIT_S;
+        - the player has shown its song for MPRIS_STALE_S and the Web API still names one it never
+          showed: the player is stuck (seen live after spotifyd reconnected), the Web API is right.
+        Otherwise UnsureSong."""
         now, waited = self._song_now(), 0.0
-        try:
-            if self._own is None or self._player() is not self._own:
+        while True:
+            try:
+                if self._own is None or self._player() is not self._own or not now:
+                    return now
+                own = self._own.now_playing()
+            except RiffError:
                 return now
-            while waited < SKIP_WAIT_S and now and (own := self._own.now_playing()) and \
-                    not _same_title(own.get("title") or "", now.get("title") or ""):
-                self._sleep(SETTLE_STEP_S)
-                waited += SETTLE_STEP_S
-                now = self._song_now()
-        except RiffError:
-            pass
-        return now
+            if not own or not own.get("title") or _same_title(own["title"], now.get("title") or ""):
+                return now
+            shown = [(title, at) for seen_on, title, at in list(self._shown) if seen_on is self._own]
+            stuck = bool(shown) and _same_title(shown[-1][0], own["title"]) and \
+                self._clock() - shown[-1][1] >= MPRIS_STALE_S
+            played = any(_same_title(title, now["title"]) for title, _ in shown)
+            if played and not stuck:
+                return own
+            if waited >= SKIP_WAIT_S:
+                if stuck and not played:
+                    return now
+                raise UnsureSong(own, now)
+            self._sleep(SETTLE_STEP_S)
+            waited += SETTLE_STEP_S
+            now = self._song_now()
 
     def _skip(self, action: str) -> str:
         """next / previous, naming the song that started once the player shows a new one
@@ -1085,6 +1115,7 @@ class DJ:
             last = next((s for p, *s in reversed(list(self._seen)) if p is player), None)
             if song[0] and (last is None or tuple(last) != song):
                 self._seen.append((player, *song))
+                self._shown.append((player, song[0], self._clock()))
         except Exception:
             pass
 

@@ -1385,12 +1385,20 @@ class OwnPlayerSongTests(DJTestCase):
         self.memory = FakeMemory()
 
     def make(self):
-        dj = DJ(self.riff, self.spotify, sleep=lambda s: None, own_player=self.own)
+        self.t = 0.0
+        dj = DJ(self.riff, self.spotify, sleep=lambda s: None, own_player=self.own, clock=lambda: self.t)
         dj.set_taste(self.memory, [FakePicker()])
         return dj
 
+    def watched(self):
+        """With the player's watcher, which has shown its song for a while."""
+        dj = self.make()
+        dj.saw_song(self.own.now, self.own)
+        self.t = 60.0
+        return dj
+
     def disliked(self):
-        self.run_tool(self.make().music_dislike, "song")
+        self.run_tool(self.watched().music_dislike, "song")
         return self.memory.calls[0][0]
 
     def test_dislike_on_his_player_names_the_web_api_song(self):
@@ -1411,8 +1419,29 @@ class OwnPlayerSongTests(DJTestCase):
         self.assertEqual(set(map(str, calls)), {str(("currently_playing", {"timeout": 2.0, "retry": False}))})
         self.assertLessEqual(len(calls), 2)  # the song, and whether the skip took
 
+    def test_a_late_web_api_doesnt_get_the_song_before_disliked(self):
+        dj = self.watched()
+        dj.saw_song({**FRESH}, self.own)  # the player played it, then moved on; Spotify never catches up
+        self.own.now = a_song("Hello", "Adele")
+        dj.saw_song(self.own.now, self.own)
+        slept = []
+        dj._sleep = slept.append
+        dj.music_dislike("song")
+        self.assertIn('"Hello" by "Adele"', self.memory.calls[0][0])
+
+    def test_a_song_that_cant_be_told_is_neither_saved_nor_skipped(self):
+        dj = self.watched()
+        self.own.now = a_song("Hello", "Adele")  # just changed; Spotify names one it never played
+        dj.saw_song(self.own.now, self.own)
+        out = self.run_tool(dj.music_dislike, "song")
+        self.assertIn("Hello by Adele or Riders On The Storm by The Doors", out["error"])
+        self.assertEqual((self.memory.calls, self.own.calls), ([], []))
+        self.t += 20  # it stays like that: the player's own report is stuck, as seen live
+        self.run_tool(dj.music_dislike, "song")
+        self.assertIn('"Riders On The Storm"', self.memory.calls[0][0])
+
     def test_a_dislike_just_after_a_song_change_waits_for_the_two_to_agree(self):
-        dj = self.make()
+        dj = self.watched()
         self.own.now = a_song("Hello", "Adele")  # the Web API still has the song before
         dj._sleep = lambda s: setattr(self.spotify, "now", {**FRESH, "title": "Hello", "artist": "Adele"})
         dj.music_dislike("song")
