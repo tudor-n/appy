@@ -24,6 +24,11 @@ _VERSION = re.compile(r"^jv(\d+(?:\.\d+)*)$")
 _HEADING = re.compile(r"^##\s+(\S+)\s*$")
 
 
+# A version that was out for an evening and then got another number: told as the new one, or nothing
+# after it would ever be news
+RENUMBERED = {"jv4.8.0": "jv4.7.1"}
+
+
 def parse_version(v: str | None) -> tuple[int, ...] | None:
     """"jv4.4.0" -> (4, 4, 0); anything else -> None."""
     m = _VERSION.match((v or "").strip())
@@ -119,6 +124,7 @@ class Starts:
             raw = None
         raw = raw if isinstance(raw, dict) else {}
         day, count, version = raw.get("date"), raw.get("count"), raw.get("announced_version")
+        version = RENUMBERED.get(version, version) if isinstance(version, str) else None
         ok = isinstance(day, str) and isinstance(count, int) and not isinstance(count, bool)
         return {"date": day if ok else None, "count": count if ok else 0,
                 "announced_version": version if parse_version(version) else None}
