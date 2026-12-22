@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import signal
 import threading
 import time
@@ -69,6 +70,13 @@ STANDBY_CARDS = ("printer", "nas", "mac", "drops")  # the ones read on standby t
 OFFERED = ("get_weather", "set_mode")               # of tools.TOOL_SCHEMAS; the rest is music
 KEEP_DUMMY_ON = ("Dummy's outlet stays on while the workstation is off: he may be holding himself "
                  "up, and nobody can check that he's limp.")
+NO_MUSIC = "I can't play music from here. That needs the workstation, and it's off."
+# about music, but not a clear command: the model answers, told again right by the question
+ABOUT_MUSIC = re.compile(r"\b(?:music|songs?|tracks?|albums?|playlists?|spotify|riff|tunes?|play(?:ing)?"
+                         r"|pause|resume|unpause|skip|volume|louder|quieter|jazz|rock|metal|pop|rap|techno|lo-?fi"
+                         r"|put\s+(?:on|some))\b", re.IGNORECASE)
+NO_MUSIC_HINT = ("[You have no music here: nothing plays, and you can't start, change or stop it. If he's "
+                 "asking for that, say it needs the workstation, which is off.]")
 JUST_LEFT = "The workstation's back, so the full me has the board again. Send me that once more?"
 STANDBY = "the workstation's Appy is here: this one is on standby"
 
@@ -434,8 +442,20 @@ class Lite:
             threading.Thread(target=self.memory.activity, daemon=True).start()
         self.status.begin_turn(queued=True)
         force = tools.forced_call(text, self.agent.recent_tools)
-        self.agent.run_turn(text, hint=self.titles.pick(tools.current_mode()), stamp=self._stamp(),
-                            effort=self.effort, force=force if force and force.name in self.offered else None)
+        if force and force.name not in self.offered:
+            force = None
+        hint = self.titles.pick(tools.current_mode())
+        if not force and "play_music" not in self.offered:
+            # the chat before is full of songs he did start, on the workstation: asked for one here,
+            # the model says "playing it now" whatever the prompt says (live, 22 Dec 2026)
+            music = tools.music_call(text)
+            if music and music.name in ("play_music", "music_playlist"):
+                self.agent.record_said(text, NO_MUSIC, "neutral", stamp=self._stamp())
+                self.status.set_phase("idle")
+                return
+            if music or ABOUT_MUSIC.search(text):
+                hint = "\n".join(part for part in (hint, NO_MUSIC_HINT) if part)
+        self.agent.run_turn(text, hint=hint, stamp=self._stamp(), effort=self.effort, force=force)
         self._compact()
 
     def _compact(self) -> None:

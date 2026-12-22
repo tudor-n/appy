@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.1
+- The lite you on the lab board no longer says he's playing something when he can't: asked for music with the workstation off, he says it needs the workstation.
+
 ## jv4.7.0
 - There's a lite you now, for the lab board's laptop: when the workstation is off, it's you on the board, with the desk, memory, the weather, the printer and the strips, by typing only (no voice, music, screen or Dummy). While the board's screensaver is on he's not in the room, so prints and reminders wait and are told together once it's off. It never switches Dummy's outlet off, because he may be holding himself up. It isn't running on the laptop yet: that's the next step.
 
