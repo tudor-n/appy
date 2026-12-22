@@ -16,6 +16,8 @@ import lite_music
 import tools
 from lite_music import AWAY_S, RESUME_S, LiteMusic, PrivateBus, tv_output
 from player import BackgroundPlayer
+from spotify import SpotifyError
+from taste.llm import LLMError
 from tests.fakes import FakeClient, capture_stdout
 from tests.test_dj import FakeRiff, FakeSpotify
 from tests.test_lite import LiteCase
@@ -114,6 +116,30 @@ class RunningTests(unittest.TestCase):
         self.music.presence(True)
         self.assertEqual(len(self.own.calls), 2)
 
+    def test_a_song_that_starts_while_hes_away_waits_too(self):
+        self.music.wake()
+        self.away(AWAY_S)
+        self.own.play()  # the turn he left behind got to its song
+        self.t += 1
+        self.music.presence(False)
+        self.assertEqual(self.own.calls[-1], ("pause",))
+        self.music.presence(True)
+        self.assertEqual(self.own.calls[-1], ("play",))
+
+    def test_work_under_way_ends_with_the_board(self):
+        tokens = SimpleNamespace(access_token=lambda: "t")
+        http = SimpleNamespace(request=lambda *a, **k: self.fail("Spotify was called on standby"))
+        spotify = lite_music.LiteSpotify(tokens, http=http, limits_path=None)
+        music = make(self, spotify=spotify)
+        with self.assertRaises(SpotifyError):
+            spotify.devices()
+        with self.assertRaises(LLMError):
+            music.auto_dj._llm.complete_json("tag", {})
+        music.wake()
+        self.assertTrue(spotify.allowed())
+        music.sleep()
+        self.assertFalse(spotify.allowed())
+
     def test_away_for_long_or_paused_by_him_it_stays_quiet(self):
         self.music.wake()
         self.away(AWAY_S)
@@ -146,6 +172,13 @@ class TvTests(unittest.TestCase):
         self.pcm(2, 7, "HDMI 0", monitor=1)
         self.assertEqual(tv_output(self.root), ("plughw:2,7", 2))
 
+    def test_several_outputs_on_one_card(self):
+        for device in (3, 7, 10):
+            self.pcm(0, device, "HDMI")
+        for i, there in enumerate((0, 0, 1)):
+            (self.root / f"card0/eld#0.{i}").write_text(f"monitor_present\t\t{there}\n")
+        self.assertEqual(tv_output(self.root), ("plughw:0,10", 0))
+
     def test_off_until_its_set_up(self):
         out = capture_stdout(self)
         with mock.patch.object(lite_music, "BackgroundPlayer", lambda **kw: SimpleNamespace(
@@ -153,6 +186,27 @@ class TvTests(unittest.TestCase):
             self.assertIsNone(LiteMusic.from_env(None, "m", env={"SPOTIFY_CLIENT_ID": "x"}))
             self.assertIsNone(LiteMusic.from_env(None, "m", env={}))
         self.assertIn("not set up", out.getvalue())
+
+
+class LostNameTests(unittest.TestCase):
+    def test_reached_by_its_other_name(self):
+        first, other = "org.mpris.MediaPlayer2.spotifyd.instance7", "rs.spotifyd.instance7"
+
+        class Bus:
+            bus_name, owned, state, sent = "", {other}, "Stopped", []
+            def has_owner(self, name): return name in self.owned
+            def get(self, prop): return self.state
+            def call(self, method, *a, **k): self.sent.append((self.bus_name, method)); self.state = method + "d"
+        bus = Bus()
+        player = lite_music.LitePlayer(bus, pid=lambda: 7)
+        self.assertFalse(player.is_running())  # idle, not the playback device
+        bus.state = "Playing"
+        self.assertTrue(player.is_playing())
+        player.pause()
+        self.assertEqual((bus.sent, player.is_running(), player.is_playing()), ([(other, "Pause")], True, False))
+        bus.owned = {first, other}  # it has its name back
+        self.assertTrue(player.is_running())
+        self.assertEqual(bus.bus_name, first)
 
 
 class InLiteTests(LiteCase):

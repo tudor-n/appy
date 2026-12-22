@@ -30,14 +30,14 @@ from typing import Callable
 
 from dj import DJ
 from player import BackgroundPlayer, _die_with_parent
-from riff import ActivePlayer, RiffError, SpotifydPlayer
-from spotify import Spotify
+from riff import SPOTIFYD_OWN_PREFIX, SPOTIFYD_PREFIX, ActivePlayer, RiffError, SpotifydPlayer
+from spotify import Spotify, SpotifyError
 from spotify_auth import TokenStore
 from taste.autodj import AutoDJ
 from taste.discovery import Discovery
 from taste.history import History
 from taste.library import Library
-from taste.llm import JsonLLM
+from taste.llm import JsonLLM, LLMError
 from taste.maintenance import TICK_S as MAINTAIN_S, Maintenance
 from taste.match import Matcher
 from taste.note import NoteReader
@@ -58,15 +58,13 @@ ASOUND = Path("/proc/asound")
 def tv_output(root: Path = ASOUND) -> tuple[str, int] | None:
     """(ALSA device, card number) of the first HDMI output, the one with a screen on it first."""
     found = []
-    for info in sorted(root.glob("card[0-9]*/pcm*p/info")):
-        text = info.read_text(errors="replace")
-        if not re.search(r"^id: HDMI", text, re.MULTILINE):
-            continue
-        card = info.parent.parent
-        number, device = int(card.name[4:]), int(re.match(r"pcm(\d+)p", info.parent.name)[1])
-        there = any(re.search(r"^monitor_present\s+1", eld.read_text(errors="replace"), re.MULTILINE)
-                    for eld in card.glob("eld*"))
-        found.append((not there, number, device))
+    for card in root.glob("card[0-9]*"):
+        devices = sorted(int(re.match(r"pcm(\d+)p", info.parent.name)[1]) for info in card.glob("pcm*p/info")
+                         if re.search(r"^id: HDMI", info.read_text(errors="replace"), re.MULTILINE))
+        screens = [bool(re.search(r"^monitor_present\s+1", eld.read_text(errors="replace"), re.MULTILINE))
+                   for eld in sorted(card.glob("eld*"), key=lambda e: [int(n) for n in re.findall(r"\d+", e.name)])]
+        for i, device in enumerate(devices):  # the driver lists both in the same order, as a rule
+            found.append((not (i < len(screens) and screens[i]), int(card.name[4:]), device))
     if not found:
         return None
     _, number, device = min(found)
@@ -145,6 +143,56 @@ class PrivateBus:
         proc.stdout.close()
 
 
+STANDBY = "The workstation's Appy has the board."
+
+
+class LiteSpotify(Spotify):
+    """Refuses while the board isn't his: a library build under way at the handover ends there."""
+    allowed: Callable[[], bool] = staticmethod(lambda: True)
+
+    def _request(self, *args, **kwargs):
+        if not self.allowed():
+            raise SpotifyError(STANDBY)
+        return super()._request(*args, **kwargs)
+
+
+class LiteLLM(JsonLLM):
+    """The same for the model: tagging goes on for many calls."""
+    allowed: Callable[[], bool] = staticmethod(lambda: True)
+
+    def complete_json(self, *args, **kwargs):
+        if not self.allowed():
+            raise LLMError(STANDBY)
+        return super().complete_json(*args, **kwargs)
+
+
+class LitePlayer(SpotifydPlayer):
+    """spotifyd, also when it plays on without its MPRIS name (after a network drop, seen live on the
+    workstation; this laptop's Wi-Fi drops now and then): then by its other name, which it holds all
+    along, so the screensaver and "pause" still reach it."""
+
+    def __init__(self, bus=None, pid=None):
+        super().__init__(bus, pid)
+        self._by_other: str | None = None  # the name it was seen playing under without the first
+
+    def _resolve(self, prefix: str = SPOTIFYD_PREFIX) -> str | None:
+        name = super()._resolve(prefix)
+        if prefix != SPOTIFYD_PREFIX or not name:
+            return name
+        if self._bus.has_owner(name):
+            self._by_other = None
+            return name
+        other = super()._resolve(SPOTIFYD_OWN_PREFIX)
+        if not other or not self._bus.has_owner(other):
+            return name
+        if self._by_other != other:
+            self._bus.bus_name = other
+            if str(self._bus.get("PlaybackStatus")) != "Playing":
+                return name  # simply not the playback device
+            self._by_other = other
+        return other
+
+
 class LiteMusic:
     """`wake()` and `sleep()` from lite's worker, `presence(here)` from its ticker."""
 
@@ -161,11 +209,14 @@ class LiteMusic:
         self._wake = threading.Event()
         self._lock = threading.Lock()         # waking, and going to sleep
 
-        self.own = own if own is not None else SpotifydPlayer(pid=background.pid)
+        self.own = own if own is not None else LitePlayer(pid=background.pid)
         self.player = ActivePlayer([self.own])
         paths = paths or {}
         library = Library(spotify=spotify, **({"path": paths["library"]} if "library" in paths else {}))
-        llm = JsonLLM(client, model)
+        llm = LiteLLM(client, model)
+        llm.allowed = lambda: self.active
+        if isinstance(spotify, LiteSpotify):
+            spotify.allowed = lambda: self.active
         tags = ArtistTags(llm=llm, library=library, **({"path": paths["tags"]} if "tags" in paths else {}))
         matcher, history = Matcher(library), History()
         self.note = NoteReader(None, library)
@@ -190,14 +241,18 @@ class LiteMusic:
         if not client_id or not background.binary.is_file() or not background.logged_in() or not tokens.path.is_file():
             print("[music] off: not set up (lab-hub's lite-spotify.sh)")
             return None
-        device, card = env.get("LITE_AUDIO_DEVICE", "").strip(), None
-        if not device:
-            device, card = tv_output(asound) or ("default", None)
-        background.output = ("--backend", "alsa", "--device", device, "--audio-format", "s16",
-                             "--volume-controller", "soft-volume", "--initial-volume", str(VOLUME))
-        print(f"[music] on, through {device}")
-        return cls(client, model, background=background, spotify=Spotify(tokens), bus=PrivateBus(),
-                   before_start=lambda: card is not None and unmute_tv(card))
+        chosen = env.get("LITE_AUDIO_DEVICE", "").strip()
+
+        def find_output() -> None:  # at each start: the TV may have been off, or the card late, before
+            device, card = (chosen, None) if chosen else tv_output(asound) or ("default", None)
+            background.output = ("--backend", "alsa", "--device", device, "--audio-format", "s16",
+                                 "--volume-controller", "soft-volume", "--initial-volume", str(VOLUME))
+            print(f"[music] playing through {device}", flush=True)
+            if card is not None:
+                unmute_tv(card)
+        print("[music] on")
+        return cls(client, model, background=background, spotify=LiteSpotify(tokens), bus=PrivateBus(),
+                   before_start=find_output)
 
     # -- his side ----------------------------------------------------------------------------------
     def set_memory(self, memory) -> None:
@@ -252,7 +307,7 @@ class LiteMusic:
                         self.own.play()
             elif self._away_since is None:
                 self._away_since = now
-            elif self._paused_at is None and now - self._away_since >= AWAY_S and self.own.is_playing():
+            elif now - self._away_since >= AWAY_S and self.own.is_playing():  # also one started since
                 self.own.pause()
                 self._paused_at = now
         except RiffError as exc:
