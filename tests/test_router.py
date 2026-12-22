@@ -57,6 +57,81 @@ class RouterCase(unittest.TestCase):
         return tools.forced_call(text, frozenset(recent), now=now)
 
 
+class StubDJ:
+    state = "playing"
+
+    def riff_state(self):
+        return self.state
+
+
+class HouseRouterTests(RouterCase):
+    """A forced round offers one tool, so a wrong guess throws the model's right call away
+    (22 Dec 2026: "can you turn off the printer?" only ever ran printer_status)."""
+
+    def setUp(self):
+        super().setUp()
+        self.dj = StubDJ()
+        tools.set_dj(self.dj)
+        tools.set_printer(object())
+        tools.set_led_strip(object())
+        tools.set_power_strip(type("Strip", (), {"names": ["lamp", "dummy"]})())
+        for off in (tools.set_dj, tools.set_printer, tools.set_led_strip, tools.set_power_strip):
+            self.addCleanup(off, None)
+
+    def name(self, text, recent=()):
+        call = self.route(text, recent)
+        return call and (call.name, (call.fallback_args or {}).get("action"))
+
+    def test_plain_leds_and_lamp_are_forced(self):
+        for text, on in (("led strip off", False), ("leds on", True), ("turn off the leds", False),
+                         ("turn the leds off", False), ("can you turn off the led strip?", False),
+                         ("Appy, switch the led lights on please", True)):
+            self.assertEqual(self.route(text), ForcedCall("led_strip_set", {"on": on}, pinned=("on",)), text)
+        for text, on in (("turn on the lamp", True), ("lamp off please", False)):
+            self.assertEqual(self.route(text), ForcedCall(
+                "power_strip_switch", {"outlet": "lamp", "on": on}, pinned=("outlet", "on")), text)
+
+    def test_anything_less_plain_is_the_models(self):
+        for text in ("leds on?", "are the leds on?", "the leds are off", "don't turn off the leds",
+                     "did you turn off the leds?", "turn the leds off in 10 minutes", "lights off",
+                     "turn off the leds and the lamp", "turn the leds red", "turn on the led on gpio 4",
+                     "led on", "turn it off", "why are the leds off", "should i turn off the lamp?",
+                     "turn off dummy"):
+            self.assertIsNone(self.route(text), text)
+
+    def test_not_without_the_strips(self):
+        tools.set_led_strip(None)
+        tools.set_power_strip(None)
+        self.assertIsNone(self.route("leds off"))
+        self.assertIsNone(self.route("lamp off"))
+
+    def test_a_wrong_guess_isnt_forced(self):
+        for text in ("can you turn off the printer?", "can you pause the print?", "could you stop the print?",
+                     "can you print this?", "how do i print this in petg?",
+                     "could you set the leds to a snow white", "can you put on some rain sounds",
+                     "what's the temperature in the lab?", "what's the temperature in here?",
+                     "play a light show on the leds", "play kiss by prince and turn the lights red",
+                     "play that again", "play the last song again", "queue this"):
+            self.assertIsNone(self.route(text), text)
+
+    def test_the_right_ones_still_are(self):
+        for text in ("how's the print?", "is the print done?", "how long left on the print?", "is the printer on?"):
+            self.assertEqual(self.name(text), ("printer_status", None), text)
+        for text in ("what's the temperature outside?", "will it snow tomorrow?"):
+            self.assertEqual(self.name(text), ("get_weather", None), text)
+        for text, action in (("play the music", "resume"), ("play again", "resume"), ("stop playing", "pause"),
+                             ("music off", "pause"), ("turn off the music", "pause"),
+                             ("skip to the next song", "next"), ("whats playing", "now_playing")):
+            self.assertEqual(self.name(text), ("music_control", action), text)
+        for text in ("play some led zeppelin", "play blinding lights", "play video killed the radio star"):
+            self.assertEqual(self.name(text)[0], "play_music", text)
+
+    def test_turn_it_up_after_the_leds_isnt_the_music(self):
+        self.assertIsNone(self.route("turn it up", {"led_strip_set"}))
+        self.assertEqual(self.name("turn it up"), ("music_control", "volume_up"))
+        self.assertEqual(self.name("turn it up", {"led_strip_set", "music_control"}), ("music_control", "volume_up"))
+
+
 class WeatherRouterTests(RouterCase):
     def test_weather_questions_reach_the_tool(self):
         # weather_tp; "how cold is it outside?" was answered from thin air 10/10 in base

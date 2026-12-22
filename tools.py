@@ -1454,7 +1454,10 @@ _WEATHER_TERSE = re.compile(
 _BENCH_HEAT = re.compile(
     r"^(?!.*\b(?:weather|forecast|outside|out)\b)(?=.*\b(?:temperature|degrees|temp)\b)"
     r".*\b(?:bed|nozzle|hot\s*end|hotend|printer|print|filament|chamber|cpu|gpu|oven|soldering|iron"
-    r"|resin|room)\b", re.IGNORECASE)
+    r"|resin|room|lab|in\s+here|enclosure)\b", re.IGNORECASE)
+# Not the weather, whatever weather word is in it: a light ("set the leds to a snow white") or a
+# sound to play ("put on some rain sounds"). Forcing the weather threw the right call away
+_NOT_WEATHER = re.compile(r"\b(?:leds?|lights?|lamp|(?:led|power)\s+strip|sounds?|playlist)\b", re.IGNORECASE)
 # A bare follow-up after a weather answer, question mark or not ("and saturday", "wb in 2 days")
 _WEATHER_FOLLOW_UP_LEAD = re.compile(r"^\s*(and|wb|what\s+about|how\s+about|same\s+for)\b",
                                      re.IGNORECASE)
@@ -1467,7 +1470,11 @@ _MUSIC_TALK = re.compile(r"\b(play|playing|playin|song|songs|track|tracks|music|
 # paused" from memory, 15 s after it resumed). Not the light (printer_light) and not news he
 # tells ("I just started a print")
 _PRINT_QUESTION = re.compile(
-    r"^(?!.*\b(light|lamp|led)\b)"
+    r"^(?!.*\b(lights?|lamp|leds?)\b)"
+    # something to do, or a print still to be made, not how this one is going: the model's
+    r"(?!.*\b(?:turn|switch|power|shut)\b.*\b(?:on|off|down)\b)"
+    r"(?!.*\b(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:pause|stop|cancel|resume|print)\b)"
+    r"(?!.*\b(?:should|do|can|could|would)\s+(?:i|we)\s+print\b)"
     r"(?=.*\b(print|printer|printing)\b)"
     r"(?:.*\?\s*$|\s*(how|how's|hows|what|what's|whats|is|are|has|did|when|check|status|any)\b)",
     re.IGNORECASE)
@@ -1647,16 +1654,16 @@ _IT = rf"(?:it|this|that|{_THE_SONG})"  # the song playing
 # (pattern, action, when): "running" = Riff open, "playing" = music playing right now
 _MUSIC_CONTROLS = [
     (re.compile(rf"pause(?:\s+(?:it|this|that|{_SONG}|the\s+music))?"), "pause", "running"),
-    (re.compile(rf"stop\s+(?:{_SONG}|the\s+music)"), "pause", "running"),
+    (re.compile(rf"stop\s+(?:{_SONG}|the\s+music|playing)|turn\s+off\s+the\s+music|(?:turn\s+)?(?:the\s+)?music\s+off"), "pause", "running"),
     (re.compile(r"stop(?:\s+(?:it|this|that))?"), "pause", "playing"),
     (re.compile(rf"(?:resume|unpause)(?:\s+(?:it|{_SONG}|playing))?"), "resume", "running"),
-    (re.compile(r"play|play\s+(?:it|the\s+music)\s+again|keep\s+playing"), "resume", "running"),
+    (re.compile(r"play|play\s+(?:it|the\s+music)\s+again|keep\s+playing|play\s+(?:the\s+(?:music|song)|again)"), "resume", "running"),
     # from the start, only while music plays ("restart it" may be about something else
     # then); "play it again" alone stays a resume, and "replay that" may be "say that again"
     (re.compile(rf"restart(?:\s+{_IT})?|replay\s+{_THE_SONG}|(?:play|start)\s+{_IT}(?:\s+again)?\s+"
                 rf"from\s+the\s+(?:start|beginning|top)|start\s+{_IT}\s+over"), "restart", "playing"),
     (re.compile(rf"(?:skip|next)\s+(?:{_SONG}|this\s+(?:song|track|one))|skip(?:\s+(?:it|this|that))?|"
-                rf"play\s+the\s+next\s+(?:song|track|one)"), "next", "running"),
+                rf"(?:play|skip\s+to)\s+the\s+next\s+(?:song|track|one)"), "next", "running"),
     (re.compile(r"next"), "next", "playing"),
     (re.compile(r"previous(?:\s+(?:song|track|one))?|go\s+back\s+(?:a|one)(?:\s+(?:song|track))?|"
                 r"last\s+(?:song|track)|play\s+the\s+(?:previous|last)\s+(?:song|track|one)"),
@@ -1666,7 +1673,7 @@ _MUSIC_CONTROLS = [
                 r"louder|volume\s+up"), "volume_up", "running"),
     (re.compile(r"turn\s+(?:it|this|the\s+music|the\s+volume)\s+down|turn\s+down\s+the\s+(?:music|volume)|"
                 r"quieter|softer|volume\s+down"), "volume_down", "running"),
-    (re.compile(r"(?:what(?:'s|\s+is)\s+(?:this\s+song|playing|the\s+song(?:\s+playing)?)|"
+    (re.compile(r"(?:what(?:'?s|\s+is)\s+(?:this\s+song|playing|the\s+song(?:\s+playing)?)|"
                 r"what\s+song\s+is\s+(?:this|playing)|who(?:'s|\s+is)\s+singing|"
                 r"what\s+are\s+we\s+listening\s+to)(?:\s+(?:right\s+now|rn|now))?|"
                 # the song before: the result names it too ("before")
@@ -1680,7 +1687,7 @@ _MUSIC_CONTROLS = [
                 r"repeat\s+off|no\s+more\s+repeat"), "repeat_off", "running"),
     (re.compile(r"what(?:'s|\s+is)\s+this|who(?:'s|\s+is)\s+this"), "now_playing", "playing"),
 ]
-_PLAY_LIKED = re.compile(r"play\s+(?:my\s+)?(?:liked\s+songs|likes|favou?rites)|"
+_PLAY_LIKED = re.compile(r"play\s+(?:my\s+)?(?:liked(?:\s+songs)?|likes|favou?rites)|"
                          r"play\s+(?:some\s+)?music|play\s+something|play\s+me\s+(?:a\s+song|something)")
 # Tudor's taste picks (kind vibe): "play something heavy", "play music for soldering" are
 # a vibe in any words (the model maps free words); "play some X music" and "put on
@@ -1711,9 +1718,12 @@ _PLAY_TRACK = re.compile(r"play\s+(?P<x>.+)")
 # "play it", "play that one": a song only the model knows from what was just said (seen live:
 # "play it" after Appy named Chasing Cars searched for "it" and played It's Been Awhile)
 _POINTS_BACK = re.compile(r"play\s+(?:it|that|this|them|those|these)(?:\s+(?:one|song|track|tune)s?)?"
-                          r"(?:\s+for\s+me)?")
+                          r"(?:\s+again)?(?:\s+on\s+the\s+tv)?(?:\s+for\s+me)?|"
+                          r"play\s+the\s+(?:last|previous)\s+(?:song|track|one)\s+again|queue\s+(?:it|that|this)")
 # "play" that's about a game or a part, not a song
 _NOT_MUSIC = re.compile(
+    r"\bleds\b|\bled\s+(?:strip|lights?)\b|\blight\s+show\b|\btime\s*-?\s*lapse$|\bvideo$|"  # not Led Zeppelin
+    r"\band\s+(?:then\s+)?(?:turn|switch|set|make|dim)\s|"  # a second request: the model does both
     r"\bgames?\b|\bwith\s+me\b|\bwith\s+you\b|\brole\b|\bpretend\b|devil'?s\s+advocate|\bchess\b|"
     r"\bcheckers\b|\bhangman\b|rock\s*,?\s*paper\s*,?\s*scissors|\btrivia\b|\b(?:twenty|20)\s+questions\b|"
     r"\briddles?\b|\bquiz\b|\bi\s+spy\b|\btic\s*-?\s*tac\s*-?\s*toe\b|\bcards\b|\bdumb\b|"
@@ -2758,6 +2768,10 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
             return ForcedCall("set_mode", {"mode": target})
     if robot := robot_call(text):
         return robot
+    if strip := strip_call(text):
+        return strip
+    if _TURN_IT.match(text) and recent_tools & _LED_TOOLS and not recent_tools & _MUSIC_TOOLS:
+        return None  # the LEDs he was just on about, not the music's volume
     if _dj is not None and (music := music_call(user_text, strict=strict_music,
                                                 riff_state=_dj.riff_state,
                                                 names_artist=getattr(_dj, "names_artist",
@@ -2773,6 +2787,34 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     if weather := weather_call(text, recent_tools, now):
         return weather
     return desk_spec_call(text)
+
+
+# "leds off", "can you turn the lamp on?": the whole message, on or off and nothing else. With the
+# wrong history Gemma says it's done and calls nothing (live 22 Dec 2026). Anything more ("in 10
+# minutes", "red", "and the lamp"), "lights off" (which ones?) and other outlets are the model's
+_LEDS = r"(?:the\s+|my\s+)?(?:leds|led\s+(?:strip|lights))"
+_LAMP = r"(?:the\s+|my\s+)?(?:desk\s+)?lamp"
+_STRIP_ON_OFF = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|hey|yo|h?appy|please|(?P<ask>(?:can|could|would|will)\s+you))[,.!]?\s+)*"
+    rf"(?:(?:turn|switch)\s+(?P<on1>on|off)\s+(?P<what1>{_LEDS}|{_LAMP})"
+    rf"|(?:(?:turn|switch)\s+)?(?P<what2>{_LEDS}|{_LAMP})\s+(?P<on2>on|off))"
+    r"(?:,?\s*(?:please|thanks|appy))?\s*(?P<end>[.!?]*)\s*$", re.IGNORECASE)
+_TURN_IT = re.compile(r"^\W*(?:(?:can|could)\s+you\s+)?turn\s+(?:it|this|that)\s+(?:up|down)\b", re.IGNORECASE)
+_LED_TOOLS = frozenset({"led_strip_set", "led_strip_status"})
+_MUSIC_TOOLS = frozenset({"music_control", "play_music"})
+
+
+def strip_call(text: str) -> ForcedCall | None:
+    """led_strip_set / power_strip_switch for a plain "LEDs off" or "lamp on" (_STRIP_ON_OFF)."""
+    m = _STRIP_ON_OFF.match(text)
+    if not m or ("?" in m["end"] and not m["ask"]):  # "leds on?" asks how they are
+        return None
+    on = (m["on1"] or m["on2"]).lower() == "on"
+    if "lamp" not in (m["what1"] or m["what2"]).lower():
+        return ForcedCall("led_strip_set", {"on": on}, pinned=("on",)) if _led_strip is not None else None
+    if _power_strip is None or "lamp" not in getattr(_power_strip, "names", ()):
+        return None
+    return ForcedCall("power_strip_switch", {"outlet": "lamp", "on": on}, pinned=("outlet", "on"))
 
 
 def remember_call(text: str) -> ForcedCall | None:
@@ -2995,7 +3037,7 @@ def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime
     after a weather answer that isn't about the music. After midnight a "tomorrow" pins the
     day: the model would count it from the calendar date."""
     said = normalise_days(text)
-    if _BENCH_HEAT.search(said) or claude_usage_named.search(said):  # "my cloud usage"
+    if _BENCH_HEAT.search(said) or _NOT_WEATHER.search(said) or claude_usage_named.search(said):  # "my cloud usage"
         return None
     asked = bool(_WEATHER_ASK.search(said) or _WEATHER_TERSE.match(said))
     follow_up = ("get_weather" in recent_tools and _TIME_FOLLOW_UP.search(said)
