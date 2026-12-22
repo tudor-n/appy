@@ -41,6 +41,8 @@ class GuardTests(unittest.TestCase):
     def test_the_lan_needs_pairing_past_the_page(self):
         self.assertEqual(self.g("/api/tablet/state"), (401, "this tablet isn't paired"))
         self.assertIsNone(self.g("/api/tablet/state", paired=True))
+        self.assertEqual(self.g("/api/tablet/hub/model/0123456789abcdef")[0], 401)
+        self.assertIsNone(self.g("/api/tablet/hub/model/0123456789abcdef", paired=True))
         self.assertIsNone(self.g("/api/tablet/pair", method="POST", ctype="application/json"))
 
     def test_loopback_needs_no_pairing(self):

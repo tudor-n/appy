@@ -19,6 +19,7 @@ What a client may reach (guard()):
 The Lab Hub's smartboard (screenshots/): GET /api/tablet/hub/pictures/<id>[/thumb] (a picture
 pushed to it, PNG; its thumb, JPEG), POST /api/tablet/hub/smartboard/ack {"ids", "reason"?},
 POST /api/tablet/hub/smartboard/page (the PNG): 404 while the smartboard isn't set up.
+Its 3D model (bambu_model.py): GET /api/tablet/hub/model/<id>, a binary STL.
 """
 from __future__ import annotations
 
@@ -280,6 +281,10 @@ class _Handler(BaseHTTPRequestHandler):
                 raise KeyError(path)
             # no-cache: the same id can name a newer version of the file
             return self._file(t.lab_hub.picture(m.group(1), thumb=bool(m.group(2))), cache="no-cache")
+        if get and (m := re.fullmatch(r"/api/tablet/hub/model/([\w-]+)", path)):
+            if t.lab_hub is None:
+                raise KeyError(path)
+            return self._file(t.lab_hub.model(m.group(1)), ctype="application/octet-stream")
         if get and path == "/api/tablet/wait":
             try:
                 since = int(query.get("since", [""])[0])
@@ -356,14 +361,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(201, {"request": req})
         raise KeyError(path)
 
-    def _file(self, file: Path, cache: str = "max-age=86400") -> None:
-        """A shown item's image. It's read outside the store's lock, so a prune in between
-        (something new was shown) makes it a 404, not a 500."""
+    def _file(self, file: Path, cache: str = "max-age=86400", ctype: str | None = None) -> None:
+        """A shown item's image, or another file as `ctype`. It's read outside the store's lock, so
+        a prune in between (something new was shown) makes it a 404, not a 500."""
         try:
             body = file.read_bytes()
         except OSError:
             raise KeyError(file.name) from None
-        ctype = "image/png" if file.suffix == ".png" else "image/jpeg"
+        ctype = ctype or ("image/png" if file.suffix == ".png" else "image/jpeg")
         self._send(200, body, ctype, {"Cache-Control": cache})
 
     def _asset(self, name: str, ctype: str) -> None:
