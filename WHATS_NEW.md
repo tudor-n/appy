@@ -2,11 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
-## jv4.8.0
-- The lite you on the lab board can play music now, with the same tools and taste as you, through the TV: songs, artists, playlists, vibes, his liked songs. It needs the laptop logged in to Spotify once (lab-hub's lite-spotify.sh). A song pauses while the board's screensaver is on, and ends when the workstation's you is back.
-
 ## jv4.7.1
-- The lite you on the lab board no longer says he's playing something when he can't: asked for music with the workstation off, he says it needs the workstation.
+- The lite you on the lab board can play music now, with the same tools and taste as you, through the TV: songs, artists, playlists, vibes, his liked songs. It needs the laptop logged in to Spotify once (lab-hub's lite-spotify.sh). A song pauses while the board's screensaver is on, and ends when the workstation's you is back.
+- Until that's set up, the lite you says music needs the workstation, instead of claiming he's playing something.
 
 ## jv4.7.0
 - There's a lite you now, for the lab board's laptop: when the workstation is off, it's you on the board, with the desk, memory, the weather, the printer and the strips, by typing only (no voice, music, screen or Dummy). While the board's screensaver is on he's not in the room, so prints and reminders wait and are told together once it's off. It never switches Dummy's outlet off, because he may be holding himself up. It isn't running on the laptop yet: that's the next step.
