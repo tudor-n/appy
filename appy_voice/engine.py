@@ -41,6 +41,21 @@ def to_pcm(samples) -> bytes:
     return (np.clip(np.asarray(samples), -1.0, 1.0) * 32767).astype("<i2").tobytes()
 
 
+def quick_phonemes(tokenizer):
+    """The tokenizer's own `phonemize`, with one espeak kept for good. kokoro-onnx starts a new one for
+    every line, 0.37 s each on the Mac mini: more than the model takes for a short sentence."""
+    from phonemizer.backend import EspeakBackend
+    backends: dict = {}
+
+    def phonemize(text: str, lang: str = "en-us", norm: bool = True) -> str:
+        if lang not in backends:
+            backends[lang] = EspeakBackend(lang, preserve_punctuation=True, with_stress=True)
+        lines = [line for line in (tokenizer.normalize_text(text) if norm else text).splitlines() if line.strip()]
+        said = "\n".join(backends[lang].phonemize(lines))
+        return "".join(c for c in said if c in tokenizer.vocab).strip()
+    return phonemize
+
+
 def _child(pipe, model: str, voices: str) -> None:
     """The voice's process: loads, says "ready", then answers (text, voice, speed) with audio."""
     try:
@@ -50,6 +65,8 @@ def _child(pipe, model: str, voices: str) -> None:
         options.intra_op_num_threads = THREADS
         kokoro = Kokoro.from_session(
             ort.InferenceSession(model, options, providers=["CPUExecutionProvider"]), voices)
+        kokoro.tokenizer.phonemize = quick_phonemes(kokoro.tokenizer)
+        kokoro.tokenizer.phonemize("Ready.")  # espeak starts now, not with his first line
         pipe.send(("ready", None))
         while True:
             text, voice, speed = pipe.recv()
