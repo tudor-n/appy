@@ -25,16 +25,29 @@ TICK_S = 0.5
 SETTLE_S = 3.0
 TOLD_KINDS = ("started", "finished", "failed")
 FOCUS_KINDS = ("paused", "failed")
+# A print can pause more than once, so a told pause is kept with when it was said (epoch s): any
+# pause of that print before then is told (what the board's lite Appy needs, handover.py)
+PAUSED_AT = "paused@"
+
+
+def _told_until(kind: str) -> float | None:
+    """When a pause was said, from its told mark; None for any other mark."""
+    try:
+        return float(kind.removeprefix(PAUSED_AT)) if kind.startswith(PAUSED_AT) else None
+    except ValueError:
+        return None
 
 
 class PrinterNews:
     def __init__(self, queue: Callable[[str, str], None], mode: Callable[[], str],
                  present: Callable[[], bool], told, projects: Callable[[], list[str] | None] =
                  lambda: None, quiet_s: float = 5.0, clock: Callable[[], float] = time.monotonic,
-                 current: Callable[[], dict | None] = lambda: None):
+                 current: Callable[[], dict | None] = lambda: None,
+                 wall: Callable[[], float] = time.time):
         self._queue, self._mode, self._present, self._told = queue, mode, present, told
         self._current = current                  # the printer's summary now (Printer.summary)
         self._seen: dict[str, float] = {}       # job -> when its latest event came
+        self._wall, self._seen_at = wall, {}     # the same in epoch s, for the pauses told
         self._hello: list = []                   # taken by a hello not yet said (or dropped)
         self._hello_at = 0.0
         self._projects, self._quiet_s, self._clock = projects, quiet_s, clock
@@ -66,7 +79,7 @@ class PrinterNews:
             self._kept.pop(event.job, None)
             self._pending.pop(event.job, None)
             self._pending[event.job] = event
-            self._seen[event.job] = self._clock()
+            self._seen[event.job], self._seen_at[event.job] = self._clock(), self._wall()
 
     def tick(self) -> None:
         now = self._clock()
@@ -127,6 +140,19 @@ class PrinterNews:
             return now["state"] == "cancelled"
         return now["state"] in ("preparing", "printing", "finished", "cancelled")
 
+    def _over(self, event) -> bool:
+        """`_outdated`, or a start or pause of a print that isn't on the printer any more."""
+        try:
+            now = self._current()
+        except Exception:
+            return False
+        if now and now.get("state") != "off" and event.kind in ("started", "paused"):
+            if now.get("job") != event.job:
+                return True
+            if event.kind == "started":
+                return now["state"] not in ("preparing", "printing", "paused")
+        return event.kind in ("paused", "failed") and self._outdated(event)
+
     def turn_started(self) -> None:
         with self._lock:
             self._busy_since = self._clock()
@@ -145,16 +171,29 @@ class PrinterNews:
             if not said:
                 self._pending.setdefault(event.job, event)  # a newer event for it wins
                 return
-        if event.kind in TOLD_KINDS:
-            self._told.add(event.job, event.kind)
+        self._mark(event.job, event.kind)
         if asked:
             self._told.add(event.job, "asked")
 
-    def take_kept(self) -> str | None:
-        """The news kept while he was out, for the hello (then it's told)."""
+    def take_kept(self, current: bool = False) -> str | None:
+        """The news kept while he was out, for the hello (then it's told). `current` (the lite
+        Appy, who has no other way to say it and may keep it for hours): what's no longer so is
+        dropped (`_over`), a pause or failure too fresh to know waits, and so does a start or
+        finish in focus mode, for banter."""
+        focus = current and self._mode() != "banter"
         with self._lock:
-            kept = list(self._kept.values())
-            self._kept.clear()
+            now, kept = self._clock(), []
+            for e in list(self._kept.values()):
+                if current:
+                    if focus and e.kind not in FOCUS_KINDS:
+                        continue
+                    if e.kind in ("paused", "failed") and now - self._seen.get(e.job, now) < SETTLE_S:
+                        continue
+                    if self._over(e):
+                        del self._kept[e.job]
+                        continue
+                del self._kept[e.job]
+                kept.append(e)
             if not kept:
                 return None
             self._hello, self._hello_at = self._hello + kept, self._clock()
@@ -170,20 +209,30 @@ class PrinterNews:
                     self._kept.setdefault(e.job, e)
                 return
         for e in taken:
-            if e.kind in TOLD_KINDS:
-                self._told.add(e.job, e.kind)
+            self._mark(e.job, e.kind)
+
+    def _mark(self, job: str, kind: str) -> str:
+        if kind == "paused":
+            kind = f"{PAUSED_AT}{self._wall():.0f}"
+        self._told.add(job, kind)
+        return kind
 
     def told(self, job: str, kind: str) -> None:
         """Said elsewhere (the corner remark, the board's lite Appy): told, and not said again,
         a queued line for it included (`waiting`)."""
-        self._told.add(job, kind)
+        until = _told_until(self._mark(job, kind))
+
+        def same(e) -> bool:
+            if until is not None:  # rounded to the second
+                return e.job == job and e.kind == "paused" and self._seen_at.get(job, 0) <= until + 1
+            return (e.job, e.kind) == (job, kind)
         with self._lock:
             for box in (self._pending, self._kept):
-                if job in box and box[job].kind == kind:
+                if job in box and same(box[job]):
                     del box[job]
-            if self._in_flight and (self._in_flight[0].job, self._in_flight[0].kind) == (job, kind):
+            if self._in_flight and same(self._in_flight[0]):
                 self._in_flight = None
-            self._hello = [e for e in self._hello if (e.job, e.kind) != (job, kind)]
+            self._hello = [e for e in self._hello if not same(e)]
 
     def waiting(self) -> bool:
         """Whether the last queued printer line is still to be said: not once it was told

@@ -23,9 +23,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-import cv2
-import numpy as np
-
 from tablet.markdown import md_blocks
 
 SHOWN_MAX = 20
@@ -40,6 +37,8 @@ def _now() -> str:
 
 
 def _decode(image: bytes | str | Path) -> np.ndarray:
+    import cv2  # here: the lite Appy on the lab board runs without OpenCV
+    import numpy as np
     data = image if isinstance(image, (bytes, bytearray)) else Path(image).read_bytes()
     img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
@@ -48,6 +47,7 @@ def _decode(image: bytes | str | Path) -> np.ndarray:
 
 
 def _fit(img: np.ndarray) -> np.ndarray:
+    import cv2
     h, w = img.shape[:2]
     if w <= MAX_WIDTH:
         return img
@@ -109,6 +109,7 @@ class ShownStore:
         `origin`: the screenshots library's id of what this is a copy of (screenshots/send.py),
         so the library doesn't list the copy a second time. Raises ValueError if it isn't an image."""
         img = _fit(_decode(image))
+        import cv2
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
         if not ok:
             raise ValueError("couldn't encode the image")
@@ -134,6 +135,7 @@ class ShownStore:
             if block["t"] == "img":
                 n += 1
                 img = _fit(_decode(block.pop("png")))
+                import cv2
                 ok, buf = cv2.imencode(".png", img)
                 if not ok:
                     raise ValueError("couldn't encode a diagram")

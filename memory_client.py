@@ -170,11 +170,12 @@ class MemoryClient:
 
     # -- session logs ---------------------------------------------------------------
 
-    def upload_log(self, path: Path) -> bool:
+    def upload_log(self, path: Path) -> bool | None:
         """Send a finished log to the Mac and delete it here once it's stored there. The
         Mac hears "activity" first: an upload sets the consolidator off on the model, and
         Appy is often starting right then (a leftover log at startup, or a quick restart
-        after an exit upload). Seen 2026-12-04: the first "hi" waited 28 s behind it."""
+        after an exit upload). Seen 2026-12-04: the first "hi" waited 28 s behind it.
+        False: refused (or no such file); None: the Mac can't be reached."""
         path = Path(path)
         try:
             data = path.read_bytes()
@@ -185,7 +186,7 @@ class MemoryClient:
             r = self.http.post(f"/logs/{path.stem}", content=data, timeout=UPLOAD_TIMEOUT)
         except Exception as exc:
             print(f"[memory] log {path.name} not uploaded ({type(exc).__name__})")
-            return False
+            return None
         if not r.is_success:
             print(f"[memory] log {path.name} not uploaded ({r.status_code}: {r.text[:120]})")
             return False
@@ -205,7 +206,10 @@ class MemoryClient:
         for path in paths:
             if path == Path(skip) or _in_use(path):
                 continue
-            if self.upload_log(path):  # a failed one stays on disk for the next start
+            done = self.upload_log(path)  # a failed one stays on disk for the next start
+            if done is None:  # the Mac's away: each of the others would only wait for it too
+                break
+            if done:
                 uploaded += 1
         if uploaded:
             print(f"[memory] uploaded {uploaded} earlier log(s)")

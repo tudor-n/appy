@@ -332,6 +332,10 @@ class _Handler(BaseHTTPRequestHandler):
             if t.lab_hub is None or t.lab_hub.handover is None:
                 raise KeyError(path)
             return self._json(200, {"ok": True, "added": t.lab_hub.handover.receive(body)})
+        if path == "/api/tablet/hub/role":  # the lite Appy's only (lab_hub.on_role), this machine's only
+            if t.lab_hub is None or t.lab_hub.on_role is None or not is_loopback(self.client_address[0]):
+                raise KeyError(path)
+            return self._json(200, t.lab_hub.on_role(body))
         if path == "/api/tablet/hub/switch":
             if t.lab_hub is None:
                 raise KeyError(path)

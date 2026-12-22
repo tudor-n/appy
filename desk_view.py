@@ -142,11 +142,13 @@ class DeskView:
     def projects(self) -> list:
         return list(self._projects)
 
-    def refresh_projects(self) -> None:
+    def refresh_projects(self) -> bool:
+        """Reads the project list; False when the desk can't be reached."""
         projects = self.client.projects()
         if projects is not None:
             self._projects = projects
             self.on_projects(list(projects))
+        return projects is not None
 
     # -- tool side: synchronous, returns a JSON string -------------------------------
 

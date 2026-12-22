@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.0
+- There's a lite you now, for the lab board's laptop: when the workstation is off, it's you on the board, with the desk, memory, the weather, the printer and the strips, by typing only (no voice, music, screen or Dummy). While the board's screensaver is on he's not in the room, so prints and reminders wait and are told together once it's off. It never switches Dummy's outlet off, because he may be holding himself up. It isn't running on the laptop yet: that's the next step.
+
 ## jv4.6.7
 - Groundwork for a lite you: later, a smaller version of you on the lab board's laptop will stand in while the workstation is off. You can now hand each other the recent chat, the mode, and which prints and reminders were already told, so nothing gets said twice. The lite you isn't there yet, so for now nothing changes for him.
 

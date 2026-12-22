@@ -320,10 +320,11 @@ class Printer:
     never waits on the network; a broken connection only makes the printer "off"."""
 
     def __init__(self, ip: str, serial: str, code: str, told: Told, client_factory=None,
-                 wait_s: float = 5.0):
+                 wait_s: float = 5.0, client_id: str = "appy"):
         self.ip, self.serial, self.told = ip, serial, told
         self._code = code                    # never printed, never in a schema or a summary
         self._factory, self._wait_s = client_factory, wait_s
+        self._client_id = client_id          # two clients with one id throw each other off
         self._client = None
         self._fields: dict | None = None     # None: off (not connected yet, or gone)
         self._events = PrintEvents(told)
@@ -332,14 +333,15 @@ class Printer:
         self.on_event = None                 # main.py: PrinterNews.event, called from paho's thread
 
     @classmethod
-    def from_env(cls, env=os.environ, data: Path | None = None) -> "Printer | None":
+    def from_env(cls, env=os.environ, data: Path | None = None,
+                 client_id: str = "appy") -> "Printer | None":
         ip, serial, code = (env.get(k, "").strip() for k in
                             ("PRINTER_IP", "PRINTER_SERIAL", "PRINTER_ACCESS_CODE"))
         if not (ip and serial and code):
             print("[printer] off (PRINTER_IP / PRINTER_SERIAL / PRINTER_ACCESS_CODE not set)")
             return None
         data = data or Path.home() / ".local/share/appy"
-        return cls(ip, serial, code, Told(data / "printer_told.json"))
+        return cls(ip, serial, code, Told(data / "printer_told.json"), client_id=client_id)
 
     # the connection
 
@@ -364,7 +366,7 @@ class Printer:
         import ssl
 
         import paho.mqtt.client as mqtt
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="appy")
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=self._client_id)
         client.username_pw_set("bblp", self._code)
         ctx = ssl.create_default_context()
         ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # the printer's own cert
