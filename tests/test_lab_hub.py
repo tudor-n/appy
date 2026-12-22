@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 import lab_hub
+from handover import Handover
 from claude_sessions import Sessions
 from lab_hub import (LabHub, UiFeed, agents_card, drops_card, printer_card, projects_card,
                      todo_card)
@@ -467,6 +468,26 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(kinds[:2], ["transcript", "response"])
         self.assertEqual(kinds[2:], ["effort", "mode", "status", "desk_card_close", "usage_card_close"])
 
+    def test_the_other_appys_chat_starts_a_waiting_board_over(self):
+        self.ui.response("Newest.", "happy")
+        first = self.feed.wait(0, "", 0)
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.feed.wait(first["seq"], first["boot"], 5)))
+        t.start()
+        time.sleep(0.05)
+        began = time.monotonic()
+        self.feed.take([{"id": "a", "at": 100.0, "who": "you", "text": "hi"},
+                        {"id": "b", "at": 101.0, "who": "appy", "text": "Hello."}])
+        t.join(3)
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertTrue(got[0]["reset"])
+        self.assertNotEqual(got[0]["boot"], first["boot"])
+        self.assertEqual([m["text"] for m in got[0]["messages"][:3]], ["hi", "Hello.", "Newest."])
+        self.assertNotIn("_ts", got[0]["messages"][0])
+        self.assertRegex(got[0]["messages"][0]["_at"], r"^\d\d:\d\d$")
+        again = self.feed.wait(got[0]["seq"], got[0]["boot"], 0)  # and then it's an ordinary feed
+        self.assertFalse(again["reset"])
+
     def test_then_only_what_is_new(self):
         first = self.feed.wait(0, "", 0)
         self.ui.response("Hi.", "happy")
@@ -892,6 +913,29 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(seen, ["hi"])
         self.assertEqual(self.post("/api/tablet/hub/ui", {"type": "wake"})[0], 400)
         self.assertEqual(self.get("/api/tablet/hub/ui?since=x")[0], 400)
+
+    def test_the_handover_routes(self):
+        h, other = LabHub({}), Handover(mode=lambda: "banter", effort=lambda: "none")
+        self.t.lab_hub = h
+        self.assertEqual(self.get("/api/tablet/hub/handover")[0], 404)
+        self.assertEqual(self.post("/api/tablet/hub/handover", other.export())[0], 404)
+        h.handover = Handover(mode=lambda: "focus", effort=lambda: "low", on_chat=h.take)
+        status, doc = self.get("/api/tablet/hub/handover")
+        self.assertEqual((status, doc["mode"], doc["chat"]), (200, "focus", []))
+        for _ in range(45):
+            other.on_ui({"type": "response", "text": "ă" * 1000})
+        other.on_ui({"type": "response", "text": "Print's done."})
+        status, body = self.post("/api/tablet/hub/handover", other.export())  # the fullest one fits
+        self.assertEqual((status, body["ok"]), (200, True))
+        self.assertGreater(body["added"], 5)
+        self.assertEqual(h.snapshot()["appy"]["lines"][-1]["text"], "Print's done.")
+        self.assertGreater(self.get(f"/api/tablet/hub/handover?since={doc['rev']}")[1]["rev"], doc["rev"])
+        self.assertEqual(self.post("/api/tablet/hub/handover", {"format": 9})[0], 400)
+        self.assertEqual(self.get("/api/tablet/hub/handover?since=x")[0], 400)
+        # from the LAN: only a paired device
+        for method in ("GET", "POST"):
+            self.assertEqual(guard(method, "/api/tablet/hub/handover", "192.168.0.69", "192.168.0.200:8003",
+                                   None, "application/json", False)[0], 401)
 
     def test_the_strip_switch_route(self):
         h, _ = SwitchTests().make()

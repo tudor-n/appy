@@ -71,6 +71,10 @@ DROP_FROM = {"look": "workstation", "whiteboard": "whiteboard", "text": "appy",
 STARTED = time.monotonic()
 
 
+def _cut(text: str) -> str:
+    return text if len(text) <= TEXT_MAX else text[:TEXT_MAX - 1] + "…"
+
+
 class Source:
     def __init__(self, name: str, read: Callable[[], object], every_s: float = REFRESH_S):
         self.name, self.read, self.every_s = name, read, every_s
@@ -107,7 +111,21 @@ class UiFeed:
             kind = payload["type"]
             if kind in CHAT_KINDS and not (kind == "transcript" and payload.get("is_final") is False):
                 # stamped, so a board that loads later shows each bubble's own time
-                self._history.append({**payload, "_at": time.strftime("%H:%M")})
+                self._history.append({**payload, "_at": time.strftime("%H:%M"), "_ts": time.time()})
+            self._cond.notify_all()
+
+    def take(self, entries: list[dict]) -> None:
+        """Chat the other Appy had (handover.py), sorted into the history by time. A new `boot`
+        makes every board, a waiting one too, start over with it."""
+        with self._cond:
+            shown = [{"type": "transcript", "text": e["text"], "is_final": True} if e["who"] == "you"
+                     else {"type": "response", "text": e["text"], "expression": "neutral"}
+                     for e in entries]
+            for message, e in zip(shown, entries):
+                message.update(_at=time.strftime("%H:%M", time.localtime(e["at"])), _ts=e["at"])
+            self._history = deque(sorted([*self._history, *shown], key=lambda m: m["_ts"]),
+                                  maxlen=HISTORY_KEEP)
+            self.boot = secrets.token_hex(4)
             self._cond.notify_all()
 
     def wait(self, since: int, boot: str, timeout: float) -> dict:
@@ -115,15 +133,16 @@ class UiFeed:
         with self._cond:
             fresh = boot != self.boot or since < 0 or since > self.seq
             if not fresh:
-                while self.seq == since:
+                while self.seq == since and boot == self.boot:
                     left = deadline - self.monotonic()
                     if left <= 0:
                         break
                     self._cond.wait(left)
                 oldest = self._items[0][0] if self._items else self.seq + 1
-                fresh = since + 1 < oldest
+                fresh = since + 1 < oldest or boot != self.boot  # the other Appy's chat came in
+            boot = self.boot
             if fresh:
-                messages = list(self._history)
+                messages = [{k: v for k, v in m.items() if k != "_ts"} for m in self._history]
                 seq = self.seq
             else:
                 messages = [p for n, p in self._items if n > since]
@@ -135,7 +154,7 @@ class UiFeed:
                     messages += list(self.board_replay())
                 except Exception as exc:
                     print(f"[hub] board replay: {type(exc).__name__}: {exc}")
-        return {"boot": self.boot, "seq": seq, "reset": fresh, "messages": messages}
+        return {"boot": boot, "seq": seq, "reset": fresh, "messages": messages}
 
     def push(self, payload: dict) -> None:
         """A message for the board only (a `smartboard_push`): numbered like the others, never
@@ -171,6 +190,7 @@ class LabHub:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.feed: UiFeed | None = None          # set by main.py (the overlay's twin)
+        self.handover = None                     # a handover.Handover, set by main.py: its routes
         self._switcher: Callable[[str, bool], None] | None = None
         self._switching: dict[str, dict] = {}    # name -> {"on", "since"}
         self._switch_error: dict | None = None
@@ -237,12 +257,17 @@ class LabHub:
                 if src.name in ("todo", "projects"):
                     src.read_at = 0.0
 
+    def take(self, entries: list[dict]) -> None:
+        """Chat the other Appy had (handover.py), sorted into the last few lines by time."""
+        new = [{"who": e["who"], "text": _cut(e["text"]), "at": round(e["at"])} for e in entries]
+        with self._cond:
+            self._lines = deque(sorted([*self._lines, *new], key=lambda x: x["at"]), maxlen=CHAT_LINES)
+            self._changed()
+
     def _line(self, who: str, text) -> None:
-        text = (text or "").strip() if isinstance(text, str) else ""
+        text = _cut((text or "").strip()) if isinstance(text, str) else ""
         if not text:
             return
-        if len(text) > TEXT_MAX:
-            text = text[:TEXT_MAX - 1] + "…"
         with self._cond:
             self._lines.append({"who": who, "text": text, "at": round(self.clock())})
             self._changed()

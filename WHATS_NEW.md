@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.6.7
+- Groundwork for a lite you: later, a smaller version of you on the lab board's laptop will stand in while the workstation is off. You can now hand each other the recent chat, the mode, and which prints and reminders were already told, so nothing gets said twice. The lite you isn't there yet, so for now nothing changes for him.
+
 ## jv4.6.6
 - Opening and closing his screenshots panel is your own call now too (screenshots_panel), so you understand it however he says it ("show me my screenshots", "put my screenshots away") and can do it together with whatever else he asks in the same breath ("open my screenshots and play some music"). It's the card beside you on his monitor; sending one to the smartboard or the tablet is still send_screenshot. You only open or close it when he asks.
 

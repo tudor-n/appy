@@ -4,6 +4,7 @@ import re
 import threading
 from pathlib import Path
 from collections import deque
+from datetime import datetime
 
 import httpx
 import openai
@@ -280,6 +281,26 @@ class Agent:
         self.messages.append({"role": "assistant", "content": reply})
         self.ui.response(reply, expression)
         self.log.assistant(text=reply, expression=expression)
+
+    def take_over(self, entries: list[dict], where: str = "on the lab board") -> None:
+        """Chat the other Appy had (handover.py: {"who", "at", "text"}, oldest first, ending with
+        an Appy line), added to the history so he knows about it. Between turns only. At the end
+        rather than sorted in by time: the history before it stays as the model's cache has it.
+        Roles must alternate (strict chat templates), so lines of Tudor's in a row are one message,
+        and a line Appy said on his own gets a user part saying so."""
+        asked: list[str] = []
+        first = True
+        for entry in entries:
+            if entry["who"] == "you":
+                asked.append(entry["text"])
+                continue
+            at = datetime.fromtimestamp(entry["at"]).strftime("%H:%M")
+            stamp = f"[Earlier, {where}, {at}]" if first else f"[{at}]"
+            self.messages.append({"role": "user", "content": f"{stamp} " + (
+                "\n".join(asked) or "[You said this on your own]")})
+            self.messages.append({"role": "assistant", "content": entry["text"]})
+            asked, first = [], False
+        self.report_context()
 
     def note_memory_change(self, line: str) -> None:
         """Tell Appy about a memory change on his next turn (any thread)."""

@@ -41,6 +41,7 @@ ASSETS = {"tablet.css": "text/css", "kb.js": "application/javascript",
           "icon.png": "image/png"}
 MANIFEST = "appy.appcache"
 WAIT_S = 25.0
+HANDOVER_WAIT_S = 4.0  # short: it is also how the board notices Appy is gone
 REQUEST_WAIT_MAX_S = 60.0
 BODY_MAX = 64 * 1024
 # POSTs whose body is a PNG, not JSON: the smartboard's page coming back
@@ -243,6 +244,14 @@ class _Handler(BaseHTTPRequestHandler):
             except ValueError:
                 raise ValueError("since must be a number") from None
             return self._json(200, {"v": t.lab_hub.wait(since, WAIT_S)})
+        if get and path == "/api/tablet/hub/handover":
+            if t.lab_hub is None or t.lab_hub.handover is None:
+                raise KeyError(path)
+            try:
+                since = int(query.get("since", ["-1"])[0])
+            except ValueError:
+                raise ValueError("since must be a number") from None
+            return self._json(200, t.lab_hub.handover.wait(since, HANDOVER_WAIT_S))
         if get and path == "/api/tablet/hub/ui":
             if t.lab_hub is None or t.lab_hub.feed is None:
                 raise KeyError(path)
@@ -319,6 +328,10 @@ class _Handler(BaseHTTPRequestHandler):
                 raise KeyError(path)
             t.lab_hub.feed.act(body)
             return self._json(200, {"ok": True})
+        if path == "/api/tablet/hub/handover":
+            if t.lab_hub is None or t.lab_hub.handover is None:
+                raise KeyError(path)
+            return self._json(200, {"ok": True, "added": t.lab_hub.handover.receive(body)})
         if path == "/api/tablet/hub/switch":
             if t.lab_hub is None:
                 raise KeyError(path)

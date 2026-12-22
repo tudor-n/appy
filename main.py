@@ -51,6 +51,7 @@ from desk_attach import SpecAttacher
 from desk_client import DeskClient, projects_block
 from desk_view import DeskView
 from alarms import Alarms
+from handover import Handover, hold_self_started
 from note_attach import NoteAttacher, combine
 from led_strip import LedStrip
 from power_strip import PowerStrip
@@ -718,6 +719,16 @@ def main():
     )
     if printer:
         printer.start()  # its events can queue printer news from now on
+    handover: Handover | None = None
+
+    def adopt_settings(mode: str, effort: str):
+        """The mode and effort the lite Appy was left in."""
+        if mode in tools.VALID_MODES and mode != tools.current_mode():
+            tools.set_mode(mode)
+            ui.mode(tools.current_mode())
+        if effort in VALID_EFFORTS and effort != effort_state["value"]:
+            set_effort(effort)
+
     # The Lab Hub (lab_hub.py): the board in the lab reads its cards from the tablet server, and
     # Appy's state and chat from what the overlay is told (APPY_LAB_HUB=0 turns it off)
     # (its workstation, NAS and Mac mini cards: lab_hosts.py, each host polled on its own thread)
@@ -732,6 +743,18 @@ def main():
         # its PROJECTS card opens a project in place (the desk card's payload, shown nowhere else)
         lab_hub.desk_build = lambda slug, part: (desk_box["view"]._build("project", None, slug, part, fresh=False)
                                                  if desk_box["view"] else {"error": "the desk is off"})
+        # The board's other Appy (lite, on its laptop) while this one is off: what each tells the
+        # other when the board switches (handover.py)
+        lab_hub.handover = handover = Handover(
+            mode=tools.current_mode, effort=lambda: effort_state["value"],
+            told=printer.told if printer else None,
+            on_exchange=lambda entries: turn_queue.put(("handover", entries)),
+            on_chat=lambda entries: (lab_hub.feed.take(entries), lab_hub.take(entries)),
+            on_settings=adopt_settings,
+            on_told=lambda job, kind: news.told(job, kind) if news else None,
+            mark=Path.home() / ".local/share/appy/board-asked")
+        ui.add_tap(handover.on_ui)
+        handover.on_ui({"type": "status", "state": status.state})
         lab_hub.on_ui({"type": "status", "state": status.state})
         if ui.last_context:  # how full the context is, if it was told before the hub's tap
             lab_hub.on_ui(ui.last_context)
@@ -852,6 +875,10 @@ def main():
                 except Exception as exc:
                     print(f"[presence] devices: {type(exc).__name__}: {exc}")
         threading.Thread(target=watch_devices, daemon=True).start()
+    if handover:
+        handover.alarms = alarms
+        handover.set_ready()  # the board's laptop may switch to him now
+    ready_at = time.monotonic()
     print("Appy ready (voice + UI). Say 'quit' or press Ctrl+C to exit.\n")
 
     reason = "quit"
@@ -866,6 +893,18 @@ def main():
             if source == "compact":  # the UI's compact button; runs between turns
                 agent.maybe_compact(force=True)
                 agent.report_context()  # also when there was nothing to fold
+                continue
+            if source == "handover":  # the chat the board's lite Appy had; between turns
+                agent.take_over(user_input)
+                agent.maybe_compact()  # a long one on top of a long talk could be too much
+                continue
+            if source in SELF_STARTED and handover and hold_self_started(
+                    handover.first.is_set(), handover.asked, time.monotonic() - ready_at,
+                    before=handover.asked_before):
+                # his hello waits a moment for the board's chat; Tudor's own turns never do
+                later = threading.Timer(0.25, turn_queue.put, args=((source, user_input, *heard_meta),))
+                later.daemon = True
+                later.start()
                 continue
             if source == "bye":  # presence: he just walked out; said at once, no model
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
@@ -919,6 +958,9 @@ def main():
                         claude_news.result(False)  # needs-you comes again; finished is gone
                     elif source == "presence" and claude_news:
                         claude_news.hello_result(False)
+                    continue
+                if source == "printer" and news and not news.waiting():
+                    print("[printer] dropped: told meanwhile (by the board's lite Appy)")
                     continue
                 if source == "alarm" and alarms and not presence.is_present():
                     print("[alarm] held: he left the room; it comes again when he's back")
@@ -988,6 +1030,8 @@ def main():
                         claude_news.result(said)
                     elif source == "presence" and claude_news:
                         claude_news.hello_result(said)
+                    if handover and source in ("printer", "alarm", "presence"):
+                        handover.touch()  # what was told goes along with the chat
                 agent.maybe_compact()
                 continue
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
@@ -1092,6 +1136,8 @@ def main():
         raise
     finally:
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
+        if handover:
+            handover.bye()  # the board switches to its lite Appy at once
         if activity is not None:  # second, quick: a KWin script left loaded would outlive Appy
             try:
                 activity.stop()

@@ -52,6 +52,29 @@ class NewsTests(unittest.TestCase):
         self.run_for(5)
         self.assertEqual(len(self.queued), 1)
 
+    def test_a_queued_line_told_elsewhere_is_withdrawn(self):
+        # the board's lite Appy told it while this one was starting (handover.py)
+        self.run_for(10)
+        self.news.event(FINISHED)
+        self.run_for(1)
+        self.assertTrue(self.news.waiting())
+        self.news.told("J1", "finished")
+        self.assertFalse(self.news.waiting())
+        self.news.result(False)  # dropped as stale: it doesn't come back either
+        self.run_for(200)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_a_hello_dropped_after_it_was_told_elsewhere_keeps_nothing(self):
+        self.here = False
+        self.news.event(FINISHED)
+        self.run_for(1)
+        self.assertIsNotNone(self.news.take_kept())
+        self.news.told("J1", "finished")
+        self.news.hello_result(False)
+        self.here = True
+        self.run_for(HELLO_WAIT_S + 10)
+        self.assertEqual(self.queued, [])
+
     def test_dropped_comes_again_said_is_done(self):
         self.run_for(10)
         self.news.event(FINISHED)
