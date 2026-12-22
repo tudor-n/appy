@@ -47,7 +47,7 @@ from taste.radio import AppyRadio
 from taste.tags import ArtistTags
 
 DEVICE_NAME = "Appy lab"   # not "Appy": Spotify knows a device by its name
-VOLUME = 50                # % at his start: the TV has its own
+VOLUME = 100               # % at his start: Tudor sets it with the TV's own buttons
 WATCH_S = 3.0
 AWAY_S = 3.0               # the screensaver on this long before the song pauses (hub-server restarting
                            # reads as "on" for a moment)
