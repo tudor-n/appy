@@ -156,6 +156,20 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(np.frombuffer(to_pcm([0, 1.0, -3.0]), "<i2").tolist(), [0, 32767, -32767])
 
 
+class PhonemeTests(unittest.TestCase):
+    def test_quicker_but_the_same(self):
+        try:
+            from kokoro_onnx.tokenizer import Tokenizer
+        except ImportError:
+            self.skipTest("no kokoro-onnx here")
+        tokenizer = Tokenizer()
+        quick = eng.quick_phonemes(tokenizer)
+        for text in ("Hey.", "Evening, sir.", "Hi. What's on your mind?", "(Really?) Seebeeoo - yes: E S P 32...",
+                     "It's 5 point 5 millimeters; the \"outer shell\" is done, 100 percent!", "One line.\nAnother one.",
+                     "Caf\u00e9 na\u00efve \u2013 \u201cquoted\u201d, it\u2019s fine", " spaced  out ", "!!!"):
+            self.assertEqual(quick(text), tokenizer.phonemize(text, "en-us"), text)
+
+
 class ServerTests(Rig):
     def setUp(self):
         super().setUp()
