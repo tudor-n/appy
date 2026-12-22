@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.20
+- On the lab TV you start talking about 0.4 seconds sooner.
+
 ## jv4.7.19
 - Your voice on the lab TV is really heard now: in jv4.7.18 the TV's sound output refused it, and only the text showed.
 
