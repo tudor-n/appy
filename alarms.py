@@ -154,6 +154,21 @@ class Alarms:
                 self._fired.update(batch)
                 self._save()
 
+    def export(self) -> dict[str, str]:
+        """What fired (id -> its remind time), for the other Appy (handover.py)."""
+        with self._lock:
+            return dict(self._fired)
+
+    def merge(self, fired: dict) -> None:
+        """What the other Appy told is told here too. The later remind time wins: a pushed
+        reminder fires again at its new time."""
+        with self._lock:
+            new = {k: v for k, v in fired.items() if isinstance(k, str) and isinstance(v, str)
+                   and _due_at(v) is not None and v > self._fired.get(k, "")}
+            if new:
+                self._fired.update(new)
+                self._save()
+
     def start(self) -> None:
         threading.Thread(target=self._run, name="alarms", daemon=True).start()
 

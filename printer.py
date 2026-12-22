@@ -215,15 +215,36 @@ class Told:
             if kind not in kinds:
                 kinds.append(kind)
             self._jobs[job] = kinds
-            while len(self._jobs) > TOLD_JOBS:
-                del self._jobs[next(iter(self._jobs))]
-            try:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self._path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(self._jobs))
-                os.replace(tmp, self._path)
-            except OSError as exc:
-                print(f"[printer] couldn't save what was said: {type(exc).__name__}")
+            self._save()
+
+    def _save(self) -> None:  # call with self._lock held
+        while len(self._jobs) > TOLD_JOBS:
+            del self._jobs[next(iter(self._jobs))]
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._jobs))
+            os.replace(tmp, self._path)
+        except OSError as exc:
+            print(f"[printer] couldn't save what was said: {type(exc).__name__}")
+
+    def export(self) -> dict[str, list[str]]:
+        """For the other Appy (handover.py)."""
+        with self._lock:
+            return {job: list(kinds) for job, kinds in self._jobs.items()}
+
+    def merge(self, jobs: dict) -> list[tuple[str, str]]:
+        """What the other Appy told is told here too; the (job, kind) pairs that were new."""
+        new = []
+        with self._lock:
+            for job, kinds in jobs.items():
+                for kind in kinds:
+                    if isinstance(kind, str) and kind not in self._jobs.get(job, ()):
+                        self._jobs.setdefault(job, []).append(kind)
+                        new.append((job, kind))
+            if new:
+                self._save()
+        return new
 
 
 @dataclass(frozen=True)
