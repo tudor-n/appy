@@ -697,6 +697,43 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(h.snapshot()["cards"]["strip"], {"can_switch": True, "switching": {}, "error": None})
         self.assertEqual(h._sources[0].read_at, 0.0)  # HOME is read again on the next tick
 
+    def test_the_new_state_shows_before_the_strip_is_read_again(self):
+        gate = threading.Event()
+        h, _ = self.make(block=gate)
+        h.refresh(force=True)
+        before = h.snapshot()["cards"]["home"]["outlets"]["plug1"]
+        h.switch("plug1", not before)
+        gate.set()
+        for _ in range(100):
+            if not h.snapshot()["cards"]["strip"]["switching"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(h.snapshot()["cards"]["home"]["outlets"]["plug1"], not before)
+
+    def test_a_strip_off_the_wifi_holds_nothing_up(self):
+        stuck, reads = threading.Event(), []
+
+        def home():
+            stuck.wait(10)
+            raise RuntimeError("the strips don't answer")
+        h = LabHub({"home": (home, 30.0), "music": (lambda: reads.append(1) or {"n": len(reads)}, 0.0)})
+        h.start()
+        self.addCleanup(h.stop)
+        self.addCleanup(stuck.set)
+        end = time.monotonic() + 5
+        while len(reads) < 2 and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertGreaterEqual(len(reads), 2)
+
+    def test_strips_that_dont_answer_keep_their_last_state(self):
+        answers = ['{"outlets": {"lamp": true}}', '{"error": "timeout"}']
+        strip = type("S", (), {"outlets": [{"name": "lamp"}], "status": lambda self: answers.pop(0)})()
+        h = lab_hub.build({}, version="x", tablet=FakeTablet(), power_strip=strip)
+        h.refresh(force=True)
+        h.refresh(force=True)
+        snap = h.snapshot()
+        self.assertEqual((snap["cards"]["home"]["outlets"], "home" in snap["stale"]), ({"lamp": True}, True))
+
     def test_a_failed_switch_says_so(self):
         h, _ = self.make(result="the strip is offline")
         h.switch("led", False)

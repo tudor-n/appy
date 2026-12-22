@@ -43,6 +43,9 @@ CHAT_LINES = 6          # Appy's chat bubble on the board shows the last few lin
 TEXT_MAX = 400          # a line longer than this is cut
 REFRESH_S = 5.0         # the default for a source; the slow ones ask for more
 TICK_S = 1.0
+# Read on a thread of their own: the strip CLI tries for up to a minute when the strip is off Wi-Fi,
+# and every other card stood still meanwhile
+SLOW_CARDS = ("home",)
 TODO_ITEMS = 20          # the hub shows as many as its card has room for (it can be resized)
 PROJECTS = 12
 AGENTS = 12
@@ -314,6 +317,13 @@ class LabHub:
             error = f"{type(exc).__name__}: {exc}"
         home = next((s for s in self._sources if s.name == "home"), None)
         if home is not None:
+            if not error and isinstance(home.value, dict):  # or it shows the old state till it's read
+                value = {**home.value, "outlets": dict(home.value.get("outlets") or {})}
+                if name == "led":
+                    value["led"] = on
+                else:
+                    value["outlets"][name] = on
+                home.value = value
             home.read_at = 0.0  # read it again on the next tick
         with self._cond:
             self._switching.pop(name, None)
@@ -456,12 +466,13 @@ class LabHub:
             if not self.gate(src.name):
                 src.ok, src.read_at = False, 0.0
 
-    def refresh(self, force: bool = False) -> None:
-        """Reads every source that's due (all of them with `force`). The background thread
-        calls this every TICK_S; tests call it directly."""
+    def refresh(self, force: bool = False, slow: bool | None = None) -> None:
+        """Reads every source that's due (all of them with `force`; `slow`: only the ones in
+        SLOW_CARDS, or only the others). The background threads call this every TICK_S; tests
+        call it directly."""
         changed = False
         for src in self._sources:
-            if not self.gate(src.name):
+            if not self.gate(src.name) or (slow is not None and slow != (src.name in SLOW_CARDS)):
                 continue
             if not force and src.read_at and self.monotonic() - src.read_at < src.every_s:
                 continue
@@ -510,12 +521,14 @@ class LabHub:
             return
         self._thread = threading.Thread(target=self._run, daemon=True, name="lab-hub")
         self._thread.start()
+        if any(s.name in SLOW_CARDS for s in self._sources):
+            threading.Thread(target=self._run, args=(True,), daemon=True, name="lab-hub-slow").start()
         for poller in self.pollers:
             poller.start()
 
-    def _run(self) -> None:
+    def _run(self, slow: bool = False) -> None:
         while not self._stop.is_set():
-            self.refresh()
+            self.refresh(slow=slow)
             self._stop.wait(TICK_S)
 
     def stop(self) -> None:
@@ -738,7 +751,10 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
         def home() -> dict:
             led = led_on(led_strip.status()) if led_strip is not None else None
             strip = power_strip.status() if power_strip is not None and names else ""
-            return home_card(led, {n: outlet_on(strip, n) for n in names})
+            card = home_card(led, {n: outlet_on(strip, n) for n in names})
+            if led is None and all(on is None for on in card["outlets"].values()):
+                raise RuntimeError("the strips don't answer")  # the last state stays, marked old
+            return card
         sources["home"] = (home, 30.0)
     dummy_link = getattr(getattr(robots, "dummy", None), "link", None)
     dummy_state = DummyState(dummy_link) if dummy_link is not None else None
