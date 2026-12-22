@@ -1,0 +1,347 @@
+"""The lite Appy (lite.py): standby and active, who's told what and when, and what he won't do.
+Everything he reaches is a fake: no model, memory service, printer, strip or port but loopback's."""
+import http.client
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import lite as lite_mod
+import tools
+from handover import Handover
+from lite import KEEP_DUMMY_ON, LEASE_S, QUIET_S, GuardedStrip, Lite
+from power_strip import PowerStrip
+from printer import Event, Told
+from tests.fakes import FakeClient, capture_stdout, text_chunk
+
+FINISHED = Event("finished", "J1", "gripper_v3", 0, None)
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakePrinter:
+    def __init__(self, data):
+        self.told, self.on_event, self.state = Told(data / "told.json"), None, "finished"
+
+    def summary(self):
+        return {"state": self.state, "job": "J1", "file": "gripper_v3", "percent": 100, "minutes_left": 0,
+                "layer": 1, "layers": 1, "error": None}
+
+    def schemas(self):
+        return [{"type": "function", "function": {"name": "printer_status", "description": "",
+                                                  "parameters": {"type": "object", "properties": {}}}}]
+
+    def start(self): ...
+    def stop(self): ...
+
+
+class FakeHttp:
+    """The memory service (desk and memory) on the Mac: every call is recorded."""
+
+    def __init__(self, items=()):
+        self.calls, self.items = [], list(items)
+
+    def _answer(self, method, path, **kw):
+        self.calls.append((method, path))
+        body = {"core": "He likes tea.", "index": "", "items": self.items, "projects": [], "view": "agenda"}
+        return SimpleNamespace(status_code=200, is_success=True, text="", json=lambda: body,
+                               raise_for_status=lambda: None)
+
+    def get(self, path, **kw):
+        return self._answer("GET", path, **kw)
+
+    def post(self, path, **kw):
+        return self._answer("POST", path, **kw)
+
+    def request(self, method, path, **kw):
+        return self._answer(method, path, **kw)
+
+
+class LiteCase(unittest.TestCase):
+    def setUp(self):
+        self.out = capture_stdout(self)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name)
+        self.addCleanup(tools.reset_mode)
+        for setter in (tools.set_memory, tools.set_desk, tools.set_power_strip, tools.set_led_strip,
+                       tools.set_printer):
+            self.addCleanup(setter, None)
+        self.t = 1000.0
+        self.strip_calls = []
+        self.make()
+
+    def make(self, items=(), scripts=None, memory=True):
+        from memory_client import MemoryClient
+        self.http = FakeHttp(items)
+        self.client = FakeClient(scripts or [], responder=None if scripts else
+                                 lambda kw: iter([text_chunk("[neutral] Sure thing.")]))
+
+        def run(cmd, **kw):
+            self.strip_calls.append(cmd[2:])
+            out = {"soldering_iron": False, "dummy": True, "lamp": True}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
+        strip = PowerStrip("strip", [{"name": n} for n in ("soldering_iron", "dummy", "lamp")], run=run)
+        self.printer = FakePrinter(self.data)
+        self.lite = Lite(client=self.client, model="m", prompt="You are Appy.",
+                         memory=MemoryClient(self.http, "x") if memory else None, printer=self.printer,
+                         power_strip=strip, env={}, data=self.data, clock=lambda: self.t,
+                         now=lambda: datetime(2026, 12, 22, 14, 0), preheat=False)
+        self.said = []
+        self.lite.ui.add_tap(lambda m: m.get("type") == "response" and self.said.append(m["text"]))
+
+    def role(self, active=True, here=True, planned=True, **more):
+        return self.lite.on_role({"active": active, "here": here, "planned": planned, **more})
+
+    def run_for(self, seconds, step=0.5, renew=True):
+        """Time passes: the ticker's and the worker's work, hub-server repeating the role."""
+        end = self.t + seconds
+        while self.t < end:
+            self.t += step
+            if renew and self.lite.role._active:
+                self.role(True, self.lite.role._here)
+            self.lite.tick()
+            while self.lite.step():
+                pass
+
+    def type(self, text):
+        self.lite.hub.feed.act({"type": "user_text", "text": text})
+
+
+class StandbyTests(LiteCase):
+    def test_a_quiet_minute_calls_nothing(self):
+        self.printer.on_event(FINISHED)
+        for _ in range(60):
+            self.run_for(1)
+            self.lite.hub.refresh()
+        self.lite.handover.receive(self.other().export())  # the workstation's chat comes in too
+        self.run_for(5)
+        self.assertEqual((self.client.calls, self.http.calls, self.strip_calls), ([], [], []))
+        self.assertIn("printer", self.lite.hub.snapshot()["cards"])
+
+    def other(self):
+        other = Handover(mode=lambda: "focus", effort=lambda: "low")
+        other.on_ui({"type": "transcript", "text": "my cat is Mia"})
+        other.on_ui({"type": "response", "text": "Noted, Mia."})
+        return other
+
+    def test_the_board_cant_use_him(self):
+        for call in (lambda: self.type("hi"), lambda: self.lite.hub.feed.act({"type": "desk_done", "id": "t-1"})):
+            with self.assertRaises(LookupError):
+                call()
+        self.role(cards={"home": {"led": None, "outlets": {"lamp": True}}})
+        self.role(active=False)
+        with self.assertRaises(LookupError):
+            self.lite.hub.switch("lamp", False)
+        self.assertEqual(self.said, [])
+
+    def test_silence_from_hub_server_ends_it(self):
+        self.role()
+        self.run_for(1)
+        self.run_for(LEASE_S - 2, renew=False)
+        self.assertTrue(self.lite.role.active)
+        self.run_for(2, renew=False)
+        self.assertFalse(self.lite.role.active)
+        self.assertFalse(self.lite._was_active)  # and his log is put away
+
+    def test_no_heavy_library_is_needed(self):
+        code = ("import sys\n"
+                "class B:\n"
+                " def find_spec(self,n,p=None,t=None):\n"
+                "  if n.split('.')[0] in {'cv2','torch','onnxruntime','sounddevice','faster_whisper',"
+                "'kokoro_onnx','transformers'}: raise ImportError('blocked '+n)\n"
+                "sys.meta_path.insert(0,B())\n"
+                "import lite, tablet.hub, tablet.server\n"
+                "from presence.state import led_on\n")
+        got = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr[-400:])
+
+
+class ActiveTests(LiteCase):
+    def test_he_answers_as_himself(self):
+        self.lite.handover.receive(StandbyTests.other(self).export())
+        self.role()
+        self.type("what's my cat called?")
+        self.run_for(1)
+        self.assertEqual(self.said[-1], "Sure thing.")
+        sent = self.client.calls[0]["messages"]
+        self.assertIn("He likes tea.", sent[0]["content"])
+        self.assertIn(lite_mod.LITE_PROMPT, sent[0]["content"])
+        self.assertIn("[Earlier, on the workstation,", sent[1]["content"])
+        self.assertEqual(tools.current_mode(), "focus")  # as the workstation's was left
+        names = {t["function"]["name"] for t in self.client.calls[0]["tools"]}
+        self.assertIn("desk_add", names)
+        self.assertIn("power_strip_switch", names)
+        for absent in ("play_music", "music_control", "look", "apps", "send_screenshot", "claude_usage",
+                       "whiteboard", "dummy", "dummy_power", "show_on_tablet", "take_break"):
+            self.assertNotIn(absent, names)
+        self.assertIn("needs the workstation", self.lite._run_tool("look", "{}"))
+
+    def test_a_forced_call_is_only_for_what_he_has(self):
+        self.role()
+        for text in ("play some jazz", "look at my screen", "wake up dummy"):
+            self.type(text)
+        self.run_for(1)
+        self.assertEqual(len(self.client.calls), 3)
+        self.assertTrue(all(c.get("tool_choice") in (None, "auto") for c in self.client.calls))
+
+    def test_the_cards_are_there_before_he_has_read_them(self):
+        home = {"led": None, "outlets": {"lamp": True, "dummy": True}}
+        self.role(cards={"home": home, "todo": {"total": 0, "items": []}, "agents": [1], "printer": {"state": "x"}})
+        snap = self.lite.hub.snapshot()
+        self.assertEqual(snap["cards"]["home"], home)
+        self.assertIn("home", snap["stale"])
+        self.assertNotIn("agents", snap["cards"])
+        self.assertNotIn("dummy", snap["cards"])
+        self.lite.hub.refresh()
+        self.assertNotIn("home", self.lite.hub.snapshot()["stale"])
+
+    def test_going_to_standby_lets_the_answer_finish(self):
+        def answer(kw):
+            self.role(active=False)
+            return iter([text_chunk("[neutral] Still here.")])
+        self.client.responder = answer
+        self.role()
+        self.type("hi")
+        self.run_for(1)
+        self.assertEqual(self.said, ["Still here."])
+        self.assertEqual(self.lite.handover.export()["chat"][-1]["text"], "Still here.")
+        self.assertFalse(self.lite._was_active)
+
+    def test_dummys_outlet_stays_on(self):
+        strip = self.lite.power
+        for outlet, off in (("dummy", False), ("Dummy ", "off"), ("all", False), ("dummy", "false")):
+            self.assertEqual(json.loads(strip.switch(outlet, off)), {"error": KEEP_DUMMY_ON})
+        self.assertEqual(self.strip_calls, [])
+        for outlet, on in (("dummy", True), ("lamp", False), ("all", "on")):
+            self.assertNotIn("error", json.loads(strip.switch(outlet, on)))
+        self.assertIsInstance(strip, GuardedStrip)
+        self.role()
+        self.lite.hub.refresh()
+        self.lite.hub.switch("dummy", False)  # from the board's POWER panel
+        for _ in range(100):
+            if self.lite.hub.snapshot()["cards"]["strip"]["error"]:
+                break
+            time.sleep(0.02)
+        self.assertIn("stays on", json.dumps(self.lite.hub.snapshot()["cards"]["strip"]["error"]))
+        self.assertNotIn(["off", "dummy"], self.strip_calls)
+
+
+class TellingTests(LiteCase):
+    REMINDER = {"id": "t-1", "text": "call the dentist", "remind": "2026-12-22 13:30", "project": None}
+
+    def announced(self):
+        return [c["messages"][-1]["content"] for c in self.client.calls]
+
+    def test_held_while_the_screensaver_is_on_then_told_once_together(self):
+        self.make(items=[self.REMINDER])
+        self.role(here=False)
+        self.printer.on_event(FINISHED)
+        self.run_for(300)
+        self.assertEqual(self.client.calls, [])
+        self.assertFalse(self.printer.told.has("J1", "finished"))
+        self.assertEqual(self.lite.handover.export()["told"], {"prints": {}, "reminders": {}})
+        self.role(here=True)
+        self.run_for(3)
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertIn("gripper_v3", self.announced()[0])
+        self.assertIn("call the dentist", self.announced()[0])
+        self.assertNotIn("while he was out", self.announced()[0])
+        self.assertEqual(self.lite.handover.export()["told"],
+                         {"prints": {"J1": ["finished"]}, "reminders": {"t-1": "2026-12-22 13:30"}})
+        self.run_for(300)
+        self.assertEqual(len(self.client.calls), 1)
+
+    def test_live_news_is_told_as_it_happens(self):
+        self.role()
+        self.run_for(5)
+        self.printer.on_event(FINISHED)
+        self.run_for(2)
+        self.assertEqual(self.said, ["Sure thing."])
+
+    def test_the_screensaver_coming_on_before_the_line_is_out_keeps_it_untold(self):
+        def answer(kw):
+            self.role(here=False)
+            return iter([text_chunk("[neutral] Print's done.")])
+        self.client.responder = answer
+        self.role()
+        self.printer.on_event(FINISHED)
+        self.run_for(2)
+        self.assertFalse(self.printer.told.has("J1", "finished"))
+        self.client.responder = lambda kw: iter([text_chunk("[neutral] Print's done.")])
+        self.role(here=True)
+        self.run_for(2)
+        self.assertTrue(self.printer.told.has("J1", "finished"))
+
+    def test_an_unplanned_takeover_waits_a_minute(self):
+        self.printer.on_event(FINISHED)
+        self.role(planned=False)
+        self.run_for(QUIET_S - 1)
+        self.assertEqual(self.client.calls, [])
+        self.type("hi")  # him it answers at once
+        self.run_for(0.5)
+        self.assertEqual(len(self.client.calls), 1)
+        self.run_for(3)
+        self.assertEqual(len(self.client.calls), 2)
+
+    def test_told_by_the_workstation_is_not_told_again(self):
+        self.printer.on_event(FINISHED)
+        there = Told(self.data / "there.json")
+        there.add("J1", "finished")
+        self.run_for(1)
+        self.lite.handover.receive(Handover(mode=lambda: "banter", effort=lambda: "none", told=there).export())
+        self.role()
+        self.run_for(60)
+        self.assertEqual(self.client.calls, [])
+
+    def test_a_pause_since_resumed_is_old_news(self):
+        self.role(here=False)
+        self.printer.on_event(Event("paused", "J1", "gripper_v3", 40, "out of filament"))
+        self.run_for(10)
+        self.printer.state = "printing"
+        self.role(here=True)
+        self.run_for(10)
+        self.assertEqual(self.client.calls, [])
+
+    def test_without_the_model_he_still_says_it_once(self):
+        def down(kw):
+            raise ConnectionError("no Mac")
+        self.client.responder = down
+        self.role()
+        self.printer.on_event(FINISHED)
+        self.run_for(400)
+        self.assertEqual(len(self.said), 2, self.said)  # that the model is out of reach, and the news
+        self.assertEqual(self.said[-1], "The 3D printer finished gripper_v3.")
+        self.assertTrue(self.printer.told.has("J1", "finished"))
+
+
+class RouteTests(LiteCase):
+    def call(self, method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.lite.tablet.port, timeout=10)
+        conn.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        data = json.loads(resp.read())
+        conn.close()
+        return resp.status, data
+
+    def test_as_hub_server_uses_him(self):
+        self.lite.tablet.start("127.0.0.1", 0)
+        self.addCleanup(self.lite.tablet.stop)
+        typed = {"type": "user_text", "text": "hi"}
+        self.assertEqual(self.call("POST", "/api/tablet/hub/ui", typed)[0], 409)
+        self.assertEqual(self.call("POST", "/api/tablet/hub/role", {"active": "yes", "here": True})[0], 400)
+        self.assertEqual(self.call("POST", "/api/tablet/hub/role", {"active": True, "here": True, "planned": True}),
+                         (200, {"ok": True, "active": True}))
+        self.assertEqual(self.call("POST", "/api/tablet/hub/ui", typed)[0], 200)
+        self.assertEqual(self.call("GET", "/api/tablet/hub/handover")[0], 200)
+        self.lite.hub.on_role = None  # the workstation's Appy has no role to be given
+        self.assertEqual(self.call("POST", "/api/tablet/hub/role", {"active": True, "here": True})[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

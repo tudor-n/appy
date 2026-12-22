@@ -1,0 +1,11 @@
+# The lite Appy on the lab board's laptop (lite.py): no torch, OpenCV, onnxruntime or sound
+openai
+python-dotenv
+fastapi
+uvicorn
+httpx
+numpy
+rapidfuzz
+jellyfish
+jeepney
+paho-mqtt>=2.0
