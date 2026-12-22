@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.14
+- On the lab TV your music and the board's own sounds play at the same time, and the board's volume bar sets both.
+
 ## jv4.7.13
 - Your music goes along when the lab board switches between you and the lite you: the same song, from about where it was. Paused stays paused, and "resume" plays it.
 

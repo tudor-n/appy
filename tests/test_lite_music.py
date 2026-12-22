@@ -193,6 +193,19 @@ class TvTests(unittest.TestCase):
             (self.root / f"card0/eld#0.{i}").write_text(f"monitor_present\t\t{there}\n")
         self.assertEqual(tv_output(self.root), ("plughw:0,10", 0))
 
+    def test_the_boards_shared_output_when_it_works(self):
+        rc, tried = self.root / "asoundrc", []
+        works = lambda name: tried.append(name) or True
+        self.assertIsNone(lite_music.shared_output(rc, works))
+        rc.write_text("pcm.other { }")
+        self.assertIsNone(lite_music.shared_output(rc, works))
+        self.assertEqual(tried, [])
+        rc.write_text("pcm.labhub {\n  type plug\n}\n")
+        self.assertEqual(lite_music.shared_output(rc, works), "labhub")
+        self.assertIsNone(lite_music.shared_output(rc, lambda name: False))
+        capture_stdout(self)
+        self.assertFalse(lite_music.pcm_opens("no-such-output"))
+
     def test_off_until_its_set_up(self):
         out = capture_stdout(self)
         with mock.patch.object(lite_music, "BackgroundPlayer", lambda **kw: SimpleNamespace(
