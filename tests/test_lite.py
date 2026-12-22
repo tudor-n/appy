@@ -190,7 +190,7 @@ class ActiveTests(LiteCase):
         sent = self.client.calls[0]["messages"]
         self.assertIn("He likes tea.", sent[0]["content"])
         self.assertIn(lite_mod.lite_prompt(False), sent[0]["content"])
-        self.assertIn("[Earlier, on the workstation,", sent[1]["content"])
+        self.assertIn("[Earlier, on the workstation: a record", sent[1]["content"])
         self.assertEqual(tools.current_mode(), "focus")  # as the workstation's was left
         names = {t["function"]["name"] for t in self.client.calls[0]["tools"]}
         self.assertIn("desk_add", names)
@@ -432,7 +432,7 @@ class StintTests(LiteCase):
             self.lite.step()
         self.assertEqual(self.client.calls, [])
         self.assertLess(self.lite.agent.context_tokens(), self.lite.agent.compact_at)
-        self.assertIn("line 29", self.lite.agent.messages[-1]["content"])
+        self.assertIn("line 29", self.lite.agent.messages[-2]["content"])
         self.assertEqual([m["role"] for m in self.lite.agent.messages[:3]], ["system", "user", "assistant"])
 
     def test_after_a_stint_standby_is_quiet_and_its_cards_old(self):
