@@ -51,11 +51,17 @@ class AlsaOut:
             self._lib = lib = ctypes.CDLL("libasound.so.2")
         except OSError as exc:
             raise NoOutput(str(exc)) from exc
-        self._rate = rate
+        self._rate, self._tail_s = rate, TAIL_S
         p, self._pcm = ctypes.c_void_p, ctypes.c_void_p()
         lib.snd_pcm_open.argtypes = [p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
-        lib.snd_pcm_set_params.argtypes = [p, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
-                                           ctypes.c_int, ctypes.c_uint]
+        lib.snd_pcm_hw_params_malloc.argtypes = [p]
+        lib.snd_pcm_hw_params_free.argtypes = [p]
+        lib.snd_pcm_hw_params_any.argtypes = lib.snd_pcm_hw_params.argtypes = [p, p]
+        for fn in ("rate_resample", "access", "format", "channels"):
+            getattr(lib, f"snd_pcm_hw_params_set_{fn}").argtypes = [p, p, ctypes.c_uint]
+        lib.snd_pcm_hw_params_set_rate.argtypes = [p, p, ctypes.c_uint, ctypes.c_int]
+        lib.snd_pcm_hw_params_set_buffer_time_near.argtypes = [p, p, p, p]
+        lib.snd_pcm_hw_params_get_buffer_size.argtypes = [p, p]
         lib.snd_pcm_writei.argtypes, lib.snd_pcm_writei.restype = [p, ctypes.c_char_p, ctypes.c_ulong], ctypes.c_long
         lib.snd_pcm_recover.argtypes = [p, ctypes.c_int, ctypes.c_int]
         lib.snd_pcm_nonblock.argtypes = [p, ctypes.c_int]
@@ -65,10 +71,35 @@ class AlsaOut:
         if (err := lib.snd_pcm_open(ctypes.byref(self._pcm), name.encode(), 0, 1)) < 0:
             raise NoOutput(f"{name} doesn't open (error {err})")
         lib.snd_pcm_nonblock(self._pcm, 0)
-        # S16_LE, interleaved, mono, resampled if need be
-        if (err := lib.snd_pcm_set_params(self._pcm, 2, 3, 1, rate, 1, LATENCY_US)) < 0:
+        if (err := self._set_up(rate)) < 0:
             lib.snd_pcm_close(self._pcm)
             raise NoOutput(f"{name} doesn't take this sound (error {err})")
+
+    def _set_up(self, rate: int) -> int:
+        """Not snd_pcm_set_params: it wants a say in the period, and the shared output (dmix), whose
+        period and buffer are fixed, refuses that ("Unable to get period size", on the lab's TV)."""
+        lib, pcm, hw = self._lib, self._pcm, ctypes.c_void_p()
+        if (err := lib.snd_pcm_hw_params_malloc(ctypes.byref(hw))) < 0:
+            return err
+        try:
+            for step in (lambda: lib.snd_pcm_hw_params_any(pcm, hw),
+                         lambda: lib.snd_pcm_hw_params_set_rate_resample(pcm, hw, 1),
+                         lambda: lib.snd_pcm_hw_params_set_access(pcm, hw, 3),   # interleaved
+                         lambda: lib.snd_pcm_hw_params_set_format(pcm, hw, 2),   # S16_LE
+                         lambda: lib.snd_pcm_hw_params_set_channels(pcm, hw, 1),
+                         lambda: lib.snd_pcm_hw_params_set_rate(pcm, hw, rate, 0)):
+                if (err := step()) < 0:
+                    return err
+            want = ctypes.c_uint(LATENCY_US)  # a wish: an output with a fixed buffer keeps its own
+            lib.snd_pcm_hw_params_set_buffer_time_near(pcm, hw, ctypes.byref(want), None)
+            if (err := lib.snd_pcm_hw_params(pcm, hw)) < 0:  # makes it ready too
+                return err
+            size = ctypes.c_ulong()
+            if lib.snd_pcm_hw_params_get_buffer_size(hw, ctypes.byref(size)) >= 0:
+                self._tail_s = max(TAIL_S, 1.5 * size.value / rate)
+            return 0
+        finally:
+            lib.snd_pcm_hw_params_free(hw)
 
     def write(self, pcm: bytes) -> None:
         while len(pcm) >= 2:
@@ -84,7 +115,7 @@ class AlsaOut:
         goes away. With this much silence taken in, what came before it has been played."""
         try:
             if not now:
-                self.write(b"\0\0" * int(self._rate * TAIL_S))
+                self.write(b"\0\0" * int(self._rate * self._tail_s))
         finally:
             self._lib.snd_pcm_drop(self._pcm)
             self._lib.snd_pcm_close(self._pcm)
