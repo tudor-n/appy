@@ -904,6 +904,26 @@ curl -X POST -H "Authorization: Bearer $MEMORY_TOKEN" $MEMORY_URL/undo   # undo 
 Set `APPY_DUMP_PROMPT=1` to write the exact system prompt of a run to `<session>.prompt.txt` next
 to its log.
 
+### The lite Appy's voice
+
+The lite Appy on the lab board gets the same Kokoro voice, made on the Mac mini: the board's laptop is
+too slow for it (1.2 to 1.7 s of work per second of speech; the Mac takes about 0.3). `appy_voice/` is a
+service of its own on port 8766, apart from the memory service: a sentence in, the audio out. It runs on
+the Mac's CPU, so it takes none of the model's GPU allowance.
+
+The voice (about 0.8 GB on the Mac) is in memory only while someone holds it: a minute after the last
+`/hold` or `/speak` its process ends. If macOS reports memory pressure it goes at once and stays away for
+a minute; the service then answers 503, and whoever asked shows the text only.
+
+```sh
+appy_voice/deploy/deploy.sh        # on the workstation, in Appy's folder: install or update it
+ssh macmini tail -f appy-voice/service.log    # loaded, unloaded and why; never what he says
+```
+
+The first run copies Kokoro's two files (about 350 MB), makes the service's key and adds
+`LITE_VOICE_URL` and `LITE_VOICE_TOKEN` to `.env`. The service listens on `MEMORY_URL`'s address, the
+Mac's Tailscale one.
+
 ### Learning from conversations (the consolidator)
 
 You don't have to say "remember". After a session's log reaches the Mac, the memory service
