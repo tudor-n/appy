@@ -494,6 +494,55 @@ class StintTests(LiteCase):
         self.run_for(1)
         self.assertIsNone(self.lite.ui.last_desk)
 
+    def wait_for(self, what):
+        end = time.monotonic() + 5
+        while not what() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(what())
+
+    def test_a_saved_memory_can_be_undone_from_the_board(self):
+        replies = {"/remember": {"slug": "core", "line": "- He has a cat.", "commit": "abc"},
+                   "/undo": {"undone": "memory: He has a cat.", "slug": "core", "removed": ["He has a cat."],
+                             "commit": "def"},
+                   "/proposals": {"items": []}, "/changes": {"head": "abc", "items": []}}
+        answer, sent = self.http._answer, []
+
+        def reply(method, path, **kw):
+            got = answer(method, path, **kw)
+            sent.append((path, kw.get("json")))
+            body = replies.get(path)
+            return SimpleNamespace(**{**vars(got), "json": lambda: body}) if body else got
+        self.http._answer = reply
+        pills = []
+        self.lite.ui.add_tap(lambda m: m.get("type") == "memory_committed" and pills.append((m["kind"], m["commit"])))
+        self.role()
+        self.run_for(1)
+        self.lite._tool_card("memory_remember", self.lite._run_tool("memory_remember", '{"text": "He has a cat."}'))
+        self.assertEqual(pills, [("remember", "abc")])
+        self.lite.hub.feed.act({"type": "memory_undo", "commits": ["abc"]})
+        self.wait_for(lambda: len(pills) == 2)
+        self.assertEqual(pills[1], ("undo", "def"))
+        self.assertIn(("/undo", {"expect": "abc"}), sent)
+        self.wait_for(lambda: self.lite.agent._memory_notes)
+        self.type("do I have a cat?")
+        self.run_for(1)
+        self.assertIn("no longer says: He has a cat.", self.client.calls[-1]["messages"][-1]["content"])
+
+    def test_the_memory_review_runs_only_during_a_stint(self):
+        self.role()
+        self.run_for(1)
+        first = self.lite.review
+        self.assertTrue(first._thread.is_alive())
+        self.role(active=False)
+        self.run_for(1)
+        self.assertIsNone(self.lite.review)
+        first._thread.join(5)
+        self.assertFalse(first._thread.is_alive())
+        self.role()
+        self.run_for(1)
+        self.assertIsNot(self.lite.review, first)
+        self.lite._put_away()
+
     def test_print_news_kept_here_goes_to_the_workstation(self):
         self.role(here=False)
         self.printer.on_event(FINISHED)

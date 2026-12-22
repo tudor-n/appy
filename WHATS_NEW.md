@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.8
+- On the lab board without the workstation, what you save to memory has its Undo too, and the review card for what was learned works there.
+
 ## jv4.7.7
 - When the power strip drops off the Wi-Fi, the rest of the lab board keeps updating, and the sockets keep their last known state instead of going blank. After a tap, a socket no longer jumps back for a moment.
 
