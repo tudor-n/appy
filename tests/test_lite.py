@@ -206,6 +206,17 @@ class StandbyTests(LiteCase):
         self.assertEqual(got.returncode, 0, got.stderr[-400:])
 
 
+class HandwritingTests(LiteCase):
+    def test_he_reads_the_boards_handwriting(self):
+        reader = self.lite.hub.reader
+        self.assertIs(reader.client, self.client)
+        self.assertEqual((reader.model, reader.hints()), ("m", ""))  # no music here: no library
+
+    def test_with_music_his_artists_go_along(self):
+        self.lite.music = SimpleNamespace(library=SimpleNamespace(artists=lambda: ["The xx", "AC/DC"]))
+        self.assertEqual(self.lite.hub.reader.hints(), "The xx, AC/DC")
+
+
 class ActiveTests(LiteCase):
     def test_he_answers_as_himself(self):
         self.lite.handover.receive(StandbyTests.other(self).export())

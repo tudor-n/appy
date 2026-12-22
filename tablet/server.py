@@ -13,12 +13,13 @@ What a client may reach (guard()):
 - A request with an Origin must come from this page's own origin, and every POST must be JSON:
   a web page elsewhere can neither read nor send to it (a cross-origin JSON POST needs a CORS
   preflight, which is never approved). The one exception is PNG_POSTS, the smartboard's page
-  coming back: `image/png` only (also never sent cross-origin without a preflight), at most
-  screenshots.library.PAGE_MAX bytes (413 before the body is read).
+  coming back and handwriting to read: `image/png` only (also never sent cross-origin without a preflight), at most
+  screenshots.library.PAGE_MAX (handwriting.READ_MAX) bytes (413 before the body is read).
 
 The Lab Hub's smartboard (screenshots/): GET /api/tablet/hub/pictures/<id>[/thumb] (a picture
 pushed to it, PNG; its thumb, JPEG), POST /api/tablet/hub/smartboard/ack {"ids", "reason"?},
 POST /api/tablet/hub/smartboard/page (the PNG): 404 while the smartboard isn't set up.
+POST /api/tablet/hub/read (a PNG of handwriting) -> {"text"} (handwriting.py).
 Its 3D model (bambu_model.py): GET /api/tablet/hub/model/<id>, a binary STL.
 """
 from __future__ import annotations
@@ -45,8 +46,8 @@ WAIT_S = 25.0
 HANDOVER_WAIT_S = 4.0  # short: it is also how the board notices Appy is gone
 REQUEST_WAIT_MAX_S = 60.0
 BODY_MAX = 64 * 1024
-# POSTs whose body is a PNG, not JSON: the smartboard's page coming back
-PNG_POSTS = ("/api/tablet/hub/smartboard/page",)
+# POSTs whose body is a PNG, not JSON: the smartboard's page coming back, handwriting to read
+PNG_POSTS = ("/api/tablet/hub/smartboard/page", "/api/tablet/hub/read")
 
 
 class _Answered(Exception):
@@ -304,6 +305,16 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, {"request": req})
         if self.command != "POST":
             raise KeyError(path)
+        if path == "/api/tablet/hub/read":  # handwriting on the board: a PNG, not JSON
+            from handwriting import READ_MAX, ReadError
+            png = self._raw_body(READ_MAX)
+            if t.lab_hub is None:
+                raise KeyError(path)
+            try:
+                return self._json(200, {"text": t.lab_hub.read_ink(png)})
+            except ReadError as exc:
+                print(f"[tablet] handwriting: {exc}")
+                return self._error(502, "couldn't read it")
         if path in PNG_POSTS:  # the smartboard's page: a PNG, not JSON
             from screenshots.library import PAGE_MAX  # here: the server doesn't load OpenCV at import
             png = self._raw_body(PAGE_MAX)
