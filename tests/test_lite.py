@@ -209,6 +209,24 @@ class ActiveTests(LiteCase):
                 self.run_for(1)
             self.assertEqual(self.client.calls[before].get("tool_choice") == "required", forced, name)
 
+    def test_he_never_pretends_to_play_music(self):
+        self.role()
+        for text in ("play my liked songs", "play some music", "play Creep by Radiohead"):
+            self.type(text)
+            self.run_for(1)
+            self.assertEqual(self.said[-1], lite_mod.NO_MUSIC, text)
+        self.assertEqual(self.client.calls, [])  # nobody to claim it plays
+        self.assertEqual(self.lite.agent.messages[-1]["content"], lite_mod.NO_MUSIC)
+        self.assertEqual(self.lite.status.state, "idle")
+        for text, told in (("get the music going again", True), ("skip this one", True), ("put on some jazz", True),
+                           ("what's playing?", True), ("how's the printer?", False),
+                           ("add solder to my list", False)):
+            before = len(self.client.calls)
+            self.type(text)
+            self.run_for(1)
+            sent = self.client.calls[before]["messages"][-1]["content"]
+            self.assertEqual(lite_mod.NO_MUSIC_HINT in sent, told, text)
+
     def test_the_cards_are_there_before_he_has_read_them(self):
         home = {"led": None, "outlets": {"lamp": True, "dummy": True}}
         self.role(cards={"home": home, "todo": {"total": 0, "items": []}, "agents": [1], "printer": {"state": "x"}})
