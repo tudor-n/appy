@@ -1,0 +1,44 @@
+# The workstation's figures for the Lab Hub's board while Appy is off (workstation_stats.py). A user
+# unit: lab-hub's lite-stats.sh puts it in ~/.config/systemd/user (with the checkout's path, when that
+# isn't ~/dev/appy-main) and starts it.
+[Unit]
+Description=This machine's figures for the Lab Hub (Appy)
+
+[Service]
+# the system's Python: only the standard library is needed. -B: writes no __pycache__
+ExecStart=/usr/bin/python3 -B %h/dev/appy-main/workstation_stats.py
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=10
+UMask=0077
+Nice=10
+TasksMax=32
+MemoryMax=200M
+
+# The home folder is empty but for the two files of code and the token
+ProtectHome=tmpfs
+BindReadOnlyPaths=%h/dev/appy-main/workstation_stats.py %h/dev/appy-main/lab_hosts.py
+BindReadOnlyPaths=%h/.config/appy/stats-token
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateIPC=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Not here: PrivateDevices (nvidia-smi needs /dev/nvidia*), ProcSubset=pid (it hides /proc/stat), and
+# IPAddressAllow (a user unit can't have it: the program looks at the address itself)
+
+[Install]
+WantedBy=default.target
