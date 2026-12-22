@@ -54,13 +54,15 @@ def _when(remind: str, now: datetime) -> str:
     return f"{day} {clock}".strip()
 
 
+def reminder_lines(due: list[tuple[str, str | None, str]], now: datetime) -> list[str]:
+    return [f"- {text} ({f'{project}; ' if project else ''}{_when(remind, now)})"
+            for text, project, remind in due]
+
+
 def alarm_turn(due: list[tuple[str, str | None, str]], now: datetime, mode: str) -> str:
     """What Appy is told: the reminders (text, project, remind) that are due. In focus mode,
     one short line."""
-    lines = []
-    for text, project, remind in due:
-        where = f"{project}; " if project else ""
-        lines.append(f"- {text} ({where}{_when(remind, now)})")
+    lines = reminder_lines(due, now)
     how = ("One short line, plain (it's focus mode): say what he wanted to do."
            if mode == "focus" else
            "Remind him in one short line (two at most for several), like a friend would, in "
@@ -104,13 +106,19 @@ class Alarms:
 
     def check(self) -> None:
         """One look: queue a turn for the reminders that are due, if Appy may speak."""
+        if due := self.take():
+            self._queue(alarm_turn(due, self._clock(), self._mode()))
+
+    def take(self) -> list[tuple[str, str | None, str]]:
+        """The reminders that are due now, (text, project, remind) each, if Appy may speak. They
+        count as queued until `result`."""
         try:
             data = self._agenda()
         except Exception as exc:
             print(f"[alarms] agenda unavailable ({type(exc).__name__})")
-            return
+            return []
         if not isinstance(data, dict) or "items" not in data:
-            return
+            return []
         now = self._clock()
         with self._lock:
             queued = {k: v for batch in self._queued for k, v in batch.items()}
@@ -137,11 +145,10 @@ class Alarms:
                 self._fired = fired
                 self._save()
             if not due or not self._is_present():  # banter and focus alike (Tudor, 12 Dec)
-                return
+                return []
             due.sort(key=lambda i: _due_at(i["remind"]))
             self._queued.append({str(i["id"]): i["remind"] for i in due})
-        self._queue(alarm_turn([(i.get("text", ""), i.get("project"), i["remind"]) for i in due],
-                               now, self._mode()))
+        return [(i.get("text", ""), i.get("project"), i["remind"]) for i in due]
 
     def result(self, said: bool) -> None:
         """main.py: the oldest queued alarm turn was said (with a reply), or not (an LLM error,

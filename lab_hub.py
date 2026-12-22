@@ -99,6 +99,7 @@ class UiFeed:
         self._history: deque[dict] = deque(maxlen=HISTORY_KEEP)
         # Board-only messages a reset repeats (screenshots.smartboard.Smartboard.pending)
         self.board_replay: Callable[[], list[dict]] | None = None
+        self.allow: Callable[[], None] = lambda: None  # raises LookupError: the lite Appy on standby
 
     def on_ui(self, payload: dict) -> None:  # a UiBridge tap
         if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
@@ -168,6 +169,7 @@ class UiFeed:
         """A click on the board, as the overlay would send it."""
         if not isinstance(message, dict) or message.get("type") not in UI_ACTIONS:
             raise ValueError("not something the board can send")
+        self.allow()
         self.bridge.handle(message, source="hub")
 
 
@@ -191,6 +193,12 @@ class LabHub:
         self._thread: threading.Thread | None = None
         self.feed: UiFeed | None = None          # set by main.py (the overlay's twin)
         self.handover = None                     # a handover.Handover, set by main.py: its routes
+        # The lite Appy's (lite.py), left alone by main.py: `on_role(body)` is hub-server telling
+        # him whether he's the board's Appy; `gate(source)` whether a source may be read now;
+        # `allow()` raises LookupError when a switch isn't his to flip
+        self.on_role: Callable[[dict], dict] | None = None
+        self.gate: Callable[[str], bool] = lambda name: True
+        self.allow: Callable[[], None] = lambda: None
         self._switcher: Callable[[str, bool], None] | None = None
         self._switching: dict[str, dict] = {}    # name -> {"on", "since"}
         self._switch_error: dict | None = None
@@ -289,6 +297,7 @@ class LabHub:
             raise ValueError("no switch by that name")
         if not isinstance(on, bool):
             raise ValueError("on must be true or false")
+        self.allow()
         with self._cond:
             if name in self._switching:
                 raise LookupError(f"{name} is still switching")
@@ -426,11 +435,26 @@ class LabHub:
         """One more card, read like the others (screenshots' `pictures`, added after build)."""
         self._sources = self._sources + [Source(name, read, every_s)]
 
+    def drop_source(self, name: str) -> None:
+        """A card this Appy can't fill (the lite one has no Dummy)."""
+        self._sources = [s for s in self._sources if s.name != name]
+
+    def seed(self, name: str, value) -> None:
+        """A card's last value from the other Appy: shown, and `stale` until this one's own first
+        good read."""
+        for src in self._sources:
+            if src.name == name:
+                src.value, src.ok, src.good_at, src.read_at = value, False, round(self.clock()), 0.0
+                with self._cond:
+                    self._changed()
+
     def refresh(self, force: bool = False) -> None:
         """Reads every source that's due (all of them with `force`). The background thread
         calls this every TICK_S; tests call it directly."""
         changed = False
         for src in self._sources:
+            if not self.gate(src.name):
+                continue
             if not force and src.read_at and self.monotonic() - src.read_at < src.every_s:
                 continue
             src.read_at = self.monotonic()

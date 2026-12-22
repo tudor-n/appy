@@ -150,11 +150,21 @@ class PrinterNews:
         if asked:
             self._told.add(event.job, "asked")
 
-    def take_kept(self) -> str | None:
-        """The news kept while he was out, for the hello (then it's told)."""
+    def take_kept(self, current: bool = False) -> str | None:
+        """The news kept while he was out, for the hello (then it's told). `current` (the lite
+        Appy, who may keep it for hours): a pause since resumed or a failure that was a cancel is
+        dropped, and one too fresh to know stays for later."""
         with self._lock:
-            kept = list(self._kept.values())
-            self._kept.clear()
+            now, kept = self._clock(), []
+            for e in list(self._kept.values()):
+                if current and e.kind in ("paused", "failed"):
+                    if now - self._seen.get(e.job, now) < SETTLE_S:
+                        continue
+                    if self._outdated(e):
+                        del self._kept[e.job]
+                        continue
+                del self._kept[e.job]
+                kept.append(e)
             if not kept:
                 return None
             self._hello, self._hello_at = self._hello + kept, self._clock()
