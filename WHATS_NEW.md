@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.11
+- jv4.8.0 is called jv4.7.1 now, and you tell him what is new after it again.
+
 ## jv4.7.10
 - Your music on the lab TV starts at full volume: he turns it up and down with the TV's buttons.
 

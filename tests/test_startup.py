@@ -175,6 +175,14 @@ class StartsTests(unittest.TestCase):
         self.assertTrue(startup.mention_count(5, _Draw(0.50)))  # 1/3 + 0.2
         self.assertFalse(startup.mention_count(20, _Draw(0.76)))  # capped at 0.75
 
+    def test_a_renumbered_version_doesnt_hide_the_ones_after_it(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text('{"date": "2026-12-22", "count": 5, "announced_version": "jv4.8.0"}')
+        s = self.starts()
+        self.assertEqual(s.announced(), "jv4.7.1")
+        s.mark_announced("jv4.7.11")
+        self.assertEqual(self.starts().announced(), "jv4.7.11")
+
 
 class StartupTurnTests(unittest.TestCase):
     def setUp(self):
