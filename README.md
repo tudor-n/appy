@@ -359,7 +359,9 @@ behind his projects. It sits on the Mac next to memory, served by the same servi
 repo at `DESK_DIR` (default `~/appy-desk`; set it in the Mac's `~/appy-memory/.env`). Every
 change is a commit starting with `desk: ` that names the session. Appy gets two tools, `desk_add`
 and `desk`, and the project list in its system prompt; a project's spec is attached to your
-message when you name the project. It needs `MEMORY_URL`.
+message when you name the project. Under each project in that list, `latest:` lines give its two
+newest journal entries of the last 14 days, as they were when Appy started. "Read me the journal"
+reads that part even when the model's call leaves it out. It needs `MEMORY_URL`.
 
 The card is a panel on the overlay. Ask "show me Dummy's journal" or click a project row or tab
 to open it, and say "close it" to close it. It stays open until asked (no timeout, and a click
@@ -397,7 +399,8 @@ as one question that could close it. His first answer within 3 minutes is read i
 (`loose_ends.py`): "drop it" dismisses it on the Mac (and a task gets a hint to remove it),
 "done"/"fixed"/"sorted" (or a short yes, when the journal said it may be done) adds a hint to
 tick the task off or note it in the journal if his words say so, and "not yet", "don't forget
-it" or anything else changes nothing.
+it" or anything else leaves it open: it can come back after the 30 days an answered topic rests
+(see "Openers").
 
 ```sh
 git clone macmini:appy-desk /tmp/desk-copy
@@ -452,17 +455,20 @@ thing, picked in code, taking turns between the kinds: a journal win or event ("
 when..."), a journal or note line about a fix or change ("how's the hot glue holding up?"), an
 idea of his own on a note or spec line, something from long-term memory, or what's on in the
 room (with the usual offers). A thing brought up isn't brought up again for about 3 days, shared
-with the greeting seeds. Any voice the ear hears breaks the quiet (a call, a visitor), except
-while music plays: then only his turns do. Event lines can come in any 30 s pause: the music
-stopped 10 min ago and stayed off, the first quiet moment after 21:00 and after midnight, and
-Dummy or the USB ports on for an hour while he stays away from the workbench (the strip is read
-every 5 min). Two of these lines unanswered (3 min each) and he says one dry "I'll leave you to
-it" line, then none of them for an hour, or until Tudor speaks first. Remarks, "back" lines, the
-break nudge, hellos and printer news don't count and are never silenced. `APPY_OPENERS=0` turns
-openers and event lines off. The USB ports' things come from the strip: in
+with the greeting seeds (`~/.local/share/appy/greeting_seeds.json`). Once he answered it, it rests
+for 30 days, in greetings too: his next turn came within 3 minutes and called no tool but the desk's
+(a command isn't an answer, nor is a turn after another line of Appy's own). Settled lines (see
+"Loose ends") aren't brought up, except as a "remember when". Any voice the ear hears breaks the
+quiet (a call, a visitor), except while music plays: then only his turns do. Event lines can come in
+any 30 s pause: the music stopped 10 min ago and stayed off, the first quiet moment after 21:00 and
+after midnight, and Dummy or the USB ports on for an hour while he stays away from the workbench
+(the strip is read every 5 min). Two of these lines unanswered (3 min each) and he says one dry
+"I'll leave you to it" line, then none of them for an hour, or until Tudor speaks first. Remarks,
+"back" lines, the break nudge, hellos and printer news don't count and are never silenced.
+`APPY_OPENERS=0` turns openers and event lines off. The USB ports' things come from the strip: in
 `~/nedis-strip/config.toml`, the `usb` outlet's location after a ":" (`location = "all USB ports
-(one switch): Dummy's tablet charger and the magnifying glass light"`); offers then name them,
-and the desk can offer the USB ports too. `dev/check_openers.py` checks what the model says.
+(one switch): Dummy's tablet charger and the magnifying glass light"`); offers then name them, and
+the desk can offer the USB ports too. `dev/check_openers.py` checks what the model says.
 
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face

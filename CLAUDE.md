@@ -30,9 +30,19 @@ tagged `HEARING-WORKAROUND(respeaker)`.
 
 `claims.py` (`ClaimCheck`, the agent's `on_no_call`): after a turn of Tudor's with no tool call, a reply that sounds like "I did / I'll do it" is judged by the model in a side call on a background thread. One check at a time. It only logs for now (`claim` in the session log; `unbacked: null` is one that wasn't judged); `APPY_CLAIM_CHECK=0` turns it off. Only `main.py` wires it, not `lite.py`. A phrase it missed goes in `tests/test_claims.py`'s `LIVE` first.
 
+## What he knows about himself
+
+`self_block.py`: the `[You, right now]` block of the system prompt, for `main.py` (`at_start`) and `lite.py` (`self_block`): where he runs and what he does unasked, only what's switched on, and that it's finished. Standard library only (lite imports it). A new part of him that works without being asked gets a line there, behind its switch, and a case in `tests/test_self_block.py`.
+
+## Memory corrections
+
+`appy_memory/consolidator.py` keeps journal news out of the memory notes, but `correct` lets it replace or remove note lines it shows are no longer true: a model call of its own names the edits, code makes them (exact lines only, at most `MAX_EDITS` per piece of news, never a new line).
+
 ## Desk
 
-The desk (tasks, reminders, project notes): `desk_client.py` (HTTP client, `DESK_RULES`, the projects block), `desk_view.py` (the overlay card and pills), `desk_attach.py` (attaches a named project's spec to a message), `appy_memory/desk.py` and `appy_memory/desk_files.py` (the Mac-side store and file format).
+The desk (tasks, reminders, project notes): `desk_client.py` (HTTP client, `DESK_RULES`, the projects block), `desk_view.py` (the overlay card and pills), `desk_attach.py` (attaches a named project's spec to a message), `appy_memory/desk.py` and `appy_memory/desk_files.py` (the Mac-side store and file format). Each project's newest journal entries go under it in the prompt's project list (`DeskView.news`, the `latest:` lines), read when the prompt is built. A `desk` read that names no part gets the one his own words name (`tools.named_part`), else the spec.
+
+`appy_memory/threads.py` is the Mac's idle pass over each project's notes and journal: the loose ends, and the settled lines (what a later line or a release shows as built, fixed or replaced). One question proposes the settled pairs, a call of its own confirms each, and the verdicts are kept in `threads.json`. The release notes (`WHATS_NEW.md`, only for `RELEASES_FOR`) come from `startup.send_releases`, only from the launcher's checkout. `GET /desk/threads` gives `threads` and `settled`, `POST /desk/releases` takes the notes.
 
 ## 3D printer
 
@@ -67,7 +77,7 @@ Whiteboard capture (`whiteboard/`): `frames.py` (Dummy's full frame, else Appy's
 
 ## Presence
 
-Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and workbench cameras, sharing the workbench one with Dummy), `models.py` (YOLO person detector, YuNet/SFace faces), `tracker.py` (who is who across frames), `places.py` (desk, workbench, corner, out), `hub.py` (what Appy asks; a blind camera means "in the room"), `watcher.py` (the camera loop), `turns.py` (hello, bye, remark and break turns), `byes.py` (the ready-made bye lines), `remarks.py` (when a place remark or break nudge is due), `state.py` (what's on, for a remark's offer), `scene.py` (the hallway and furniture the detector takes for people), `setup.py` (`appy --setup-presence`). Tests never open a real camera.
+Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and workbench cameras, sharing the workbench one with Dummy), `models.py` (YOLO person detector, YuNet/SFace faces), `tracker.py` (who is who across frames), `places.py` (desk, workbench, corner, out), `hub.py` (what Appy asks; a blind camera means "in the room"), `watcher.py` (the camera loop), `turns.py` (hello, bye, remark and break turns), `byes.py` (the ready-made bye lines), `remarks.py` (when a place remark or break nudge is due), `openers.py` (when Appy starts a conversation, and which kind), `topics.py` (what about: settled lines are left out, except as a moment; `Answered`: a topic he answered rests 30 days, `GreetingSeeds.rest`, for the greetings too), `state.py` (what's on, for a remark's offer), `scene.py` (the hallway and furniture the detector takes for people), `setup.py` (`appy --setup-presence`). Tests never open a real camera.
 
 ## Screen sight
 
