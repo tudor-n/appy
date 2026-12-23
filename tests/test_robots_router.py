@@ -43,6 +43,10 @@ class StopWordTests(unittest.TestCase):
                           ("Dummy, stop! Dummy, stop!", "dummy"), ("fifi stop, stop fifi", "fifi")]:
             self.assertEqual(stop_target(text), who, text)
 
+    def test_everyone_wins_over_a_name(self):
+        for text in ("Dummy, stop everyone!", "everybody stop, Dummy", "fifi, all of you, freeze"):
+            self.assertEqual(stop_target(text), "all", text)
+
     def test_not_stops(self):
         for text in ["stop the music", "don't stop", "Dummy, pick up the pliers", "bus stop",
                      "can you stop playing this song", "stop reminding me", "unstoppable",

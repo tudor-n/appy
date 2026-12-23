@@ -17,7 +17,8 @@ name, at the same rank (**Tudor**). Voice recognition of Tudor comes after this 
 ## Non-goals
 
 - Voice ID, guests, mute: `2026-12-19-politeness-design.md` (still untracked in appy-main), next.
-- Direction of arrival, the board's LEDs, flashing firmware.
+- Direction of arrival, the board's LEDs, flashing firmware. (The LED ring was added after all, at
+  Tudor's request: `ring.py`.)
 - Deleting the music workaround: it switches itself off once echo cancelling works, and is deleted after
   that has held up with the Pebble V3s.
 - Appy falling silent when Tudor talks over him. He'll hear it and take it next; cutting himself short is

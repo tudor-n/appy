@@ -27,6 +27,7 @@ class FakePactl:
         self.next = 100
         self.calls = []
         self.broken = None  # an exception to raise instead of answering
+        self.muted = set()
         self.lost_load = False  # the next load works, but its answer never comes
 
     def __call__(self, cmd, **kwargs):
@@ -42,6 +43,9 @@ class FakePactl:
             out = "".join(f"{i}\t{rest}\n" for i, rest in self.modules.items())
         elif args == ["get-default-sink"]:
             out = self.default + "\n"
+        elif args[0] == "get-sink-mute":
+            assert kwargs["env"]["LC_ALL"] == "C"  # "Mute: yes" in any language
+            out = f"Mute: {'yes' if args[1] in self.muted else 'no'}\n"
         elif args[0] == "set-default-sink":
             self.default = args[1]
         elif args[0] == "load-module":
@@ -297,6 +301,36 @@ class EchoTests(unittest.TestCase):
         held.set()
         e.stop()
 
+    def test_a_muted_board_cancels_nothing_and_stays_muted(self):
+        for mode, default in (("copy", LAPTOP), ("copy", BOARD), ("board", LAPTOP)):
+            with self.subTest(mode=mode, default=default):
+                self.pactl = FakePactl(default)
+                self.pactl.muted.add(BOARD)
+                e = self.make(mode)
+                e.check()
+                self.assertFalse(e.active())
+                self.assertIn("muted", self.printed[-1])
+                self.pactl.muted.clear()  # he unmutes it
+                e.check()
+                self.assertTrue(e.active())
+                self.assertNotIn("muted", self.printed[-1])
+                self.assertEqual(self.pactl.did("set-sink-mute"), [])
+
+    def test_another_mic_in_use_is_said(self):
+        for mode in ("copy", "board"):
+            self.pactl = FakePactl()
+            self.hears = False
+            e = self.make(mode)
+            e.check()
+            e.check()
+            self.assertFalse(e.active())
+            self.assertIn("isn't the mic in use", self.printed[-1])
+            self.hears = True
+            e.check()
+            self.assertTrue(e.active())
+            self.assertNotIn("isn't the mic in use", self.printed[-1])
+        self.assertEqual(len(self.printed), 4)  # each said once
+
     # ---------- board mode ----------
     def test_board_mode_restores_the_old_default(self):
         e = self.make("board")
@@ -520,6 +554,7 @@ class ForwarderTests(unittest.TestCase):
 
         def heard_now(line, source):
             self.assertEqual(source, "voice")
+            self.assertEqual(line.began, began)  # what the stop is dated by
             if stop_target(line):
                 self.stops.append(line)
             return bool(stop_target(line))
@@ -531,6 +566,13 @@ class ForwarderTests(unittest.TestCase):
                             ("Stop the arm.", "I can stop the arm if you like.")]:
             self.assertEqual(self.sort(text, reply), text)
             self.assertEqual(self.stops, [text])
+
+    def test_an_error_in_the_sorting_loses_nothing(self):
+        with mock.patch("main.own_voice", side_effect=RuntimeError("bad")), \
+                mock.patch("main.stop_in", side_effect=RuntimeError("bad")):
+            self.assertEqual(self.sort("Dummy, wave", "Hello there."), "Dummy, wave")
+            self.assertEqual(self.sort("Dummy, stop!", "Hello there."), "Dummy, stop!")
+        self.assertEqual(self.stops, ["Dummy, stop!"])
 
     def test_a_stop_after_his_words_goes_out_and_on_alone(self):
         line = self.sort("The print is done in ten minutes, and the bed is cooling. Dummy, stop!",
@@ -714,6 +756,24 @@ class OverHimTests(unittest.TestCase):
         self.over.release_user()
         self.over.turn_over()
         self.assertEqual(self.calls, ["music", "quiet"])
+
+    def test_settled_never_goes_back(self):
+        # the ear's thread and the main loop both settle: an older one read `done` first
+        class Slow(int):
+            def __gt__(self, other):  # what max() asks
+                if threading.current_thread() is late:
+                    reading.set()
+                    go.wait(0.3)
+                return int(self) > other
+        reading, go = threading.Event(), threading.Event()
+        late = threading.Thread(target=lambda: self.over.settled(Slow(4)))
+        late.start()
+        self.assertTrue(reading.wait(5))
+        newer = threading.Thread(target=lambda: (self.over.settled(9), go.set()))
+        newer.start()
+        late.join(5)
+        newer.join(5)
+        self.assertEqual(self.over.done, 9)
 
     def test_with_the_ear_shut_as_always(self):
         self.ear.stayed_open, self.ear.utterance = False, 4  # the turn cut him off

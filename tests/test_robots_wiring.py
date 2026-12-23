@@ -339,6 +339,142 @@ class HeardNowTests(unittest.TestCase):
         self.assertTrue(r.heard_now("stop", "voice"))
 
 
+class Line(str):
+    """A line from the ear, with when he began saying it (hearing.Heard, without its imports)."""
+    began = None
+
+
+def said(text, began):
+    line = Line(text)
+    line.began = began
+    return line
+
+
+class SaidBeforeAStopTests(unittest.TestCase):
+    """A stop skips the turn queue; a line said before it, still waiting there, never moves a robot
+    after it."""
+
+    def setUp(self):
+        self.r, self.dummy, _, _, self.box = make("focus")
+        self.now = 100.0
+        self.r.clock = self.r.router.clock = lambda: self.now
+        self.fifi_said = []
+        self.r.fifi.link = type("L", (), {
+            "say": lambda _, text, **kw: self.fifi_said.append(text) or {"ok": True},
+            "stop": lambda _: {"ok": True}})()
+
+    def send(self, text, began, heard, now):
+        """As main does with a line taken off the queue at `now`."""
+        self.now = now
+        with unittest.mock.patch("builtins.print") as printed:
+            self.r.to_robot(self.r.route(text, "voice", heard, began), text, heard, began)
+        self.printed = " ".join(str(c.args[0]) for c in printed.call_args_list)
+
+    def stop(self, text, began, heard):
+        self.now = heard
+        self.assertTrue(self.r.heard_now(said(text, began), "voice"))
+
+    def test_a_line_said_before_the_stop_is_dropped(self):
+        for stop in ("Dummy, stop!", "stop", "everyone stop"):
+            self.setUp()
+            self.stop(stop, 105.0, 106.0)
+            self.send("Dummy, up", 100.0, 106.5, 107.0)  # transcribed after it, even
+            self.assertEqual(self.dummy.said, [], stop)
+            self.assertIn("Dummy, up", self.printed)
+            self.assertIn("stop", self.printed)
+
+    def test_a_line_said_after_the_stop_goes(self):
+        self.stop("Dummy, stop!", 105.0, 107.0)
+        self.send("Dummy, up", 106.2, 107.5, 107.6)  # begun while the stop was still transcribed
+        self.assertEqual(self.dummy.said, [("Dummy, up", True)])
+
+    def test_a_bare_stop_coming_off_the_queue_is_no_new_stop(self):
+        self.stop("stop", 105.0, 106.0)
+        self.now = 109.0
+        self.r.route("stop", "voice", 106.0, 105.0)
+        self.assertEqual(self.dummy.stopped, 2)  # sent again: fine
+        self.send("Dummy, up", 107.0, 108.0, 109.1)
+        self.assertEqual(self.dummy.said, [("Dummy, up", True)])
+
+    def test_a_stop_for_one_robot_leaves_the_others_line(self):
+        self.stop("Dummy, stop!", 105.0, 106.0)
+        self.send("fifi, come here", 104.0, 105.5, 106.5)
+        self.assertEqual(self.fifi_said, ["fifi, come here"])
+        self.stop("stop", 108.0, 109.0)
+        self.send("fifi, come here", 107.0, 108.5, 109.5)
+        self.assertEqual(self.fifi_said, ["fifi, come here"])
+
+    def test_an_older_stop_doesnt_take_back_a_newer_one(self):
+        self.stop("Dummy, stop!", 105.0, 106.0)
+        self.r.stop(["dummy"], 101.0)
+        self.send("Dummy, up", 103.0, 106.5, 107.0)
+        self.assertEqual(self.dummy.said, [])
+
+    def test_a_line_that_waited_too_long_is_dropped(self):
+        self.send("Dummy, up", 100.0, 102.0, 117.0)  # behind a long turn
+        self.assertEqual(self.dummy.said, [])
+        self.assertIn("Dummy, up", self.printed)
+        self.assertIn("15 s", self.printed)
+
+    def test_a_slow_whisper_is_not_waiting(self):
+        self.send("Dummy, up", 100.0, 109.0, 109.1)  # a long line, and seconds of transcribing
+        self.assertEqual(self.dummy.said, [("Dummy, up", True)])
+
+    def test_waiting_for_the_line_before_it_is_not_too_long(self):
+        from robots.link import TIMEOUT_S
+        self.send("Dummy, up", 100.0, 101.0, 101.0 + TIMEOUT_S + 0.5)  # a robot that didn't answer
+        self.assertEqual(self.dummy.said, [("Dummy, up", True)])
+
+    def test_a_dropped_wake_up_wakes_nobody(self):
+        self.dummy.say_answer = {"error": "Dummy isn't answering"}
+        self.stop("stop", 105.0, 106.0)
+        with unittest.mock.patch.object(self.r, "_start_wake") as wake:
+            self.send("Dummy, wake up", 100.0, 101.0, 107.0)
+        wake.assert_not_called()
+
+    # ---------- banter: what Appy's model asks for in a turn of his ----------
+    def test_a_request_from_a_line_said_before_a_stop_is_dropped(self):
+        self.box["mode"] = "banter"
+        for call in (lambda: self.r.tool_dummy("up"), lambda: self.r.tool_dummy_power(True),
+                     lambda: self.r.tool_dummy_power(False), lambda: self.r.tool_fifi("come here")):
+            self.now = 110.0
+            self.r.turn_started("tell them", "voice", 100.0)
+            self.stop("stop", 105.0, 106.0)  # before this turn, or while the model is still thinking
+            with unittest.mock.patch.object(self.r, "_start_wake") as wake, \
+                    unittest.mock.patch.object(self.dummy, "put_to_bed") as bed:
+                self.assertIn("said stop", json.loads(call())["error"])
+            wake.assert_not_called()
+            bed.assert_not_called()
+        self.assertEqual((self.dummy.said, self.fifi_said), ([], []))
+
+    def test_a_stop_while_the_request_waits_for_him_drops_it(self):
+        self.box["mode"] = "banter"
+        self.r.turn_started("tell dummy to go up", "voice", 100.0)
+
+        def wait_idle(seconds=0):
+            self.stop("stop", 105.0, 106.0)
+            return self.dummy.st
+        self.dummy.wait_idle = wait_idle
+        self.assertIn("said stop", json.loads(self.r.tool_dummy("up"))["error"])
+        self.assertEqual(self.dummy.said, [])
+
+    def test_stop_and_then_wave_in_one_turn_still_waves(self):
+        self.box["mode"] = "banter"
+        self.now = 102.0
+        self.r.turn_started("tell dummy to stop, then to wave", "voice", 100.0)
+        self.r.tool_dummy("stop")
+        self.r.tool_dummy("wave")
+        self.assertEqual((self.dummy.stopped, self.dummy.said), (1, [("wave", False)]))
+
+    def test_a_request_said_after_the_stop_goes(self):
+        self.box["mode"] = "banter"
+        self.stop("stop", 100.0, 101.0)
+        self.now = 104.0
+        self.r.turn_started("tell dummy to wave", "voice", 102.0)
+        self.r.tool_dummy("wave")
+        self.assertEqual(self.dummy.said, [("wave", False)])
+
+
 class TalkingTests(unittest.TestCase):
     def test_dummy_is_told_when_appy_talks_in_order(self):
         r, dummy, _, _, _ = make()
@@ -568,6 +704,9 @@ class MainWiringSourceTests(unittest.TestCase):
         self.assertIn('focus = tools.current_mode() == "focus"', src)
         self.assertIn("robots_too=focus", src)
         self.assertIn("robots.route(user_input, source, heard_at, began)", src)
+        self.assertIn("robots.to_robot(route, user_input, heard_at, began)", src)
+        self.assertIn("said_at = heard_at if began is None else began", src)
+        self.assertIn("robots.turn_started(user_input, source, said_at)", src)
 
     def test_the_lab_hub_gets_the_robots(self):
         import inspect
@@ -578,7 +717,7 @@ class MainWiringSourceTests(unittest.TestCase):
         import inspect
         import main
         src = inspect.getsource(main.main)
-        self.assertEqual(src.count("robots.turn_started(user_input, source)"), 2)  # his turns, self-started
+        self.assertEqual(src.count("robots.turn_started(user_input, source"), 2)  # his turns, self-started
         self.assertIn("robots.turn_done(agent.last_reply())", src)
         self.assertIn("robots.hint(user_input, source)", src)
         self.assertIn("presence.on_place(robots.place_changed)", src)

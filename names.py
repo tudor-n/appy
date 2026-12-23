@@ -49,8 +49,8 @@ _HAPPY_WORD = re.compile(r"\b(?:happy|abby)\b", re.IGNORECASE)
 _HAPPY_ALONE = re.compile(rf"{_LEAD}(?:happy|abby)\W*$", re.IGNORECASE)
 _WORD = re.compile(r"[\w']+")
 _EDGE = " \t\n,.!?;:-\u2026"  # what's left hanging where a name was taken out
-# the same after the name, where a "-" or "." may be a number's ("-30", ".5")
-_LEFT = re.compile(r"(?:[\s,!?;:\u2026]|\.{2,}|(?!-?\.?\d)[-.])*")
+# the same after the name, where a "-" or "." may be a number's ("-30", "- 30", ".5")
+_LEFT = re.compile(r"(?:[\s,!?;:\u2026]|\.{2,}|(?!(?:-\s*)?\.?\d)[-.])*")
 _HYPHEN_BEFORE = re.compile(r"[^\W\d]-$")
 _HYPHEN_AFTER = re.compile(r"-[^\W\d]")
 

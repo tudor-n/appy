@@ -27,6 +27,9 @@ CASES = [
     ("don't move Dummy", ("dummy", "Dummy, don't move", False)),
     # a number keeps its sign and its point
     ("Dummy, -30 degrees", ("dummy", "Dummy, -30 degrees", False)),
+    ("Dummy, - 30 degrees", ("dummy", "Dummy, - 30 degrees", False)),
+    ("Appy, - .5 more", ("appy", "- .5 more", False)),
+    ("Dummy. 30 degrees", ("dummy", "Dummy, 30 degrees", False)),
     ("Dummy -10", ("dummy", "Dummy, -10", False)),
     ("Dummy, .5 more", ("dummy", "Dummy, .5 more", False)),
     ("Dummy, -.5 more", ("dummy", "Dummy, -.5 more", False)),

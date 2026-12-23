@@ -239,7 +239,9 @@ it's for (see "Robots"). Design: `docs/superpowers/specs/2026-12-23-one-ear-desi
 
 **Which mic.** `MIC_DEVICE` if it's set and plugged in, else the ReSpeaker XVF3800 (the lab's mic
 array), else a Bluetooth mic, else the system default. Unplug the one in use and Appy moves to the
-next; plug the ReSpeaker (or `MIC_DEVICE`) back in and he returns to it. The ReSpeaker records two
+next; plug the ReSpeaker (or `MIC_DEVICE`) back in and he returns to it. A mic that's plugged in but
+sends nothing for 5 s is opened again. If Whisper fails three times in a row, Appy counts as not
+hearing until it works again, so Dummy's own mic takes over. The ReSpeaker records two
 channels that carry different audio, so Whisper gets one of them: `MIC_CHANNEL`, 0 (default) or 1.
 
 **Talking over him** (`APPY_ECHO_CANCEL`, for when the Pebble V3s arrive; not tried on real audio
@@ -253,8 +255,9 @@ yet). The ReSpeaker can take out of what it hears only what it's given to play:
 
 While it works, Appy keeps listening as he talks and the music workaround is off. A line that only
 repeats what he's saying is dropped, and a "stop" among his words still goes out. He doesn't fall
-silent when you talk over him: he takes your line next. If the ReSpeaker or the copy goes, the usual
-rules come back by themselves.
+silent when you talk over him: he takes your line next. If the ReSpeaker or the copy goes, or the
+ReSpeaker's output is muted (Appy doesn't unmute it), the usual rules come back by themselves; the
+log's `[echo]` lines say which it is.
 
 Quitting undoes it. If Appy is killed hard, in `board` mode the ReSpeaker stays the default output
 (`pactl set-default-sink <your speakers>` puts it back), and in `copy` mode the copy stays until
@@ -320,15 +323,20 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
   Dummy's job finishes (a talk-only "robot" turn). Picks he asks for need no "yes".
 - **Focus: everyone answers to their own name.** "Dummy, ..." goes straight to Dummy's own
   matcher, "fifi, ..." to fifi, "Appy, ..." to Appy, and a line naming nobody is ignored. A name
-  counts among the first three words or as the last one ("skip it, Appy"); of two, the first wins.
+  counts among the first three words or as the last one ("skip it, Appy"); of two, the first wins,
+  except in a stop: one that names both robots, or "everyone", stops them all. A pick you ask Dummy
+  for starts at once here too, with no "say yes" (through his own ear, without the ReSpeaker, that's
+  "Confirm picks" in his settings).
 - **No name needed just after.** Within 8 s of the last exchange a line is for whoever that was with:
   "yes please" after anything Appy says, "a bit more" after a line to Dummy (who takes only steps,
-  again, undo, faster, slower and stop that way). Just "Appy" and he listens for 8 s; just "Dummy"
-  and the next line gets the name put in front. Typed text is always Appy's, and in focus a spoken
-  "quit" needs his name, unless it follows him.
+  again, undo, faster, slower and stop that way, and only within 15 s of his last step). Just "Appy"
+  and he listens for 8 s; just "Dummy" and the next line gets the name put in front. Typed text is
+  always Appy's, and in focus a spoken "quit" needs his name, unless it follows him.
 - **Stop never waits for the model**: a named stop ("Dummy, stop") goes out at once and is
   nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music;
-  in focus only right after an exchange with Appy).
+  in focus only right after an exchange with Appy). What you asked a robot for before the stop and is
+  still waiting is dropped, in banter too, and so is a line for a robot that waited over 4 s behind
+  a turn of Appy's; the log says so.
 - **Two ears.** While the ReSpeaker is Appy's mic, Dummy's webcam mic (with a RobotArmControl that
   knows it) only acts on a stop and forwards nothing. Otherwise, while Appy is there, it forwards
   what it hears; a line both mics brought counts once, and what it hears while Appy talks is Appy

@@ -1,7 +1,7 @@
 """HEARING-WORKAROUND(respeaker): temporary rules for while the laptop mic hears the music.
 
-Until the ReSpeaker mic array (with its own echo cancellation) arrives, songs playing
-through the speakers leak into the mic: lyrics get transcribed as Tudor, and vocals can
+Until the ReSpeaker's echo cancelling (APPY_ECHO_CANCEL) has held up with the new speakers, songs
+playing through the speakers leak into the mic: lyrics get transcribed as Tudor, and vocals can
 hide the pause that ends his turn. With APPY_MIC_HEARS_MUSIC=1, and only while Riff is
 playing:
 - music commands are forced only for short messages (tools.music_call strict mode), so a

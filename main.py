@@ -6,7 +6,7 @@ import queue
 import random
 import signal
 import threading
-import time  # HEARING-WORKAROUND(respeaker): only for replied_at
+import time
 from datetime import date, datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -183,17 +183,22 @@ def listen_for_him(show, end, begun, seconds: float) -> threading.Timer:
 def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
     """A line from Appy's mic, the moment it's heard: what to queue, or None if it was only his
     own voice. A stop for the robots goes out here (`heard_now`, Robots.heard_now), and is never
-    taken for his voice; one said among his words is all that's queued of the line."""
-    if heard_now(spoken, "voice"):
-        return spoken
-    began = getattr(spoken, "began", None)
-    said = own_words.near(began)
-    if stop := stop_in(spoken, said, stop_target):
-        heard_now(stop, "voice")
-        return Heard(stop, began, getattr(spoken, "utterance", None))
-    if own_voice(spoken, said):
-        print("[hearing] that was me", flush=True)
-        return None
+    taken for his voice; one said among his words is all that's queued of the line. An error here
+    never ends the ear's thread: the line is queued as it was heard."""
+    try:
+        if heard_now(spoken, "voice"):
+            return spoken
+        began = getattr(spoken, "began", None)
+        said = own_words.near(began)
+        if stop := stop_in(spoken, said, stop_target):
+            stop = Heard(stop, began, getattr(spoken, "utterance", None))
+            heard_now(stop, "voice")
+            return stop
+        if own_voice(spoken, said):
+            print("[hearing] that was me", flush=True)
+            return None
+    except Exception as e:
+        print(f"[hearing] sorting {spoken!r} failed: {type(e).__name__}: {e}", flush=True)
     return spoken
 
 
@@ -205,9 +210,11 @@ class OverHim:
         """`release()` lets the music back up from Tudor's hold; `quiet()`: the turn is over."""
         self.ear, self.release, self.quiet = ear, release, quiet
         self.done = 0  # the newest utterance taken or thrown away
+        self._lock = threading.Lock()  # the ear's thread and the main loop both settle
 
     def settled(self, count: int | None) -> None:
-        self.done = max(self.done, count or 0)
+        with self._lock:
+            self.done = max(self.done, count or 0)
 
     def talking(self) -> bool:
         return self.ear.stayed_open and self.ear.utterance > self.done
@@ -910,7 +917,7 @@ def main():
             if spoken is None:
                 turn_queue.put(("quit", ""))
                 break
-            if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
+            if spoken:
                 # a stop for the robots goes out now, not behind a turn or the music filter
                 count = getattr(spoken, "utterance", None)
                 if (spoken := sort_heard(spoken, own_words, robots.heard_now)) is None:
@@ -1190,6 +1197,7 @@ def main():
             # the robots: a stop goes out now; in focus, a line for Dummy or fifi goes to them, and
             # one for nobody here is dropped; a line both mics heard counts once (robots/router.py)
             route = robots.route(user_input, source, heard_at, began)
+            said_at = heard_at if began is None else began
             if route.action == "listen":  # just "Appy": what he says next needs no name
                 replied_at = time.monotonic()
                 if source == "dummy_ear" or count == ear.utterance:  # else he's already saying it
@@ -1198,7 +1206,7 @@ def main():
                 continue
             if route.action != "turn":
                 if route.action == "robot":
-                    robots.to_robot(route, user_input)
+                    robots.to_robot(route, user_input, heard_at, began)
                 else:
                     print(f"[robots] {route.note}: {user_input!r}", flush=True)
                 if source == "voice" and count is not None and count == ear.utterance:
@@ -1239,7 +1247,7 @@ def main():
             if memory:  # the Mac's consolidator yields to live chat
                 threading.Thread(target=memory.activity, daemon=True).start()
             ear.pause()  # don't let Appy hear itself
-            robots.turn_started(user_input, source)  # Dummy's mic hears Appy now, not Tudor
+            robots.turn_started(user_input, source, said_at)  # Dummy's mic hears Appy now, not Tudor
             status.begin_turn(queued=source == "text")
             try:
                 agent.run_turn(
