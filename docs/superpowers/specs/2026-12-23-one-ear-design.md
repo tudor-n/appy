@@ -18,7 +18,10 @@ name, at the same rank (**Tudor**). Voice recognition of Tudor comes after this 
 
 - Voice ID, guests, mute: `2026-12-19-politeness-design.md` (still untracked in appy-main), next.
 - Direction of arrival, the board's LEDs, flashing firmware.
-- Removing the music workaround: that waits for the Pebble V3s.
+- Deleting the music workaround: it switches itself off once echo cancelling works, and is deleted after
+  that has held up with the Pebble V3s.
+- Appy falling silent when Tudor talks over him. He'll hear it and take it next; cutting himself short is
+  its own feature.
 
 ## It fails if
 
@@ -81,6 +84,15 @@ today it drops "Dummy, wave" during a song.
 - `/appy/say` takes `follow_up`: a line without his name, held to the same few commands his own
   no-name window allows (steps, again, undo, speed, stop).
 - Either side works with an older version of the other.
+
+### Ready for the speakers (**Tudor**, 23 Dec: cancel Appy's voice and the music)
+
+- The board gets everything the speakers play, Appy's voice and music alike, whichever app it comes from.
+  One setting, `APPY_ECHO_CANCEL`: `off` (default until the speakers are in), `copy` (speakers on the
+  computer, the board gets a silent copy) or `board` (speakers on the board's own jack, 16 kHz).
+- While it's working, Appy keeps listening as he talks and the music rules are off. If the board or the
+  copy goes, both come back by themselves.
+- What's left of his own voice is never taken as Tudor: a line that repeats what he's saying is dropped.
 
 ### Echo test (throwaway, not shipped)
 
