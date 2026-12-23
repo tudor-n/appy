@@ -700,12 +700,22 @@ class EventTests(unittest.TestCase):
         self.assertTrue(r.pump.ear())
 
     def test_focus_wake_with_no_app_starts_the_wake_up(self):
-        r, dummy, turns, _, _ = make("focus")
+        for lines in (["Dummy, wake up"], ["can you wake up Dummy"], ["please wake Dummy up"],  # as heard
+                      ["Dummy?", "wake up"], ["wake up, Dummy, please"]):  # as he's sent it
+            with self.subTest(lines):
+                r, dummy, turns, _, _ = make("focus")
+                dummy.say_answer = {"error": "Dummy isn't answering"}
+                for line in lines:
+                    r.to_robot(r.route(line, "voice"), line)
+                r.on_dummy_event({"kind": "done", "id": 11, "ok": True})
+                self.assertIn("Dummy is awake", (turns or [""])[-1])
+
+    def test_focus_another_line_with_no_app_starts_no_wake_up(self):
+        r, dummy, _, _, _ = make("focus")
         dummy.say_answer = {"error": "Dummy isn't answering"}
-        route = r.route("Dummy, wake up", "voice")
-        r.to_robot(route, "Dummy, wake up")
-        r.on_dummy_event({"kind": "done", "id": 11, "ok": True})
-        self.assertIn("Dummy is awake", turns[-1])
+        with unittest.mock.patch.object(r, "_start_wake") as wake:
+            r.to_robot(r.route("Dummy, wave", "voice"), "Dummy, wave")
+        wake.assert_not_called()
 
     def test_a_slow_wake_up_answers_later(self):
         import threading

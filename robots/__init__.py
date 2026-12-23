@@ -560,8 +560,9 @@ class Robots:
         if route.follow_up:
             if r.get("ok"):
                 self.router.exchanged(route.robot)
-        elif (robot is self.dummy and "error" in r
-                and robot_request(route.line) == ("dummy_power", {"on": True})):
+        elif (robot is self.dummy and "error" in r  # either form: "can you wake up Dummy" is only
+                # known as it was heard, "Dummy?" then "wake up" only as he's sent it
+                and ("dummy_power", {"on": True}) in (robot_request(text), robot_request(route.line))):
             self._start_wake()  # "Dummy, wake up" with his app not running: only Appy can
 
     # ---------- Dummy's events ----------
