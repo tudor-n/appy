@@ -32,6 +32,7 @@ from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, loose_
                              memory_topics, moment_topics)
 from presence.turns import READS, printer_busy, set_usb_things, usb_things
 import lab_hub as lab_hub_pkg
+import self_block
 import lab_hosts
 import screenshots as shots_pkg
 import tablet as tablet_pkg
@@ -575,11 +576,15 @@ def main():
     version = startup.read_version()
     if startup.version_line(version):
         prompt += "\n\n" + startup.version_line(version)
-    if robots.chatty:  # testing the robots: he can say so when asked
-        prompt += "\n\n" + robots_pkg.CHATTY_PROMPT
     # The desk (tasks, reminders, project notes) lives on the Mac beside memory
     desk_client = DeskClient.from_memory(memory)
     desk_box["client"] = desk_client
+    # What he is and where he runs, from what's on at start
+    board_mark = Path.home() / ".local/share/appy/board-asked"  # a board asked for him (handover.py)
+    prompt += "\n\n" + self_block.at_start(os.environ, presence=presence, printer=printer,
+                                            desk=desk_client, mark=board_mark)
+    if robots.chatty:  # testing the robots: he can say so when asked
+        prompt += "\n\n" + robots_pkg.CHATTY_PROMPT
     desk_view = None
     spec_attacher = None
     if desk_client:
@@ -773,7 +778,7 @@ def main():
             on_settings=adopt_settings,
             on_told=lambda job, kind: news.told(job, kind) if news else None,
             on_news=lambda event: news.take_over(event) if news else None,
-            mark=Path.home() / ".local/share/appy/board-asked")
+            mark=board_mark)
         handover.news = news
         handover.song, song_carry.touch = song_carry.export, handover.touch
         handover.on_song = lambda song: song_carry.receive(song, play=True)

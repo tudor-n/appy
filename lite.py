@@ -62,6 +62,7 @@ from note_attach import NoteAttacher, combine
 from power_strip import ALL, PowerStrip
 from printer import Printer
 from printer_news import PrinterNews
+from self_block import self_block
 from session_log import NullLogger, SessionLogger
 from status import StatusTracker
 from ui_bridge import VALID_EFFORTS, UiBridge
@@ -500,6 +501,10 @@ class Lite:
         prompt = system_prompt(self.base_prompt, context)
         if line := startup.version_line(self.version):
             prompt += "\n\n" + line
+        prompt += "\n\n" + self_block(  # what he is and where he runs, from his own parts
+            lite=True, board=True, presence=False, openers=False, claude=False, lite_ready=False,
+            alarms=self.alarms is not None, printer=self.printer is not None,
+            handwriting=self.hub.reader is not None)
         if self.desk:
             news = self.desk.news(self.now().date()) if projects else {}  # the Mac away: not asked
             prompt += "\n\n" + projects_block(self.desk.projects(), news)
