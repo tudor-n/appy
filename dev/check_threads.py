@@ -1,6 +1,7 @@
 """Live check: the loose-end pass (appy_memory/threads.py, Appy 4.4 PR 4) on a copy of the desk.
 
-Also prints every settled line with what settled it, to read by hand; --releases takes a
+Also prints every settled line with what settled it, and the pairs the check refused, to read by
+hand; --releases takes a
 WHATS_NEW.md as evidence for Appy's own projects, as the laptop sends it.
 
 Runs the real pass with the LLM in .env over a desk directory (a clone: `git clone
@@ -41,6 +42,7 @@ class Counting:
 
     def __init__(self, llm):
         self.llm, self.offered, self.offered_settled, self.failed = llm, 0, 0, 0
+        self.checked = []  # (verdict, "NOTE: ...\nLATER: ...")
 
     def chat(self, messages, **kw):
         try:
@@ -48,6 +50,9 @@ class Counting:
         except Exception:
             self.failed += 1
             raise
+        if messages[0]["content"] == th.VERDICT_PROMPT:
+            self.checked.append((th.parse_verdict(answer) or "none", messages[-1]["content"]))
+            return answer, tokens
         if messages[0]["content"] == th.SETTLED_PROMPT:
             self.offered_settled += sum(1 for line in answer.splitlines() if "|" in line)
             return answer, tokens
@@ -87,11 +92,15 @@ def main() -> None:
         for x in found:
             extra = f"  <- {x['evidence']}" if x["evidence"] else ""
             print(f"  [{x['status']:10}] {x['project']:8} {x['source'][:12]:12} {x['line'][:90]}{extra}")
-        print(f"  {len(settled)} settled ({counting.offered_settled - len(settled)} more offered "
-              f"and dropped; {counting.failed} calls failed)")
+        refused = [(verdict, pair) for verdict, pair in counting.checked if verdict != "SAME"]
+        print(f"  {len(settled)} settled ({counting.offered_settled} pairs offered, "
+              f"{len(counting.checked)} checked, {len(refused)} refused; "
+              f"{counting.failed} calls failed)")
         for x in settled:
             print(f"  [settled   ] {x['project']:12} {x['source']:7} {x['line']}\n"
                   f"{'':15}<- {x['evidence_source']}: {x['evidence']}")
+        for verdict, pair in refused:
+            print(f"  [refused   ] {verdict}: " + pair.replace("\n", f"\n{'':15}"))
         for what, project, pattern, status in EXPECT:
             hit = [x for x in found if x["project"] == project and re.search(pattern, x["line"], re.I)]
             got = hit[0]["status"] if hit else "missing"

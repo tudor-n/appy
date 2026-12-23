@@ -9,7 +9,8 @@ moments (presence/topics.py, loose_ends.py), one at a time, as a question that c
 
 A third question finds the settled lines: notes and journal lines that a later line shows as
 built, fixed or replaced. For Appy's own projects (RELEASES_FOR) his release notes count too; the
-laptop sends them (set_releases). A settled line is no loose end.
+laptop sends them (set_releases). Each pair it answers is then checked by a small call of its own.
+A settled line is no loose end.
 
 Kept in MEMORY_DIR/threads.json, not in the desk's git repo: the desk's Undo works by commit,
 and a background writer would put commits there Tudor never made. A pass runs when the desk
@@ -37,8 +38,10 @@ WAKE_S = 600         # how often the background thread looks
 MAX_TOKENS = 800
 INPUT_CAP = 24000    # characters of one project the model reads (~6k tokens; Gemma has 24k)
 SETTLED_TOKENS = 2000  # each answer copies two lines, and a release line can be long
+VERDICT_TOKENS = 90
+EVIDENCE_TRIES = 3   # pieces of evidence checked for one line
 RELEASES_FOR = ("appy", "smart-board")  # the projects whose features the release notes describe
-RELEASES_CAP = 12000  # characters of release notes kept, the newest
+RELEASES_CAP = 16000  # characters of release notes kept, the newest
 MAX_VERSION = 40      # characters of a version
 RELEASE_START = 40    # a release line is long to copy whole: its first 40 characters will do
 KEEP_MARKS_S = 90 * 86400  # asked/dismissed/first-seen kept this long after a thread was last seen
@@ -82,6 +85,17 @@ SETTLED | <the line, copied exactly, without its date> | <the later line or rele
 shows it, copied exactly, without its date>
 Not settled: a line that itself reports a success or a fix, a plain fact that still holds, and \
 anything only partly done. When unsure, leave it out. Answer NONE if there are none.
+"""
+
+# Each pair on its own (live 23 Dec): SETTLED_PROMPT alone paired nearly every idea with some
+# release line that had nothing to do with it
+VERDICT_PROMPT = """\
+NOTE is a line from a maker's project notes. LATER is a line written after it.
+First write in at most 12 words what NOTE asks for or says is wrong. Then in at most 12 words \
+what LATER says was done. Then, on a last line, exactly one of:
+VERDICT: SAME (LATER did all of what NOTE is about, or makes NOTE untrue)
+VERDICT: PART (only some of it, or only better)
+VERDICT: OTHER (LATER is about something else, even if it names the same device)
 """
 
 # "OPEN | line"; live 12 Dec, Gemma sometimes answered the bare line, or with its bullet and date
@@ -222,11 +236,10 @@ def _is_later(evidence: List[Said], line: List[Said]) -> bool:
     return any(all(after(e, x) for x in line) for e in evidence)
 
 
-def holding(claims: List[dict], lines: Dict[str, Tuple[str, str, str]],
-            said: Dict[str, List[Said]], releases: List[str]) -> List[dict]:
-    """The settled lines among `claims` that hold up, one per line: the line is there, and its
-    evidence is a release line, or a later line that isn't settled itself ("fixed", then "broke
-    again": the fix proves nothing any more)."""
+def valid(claims: List[dict], lines: Dict[str, Tuple[str, str, str]],
+          said: Dict[str, List[Said]], releases: List[str]) -> List[dict]:
+    """The `claims` ({line, evidence, evidence_source, ...}) that can be true: the line is there,
+    and its evidence is a release line, or another line that's later."""
     good = []
     for c in claims:
         line, shows = _norm(c["line"]), _norm(c["evidence"])
@@ -237,6 +250,14 @@ def holding(claims: List[dict], lines: Dict[str, Tuple[str, str, str]],
                 good.append(c)
         elif shows in lines and _is_later(said[shows], said[line]):
             good.append(c)
+    return good
+
+
+def holding(claims: List[dict], lines: Dict[str, Tuple[str, str, str]],
+            said: Dict[str, List[Said]], releases: List[str]) -> List[dict]:
+    """The settled lines among the confirmed `claims`, one per line: valid, and the evidence isn't
+    settled itself ("fixed", then "broke again": the fix proves nothing any more)."""
+    good = valid(claims, lines, said, releases)
     gone = {_norm(c["line"]) for c in good}
     kept: Dict[str, dict] = {}
     for c in good:
@@ -257,8 +278,8 @@ def _release_line(said: str, releases: List[str]) -> Optional[str]:
 
 def parse_settled(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]],
                   said: Dict[str, List[Said]], releases: List[str]) -> List[dict]:
-    """The settled lines in the model's answer to SETTLED_PROMPT that hold up: a real line, and
-    real evidence for it (`holding`)."""
+    """The pairs in the model's answer to SETTLED_PROMPT that can be true (`valid`), for
+    VERDICT_PROMPT to check: a real line, and real evidence later than it."""
     claims: List[dict] = []
     for raw in (answer or "").splitlines():
         parts = _SETTLED.sub("", raw).rstrip(" |").split("|")
@@ -277,7 +298,42 @@ def parse_settled(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]]
                 claims.append({"project": slug, "source": lines[line][1], "line": lines[line][0],
                                "evidence": evidence, "evidence_source": source})
                 break
-    return holding(claims, lines, said, releases)
+    return valid(claims, lines, said, releases)
+
+
+def parse_verdict(answer: str) -> str:
+    """SAME, PART or OTHER: the word after the last "VERDICT:". "" without one."""
+    _, found, after = (answer or "").upper().rpartition("VERDICT:")
+    word = re.match(r"[\s*]*(\w+)", after) if found else None
+    return word.group(1) if word else ""
+
+
+def _pair(claim: dict) -> Tuple[str, str]:
+    return _norm(claim["line"]), _norm(claim["evidence"])
+
+
+def _wording() -> str:
+    """Which VERDICT_PROMPT confirmed a settled line: another wording judges it again."""
+    return hashlib.sha1(VERDICT_PROMPT.encode("utf-8")).hexdigest()[:10]
+
+
+def confirmed(claims: List[dict], old: List[dict], ask: Callable[[str, str, int], str]) -> List[dict]:
+    """The `claims` VERDICT_PROMPT finds the same thing, at most one per line, each asked about on
+    its own. One already among the `old` settled lines isn't asked about again."""
+    wording = _wording()
+    known = {_pair(s) for s in old if s.get("by") == wording}
+    by_line: Dict[str, Dict[Tuple[str, str], dict]] = {}
+    for c in claims:
+        by_line.setdefault(_norm(c["line"]), {}).setdefault(_pair(c), c)
+    found = []
+    for pairs in by_line.values():
+        for pair in sorted(pairs, key=lambda p: p not in known)[:EVIDENCE_TRIES]:
+            c = pairs[pair]
+            if pair in known or parse_verdict(ask(
+                    VERDICT_PROMPT, f"NOTE: {c['line']}\nLATER: {c['evidence']}", VERDICT_TOKENS)) == "SAME":
+                found.append({**c, "by": wording})
+                break
+    return found
 
 
 def parse_answer(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]],
@@ -447,8 +503,8 @@ class Threads:
         text = project_input(slug, "\n".join(f"- {i}: {t}" for i, t in tasks.items()),
                              notes, journal)
         everything = _with_releases(text, releases_text)
-        # the question too: hashes from before it was asked, or worded so, don't count
-        digest = hashlib.sha1((SETTLED_PROMPT + everything).encode("utf-8")).hexdigest()
+        # the questions too: hashes from before they were asked, or worded so, don't count
+        digest = hashlib.sha1((SETTLED_PROMPT + VERDICT_PROMPT + everything).encode("utf-8")).hexdigest()
         if digest == last_hash:
             return old, old_settled, digest
         if self.llm is None or not lines:
@@ -472,8 +528,10 @@ class Threads:
             return parse_answer(slug, "", lines, tasks) + kept, old_settled, last_hash
         try:
             releases = [line for _, some in parse_releases(everything[len(text):]) for line in some]
-            settled = parse_settled(slug, ask(SETTLED_PROMPT, everything, SETTLED_TOKENS), lines,
-                                    _all_said(notes, journal), releases)
+            said = _all_said(notes, journal)
+            claims = parse_settled(slug, ask(SETTLED_PROMPT, everything, SETTLED_TOKENS), lines,
+                                   said, releases)
+            settled = holding(confirmed(claims, old_settled, ask), lines, said, releases)
         except (LLMError, OSError, ValueError) as exc:
             print(f"[threads] {slug}: {type(exc).__name__}: {exc}; keeping its old settled lines",
                   flush=True)
@@ -497,7 +555,7 @@ class Threads:
     def settled(self) -> List[dict]:
         """The note and journal lines a later line or a release shows as done, each with it."""
         with self._lock:
-            return [dict(s) for s in self._settled]
+            return [{k: v for k, v in s.items() if k != "by"} for s in self._settled]
 
     def releases_version(self) -> str:
         """The version of the release notes held, "" without any."""

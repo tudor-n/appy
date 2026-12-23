@@ -327,9 +327,18 @@ class AskedLLM:
 
     def __init__(self):
         self.open, self.settled, self.calls = {}, {}, []
+        self.verdicts, self.checked = {}, []  # (line, evidence) -> the answer, SAME if not here
 
     def chat(self, messages, *, temperature, max_tokens, schema=None):
         prompt, user = messages[0]["content"], messages[-1]["content"]
+        if prompt == th.VERDICT_PROMPT:
+            pair = tuple(user[len("NOTE: "):].split("\nLATER: "))
+            self.checked.append(pair)
+            self.limits = (temperature, max_tokens)
+            answer = self.verdicts.get(pair, "It asks.\nIt was done.\nVERDICT: SAME")
+            if isinstance(answer, Exception):
+                raise answer
+            return answer, 50
         slug = user.splitlines()[0][len("Project: "):]
         self.calls.append((slug, prompt, user))
         answer = {th.PROMPT: self.open, th.SETTLED_PROMPT: self.settled}.get(prompt, {}).get(slug, "NONE")
@@ -440,14 +449,123 @@ class SettledTests(unittest.TestCase):
             self.assertEqual(th.holding(pair[:1], lines, said, []), pair[:1])
             self.assertEqual(th.holding(pair, lines, said, []), [])
 
-    def test_another_evidence_is_taken_when_the_first_is_settled(self):
-        better = "New arm mounted, the old one is gone."
+    # -- every pair is checked by a call of its own ----------------------------------------------
+
+    def test_only_a_pair_judged_the_same_counts(self):
+        self.add("note", IDEA, 1, project="appy")
+        self.add("note", JAMS, 1, project="appy")
+        self.llm.open["appy"] = f"OPEN | {IDEA}\nOPEN | {JAMS}"
+        self.llm.verdicts[(IDEA, BUILT)] = "A board.\nA board was built.\nVERDICT: SAME (all of it)"
+        self.llm.verdicts[(JAMS, BUILT)] = "The arm jams.\nA board was built.\nVERDICT: OTHER"
+        answer = f"SETTLED | {IDEA} | {BUILT[:60]}\nSETTLED | {JAMS} | {BUILT}"
+        self.assertEqual(self.settled(answer, "appy", notes_of("jv1.2.0", BUILT)), [(IDEA, BUILT)])
+        self.assertEqual(self.llm.checked, [(IDEA, BUILT), (JAMS, BUILT)])  # the whole release line
+        self.assertEqual(self.llm.limits, (0.2, 90))
+        self.assertEqual([x["line"] for x in self.threads().threads()], [JAMS])
+
+    def test_the_verdict_is_the_word_after_the_last_one(self):
+        for answer, want in (("VERDICT: SAME", "SAME"), ("x\nverdict: same.", "SAME"),
+                             ("VERDICT: **SAME**", "SAME"), ("VERDICT: SAME\nVERDICT: PART", "PART"),
+                             ("VERDICT: SAME\nVERDICT:", ""), ("SAME", ""), ("", ""),
+                             ("VERDICT: SAMEISH", "SAMEISH")):
+            self.assertEqual(th.parse_verdict(answer), want, answer)
+
+    def test_a_pair_the_code_refuses_isnt_asked_about(self):
+        self.add("note", FIXED, 1)
+        self.add("journal", JAMS, 2)
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {JAMS} | made up"), [])
+        self.assertEqual(self.llm.checked, [])
+
+    def test_up_to_three_pieces_of_evidence_are_tried_in_order(self):
+        self.add("note", JAMS, 1)
+        later = [f"Arm work, part {n}." for n in range(1, 6)]
+        for n, line in enumerate(later):
+            self.add("journal", line, n + 2)
+            self.llm.verdicts[(JAMS, line)] = "VERDICT: PART"
+        answer = "".join(f"SETTLED | {JAMS} | {line}\n" for line in [later[0]] + later)
+        self.assertEqual(self.settled(answer), [])
+        self.assertEqual(self.llm.checked, [(JAMS, line) for line in later[:3]])
+        self.llm.checked.clear()
+        del self.llm.verdicts[(JAMS, later[1])]
+        self.path.unlink()
+        self.assertEqual(self.settled(answer), [(JAMS, later[1])])
+        self.assertEqual(len(self.llm.checked), 2)
+
+    def test_only_confirmed_lines_rule_out_evidence(self):
         self.add("journal", JAMS, 1)
         self.add("journal", FIXED, 2)
-        self.add("journal", AGAIN, 3)
-        self.add("journal", better, 4)
-        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {JAMS} | {better}\n"
-                                      f"SETTLED | {FIXED} | {AGAIN}"), [(JAMS, better), (FIXED, AGAIN)])
+        self.add("journal", WIN, 3)
+        self.llm.verdicts[(FIXED, WIN)] = "VERDICT: OTHER"
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {WIN}"),
+                         [(JAMS, FIXED)])
+
+    def test_a_confirmed_pair_isnt_asked_about_again_a_refused_one_is(self):
+        self.add("note", JAMS, 1)
+        self.add("note", IDEA, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.verdicts[(IDEA, FIXED)] = "VERDICT: OTHER"
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {IDEA} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        self.add("journal", WIN, 3)
+        self.llm.checked.clear()
+        self.llm.settled["rover"] = (f"SETTLED | {JAMS} | {WIN}\nSETTLED | {JAMS} | {FIXED}\n"
+                                     f"SETTLED | {IDEA} | {FIXED}")
+        self.run_pass(t)
+        self.assertEqual(self.llm.checked, [(IDEA, FIXED)])
+        self.assertEqual([(x["line"], x["evidence"]) for x in t.settled()], [(JAMS, FIXED)])
+
+    def test_a_failing_check_keeps_the_old_marks_and_asks_again(self):
+        self.add("note", JAMS, 1)
+        self.add("note", IDEA, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        self.add("journal", WIN, 3)
+        self.llm.settled["rover"] = f"SETTLED | {IDEA} | {WIN}"
+        self.llm.open["rover"] = f"OPEN | {IDEA}"
+        self.llm.verdicts[(IDEA, WIN)] = th.LLMError("down")
+        self.run_pass(t)
+        self.assertEqual([x["line"] for x in t.settled()], [JAMS])
+        self.assertEqual([x["line"] for x in t.threads()], [IDEA])
+        del self.llm.verdicts[(IDEA, WIN)]
+        self.run_pass(t)
+        self.assertEqual([x["line"] for x in t.settled()], [IDEA])
+
+    def test_the_checks_stop_when_he_talks(self):
+        self.add("note", JAMS, 1)
+        self.add("note", IDEA, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {IDEA} | {FIXED}"
+        t = self.threads()
+        t.last_activity = lambda: self.now if self.llm.checked else 0.0
+        self.run_pass(t)
+        self.assertEqual((len(self.llm.checked), t.settled()), (1, []))
+        t.last_activity = lambda: 0.0
+        self.assertTrue(t.run_once())
+        self.assertEqual(len(t.settled()), 2)
+
+    def test_a_new_wording_of_either_question_asks_again(self):
+        self.add("note", JAMS, 1)
+        t = self.threads()
+        self.run_pass(t)
+        for name in ("SETTLED_PROMPT", "VERDICT_PROMPT"):
+            calls = len(self.llm.calls)
+            with unittest.mock.patch.object(th, name, getattr(th, name) + "Think."):
+                self.run_pass(t)
+                self.assertGreater(len(self.llm.calls), calls, name)
+
+    def test_a_new_wording_of_the_check_judges_the_confirmed_pairs_again(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        self.llm.verdicts[(JAMS, FIXED)] = "VERDICT: PART"
+        with unittest.mock.patch.object(th, "VERDICT_PROMPT", th.VERDICT_PROMPT + "Think."):
+            self.run_pass(t)
+        self.assertEqual(t.settled(), [])
 
     def test_a_line_said_again_counts_from_its_last_time(self):
         self.add("note", JAMS, 1)

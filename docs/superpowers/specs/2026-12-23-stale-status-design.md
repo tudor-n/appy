@@ -78,7 +78,8 @@ reviews every change.
 **Settled lines.** The idle pass in `threads.py` gets a third question, asked on its own like the
 other two: which note and journal lines does a later line, or a release, show as built, fixed or
 replaced? The answer must copy both the line and its evidence exactly; anything else is ignored.
-The result is saved with the threads and served with them.
+Each pair then gets a small call of its own, and counts only if the later line did all of what the
+first is about, or makes it untrue. The result is saved with the threads and served with them.
 
 **Releases as evidence.** At start, if the version changed, the laptop sends `WHATS_NEW.md` to a new
 endpoint on the memory service. The pass adds it to the `appy` and `smart-board` projects only. The

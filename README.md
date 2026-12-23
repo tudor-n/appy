@@ -385,7 +385,7 @@ line says are done. It keeps only lines that really are on the desk, plus every 
 `MEMORY_DIR/threads.json` (not in the desk repo, so Undo never meets a commit Tudor didn't make).
 A pass runs when the desk changed, or every 3 hours, only while the laptop is idle. A third
 question finds the settled lines: notes and journal lines that a later line shows as built, fixed
-or replaced. For the projects `appy` and `smart-board`, `WHATS_NEW.md` counts too: the launcher's
+or replaced, each pair checked by a small call of its own. For the projects `appy` and `smart-board`, `WHATS_NEW.md` counts too: the launcher's
 Appy sends it at start (`POST /desk/releases`), and the Mac keeps the newest version.
 `GET /desk/threads` lists both (`threads`, `settled`); `POST /desk/threads/{id}` with `{"action": "asked"}` or
 `"dismiss"` marks one. `APPY_THREADS=0` in the Mac's `.env` turns it off.
