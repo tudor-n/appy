@@ -14,6 +14,8 @@ from huggingface_hub import hf_hub_download
 from silero_vad import load_silero_vad
 from transformers import WhisperFeatureExtractor
 
+import mic
+
 os.environ["KMP_DUPLICATE_LIB_OK"] = "True"
 
 SAMPLE_RATE = 16000
@@ -23,6 +25,9 @@ SMART_TURN_SAMPLES = SAMPLE_RATE * 8  # 8-second window
 # over. The ear would then still be reading the tail of Appy's own reply after it
 # resumes, and transcribe it as the user.
 PAREC_LATENCY_MS = 30
+MIC_CHECK_S = 2.0  # how often to look for a mic that has gone or come back
+MIC_RETRY_S = 1.0  # wait before reopening when parec ends
+MIC_ALIVE_S = 2.0  # audio this recent means the mic is working
 
 JUNK_PHRASES = {
     "thank you", "thank you.", "thanks for watching", "thanks for watching.",
@@ -113,11 +118,11 @@ def filter_transcript(text: str) -> str | None:
     return text
 
 
-def parec_cmd(mic_device: str | None) -> list[str]:
+def parec_cmd(mic_device: str | None, channels: int = 1) -> list[str]:
     cmd = [
         "parec",
         f"--rate={SAMPLE_RATE}",
-        "--channels=1",
+        f"--channels={channels}",
         "--format=float32le",
         f"--latency-msec={PAREC_LATENCY_MS}",
     ]
@@ -142,6 +147,12 @@ class Heard(str):
 
 
 class Ear:
+    speaking = False  # Tudor is mid-sentence
+    _open = None  # (parec, its Mic), swapped as one so the watcher never mixes two up
+    _heard_at = -math.inf  # monotonic time of the open mic's last audio
+    _proc = None
+    _bt_card = None
+
     def __init__(self, on_speech_start=None, on_speech_discarded=None, utterance_cap=None):
         """on_speech_start fires when speech begins; on_speech_discarded fires if that
         speech is then thrown away (too quiet, or filtered as a hallucination).
@@ -171,8 +182,6 @@ class Ear:
         self._utterance = 0
         self.running = False
         self._deaf_until = 0.0  # monotonic time; mic audio before it is thrown away
-        self._proc = None
-        self._bt_card = None
 
     def _set_bt_profile(self, profile: str) -> str | None:
         """Flip connected Bluetooth card to HFP or back to A2DP."""
@@ -190,29 +199,30 @@ class Ear:
             pass
         return None
 
-    def _find_bt_source(self) -> str | None:
-        try:
-            out = subprocess.check_output(["pactl", "list", "sources", "short"], text=True)
-            for line in out.splitlines():
-                if "bluez_input." in line:
-                    return line.split()[1]
-        except Exception:
-            pass
-        return None
-
     def start(self):
         self.running = True
         threading.Thread(target=self._vad_loop, daemon=True).start()
+        threading.Thread(target=self._watch_mic, daemon=True).start()
 
     def stop(self):
         self.running = False
         if self._proc:
             self._proc.terminate()
+        self._restore_bt_profile()
+
+    def _restore_bt_profile(self):
         if self._bt_card:
             subprocess.run(
                 ["pactl", "set-card-profile", self._bt_card, "a2dp-sink"],
                 stderr=subprocess.DEVNULL,
             )
+            self._bt_card = None
+
+    def on_respeaker(self) -> bool:
+        """Is the ReSpeaker the mic, with audio arriving?"""
+        opened = self._open
+        return (opened is not None and opened[1].kind == "respeaker"
+                and time.monotonic() - self._heard_at <= MIC_ALIVE_S)
 
     def pause(self):
         self._deaf_until = math.inf
@@ -226,9 +236,40 @@ class Ear:
         return (time.monotonic() if now is None else now) < self._deaf_until
 
     def _vad_loop(self):
+        """Listen on the best mic; when its parec ends (unplugged, or the watcher switching),
+        pick again."""
+        while self.running:
+            self._listen_on(mic.pick(mic.list_sources(), os.getenv("MIC_DEVICE") or None))
+            if self.running:
+                time.sleep(MIC_RETRY_S)
+
+    def _watch_mic(self):
+        while self.running:
+            time.sleep(MIC_CHECK_S)
+            try:
+                self._check_mic()
+            except Exception as e:
+                print(f"[hearing] mic check failed: {e}", flush=True)
+
+    def _check_mic(self):
+        """End the open parec if there's a mic to switch to (PipeWire may move it to another
+        mic instead of ending it, so an unplug only shows in the list)."""
+        opened = self._open
+        if opened is None:
+            return
+        proc, current = opened
+        sources = mic.list_sources()
+        if mic.better(current, sources, os.getenv("MIC_DEVICE") or None) is None:
+            return
+        if self.speaking and not mic.gone(current, sources):
+            return  # let him finish the sentence
+        proc.terminate()  # the one judged, even if another has been opened since
+
+    def _listen_on(self, current: mic.Mic):
+        """Hear from `current` until its parec ends."""
         ring_buffer = collections.deque(maxlen=15)  # ~480ms pre-roll
         buffer = []
-        is_speaking = False
+        self.speaking = False
         speech_chunks = 0
         silence_chunks = 0
         checked_pause = False
@@ -238,35 +279,42 @@ class Ear:
         smart_turn_chunks = int((SAMPLE_RATE / CHUNK_SIZE) * 0.20)
         max_silence_chunks = int((SAMPLE_RATE / CHUNK_SIZE) * 2.0)
 
-        mic_device = os.getenv("MIC_DEVICE") or self._find_bt_source()
-        if mic_device:
-            print(f"[hearing] Using mic: {mic_device}", flush=True)
+        device = current.device
+        print(f"[hearing] Using mic: {device or 'the default'} ({current.kind})", flush=True)
+        if current.kind != "bluetooth":
+            self._restore_bt_profile()  # moved off the headset: give it its sound back
+        if device:
             subprocess.run(
-                ["pactl", "set-source-mute", mic_device, "0"],
+                ["pactl", "set-source-mute", device, "0"],
                 stderr=subprocess.DEVNULL,
             )
 
-        self._proc = subprocess.Popen(parec_cmd(mic_device), stdout=subprocess.PIPE)
-        if mic_device and "bluez_input." in mic_device:
+        self._heard_at = -math.inf
+        proc = self._proc = subprocess.Popen(
+            parec_cmd(device, current.channels), stdout=subprocess.PIPE)
+        self._open = (proc, current)
+        if device and "bluez_input." in device:
             self._bt_card = self._set_bt_profile("headset-head-unit")
 
-        chunk_bytes = CHUNK_SIZE * 4  # 512 float32 samples = 2048 bytes
+        channel = int(os.getenv("MIC_CHANNEL") or 0)
+        chunk_bytes = CHUNK_SIZE * 4 * current.channels  # 512 float32 samples a channel
 
         try:
             while self.running:
-                raw = self._proc.stdout.read(chunk_bytes)
+                raw = proc.stdout.read(chunk_bytes)
                 if len(raw) < chunk_bytes:
                     break
+                self._heard_at = time.monotonic()
                 if self.is_deaf():
                     ring_buffer.clear()  # no pre-roll from before the pause
-                    is_speaking = False
+                    self.speaking = False
                     speech_chunks = 0
                     silence_chunks = 0
                     checked_pause = False
                     buffer.clear()
                     continue
 
-                audio_np = np.frombuffer(raw, dtype=np.float32).copy()
+                audio_np = mic.one_channel(raw, current.channels, channel)
                 ring_buffer.append(audio_np)
 
                 speech_prob = self.vad(
@@ -274,10 +322,10 @@ class Ear:
                 ).item()
 
                 if speech_prob > 0.45:
-                    if not is_speaking:
+                    if not self.speaking:
                         speech_chunks += 1
                         if speech_chunks >= 3:  # ~96ms sustained speech
-                            is_speaking = True
+                            self.speaking = True
                             silence_chunks = 0
                             checked_pause = False
                             buffer = list(ring_buffer)
@@ -295,7 +343,7 @@ class Ear:
                         checked_pause = False
                 else:
                     speech_chunks = 0
-                    if is_speaking:
+                    if self.speaking:
                         buffer.append(audio_np)
                         silence_chunks += 1
 
@@ -321,7 +369,7 @@ class Ear:
                             should_finish = True
 
                         if should_finish:
-                            is_speaking = False
+                            self.speaking = False
                             silence_chunks = 0
                             checked_pause = False
                             full_audio = np.concatenate(buffer)
@@ -334,9 +382,9 @@ class Ear:
 
                 # HEARING-WORKAROUND(respeaker): song vocals leaking into the mic can
                 # hide the pause that ends a turn; close it at the cap instead
-                if is_speaking and over_cap(len(buffer), cap):
+                if self.speaking and over_cap(len(buffer), cap):
                     print(f"[turn: {cap:.0f}s cap (music)] ", end="", flush=True)
-                    is_speaking = False
+                    self.speaking = False
                     silence_chunks = 0
                     checked_pause = False
                     full_audio = np.concatenate(buffer)
@@ -347,7 +395,17 @@ class Ear:
                         daemon=True,
                     ).start()
         finally:
-            self._proc.terminate()
+            self._open = None
+            self._heard_at = -math.inf
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            if self.speaking:  # the mic went mid-sentence: throw the half of it away
+                self.speaking = False
+                if self.running and self.on_speech_discarded:
+                    self.on_speech_discarded()
 
     def _transcribe(self, audio_array: np.ndarray, utterance: int):
         try:

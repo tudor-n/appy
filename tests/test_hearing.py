@@ -90,6 +90,8 @@ class SelfHearingTests(unittest.TestCase):
         self.assertEqual(len(latency), 1)
         self.assertLessEqual(int(latency[0].split("=")[1]), 100)
         self.assertNotIn("-d", cmd)
+        self.assertIn("--channels=1", cmd)
+        self.assertIn("--channels=2", parec_cmd(None, 2))
         self.assertEqual(parec_cmd("bluez_input.x")[-2:], ["-d", "bluez_input.x"])
 
     def make_ear(self):
@@ -113,10 +115,6 @@ class SelfHearingTests(unittest.TestCase):
         ear = self.make_ear()
         ear.resume(now=100.0)
         self.assertFalse(ear.is_deaf(now=100.0))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 @unittest.skipIf(filter_transcript is None, "hearing deps unavailable")
@@ -206,3 +204,181 @@ class HotwordTests(unittest.TestCase):
         ear = self.make_ear("Tudor talking about Dummy, Fifi, Sibiu, Atlas, and Jarvis.")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(ear._recognize(self.audio))
+
+
+RS = "alsa_input.usb-Seeed_Studio_reSpeaker_XVF3800_4-Mic_Array_1-00.analog-stereo"
+CAM = "alsa_input.usb-Sonix_Camera-02.analog-stereo"
+RS_LINE = f"485\t{RS}\tPipeWire\ts16le 2ch 16000Hz\tSUSPENDED"
+CAM_LINE = f"62\t{CAM}\tPipeWire\ts16le 2ch 48000Hz\tRUNNING"
+
+
+class FakeParec:
+    """Delivers `chunks` chunks of silence, then ends (or at once when terminated)."""
+
+    def __init__(self, cmd, chunks, on_read):
+        self.device = cmd[cmd.index("-d") + 1] if "-d" in cmd else None
+        self.stdout = self
+        self.chunks, self.on_read = chunks, on_read
+        self.terminated = False
+        self.reads = []
+
+    def read(self, size):
+        if self.terminated or len(self.reads) >= self.chunks:
+            return b""
+        self.reads.append(size)
+        self.on_read(self)
+        return bytes(size)
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        return 0
+
+
+@unittest.skipIf(filter_transcript is None, "hearing deps unavailable")
+class MicSwitchTests(unittest.TestCase):
+    """The ear's mic loop with a fake parec, source list and VAD: no real audio, no pactl."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from hearing import Ear
+
+        self.ear = ear = Ear.__new__(Ear)
+        ear.running = True
+        ear._deaf_until = 0.0
+        ear._utterance = 0
+        ear.utterance_cap = ear.on_speech_start = None
+        self.discarded = 0
+        ear.on_speech_discarded = lambda: setattr(self, "discarded", self.discarded + 1)
+        self.samples = []
+
+        def vad(audio, rate):
+            self.samples.append(len(audio))
+            return SimpleNamespace(item=lambda: 0.0)
+
+        ear.vad = vad
+        self.sources = f"{RS_LINE}\n{CAM_LINE}"
+        self.procs = []
+        self.opens = 1  # how many parecs before the ear is stopped
+        self.on_read = lambda proc: None
+
+        def popen(cmd, **kwargs):
+            proc = FakeParec(cmd, 4, lambda p: self.on_read(p))
+            self.procs.append(proc)
+            return proc
+
+        def sleep(seconds):
+            if len(self.procs) >= self.opens:
+                ear.running = False
+
+        for target, fake in [("hearing.subprocess.Popen", popen), ("hearing.subprocess.run", mock.Mock()),
+                             ("hearing.subprocess.check_output", mock.Mock(return_value="")),
+                             ("mic.list_sources", lambda: self.sources),
+                             ("hearing.time.sleep", sleep)]:
+            patcher = mock.patch(target, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        env = mock.patch.dict("os.environ", {"MIC_DEVICE": "", "MIC_CHANNEL": "0"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_ear(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.ear._vad_loop()
+
+    @property
+    def opened(self):
+        return [p.device for p in self.procs]
+
+    def test_parec_end_reopens_on_the_next_mic(self):
+        self.opens = 2
+        self.on_read = lambda proc: setattr(self, "sources", CAM_LINE)
+        self.run_ear()
+        self.assertEqual(self.opened, [RS, None])
+
+    def test_a_moved_stream_is_noticed(self):
+        self.opens = 2
+
+        def unplug(proc):
+            if proc.device == RS:
+                self.sources = CAM_LINE  # parec goes on delivering, from another mic
+                self.ear._check_mic()
+
+        self.on_read = unplug
+        self.run_ear()
+        self.assertTrue(self.procs[0].terminated)
+        self.assertEqual(len(self.procs[0].reads), 1)
+        self.assertEqual(self.opened, [RS, None])
+
+    def check_while_on_the_camera(self, speaking):
+        """The ReSpeaker comes back mid-stream; was parec terminated to switch to it?"""
+        self.sources = CAM_LINE
+        seen = []
+
+        def plug_in(proc):
+            self.sources = f"{RS_LINE}\n{CAM_LINE}"
+            self.ear.speaking = speaking
+            self.ear._check_mic()
+            seen.append(proc.terminated)
+            self.ear.speaking = False
+
+        self.on_read = plug_in
+        self.run_ear()
+        return seen[0]
+
+    def test_no_switch_back_in_the_middle_of_a_sentence(self):
+        self.assertFalse(self.check_while_on_the_camera(speaking=True))
+
+    def test_switches_back_between_sentences(self):
+        self.assertTrue(self.check_while_on_the_camera(speaking=False))
+
+    def test_a_cut_sentence_is_discarded(self):
+        def cut(proc):
+            self.ear.speaking = True
+            self.sources = CAM_LINE
+            self.ear._check_mic()  # gone, so it doesn't wait for the sentence to end
+
+        self.on_read = cut
+        self.run_ear()
+        self.assertTrue(self.procs[0].terminated)
+        self.assertEqual(self.discarded, 1)
+        self.assertFalse(self.ear.speaking)
+
+    def test_on_respeaker(self):
+        from unittest import mock
+
+        seen = []
+
+        def look(proc):
+            if len(proc.reads) == 2:  # the first chunk has been taken in
+                seen.append(self.ear.on_respeaker())
+                later = hearing.time.monotonic() + 2.1
+                with mock.patch("hearing.time.monotonic", return_value=later):
+                    seen.append(self.ear.on_respeaker())
+
+        import hearing
+
+        self.assertFalse(self.ear.on_respeaker())  # no mic yet
+        self.on_read = look
+        self.run_ear()
+        self.assertEqual(seen, [True, False])
+        self.assertFalse(self.ear.on_respeaker())  # parec has ended
+
+    def test_another_mic_is_not_the_respeaker(self):
+        self.sources = CAM_LINE
+        seen = []
+        self.on_read = lambda proc: seen.append(self.ear.on_respeaker())
+        self.run_ear()
+        self.assertEqual(seen, [False] * 4)
+
+    def test_two_channels_are_read_whole(self):
+        self.run_ear()
+        self.assertEqual(self.procs[0].reads, [4096] * 4)
+        self.assertEqual(self.samples, [512] * 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
