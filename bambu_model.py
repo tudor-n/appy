@@ -13,6 +13,8 @@ Bambu Studio is only ever read:
   saved project's path, when it has one) and `lock.txt`, stamped when this run took the folder. A
   crash leaves its folder behind, and inside the sandbox every run has the same pid, so a folder
   is this run's only when its lock is newer than the process.
+- A project opened from a saved file can go minutes without its `.3mf` (2026-12-23): until it's there,
+  the saved file `origin.txt` names is read instead, so edits since then don't show yet.
 - With no project written yet, the one STL on its command line, in the middle of the plate.
 - Files are read again only when one changed. One caught half-written is tried again, and the last
   good model stays meanwhile.
@@ -307,10 +309,10 @@ def _parse_settings(stream) -> _Settings:
 class _Files:
     """The project's files: in the .3mf itself, or beside it in the folder (each a zip too)."""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, main: Path | None = None):
         self.folder = folder
         self.left = MAX_BYTES
-        self.zip = zipfile.ZipFile(folder / ".3mf")
+        self.zip = zipfile.ZipFile(main or folder / ".3mf")
         self.models: dict[str, _Model] = {}
 
     def close(self) -> None:
@@ -392,9 +394,10 @@ def _placed(files: _Files, settings: _Settings, path: str, object_id: str, m: np
             _placed(files, settings, sub or path, sub_id, t @ m, out, depth + 1)
 
 
-def read_project(folder: Path, plate: int | None) -> Scene:
-    """One plate of the project (the first unless said), from its own front left corner."""
-    files = _Files(folder)
+def read_project(folder: Path, plate: int | None, saved: Path | None = None) -> Scene:
+    """One plate of the project (the first unless said), from its own front left corner. `saved`: the
+    file it was opened from, read while the folder has no .3mf."""
+    files = _Files(folder, saved)
     try:
         main = "3D/3dmodel.model"
         model = files.model(main)
@@ -439,12 +442,13 @@ class Source:
     """What to read: a project's folder, or an STL."""
     kind: str              # "project" | "file"
     path: Path
+    saved: Path | None = None  # the file a project was opened from, while its folder has no .3mf
 
     def signature(self) -> tuple:
         if self.kind == "file":
             files = [self.path]
         else:
-            files = [self.path / ".3mf", self.path / "origin.txt", *sorted((self.path / "3D/Objects").glob("*.model"))]
+            files = [self.saved or self.path / ".3mf", self.path / "origin.txt", *sorted((self.path / "3D/Objects").glob("*.model"))]
         out = []
         for f in files:
             try:
@@ -455,7 +459,7 @@ class Source:
         return tuple(out)
 
     def read(self, plate: int | None) -> Scene:
-        return read_stl(self.path) if self.kind == "file" else read_project(self.path, plate)
+        return read_stl(self.path) if self.kind == "file" else read_project(self.path, plate, self.saved)
 
 
 def find_studio(proc: Path) -> Studio | None:
@@ -482,6 +486,16 @@ def find_studio(proc: Path) -> Studio | None:
     return max(found, key=lambda s: s.started, default=None)
 
 
+def _saved(studio: Studio, folder: Path) -> Path | None:
+    """The saved .3mf a project was opened from, as we can see it."""
+    try:
+        origin = (folder / "origin.txt").read_text(encoding="utf-8", errors="replace")[:4096].strip()
+        file = studio.root / origin.lstrip("/")
+        return file if origin.lower().endswith(".3mf") and file.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
 def find_source(studio: Studio) -> Source | None:
     """The project this run has open, or before it has written one, the STL it was started with."""
     projects, newest_lock = [], None
@@ -493,11 +507,14 @@ def find_source(studio: Studio) -> Source | None:
             if locked < studio.started - 2 or folder.name.split("#")[1] != str(studio.inner_pid):
                 continue
             newest_lock = max(newest_lock or 0, locked)
-            projects.append((locked, (folder / ".3mf").stat().st_mtime, folder))
+            own = folder / ".3mf"
+            saved = None if own.is_file() else _saved(studio, folder)
+            projects.append((locked, (saved or own).stat().st_mtime, folder, saved))
         except OSError:
             continue
     if projects:
-        return Source("project", max(projects)[2])
+        _, _, folder, saved = max(projects, key=lambda p: p[:3])
+        return Source("project", folder, saved)
     stls = [a for a in studio.args if a.lower().endswith(".stl")]
     if len(stls) != 1 or (newest_lock is not None and newest_lock > studio.started + FIRST_PROJECT_S):
         return None

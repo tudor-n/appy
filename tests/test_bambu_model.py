@@ -494,6 +494,40 @@ class FolderTests(Bench):
         self.folder("19_30_00#2#11", lock=START + 900)  # nothing in it: not a project yet
         self.assertEqual(self.poll()["open"]["name"], "second")
 
+    def saved(self, folder, inside="/home/x/My Box.3mf", mesh=None):
+        """A project opened from a saved file, before Bambu Studio has written its own .3mf."""
+        (folder / "origin.txt").write_text(inside)
+        file = self.proc / "500/root" / inside.lstrip("/")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        self.simple(file.parent, "part.stl", mesh=mesh)
+        os.replace(file.parent / ".3mf", file)
+        return file
+
+    def test_a_saved_project_before_its_own_3mf_is_written(self):
+        # 2026-12-23: opened from Downloads, and still no .3mf in its folder minutes later
+        self.studio()
+        d = self.folder()
+        self.saved(d, mesh=box(5, 5, 5))
+        card, _ = self.open()
+        self.assertEqual((card["name"], card["size"], card["source"]), ("My Box.3mf", [5, 5, 5], "project"))
+        self.simple(d, mesh=box(3, 3, 3))  # its own, once written, is what's really open
+        self.assertEqual(self.open()[0]["size"], [3, 3, 3])
+
+    def test_a_saved_project_opened_after_another(self):
+        self.studio()
+        self.simple(self.folder(), "first")
+        self.saved(self.folder("19_00_00#2#9", lock=START + 600))
+        self.assertEqual(self.poll()["open"]["name"], "My Box.3mf")
+
+    def test_an_origin_that_isnt_a_saved_3mf(self):
+        self.studio()
+        d = self.folder()
+        for origin in ("", "/home/x/gone.3mf", "/home/x", "/home/x/notes.txt"):
+            (d / "origin.txt").write_text(origin)
+            (self.proc / "500/root/home/x").mkdir(parents=True, exist_ok=True)
+            (self.proc / "500/root/home/x/notes.txt").write_text("no")
+            self.assertIsNone(self.poll()["open"], origin)
+
     def test_no_bambu_studio(self):
         self.assertEqual(self.poll(), {"open": None, "printing": None})
 
