@@ -400,6 +400,22 @@ class AgentHintTests(unittest.TestCase):
         sent = [m["content"] for m in client.calls[1]["messages"] if m["role"] == "user"]
         self.assertFalse(any("Fifi journal" in c for c in sent))
 
+    def test_a_question_back_after_a_weather_greeting_calls_get_weather(self):
+        import tools
+        from tests.test_agent import make_agent, run_quietly
+        from tests.fakes import text_chunk
+
+        for said, calls in (("what's it reading?", ["get_weather"]), ("pretty good, you?", [])):
+            ran = []
+            agent, _, _, _ = make_agent([[text_chunk("Evening, sir. Light snow out there.")]]
+                                        + [[text_chunk("Two degrees.")] for _ in range(3)],
+                                        run_tool=lambda name, args: ran.append(name) or "{}")
+            seed = gs.weather_seeds(lambda: json.dumps(SNOWY), TODAY)[0]
+            run_quietly(agent, "hey bud", hint=gs.note(seed.render(TODAY)))
+            run_quietly(agent, said, force=tools.forced_call(said, agent.recent_tools,
+                                                             last_reply=agent.last_reply()))
+            self.assertEqual(ran, calls, said)
+
     def test_a_rolled_back_turn_with_a_hint_leaves_nothing(self):
         from tests.test_agent import make_agent, run_quietly
 

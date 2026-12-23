@@ -14,6 +14,11 @@ from power_strip import TIMEOUT, _cli
 
 _TRUE = {"true", "on", "1", "yes"}
 _FALSE = {"false", "off", "0", "no"}
+# A relative change is one step from the state the strip reports: a tint along `whites` (warm to
+# cold), or this much brightness. Left to the model, "a bit warmer" from pure went straight to warm
+_TINT_STEPS = {"warmer": -1, "cooler": 1}
+_BRIGHTNESS_STEPS = {"dimmer": -10, "brighter": 10}
+CHANGES = [*_TINT_STEPS, *_BRIGHTNESS_STEPS]
 
 
 class LedStrip:
@@ -43,15 +48,59 @@ class LedStrip:
         return json.dumps(_cli(self._run, self.command, ["light", "status"], timeout=TIMEOUT),
                           separators=(",", ":"))
 
-    def set(self, on=None, white=None, color=None, brightness=None) -> str:
+    def tint(self, warmth: int) -> str | None:
+        """The white tint for a warmth in %: 100 = the warmest, 0 = the coldest, evenly between."""
+        if not self.whites:
+            return None
+        return self.whites[int((100 - warmth) / 100 * (len(self.whites) - 1) + 0.5)]
+
+    def _step(self, change: str) -> dict:
+        """The setting one step `change` from now, {"white": ...} or {"brightness": ...}, or
+        {"error": ...} at the end of the scale or when there's no place to start from."""
+        if change not in CHANGES:
+            return {"error": f"No change called '{change}'. Changes: {', '.join(CHANGES)}"}
+        state = _cli(self._run, self.command, ["light", "status"], timeout=TIMEOUT)
+        if not isinstance(state, dict):
+            return {"error": "The LED strip gave no readable state, nothing changed."}
+        if "error" in state:
+            return state
+        if state.get("on") is False:
+            return {"error": "The LEDs are off, nothing changed."}
+        if change in _TINT_STEPS:
+            white = state.get("white")
+            if state.get("mode", "white") != "white" or white not in self.whites:
+                return {"error": f"The LEDs aren't on one of the white tints, so there's no {change} "
+                                 "step: nothing changed."}
+            to = self.whites.index(white) + _TINT_STEPS[change]
+            if not 0 <= to < len(self.whites):
+                return {"error": f"The LEDs are already on {white}, they don't go any {change}: nothing changed."}
+            return {"white": self.whites[to]}
+        now = state.get("brightness")
+        if isinstance(now, bool) or not isinstance(now, (int, float)):
+            return {"error": "The LED strip didn't report its brightness, nothing changed."}
+        to = min(100, max(1, round(now) + _BRIGHTNESS_STEPS[change]))
+        if to == round(now):
+            return {"error": f"The LEDs are already at {to}%, they don't go any {change}: nothing changed."}
+        return {"brightness": to}
+
+    def set(self, on=None, white=None, color=None, brightness=None, change=None) -> str:
         on = _boolish(on)
         white = _text(white)
         color = _text(color)
         brightness = _text(brightness)
+        if (change := _text(change)) and on is not False:
+            step = self._step(change.lower())
+            if "error" in step:
+                return json.dumps(step)
+            # the step wins over a tint or brightness the model worked out itself for the same ask
+            if "white" in step:
+                white, color = step["white"], None
+            else:
+                brightness = str(step["brightness"])
         if on is False:
             args = ["light", "off"]
         elif on is None and not (white or color or brightness):
-            return json.dumps({"error": "Nothing to change: give on, white, color or brightness."})
+            return json.dumps({"error": "Nothing to change: give on, white, color, brightness or change."})
         elif white and color:
             return json.dumps({"error": "Pick a white tint or a color, not both."})
         else:
@@ -75,9 +124,8 @@ class LedStrip:
                     "name": "led_strip_status",
                     "description": (
                         "Check the lab LED strip: on or off, white or colour, which white tint or "
-                        "colour, and brightness in %. Call it every time you're asked, and before "
-                        "relative changes ('a bit dimmer', 'warmer'), since earlier readings are "
-                        "out of date."
+                        "colour, and brightness in %. Call it every time you're asked, since "
+                        "earlier readings are out of date."
                     ),
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -125,6 +173,16 @@ class LedStrip:
                                     "Brightness in %, 1-100. Give it whenever the user says how "
                                     "bright ('full', 'max' = 100; 'dim' = 20); leave it out to "
                                     "keep the current brightness."
+                                ),
+                            },
+                            "change": {
+                                "type": "string",
+                                "enum": CHANGES,
+                                "description": (
+                                    "One small step from how the LEDs are now, for 'a bit "
+                                    "warmer', 'cooler', 'a bit dimmer', 'brighter': give only "
+                                    "this, never a white or brightness you worked out yourself. "
+                                    "An error means nothing changed: say why."
                                 ),
                             },
                         },

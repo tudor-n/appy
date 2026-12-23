@@ -1145,7 +1145,8 @@ def main():
                     force=tools.forced_call(
                         user_input, agent.recent_tools,
                         # HEARING-WORKAROUND(respeaker): only short music commands count
-                        strict_music=hearing_workaround.strict_music(source, music)),
+                        strict_music=hearing_workaround.strict_music(source, music),
+                        last_reply=agent.last_reply()),  # "what's it reading?" after his weather
                 )
                 speaker.wait()
                 if source == "voice" and verdict == "ok":  # HEARING-WORKAROUND(respeaker)

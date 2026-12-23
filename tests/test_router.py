@@ -53,8 +53,8 @@ class RouterCase(unittest.TestCase):
         tools.set_desk(None)
         tools.set_desk_projects([])
 
-    def route(self, text, recent=(), now=NOW):
-        return tools.forced_call(text, frozenset(recent), now=now)
+    def route(self, text, recent=(), now=NOW, reply=""):
+        return tools.forced_call(text, frozenset(recent), now=now, last_reply=reply)
 
 
 class StubDJ:
@@ -94,7 +94,7 @@ class HouseRouterTests(RouterCase):
     def test_anything_less_plain_is_the_models(self):
         for text in ("leds on?", "are the leds on?", "the leds are off", "don't turn off the leds",
                      "did you turn off the leds?", "turn the leds off in 10 minutes", "lights off",
-                     "turn off the leds and the lamp", "turn the leds red", "turn on the led on gpio 4",
+                     "turn off the leds and the lamp", "turn on the led on gpio 4",
                      "led on", "turn it off", "why are the leds off", "should i turn off the lamp?",
                      "turn off dummy"):
             self.assertIsNone(self.route(text), text)
@@ -247,6 +247,49 @@ class WeatherRouterTests(RouterCase):
         for text, recent in cases:
             with self.subTest(text):
                 self.assertIsNone(self.route(text, recent))
+
+    GREETING = "[happy] Evening, sir. Light snow out there, about 2 degrees. How was the day?"
+
+    def test_a_question_back_after_appy_spoke_about_the_weather(self):
+        # no weather word in it, and no get_weather call before it: the greeting had the weather
+        # from its seed, and the model made up a temperature and a sky
+        for text in ("what's it reading?", "whats it reading", "so what's it at right now?", "what's it like out there?",
+                     "how cold?", "is it that cold?", "is it still that bad?",
+                     "really? how bad is it?", "actually it's quite warm", "no, it's pretty warm actually",
+                     "it\u2019s not that cold", "it feels warmer", "what's the temp?", "and tomorrow?",
+                     "what about saturday"):
+            with self.subTest(text):
+                self.assertEqual(getattr(self.route(text, reply=self.GREETING), "name", None), "get_weather")
+                self.assertIsNone(self.route(text))
+                self.assertIsNone(self.route(text, reply="Evening, sir. How was the day?"))
+        self.assertEqual(self.route("and tomorrow?", reply=self.GREETING).fallback_args, {"day": 1})
+
+    def test_small_talk_after_appy_spoke_about_the_weather(self):
+        for text in ("pretty good, you?", "it was alright", "thanks", "nice", "yeah it's snowing", "yeah it's cold", "it's pretty cold",
+                     "how's it going?",
+                     "what's up?", "what's it called?", "what are you up to tonight?", "what's on my list today?",
+                     "how about tomorrow", "it's quite warm in here", "my coffee is cold", "that's cold bro",
+                     "it's cool", "that's cool", "it's fine", "it's been a long day", "is it done?", "is it good?",
+                     "how bad is the traffic?", "it's a warm welcome", "see you tomorrow", "how much is it?",
+                     "it's hot in the lab", "actually it's quite late"):
+            with self.subTest(text):
+                self.assertNotEqual(getattr(self.route(text, reply=self.GREETING), "name", None), "get_weather")
+
+    def test_light_snow_is_weather_and_a_snow_white_light_isnt(self):
+        self.assertEqual(self.route("is that light snow outside?"), ForcedCall("get_weather", {"day": 0}))
+        self.assertIsNone(self.route("can you make the light snow white?"))
+
+    def test_other_readings_arent_the_weather(self):
+        for reply in ("The nozzle's at 210 degrees, sir.", "It's snowing, and the print's at 60%.",
+                      "Your cloud usage is at 40%.", "The leds are on a snow white."):
+            with self.subTest(reply):
+                self.assertIsNone(self.route("what's it reading?", reply=reply))
+
+    def test_ways_appy_says_the_weather(self):
+        for reply in ("Morning, sir. 12.5\u00b0C and clear.", "It's a chilly one, sir.", "Bit of fog this morning.",
+                      "Snowing out there. Want the lights on?"):
+            with self.subTest(reply):
+                self.assertEqual(getattr(self.route("what's it reading?", reply=reply), "name", None), "get_weather")
 
 
 class ReminderRouterTests(RouterCase):
