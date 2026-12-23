@@ -38,6 +38,16 @@ class StopWordTests(unittest.TestCase):
                           ("stop, great job dummy", "dummy")]:
             self.assertEqual(stop_target(text), who, text)
 
+    def test_dummy_misheard_as_do_me(self):
+        # live, 23 Dec: "Dummy, move up" heard as "Do me move up."
+        for text in ("Do me stop", "do me, stop!", "Do me. Freeze.", "hey do me halt", "do me stop, bad boy"):
+            self.assertEqual(stop_target(text), "dummy", text)
+            self.assertTrue(stop_named(text), text)
+        self.assertEqual(stop_target("do me stop, fifi stop"), "all")
+        self.assertEqual(stop_target("everyone, do me stop"), None)
+        for text in ("do me a favour and stop", "can you do me a stop", "do me right, stop"):
+            self.assertIsNone(stop_target(text), text)
+
     def test_a_stop_naming_two_robots_is_for_all(self):
         for text, who in [("tell Dummy to stop? Fifi, stop!", "all"), ("Dummy and fifi, stop", "all"),
                           ("Dummy, stop! Dummy, stop!", "dummy"), ("fifi stop, stop fifi", "fifi")]:
@@ -90,6 +100,20 @@ class RouterTests(unittest.TestCase):
             route = self.r.route("Dummy, stop!", "voice")
             self.assertEqual((route.action, route.stop), ("drop", ["dummy"]), mode)
             self.clock.t += 10
+
+    def test_do_me_reaches_dummy(self):
+        for mode in ("banter", "focus"):
+            self.mode = mode
+            route = self.r.route("Do me stop.", "voice")
+            self.assertEqual((route.action, route.stop), ("drop", ["dummy"]), mode)
+            self.clock.t += 10
+        route = self.r.route("Do me move up.", "voice")
+        self.assertEqual((route.action, route.robot, route.line), ("robot", "dummy", "Dummy, move up."))
+        self.clock.t += 10
+        self.assertEqual(self.r.route("Happy going to banter mode.", "voice").action, "turn")
+        self.clock.t += 10
+        self.mode = "banter"
+        self.assertEqual(self.r.route("Do me move up.", "voice").action, "turn")
 
     def test_bare_stop_stops_and_still_goes_on(self):
         route = self.r.route("stop", "voice")

@@ -39,9 +39,26 @@ CASES = [
     ("Appy, \u22125", ("appy", "\u22125", False)),
     ("Dummy - wave", ("dummy", "Dummy, wave", False)),
     ("Dummy... wave", ("dummy", "Dummy, wave", False)),
+    # live, 23 Dec: "Appy, go into banter mode" heard as "Happy going to banter mode."
+    ("Happy going to banter mode.", ("appy", "going to banter mode.", False)),
+    ("Happy go into banter mode", ("appy", "go into banter mode", False)),
+    ("Hey Abby, go to focus mode", ("appy", "go to focus mode", False)),
+    ("Happy, going back to banter", ("appy", "going back to banter", False)),
+    # live, 23 Dec: "Dummy, move up" heard as "Do me move up."
+    ("Do me move up.", ("dummy", "Dummy, move up.", False)),
+    ("do me, wave", ("dummy", "Dummy, wave", False)),
+    ("Do me. Go home", ("dummy", "Dummy, Go home", False)),
+    ("Hey do me turn left", ("dummy", "Dummy, turn left", False)),
+    ("Do me stop", ("dummy", "Dummy, stop", False)),
+    ("Do me pick up the pliers", ("dummy", "Dummy, pick up the pliers", False)),
 ]
 NOBODY = ["what's the weather", "I told you that Dummy broke it again", "I'm so happy today",
-          "a dummy variable", "dummy-proof it", "yesterday I asked Appy about it", "", "stop"]
+          "a dummy variable", "dummy-proof it", "yesterday I asked Appy about it", "", "stop",
+          "Happy go lucky", "happy going out", "so happy going to the show",
+          # "do me" is only Dummy first, right before a command word of his
+          "Do me a favour", "do me a solid", "do me right", "Do me", "do me good",
+          "can you do me a solid", "do me a favor and turn the lights off",
+          "you do me wrong, stop", "I said do me move up"]
 
 
 class AddressedTests(unittest.TestCase):

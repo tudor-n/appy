@@ -8,11 +8,19 @@ _LEAD = r"^\W*(?:(?:hey|hi|ok(?:ay)?|yo)[,.!]?\s+)?"  # not "so": "so happy" is 
 _COMMANDS = (r"what|what's|whats|play|skip|pause|stop|next|resume|turn|put|can|could|would|"
              r"will|please|do|does|how|who|why|when|where|tell|make|add|remove|go\s+back|set|"
              r"repeat|shuffle|louder|quieter|volume|lock|switch|thanks|thank")
+# "go to banter mode", also after "Happy" (live, 23 Dec: "Appy, go into banter mode" heard as
+# "Happy going to banter mode."); not "Happy go lucky"
+_GO = r"go(?:ing)?\s+(?:back\s+)?(?:in)?to"
+# ...but sung, it may well be a lyric ("happy going to see you"): while the mic hears the music,
+# "Happy go(ing) to" is Appy only when a mode follows ("go back" counted before, and still does)
+HAPPY_GO_SUNG = re.compile(
+    rf"{_LEAD}(?:happy|abby)[\s,.!:?]+(?:going\s+(?:back\s+)?|go\s+)(?:in)?to\b(?![^.!?]*\bmode\b)",
+    re.IGNORECASE)
 # "Appy" (and how Whisper spells it) anywhere; "Happy" (a common word in songs) and "Abby"
 # only first, before what a request starts with (or "I", as in "I don't like this"), or
 # last, after a comma, at the end of a request ("skip it, Happy")
 APPY = re.compile(
-    rf"\b(?:appy|appie|apy)\b|{_LEAD}(?:happy|abby)[\s,.!:?]+(?:{_COMMANDS}|i|i'm)\b|"
+    rf"\b(?:appy|appie|apy)\b|{_LEAD}(?:happy|abby)[\s,.!:?]+(?:{_COMMANDS}|{_GO}|i|i'm)\b|"
     rf"^\W*(?:{_COMMANDS})\b[^,]*,\s*(?:happy|abby)\W*$",
     re.IGNORECASE,
 )
@@ -23,6 +31,14 @@ ROBOT_NAMES = {
     "fifi": r"fifi|fi\s?fi|fee\s?fee|phi\s?phi|fifis|fify",
 }
 ROBOT = {name: re.compile(rf"\b(?:{words})\b", re.IGNORECASE) for name, words in ROBOT_NAMES.items()}
+# "Do me" is Whisper's "Dummy" (live, 23 Dec: "Dummy, move up" heard as "Do me move up."), but it's
+# plain English too: only first in a line, right before a command of his (robots/intents.py, his
+# hearing.py). Not "right", "good", "a": "do me right", "do me good", "do me a favour"
+_DO_ME_BEFORE = (r"move|go|come|follow|turn|rotate|swing|tilt|roll|twist|straighten|up|down|left|higher|"
+                 r"lower|raise|lift|open|close|grip|squeeze|clamp|release|pick|grab|bring|find|point|"
+                 r"wave|nod|bow|shake|dance|stop|stay|freeze|halt|hold\s+it|home|relax|rest|wake|undo")
+DO_ME = re.compile(rf"(?P<lead>{_LEAD})(?P<name>do\s+me)(?=[\s,.!:?]+(?:{_DO_ME_BEFORE})\b)",
+                   re.IGNORECASE)
 # "dummy" the common word isn't him (QA 13 Dec: "my regression needs a dummy variable" got the
 # banter framing, and Appy's answer went to Dummy): a dummy variable / data / run..., a crash-test
 # or ventriloquist's dummy, "a dummy" + a noun
@@ -68,6 +84,8 @@ def _name_hits(said: str) -> list[tuple[int, int, str]]:
     for found in [*APPY.finditer(said), *_HAPPY_ALONE.finditer(said)]:
         if words := list(_HAPPY_WORD.finditer(said, *found.span())):
             hits.append((*words[-1].span(), "appy"))
+    if found := DO_ME.match(said):
+        hits.append((*found.span("name"), "dummy"))
     common = [m.span() for m in _COMMON_DUMMY.finditer(said)]
     for name, rx in ROBOT.items():
         hits += [(*m.span(), name) for m in rx.finditer(said)

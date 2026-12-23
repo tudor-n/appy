@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from names import APPY as _APPY_NAMED  # "Appy" and how Whisper spells it
-from names import CLEAN, addressed, without_common_dummy
+from names import CLEAN, DO_ME, addressed, without_common_dummy
 from names import ROBOT as _ROBOT
 from robots.intents import CHEER_WORDS
 
@@ -51,6 +51,7 @@ _STOP_MAX_WORDS = 10
 
 def _stop_words(text: str) -> list[str] | None:
     said = text.replace("\u2019", "'").lower()
+    said = DO_ME.sub(r"\g<lead>dummy", said)  # "do me stop" is a stop for him (live, 23 Dec)
     for rx, word in _JOIN:
         said = rx.sub(word, said)
     words = re.findall(r"[a-z']+", said)

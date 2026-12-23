@@ -17,7 +17,7 @@ Unset, or while the ReSpeaker cancels the music (`cancelling`), none of this app
 import os
 from typing import Callable
 
-from names import APPY, addressed
+from names import APPY, HAPPY_GO_SUNG, addressed
 
 UTTERANCE_CAP_S = 15.0
 FOLLOW_UP_S = 8.0  # after Appy's reply, an answer to it needs no name
@@ -53,7 +53,7 @@ def judge(source: str, riff, text: str, after_reply: float | None,
     addressed to Dummy or fifi counts too."""
     if not enabled() or source != "voice" or os.getenv("APPY_MUSIC_NEEDS_NAME", "").strip() == "0":
         return "ok"
-    if not riff.is_playing() or APPY.search(text.replace("\u2019", "'")):
+    if not riff.is_playing() or APPY.search(HAPPY_GO_SUNG.sub("", text.replace("\u2019", "'"))):
         return "ok"
     if robots_too and (to := addressed(text)) and to.who != "appy":
         return "ok"
