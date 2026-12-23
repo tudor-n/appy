@@ -5,6 +5,8 @@ For each window of a session's transcript:
   2. rewrite: each routed note in full, with the new facts folded in.             (markdown)
 Code checks every rewrite (title and gist kept, bullets only, under the cap, actually
 changed) and stores it in pending/<slug>.json for the user to accept in the overlay.
+A fact filed in the desk stays out of memory, but one filed in a project's journal can still
+correct a note: replace or remove a line it shows is no longer true, never add one.
 Nothing here writes memory/ itself.
 """
 from __future__ import annotations
@@ -88,8 +90,7 @@ REWRITE_PROMPT = """\
 You are updating one note in the long-term memory of Appy, the desktop assistant of a \
 person named Tudor.
 
-Rewrite the note so it also contains the new durable facts from the conversation below \
-(U is Tudor, A is Appy).{focus}
+{task}{focus}
 
 Rules:
 {format_rule}
@@ -113,6 +114,11 @@ CONVERSATION:
 {window}
 """
 
+TASK = ("Rewrite the note so it also contains the new durable facts from the conversation below "
+        "(U is Tudor, A is Appy).")
+TASK_FIXES = ("Correct the note where the news below shows it is no longer true. Add nothing else from "
+              "the conversation (U is Tudor, A is Appy).")
+
 # What a rewrite is told about its note and the others this window updates (seen live: with
 # the whole window and no topic, three notes each took every fact in it)
 FOCUS = """
@@ -133,6 +139,15 @@ KEEP_RULE_FACTS = ("- Keep every existing fact as it is, unless one of the new f
 FOCUS_FACTS = """
 The new facts for this note (add only these; the conversation is there to word them right):
 {facts}"""
+KEEP_RULE_FIXES = ("- Keep every line the news above doesn't contradict exactly as it is, word for "
+                   "word. If the description no longer holds, correct it too.")
+# The WAS lines tell a line removed on purpose from one the model lost (see _put_back)
+FOCUS_FIXES = """
+These were filed in the project's journal, so don't add them. If one shows that an existing \
+line is no longer true, replace or remove that line; otherwise leave the note exactly as it is:
+{fixes}
+For each line you replaced or removed because of these, write one line after the note, before \
+the SUMMARY line: WAS: <the old line, copied exactly>"""
 CORE_ABOUT = "Tudor himself: who he is, his life, the people around him, his standing preferences"
 
 # Words that don't make two facts different: "one of Tudor's favorite songs" reworded as
@@ -203,18 +218,27 @@ def _dump(path: Path | None, prompt: str, outputs: list[str]) -> None:
 _DESK_ADD = re.compile(r'A called desk_add\((.*)')
 # (no closing quote needed: a call the transcript cut short still counts, up to the cut)
 _DESK_TEXT = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)')
+_DESK_KIND = re.compile(r'"kind"\s*:\s*"(\w+)"')
 
 
-def desk_texts(window: str) -> list[str]:
-    """The text of every desk_add call the live model made in this window."""
+def desk_adds(window: str) -> list[tuple[str, str]]:
+    """(kind, text) of every desk_add call the live model made in this window; the kind is
+    "" when the call doesn't show one."""
     out = []
     for line in window.splitlines():
         m = _DESK_ADD.search(line)
         t = _DESK_TEXT.search(m.group(1)) if m else None
         if t:
             text = re.sub(r"…\)?$", "", t.group(1))
-            out.append(re.sub(r'\\(["\\n])', lambda e: "\n" if e[1] == "n" else e[1], text))
+            kind = _DESK_KIND.search(m.group(1))
+            out.append((kind.group(1) if kind else "",
+                        re.sub(r'\\(["\\n])', lambda e: "\n" if e[1] == "n" else e[1], text)))
     return out
+
+
+def desk_texts(window: str) -> list[str]:
+    """The text of every desk_add call the live model made in this window."""
+    return [text for _, text in desk_adds(window)]
 
 
 # A part number (MG996R, KA3005P), a version (v4), a dotted number (4.2, 1.3) or a number
@@ -232,10 +256,30 @@ _REASON = re.compile(r"\b(?:because|so that|so (?:he|she|it|they|tudor)|since|id
 _ROUTE_LINE = re.compile(r"^\s*(?:[-*]\s+)?`?([^`:()]+?)`?\s*(?:\(([^()]*)\))?\s*:\s*(.+?)\s*$")
 
 
+def _file(notes: dict[str, dict], key: str, slug: str, title: str, fact: str,
+          existing: set[str]) -> None:
+    """Put `fact` in `notes` under its note's `key` ("facts" or "fixes")."""
+    if slug not in notes:
+        if len(notes) == MAX_ROUTED:  # bounds the rewrites one window can cost
+            print(f"[consolidator] route: over {MAX_ROUTED} notes, dropped "
+                  f"{slug}: {fact}", flush=True)
+            return
+        if slug == CORE:
+            title = "Core"
+        elif not title:
+            title = slug.replace("-", " ").capitalize()
+        notes[slug] = {"slug": slug, "new": slug != CORE and slug not in existing,
+                       "title": title, "facts": [], "fixes": []}
+    if fact not in notes[slug][key]:
+        notes[slug][key].append(fact)
+
+
 def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
           existing: set[str], dump: Path | None = None) -> tuple[list[dict], int]:
-    """The notes this window should update, as [{slug, new, title, facts}] (at most
-    MAX_ROUTED, in the order the model named them), and tokens used."""
+    """The notes this window should update, as [{slug, new, title, facts, fixes}] (at most
+    MAX_ROUTED, in the order the model named them), and tokens used. `fixes`: facts filed in
+    a project's journal, which may only correct a note that exists; notes with nothing else
+    come last, so they never take a new fact's place."""
     prompt = ROUTE_PROMPT.format(index=index or "(no notes yet)", core=core or "(empty)",
                                  forgotten=_listed(forgotten), window=window)
     try:
@@ -247,7 +291,8 @@ def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
     _dump(dump, prompt, [out])
     notes: dict[str, dict] = {}
     parsed = False
-    filed = [_words(t) for t in desk_texts(window)]
+    filed = [(kind, _words(t)) for kind, t in desk_adds(window)]
+    fixes: list[tuple[str, str, str]] = []
     for line in out.splitlines():
         if line.strip().strip(".").upper() == "NONE":
             parsed = True
@@ -263,22 +308,15 @@ def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
         if not fact:
             continue
         fw = _words(fact)
-        if any(len(fw & dw) >= max(1, len(fw) / 2) for dw in filed):
+        kinds = {kind for kind, dw in filed if len(fw & dw) >= max(1, len(fw) / 2)}
+        if kinds == {"journal"} and (slug == CORE or slug in existing):
+            fixes.append((slug, title, fact))
+        elif kinds:
             print(f"[consolidator] route: already in the desk, dropped {slug}: {fact}", flush=True)
-            continue
-        if slug not in notes:
-            if len(notes) == MAX_ROUTED:  # bounds the rewrites one window can cost
-                print(f"[consolidator] route: over {MAX_ROUTED} notes, dropped "
-                      f"{slug}: {fact}", flush=True)
-                continue
-            if slug == CORE:
-                title = "Core"
-            elif not title:
-                title = slug.replace("-", " ").capitalize()
-            notes[slug] = {"slug": slug, "new": slug != CORE and slug not in existing,
-                           "title": title, "facts": []}
-        if fact not in notes[slug]["facts"]:
-            notes[slug]["facts"].append(fact)
+        else:
+            _file(notes, "facts", slug, title, fact, existing)
+    for slug, title, fact in fixes:
+        _file(notes, "fixes", slug, title, fact, existing)
     if not parsed and out.strip():
         raise Rejected("route: no fact lines in the answer")
     return list(notes.values()), tokens
@@ -303,12 +341,25 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _focus(slug: str, about: str, others: list[str], facts: list[str]) -> str:
+_WAS = re.compile(r"^\s*(?:[-*]\s+)?WAS:\s*(?:[-*]\s+)?(.*)$")
+
+
+def _split_was(lines: list[str]) -> tuple[list[str], set[str]]:
+    """`lines` without the answer's "WAS: <old line>" lines, and those old lines' keys."""
+    was = [m.group(1) for m in map(_WAS.match, lines) if m]
+    return ([l for l in lines if not _WAS.match(l)],
+            {_match_key("- " + w.strip("\"'` ")) for w in was} | {_match_key("- " + w) for w in was})
+
+
+def _focus(slug: str, about: str, others: list[str], facts: list[str],
+           fixes: list[str] | tuple = ()) -> str:
     if slug == CORE:
         about = about or CORE_ABOUT
     text = FOCUS.format(about=about.rstrip(". "), elsewhere=FOCUS_CORE if slug == CORE else FOCUS_NOTE) if about else ""
     if others:
         text += FOCUS_OTHERS.format(others="\n".join(f"- {o}" for o in others))
+    if fixes:
+        text += FOCUS_FIXES.format(fixes="\n".join(f"- {f}" for f in fixes))
     if facts:
         text += FOCUS_FACTS.format(facts="\n".join(f"- {f}" for f in facts))
     return text
@@ -323,11 +374,90 @@ def _filtered(lines: list[str], current: str | None, elsewhere: list[str]) -> li
                     and any(_adds_nothing(l, o) for o in others))]
 
 
-def _put_back(lines: list[str], current: str | None) -> list[str]:
+# Words that say how something stands, and words too common to tie a line to a correction
+_STATE = frozenset("""
+finished done ready complete completed built working work run running fixed broken broke dead
+fail failed failing stopped installed
+""".split())
+_LIGHT = frozenset("""
+has have had use used using do doe did not no isnt doesnt now new again still already fully
+""".split())
+
+
+def _bears_on(line: str, fixes: list[str] | tuple, name: frozenset) -> bool:
+    """Whether a correction in `fixes` can be about `line`: they name the same thing, other
+    than the project itself (`name`), or the line only says how the whole project stands
+    ("The rover is finished"). "The rover has four wheels" isn't about a broken pump."""
+    loose = _STATE | _LIGHT | name
+    words = _words(line)
+    return (any((words & _words(f)) - loose for f in fixes)
+            or (bool(words & _STATE) and words <= loose))
+
+
+def _closer(line: str, fixes: list[str] | tuple, facts: list[str] | tuple) -> bool:
+    """Whether `line` says more of one of `fixes` than of any of `facts`."""
+    def most(said) -> float:
+        return max((len(_words(line) & _words(f)) / max(1, len(_words(f))) for f in said), default=0)
+
+    return most(fixes) > most(facts)
+
+
+def _as_it_was(lines: list[str], current: str) -> list[str]:
+    """`lines` with every bullet that only rewords an old one (case, filler, punctuation)
+    put back to the old wording: a correction leaves the other lines alone."""
+    old = [l for l in current.splitlines() if l.startswith("- ")]
+    out: list[str] = []
+    for line in lines:
+        if line.startswith("- "):
+            same = ([o for o in old if _match_key(o) == _match_key(line)]
+                    or [o for o in old if _words(line) and _words(o) == _words(line)])
+            line = same[0] if same else line
+            if same and line in out:
+                continue
+        out.append(line)
+    return out
+
+
+def _header_as_it_was(lines: list[str], current: str) -> list[str]:
+    """`lines` with the note's own title, and its own description unless that says how
+    something stands or repeats a line that went: only then can a correction change it."""
+    head, bullets = current.splitlines()[:2], {_match_key(l) for l in lines if l.startswith("- ")}
+    if len(head) < 2 or not head[1].startswith("> "):
+        return lines
+    copied = _match_key("- " + head[1][2:])
+    went = (copied not in bullets
+            and copied in {_match_key(l) for l in current.splitlines() if l.startswith("- ")})
+    return [head[0], lines[1] if went or _words(head[1]) & _STATE else head[1]] + lines[2:]
+
+
+def _replaced(line: str, added: list[str]) -> bool:
+    """Whether a bullet in `added` replaces `line`: has at least half its meaningful words."""
+    words = _words(line)
+    return any(len(words & _words(a)) * 2 >= len(words) for a in added)
+
+
+def _corrected(lines: list[str], old: list[str], was: set[str], fixes: list[str] | tuple,
+               name: frozenset) -> set[str]:
+    """The keys of the `old` bullets missing from `lines` because of `fixes`: about the same
+    thing as one of them, and either named in a WAS line (`was`) or replaced by a new bullet,
+    as long as there is a new bullet for each. Any other missing one was lost."""
+    keys = {_match_key(l) for l in lines}
+    old_keys = {_match_key(o) for o in old}
+    added = [l for l in lines if l.startswith("- ") and _match_key(l) not in old_keys]
+    missing = [o for o in old if _match_key(o) not in keys and _bears_on(o, fixes, name)]
+    named = {_match_key(o) for o in missing if _match_key(o) in was}
+    unnamed = {_match_key(o) for o in missing if _replaced(o, added)} - named
+    return named | unnamed if len(named) + len(unnamed) <= len(added) else named
+
+
+def _put_back(lines: list[str], current: str | None, went: set[str] | frozenset = frozenset(),
+              replacing: bool = True) -> list[str]:
     """`lines` with every old bullet the rewrite dropped back in its place, unless a new
     bullet replaced it: has at least half its meaningful words ("bench PSU is a Riden" ->
     "bench PSU is a Korad", "12 V motors" -> "24 V motors"). Seen replayed 2026-12-03: the
-    rewrite given "jv stands for Jarvis Version" dropped "Appy is on version jv4.1.3"."""
+    rewrite given "jv stands for Jarvis Version" dropped "Appy is on version jv4.1.3".
+    `went`: keys of old bullets that stay out in any case; `replacing`: False when only those
+    may."""
     old = [l for l in (current or "").splitlines() if l.startswith("- ")]
     out = list(lines)
     keys = lambda: {_match_key(l) for l in out}
@@ -336,9 +466,8 @@ def _put_back(lines: list[str], current: str | None) -> list[str]:
     for i, line in enumerate(old):
         if _match_key(line) in keys():
             continue
-        words = _words(line)
-        if any(len(words & _words(a)) * 2 >= len(words) for a in added):
-            continue  # replaced
+        if _match_key(line) in went or (replacing and _replaced(line, added)):
+            continue
         at = None
         for prev in reversed(old[:i]):  # after the old bullet that came before it
             match = [j for j, l in enumerate(out) if _match_key(l) == _match_key(prev)]
@@ -416,19 +545,27 @@ def _only_rewording(lines: list[str], current: str | None) -> bool:
 def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
             forgotten: list[str], facts: list[str] | tuple = (), dump: Path | None = None,
             about: str = "", others: list[str] | tuple = (),
-            elsewhere: list[str] | tuple = ()) -> tuple[str, str, int]:
+            elsewhere: list[str] | tuple = (),
+            fixes: list[str] | tuple = ()) -> tuple[str, str, int]:
     """The note rewritten with this window's facts: (new_text, summary, tokens).
 
     `facts`: the new facts route filed under this note; `about`: what the note is about
     (its gist); `others`: the other notes this window
     updates ("slug \u2014 Title: gist"); `elsewhere`: the bullets every other note (and
-    proposal) holds, never added here again."""
+    proposal) holds, never added here again; `fixes`: facts filed in the project's journal,
+    which may replace or remove a line they contradict, never add one."""
+    if fixes and not current:
+        if not facts:
+            raise Rejected("no note to correct")
+        fixes = ()
+    only_fixes = bool(fixes) and not facts
     cap = CORE_CAP if slug == CORE else NOTE_CAP
     words = cap // 2
     prompt = REWRITE_PROMPT.format(
-        focus=_focus(slug, about, list(others), list(facts)),
+        task=TASK_FIXES if only_fixes else TASK,
+        focus=_focus(slug, about, list(others), list(facts), fixes),
         format_rule=CORE_FORMAT if slug == CORE else NOTE_FORMAT.format(title=title),
-        keep_rule=KEEP_RULE_FACTS if facts else KEEP_RULE,
+        keep_rule=KEEP_RULE_FIXES if only_fixes else KEEP_RULE_FACTS if facts else KEEP_RULE,
         words=words, forgotten=_listed(forgotten),
         current=(current or "(empty)") if slug == CORE else (current or "(this is a new note)"),
         window=window,
@@ -437,6 +574,10 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
     outputs: list[str] = []
     tokens = 0
     asked_specs = asked_shorter = False  # each follow-up is asked at most once
+    name = _words(title) | _words(slug)
+    old_bullets = [l for l in (current or "").splitlines() if l.startswith("- ")]
+    went: set[str] = set()  # keys of the old lines the answers so far corrected, not just lost
+
     try:
         while True:
             try:
@@ -446,15 +587,30 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
             outputs.append(out)
             tokens += used
             lines, summary = _split_output(out)
+            if fixes:
+                lines, was = _split_was(lines)
             try:
                 checked = check_lines(slug, lines, current)
             except NoteFormatError as exc:
                 raise Rejected(exc.reason)
-            if facts and not asked_shorter:  # a "shorter" retry may merge facts on purpose
-                checked = _put_back(checked, current)
+            if fixes:
+                checked = _as_it_was(checked, current)
+                went |= _corrected(checked, old_bullets, was | went, fixes, name)
+            if (facts or fixes) and not asked_shorter:  # a "shorter" retry may merge facts on purpose
+                checked = _put_back(checked, current, went, bool(facts))
+            if only_fixes and slug != CORE:
+                checked = _header_as_it_was(checked, current)
             if _only_rewording(checked, current):
                 raise Rejected("only rewording: no new fact")
             checked = _filtered(checked, current, list(elsewhere))
+            if fixes:
+                bullets = [l for l in checked if l.startswith("- ")]
+                added = [l for l in bullets if l not in old_bullets]
+                gone = [l for l in old_bullets if l not in bullets]
+                if (len(bullets) > len(old_bullets) + len(facts)
+                        or len([l for l in added if _closer(l, fixes, facts)]) > len(gone)
+                        or (only_fixes and not all(_bears_on(l, fixes, name) for l in added))):
+                    raise Rejected("a correction may not add a line")
             specs = _new_specs(checked, current) if slug != CORE else []
             if specs and not asked_specs:
                 asked_specs = True
@@ -474,7 +630,7 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
             text = "\n".join(checked) + "\n"
             if estimate_tokens(text) <= cap:
                 break
-            if asked_shorter:
+            if asked_shorter or only_fixes:  # shortening would touch lines it isn't about
                 raise Rejected(f"over cap ({estimate_tokens(text)} > {cap} tokens)")
             asked_shorter = True
             messages = messages + [{"role": "assistant", "content": out},
@@ -595,8 +751,9 @@ class Consolidator:
             self._wait_quiet()
             try:
                 facts = (item.get("facts") or {}).get(f"{sid}/{k}", ())
+                fixes = (item.get("fixes") or {}).get(f"{sid}/{k}", ())
                 text, summary, _ = rewrite(self.llm, slug, text, title, wins[k], forgotten,
-                                           facts=facts)
+                                           facts=facts, fixes=fixes)
             except Rejected as exc:
                 print(f"[consolidator] refresh {slug} ({sid} w{k}): {exc.reason}", flush=True)
                 continue
@@ -699,7 +856,9 @@ class Consolidator:
                 # a fact the memory already has (even in other words) never reaches a rewrite
                 note["facts"] = [f for f in note["facts"]
                                  if not any(_adds_nothing(f, b) for b in known)]
-                if note["facts"]:
+                # (not so for a correction: "the pump is not working" has every word of "the
+                # pump is working", and is what it corrects)
+                if note["facts"] or note["fixes"]:
                     kept.append(note)
                 else:
                     stats["rejected"].append(f"{note['slug']}: already in memory")
@@ -763,7 +922,7 @@ class Consolidator:
                 text, summary, used = rewrite(
                     self.llm, slug, current, title, window, forgotten, facts=note["facts"],
                     dump=self._dump(f"{sid}-w{k}-rewrite-{slug}.txt"), about=about,
-                    others=others, elsewhere=elsewhere)
+                    others=others, elsewhere=elsewhere, fixes=note["fixes"])
             except Rejected as exc:
                 stats["rejected"].append(f"{slug}: {exc.reason}")
                 return
@@ -775,7 +934,7 @@ class Consolidator:
                 if now == seen:
                     self.vault.save_proposal(slug, title, text, summary, sid, k,
                                              window_tokens=self.window_tokens,
-                                             facts=note["facts"])
+                                             facts=note["facts"], fixes=note["fixes"])
                     stats["proposals"] += 1
                     self._auto_commit(slug)
                     return
