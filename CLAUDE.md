@@ -26,6 +26,10 @@ tagged `HEARING-WORKAROUND(respeaker)`.
 `note.py` (the `music` memory note, Dislike lines), `discovery.py` (new songs), `history.py`.
 `dj.py` wires them into the music tools.
 
+## Claims without a call
+
+`claims.py` (`ClaimCheck`, the agent's `on_no_call`): after a turn of Tudor's with no tool call, a reply that sounds like "I did / I'll do it" is judged by the model in a side call on a background thread. One check at a time. It only logs for now (`claim` in the session log; `unbacked: null` is one that wasn't judged); `APPY_CLAIM_CHECK=0` turns it off. Only `main.py` wires it, not `lite.py`. A phrase it missed goes in `tests/test_claims.py`'s `LIVE` first.
+
 ## Desk
 
 The desk (tasks, reminders, project notes): `desk_client.py` (HTTP client, `DESK_RULES`, the projects block), `desk_view.py` (the overlay card and pills), `desk_attach.py` (attaches a named project's spec to a message), `appy_memory/desk.py` and `appy_memory/desk_files.py` (the Mac-side store and file format).
