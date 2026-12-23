@@ -33,6 +33,7 @@ class SessionLogger:
         self._file = None
         self._seq = 0
         self._disabled = False
+        self._closed = False
 
     def start(self, model: str, effort: str) -> None:
         self._write("session_start", model=model, effort=effort)
@@ -88,6 +89,7 @@ class SessionLogger:
     def end(self, reason: str) -> None:
         self._write("session_end", reason=reason)
         with self._lock:
+            self._closed = True
             if self._file:
                 try:
                     os.fsync(self._file.fileno())
@@ -98,7 +100,9 @@ class SessionLogger:
 
     def _write(self, kind: str, **fields) -> None:
         with self._lock:
-            if self._disabled:
+            # closed: a background write (claims.py) after end() would open the file again, and
+            # once it's uploaded and deleted that leaves a stray log the Mac refuses at every start
+            if self._disabled or self._closed:
                 return
             self._seq += 1
             event = {"v": LOG_VERSION, "seq": self._seq, "ts": self._now().isoformat(),

@@ -30,9 +30,10 @@ _CLAIM = re.compile(
     r"\bi(?:'ll| will)\b"
     rf"|\bi(?:'m| am)\s+(?:\w+\s+)?(?:{_DOING}|on it)\b"
     rf"|\bi(?:'ve| have)?\s+(?:just\s+|already\s+)?{_DONE}\b"
-    rf"|(?:^|[.!\u2026]\s+){_DOING}\b"
-    rf"|(?:^|[.!\u2026]\s+)(?:done|noted|{_DONE})\b"
-    r"|\b(?:is|are|it's|music's)\s+(?:now\s+|back\s+)?(?:on|off|playing|paused|set|done|added|saved|open|up)\b"
+    r"|\bi(?:'m| am)\s+(?:going\s+to|gonna)\b|\bgone\s+ahead\b|\ball\s+set\b"
+    rf"|(?:^|[.!?,;:\u2026\u2013\u2014]\s*){_DOING}\b"
+    rf"|(?:^|[.!?,;:\u2026\u2013\u2014]\s*)(?:done|noted|{_DONE})\b"
+    r"|\b(?:is|are|\w+'s)\s+(?:now\s+|back\s+)?(?:on|off|playing|paused|set|done|added|saved|open|up)\b"
     r"|\b(?:just\s+a|one|give\s+me\s+a)\s+(?:moment|second|sec|minute)\b|\bcoming\s+(?:right\s+)?up\b|\bon\s+it\b",
     re.IGNORECASE)
 
@@ -110,6 +111,7 @@ class ClaimCheck:
 
     def __init__(self, judge: Judge, log, start: Callable[[Callable[[], None]], None] = _in_background):
         self.judge, self.log, self.start = judge, log, start
+        self._busy = threading.Lock()  # one at a time: his next turn needs the same model server
 
     @classmethod
     def build(cls, client, model: str, schemas: list[dict], log) -> "ClaimCheck":
@@ -117,8 +119,19 @@ class ClaimCheck:
         return cls(Judge(JsonLLM(client.with_options(max_retries=0), model, max_tokens=MAX_TOKENS), schemas), log)
 
     def __call__(self, user: str, reply: str, before: str) -> None:
-        if sounds_like_claim(reply):
-            self.start(lambda: self._check(user, reply, before))
+        if not sounds_like_claim(reply) or not self._busy.acquire(blocking=False):
+            return
+        try:
+            self.start(lambda: self._run(user, reply, before))
+        except BaseException:
+            self._busy.release()
+            raise
+
+    def _run(self, user: str, reply: str, before: str) -> None:
+        try:
+            self._check(user, reply, before)
+        finally:
+            self._busy.release()
 
     def _check(self, user: str, reply: str, before: str) -> None:
         got = self.judge(user, reply, before)

@@ -1640,7 +1640,11 @@ _CHAT = (r"(?:yeah|yea|yep|yup|yes|nah|nope|no|nice|cool|great|good|perfect|awes
          r"(?:that|it)(?:'s|\s+is|s)\s+(?:(?:really|pretty|so|very)\s+)?"
          r"(?:nice|cool|great|good|awesome|perfect|true|fair|fine|sweet|neat|ok(?:ay)?)|"
          r"ok(?:ay)?|so|well|now|man|bro|dude|bud(?:dy)?|sir|appy|happy|actually|anyway)")
-_CHAT_THEN_PLAY = re.compile(rf"^\s*(?:{_CHAT}[\s,.!]+)+(?=(?:please\s+)?(?:play|put\s+on)\s)", re.IGNORECASE)
+# Right before "play" there's punctuation or a yes/nah: "nice play bro" isn't a request (review)
+_CHAT_THEN_PLAY = re.compile(
+    rf"^\s*(?:{_CHAT}[\s,.!]+)*"
+    rf"(?:{_CHAT}\s*[,.!][\s,.!]*|(?:yeah|yea|yep|yup|yes|nah|nope|ok(?:ay)?|actually)(?:\s+(?:man|bro|dude|bud(?:dy)?))?\s+)"
+    r"(?=(?:please\s+)?(?:play|put\s+on)\s)", re.IGNORECASE)
 # "you can play some music" (live 20 Dec: nothing was forced) is a request, but "you can play
 # with Dummy" or "you can play dead" isn't: after it, only the music forms count, not a
 # free-text song or artist
@@ -1728,7 +1732,9 @@ _PLAY_TRACK = re.compile(r"play\s+(?P<x>.+)")
 # "play it" after Appy named Chasing Cars searched for "it" and played It's Been Awhile)
 _POINTS_BACK = re.compile(r"play\s+(?:it|that|this|them|those|these)(?:\s+(?:one|song|track|tune)s?)?"
                           r"(?:\s+again)?(?:\s+on\s+the\s+tv)?(?:\s+for\s+me)?|"
-                          r"play\s+the\s+(?:last|previous)\s+(?:song|track|one)\s+again|queue\s+(?:it|that|this)")
+                          r"play\s+the\s+(?:last|previous)\s+(?:song|track|one)\s+again|"
+                          r"play\s+(?:the\s+(?:first|second|third|last|other|same)\s+one|both(?:\s+of\s+them)?|them\s+all|"
+                          r"(?:whatever|anything)\s+you\s+(?:want|like))|queue\s+(?:it|that|this)")
 # "play" that's about a game or a part, not a song
 _NOT_MUSIC = re.compile(
     r"\bleds\b|\bled\s+(?:strip|lights?)\b|\blight\s+show\b|\btime\s*-?\s*lapse$|\bvideo$|"  # not Led Zeppelin
@@ -1736,7 +1742,7 @@ _NOT_MUSIC = re.compile(
     r"\bgames?\b|\bwith\s+me\b|\bwith\s+you\b|\brole\b|\bpretend\b|devil'?s\s+advocate|\bchess\b|"
     r"\bcheckers\b|\bhangman\b|rock\s*,?\s*paper\s*,?\s*scissors|\btrivia\b|\b(?:twenty|20)\s+questions\b|"
     r"\briddles?\b|\bquiz\b|\bi\s+spy\b|\btic\s*-?\s*tac\s*-?\s*toe\b|\bcards\b|\bdumb\b|"
-    r"^play\s+(?:a\s+|an\s+)?(?:round|around|along|it\s+cool|it\s+safe|nice|fair)\b"
+    r"^play\s+store\b|^play\s+(?:a\s+|an\s+)?(?:round|around|along|it\s+cool|it\s+safe|nice|fair)\b"
 )
 # Playlist commands (music_playlist). Making one needs no player; adding or removing "this"
 # means the song playing now, so only while a player is open, and only when he says

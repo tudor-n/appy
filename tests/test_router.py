@@ -139,6 +139,27 @@ class HouseRouterTests(RouterCase):
                      "yeah that's nice", "nice. play the red and turn the lights red", "i like how you play the red"):
             self.assertIsNone(self.route(text), text)
 
+    def test_play_the_noun_after_small_talk_isnt_a_request(self):
+        # review of #143: each started a random song
+        for text in ("nice play bro", "good play man", "great play there", "no play time today",
+                     "that's fair play to him", "that's cool. play store is down again",
+                     "haha nice play", "yeah nice play bro"):
+            self.assertIsNone(self.route(text), text)
+        for text in ("yeah play the red", "ok yeah play the red", "nah bro, play the red", "nice.  play the red",
+                     "yes please play the red", "haha nice! play the red"):
+            self.assertEqual(self.route(text), ForcedCall("play_music", {"query": "the red", "kind": "track"}), text)
+
+    def test_a_song_only_the_talk_before_names_is_the_models(self):
+        for lead in ("", "yes, ", "no, "):
+            for what in ("the other one", "the first one", "the second one", "the same one", "both", "them all",
+                         "whatever you want", "anything you like"):
+                self.assertIsNone(self.route(f"{lead}play {what}"), lead + what)
+
+    def test_small_talk_counts_as_words_while_the_mic_hears_the_music(self):
+        long = "yeah that's really nice man. play the red by chevelle for me now"
+        self.assertIsNone(tools.music_call(long, strict=True))
+        self.assertIsNotNone(tools.music_call("yeah, play the red", strict=True))
+
     def test_turn_it_up_after_the_leds_isnt_the_music(self):
         self.assertIsNone(self.route("turn it up", {"led_strip_set"}))
         self.assertEqual(self.name("turn it up"), ("music_control", "volume_up"))

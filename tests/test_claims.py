@@ -19,7 +19,11 @@ LIVE = ("Playing The Red by Chevelle. That's a much more intense vibe for the af
         "I'll find that specific soundtrack for you, sir. It should be in the library somewhere.",
         "You're right, my mistake. I'll keep it looping for you, sir.",
         "Noted. I'll make sure he stays off the playlist from now on.",
-        "I\u2019ve added that to the workshop notes.")
+        "I\u2019ve added that to the workshop notes.",
+        # review of #143
+        "Sure, turning it off now.", "Okay, playing it.", "Got it, playing The Red.",
+        "Sure thing \u2014 playing it now.", "Lamp's off.", "I'm going to check.",
+        "I've gone ahead and turned it off.", "You're all set.")
 CHAT = ("That's a solid choice for audio processing. Is it going into one of the current projects?",
         "Hell yeah indeed. That's the spirit we need for the lab, sir.",
         "Hello again, sir. Ready to get back into it?",
@@ -91,6 +95,18 @@ class CheckTests(unittest.TestCase):
         check, log, llm = self.check()
         self.run_it(check, "hi", CHAT[2], "")
         self.assertEqual((llm.prompts, log.named("claim")), ([], []))
+
+    def test_one_at_a_time(self):
+        # they share the one model server with his next turn
+        waiting = []
+        llm = FakeLLM(*[{"why": "", "unbacked": False, "claim": ""}] * 2)
+        check = ClaimCheck(Judge(llm, TOOLS), RecordingLogger(), start=waiting.append)
+        check("a", LIVE[0], "")
+        check("b", LIVE[0], "")
+        self.assertEqual(len(waiting), 1)
+        waiting.pop()()
+        check("c", LIVE[0], "")
+        self.assertEqual(len(waiting), 1)
 
     def test_a_failed_judge_logs_nothing(self):
         check, log, _ = self.check(RuntimeError("down"))
