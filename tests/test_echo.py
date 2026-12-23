@@ -533,6 +533,55 @@ class ForwarderTests(unittest.TestCase):
                   done + "Shall I stop the arm? Or stop the music?")
         self.assertEqual(len(self.stops), 1)
 
+    def test_a_stop_beside_misheard_or_cut_off_words(self):
+        done = "The print is done in ten minutes, and the bed is cooling. "
+        for heard, reply, stop in [
+                # a word of his offer misheard
+                (done + "Shall I stop the farm? Stop the arm.", done + "Shall I stop the arm?", "Stop the arm."),
+                (done + "Shall I stop the farm? Yes, stop the arm!", done + "Shall I stop the arm?", "stop the arm!"),
+                (done + "Do you want me to stop the robot farm for you? Stop the robot arm.",
+                 done + "Do you want me to stop the robot arm for you?", "Stop the robot arm."),
+                ("Shall I tell Tommy to stop? Tell Dummy to stop.", "Shall I tell Dummy to stop?",
+                 "Tell Dummy to stop."),
+                ("Shall I make Tommy stop? Make Dummy stop!", "Shall I make Dummy stop?", "Make Dummy stop!"),
+                ("Shall I stop the farm? Stop the arm.", "Shall I stop the arm?", "Stop the arm."),
+                # only his last words, and a longer stop
+                ("if you like. Stop the robot arm now!", "I can stop the robot arm if you like.",
+                 "Stop the robot arm now!"),
+                ("if you want. Tell Dummy to stop now!", "I can tell Dummy to stop if you want.",
+                 "Tell Dummy to stop now!"),
+                # breaking in: what he was saying of his offer is part of the stop
+                (done + "Shall I tell Dummy Tell Dummy to stop now!", done + "Shall I tell Dummy to stop?",
+                 "tell Dummy Tell Dummy to stop now!"),
+                ("Shall I tell Dummy to Tell Dummy to stop.", "Shall I tell Dummy to stop?",
+                 "tell Dummy to Tell Dummy to stop."),
+                # nothing between the stop and his words
+                ("Dummy, stop the sprint is done in ten minutes, and the bed is cooling.", done, "Dummy, stop"),
+                ("Stop the arm the sprint is done in ten minutes, and the bed is cooling.", done,
+                 "Stop the arm")]:
+            line = self.sort(heard, reply)
+            self.assertEqual(self.stops, [stop], heard)
+            self.assertEqual(line, stop)
+
+    def test_any_part_of_his_words_stops_nothing(self):
+        from robots.router import stop_target
+        for reply in ["The bed is cooling. I can stop the arm if you like.", "Shall I tell Dummy to stop?",
+                      "Do you want me to stop the robot arm for you?",
+                      "It will stop on its own. Say stop if you want it to hold."]:
+            words = reply.split()
+            for i in range(len(words)):
+                for j in range(i + 1, len(words) + 1):
+                    if not stop_target(part := " ".join(words[i:j])):  # those go out, his or not
+                        self.sort(part, reply)
+                        self.assertEqual(self.stops, [], part)
+
+    def test_what_isnt_a_stop_stops_nothing_after_his_words(self):
+        done = "The print is done in ten minutes, and the bed is cooling. "
+        for more in ["", "The music is loud.", "Shall I play the music?"]:
+            for line in ["Stop the music.", "Stop music.", "Don't stop.", "Please stop the music now."]:
+                self.sort(done + more + " " + line, done + more)
+                self.assertEqual(self.stops, [], (more, line))
+
     def test_what_he_goes_on_to_say_isnt_taken_from_tudors_words(self):
         offer = "I can stop the arm if you like. "
         for more in ["The print is done.", "The arm is parked.", "The music is loud."]:
