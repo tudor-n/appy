@@ -1,4 +1,6 @@
 import threading
+import inspect
+import io
 import json
 import unittest
 import unittest.mock
@@ -800,9 +802,9 @@ class MainWiringSourceTests(unittest.TestCase):
         import main
         src = inspect.getsource(main.main)
         body = src[src.index("    def say_ready("):src.index("\n\n", src.index("    def say_ready("))]
-        self.assertLess(body.index("ear.pause()"), body.index("robots.turn_started()"))
-        self.assertLess(body.index("robots.turn_started()"), body.index("speaker.speak(line)"))
-        self.assertLess(body.index("ear.resume("), body.index("robots.turn_done()"))
+        self.assertLess(body.index("ear.pause()"), body.index("robots.turn_started("))
+        self.assertLess(body.index("robots.turn_started("), body.index("speaker.speak(line)"))
+        self.assertLess(body.index("ear.resume("), body.index("robots.turn_done("))
 
     def test_dummys_mic_is_tudor_talking_too(self):
         # QA 12 Dec: a line from Dummy's mic didn't end the quiet before an opener, and a news
@@ -814,6 +816,161 @@ class MainWiringSourceTests(unittest.TestCase):
         hook = src[src.index("    def on_dummy_heard("):src.index("\n\n", src.index("    def on_dummy_heard("))]
         self.assertIn('presence.heard_speech(music_now["playing"])', hook)
         self.assertTrue(main.self_started_waits(["dummy_ear"], None, 1000.0))
+
+
+REFUSED_LIVE = {"ok": False, "kind": "command", "result": "refused: Live is off"}
+
+
+class RefusalTests(unittest.TestCase):
+    """Focus: a line that named a robot he can't do is answered by Appy (live 23 Dec: "refused:
+    Live is off" was only in the log)."""
+
+    def setUp(self):
+        self.r, self.dummy, _, _, _ = make("focus")
+        self.now = 100.0
+        self.r.clock = self.r.router.clock = lambda: self.now
+        self.dummy.say_answer = REFUSED_LIVE
+
+    def send(self, text, source="voice", began=None):
+        with unittest.mock.patch("sys.stdout", io.StringIO()):
+            return self.r.to_robot(self.r.route(text, source, self.now, began), text, self.now, began)
+
+    def answer(self, result, kind="command", **extra):
+        self.r.refusals.clear()
+        self.dummy.say_answer = {"ok": False, "kind": kind, "result": result, **extra}
+        return self.send("Dummy, wave")
+
+    def test_live_off_is_said(self):
+        self.assertEqual(self.send("Dummy, wave"), "Dummy's Live is off.")
+
+    def test_his_reasons_as_sentences(self):
+        for result, line in (
+                ("didn't nod: Live is off", "Dummy's Live is off."),
+                ("refused: no page is open", "Dummy's app page isn't open."),
+                ("refused: the arm is relaxed (say wake up first)",
+                 "Dummy's arm is relaxed, so wake him up first."),
+                ("didn't dance: the arm is relaxed (Start pose or Wake all first)",
+                 "Dummy's arm is relaxed, so wake him up first."),
+                ("refused: already holding pliers (put it down first)", "Dummy's already holding the pliers."),
+                ("refused: already holding something (put it down first)", "Dummy's already holding something."),
+                ("didn't wave: a pick is running", "Dummy's busy with a pick."),
+                ("didn't wave: busy relaxing", "Dummy's busy relaxing."),
+                ("busy", "Dummy's busy right now."),
+                ("didn't wave: the arm is still moving", "Dummy's still moving."),
+                ("didn't wave: personality is off", "Dummy's personality is off."),
+                ("refused: picking needs the camera", "Dummy can't use his camera right now."),
+                ("refused: no camera", "Dummy can't use his camera right now."),
+                ("refused: putting it down needs the camera (the table height)",
+                 "Dummy can't use his camera right now."),
+                ("refused: Detect is off (say pick up the ... and a name)", "Dummy's Detect is off."),
+                ("Detect is off (say find the ... and a name)", "Dummy's Detect is off."),
+                ("can't go up 20 mm from here (reach or a joint limit)", "Dummy can't go any further that way."),
+                ("can't tilt up here (reach or a joint limit)", "Dummy can't go any further that way."),
+                ("can't turn left 10°: the base limit", "Dummy's base can't turn any further."),
+                ("can't roll left 15°: the roll limit", "Dummy's wrist can't roll any further."),
+                ("no room to nod here (too close to the table)", "Dummy has no room for that here."),
+                ("no room to nod at the perch (joint 2)", "Dummy has no room for that here."),
+                ("nothing to undo", "Dummy has nothing to undo."),
+                ("nothing to repeat", "Dummy has nothing to repeat."),
+                ("nothing to put back", "Dummy has nothing to put back."),
+                ("not done: DUMMY's voice is in dry run (his voice settings)", "Dummy's voice is in dry run."),
+                ("refused: the hand tracker did not start (no module)",
+                 "Dummy says the hand tracker did not start.")):
+            with self.subTest(result):
+                self.assertEqual(self.answer(result), line)
+
+    def test_he_cannot_be_reached(self):
+        for error, line in (("Dummy isn't answering", "Dummy isn't answering."),
+                            ("Dummy answered 500", "Dummy's app ran into an error."),
+                            ("refused: Live is off", "Dummy's Live is off.")):
+            self.r.refusals.clear()
+            self.dummy.say_answer = {"error": error}
+            self.assertEqual(self.send("Dummy, wave"), line)
+
+    def test_fifi_is_named(self):
+        self.assertEqual(self.send("fifi, come here"), "fifi isn't online yet.")
+
+    def test_nothing_to_say(self):
+        for result, kind in (("", "command"), ("only his name", "wake"), ("didn't nod: Live is off", "wake"),
+                             ("didn't tilt his head: Live is off", "unknown"),
+                             ("DUMMY doesn't know that command", "unknown"),
+                             ("not for DUMMY (his name wasn't said)", "nowake"), ("nothing to do", "empty"),
+                             ("didn't wave: busy", "command"), ("already done: both ears heard it", "command"),
+                             ("nothing to confirm", "command"), ("nothing detected", "command"),
+                             ("the camera pose is not OK: moved", "command")):
+            with self.subTest(result, kind=kind):
+                self.assertIsNone(self.answer(result, kind))
+
+    def test_a_success_says_nothing(self):
+        self.dummy.say_answer = {"ok": True, "kind": "command", "result": "going to the start pose"}
+        self.assertIsNone(self.send("Dummy, go home"))
+
+    def test_a_follow_up_says_nothing(self):
+        self.dummy.link.takes_follow_up = True
+        self.send("Dummy, up")
+        self.r.refusals.clear()
+        self.assertIsNone(self.send("a bit more"))
+        self.assertEqual(self.dummy.follow_ups, ["a bit more"])
+
+    def test_waking_him_says_nothing(self):
+        self.dummy.say_answer = {"error": "Dummy isn't answering"}
+        with unittest.mock.patch.object(self.r, "_start_wake") as wake:
+            self.assertIsNone(self.send("Dummy, wake up"))
+        wake.assert_called_once()
+
+    def test_a_line_from_before_a_stop_says_nothing(self):
+        self.r._note_stop(["dummy"], 100.0)
+        self.assertIsNone(self.send("Dummy, wave", began=99.0))
+
+    def test_a_stop_while_he_was_asked_drops_it(self):
+        def stopped_meanwhile(text, **kw):
+            self.r._note_stop(["dummy"], self.now + 1)
+            return REFUSED_LIVE
+        self.dummy.say = stopped_meanwhile
+        self.assertIsNone(self.send("Dummy, wave"))
+
+    def test_the_same_reason_once_in_30_s(self):
+        line = self.send("Dummy, wave")
+        self.r.refusal_said(line)
+        self.now += 29.0
+        self.assertIsNone(self.send("Dummy, up"))
+        self.dummy.say_answer = {"ok": False, "kind": "command", "result": "nothing to undo"}
+        self.assertEqual(self.send("Dummy, undo"), "Dummy has nothing to undo.")
+        self.dummy.say_answer = REFUSED_LIVE
+        self.now += 2.0
+        self.assertEqual(self.send("Dummy, home"), line)
+
+    def test_one_that_was_not_said_may_be_said_next_time(self):
+        line = self.send("Dummy, wave")
+        self.now += 5.0
+        self.assertEqual(self.send("Dummy, up"), line)
+
+    def test_saying_it_opens_no_window_for_appy_and_tells_dummy_nothing(self):
+        self.dummy.link.takes_follow_up = True
+        self.send("Dummy, up")
+        self.now += 1.0
+        with unittest.mock.patch.object(self.r.banter, "tag") as tag:
+            self.r.turn_started(follow=False)
+            self.assertTrue(self.r.hears_appy())  # Dummy's mic is hearing Appy
+            began = self.now + 0.5
+            self.now += 2.0
+            over = self.r.router.route("quit", "voice", self.now, began)  # said over him
+            self.r.turn_done(follow=False)
+        tag.assert_not_called()
+        self.assertEqual((over.action, over.robot, over.follow_up), ("robot", "dummy", True))
+        self.now += 1.0
+        route = self.r.route("a bit more", "voice")
+        self.assertEqual((route.action, route.robot), ("robot", "dummy"))
+
+    def test_main_says_it_as_a_ready_line(self):
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("refused = robots.to_robot(route, user_input, heard_at, began)", src)
+        # never over what he has started saying since (the pause would cut off a stop)
+        self.assertIn("if refused and (count is None or count == ear.utterance):", src)
+        self.assertIn("robots.refusal_said(refused)", src)
+        self.assertIn("say_ready(user_input, refused,", src)
+        self.assertIn("follow=False", src)
 
 
 class EventTests(unittest.TestCase):

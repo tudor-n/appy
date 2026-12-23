@@ -326,7 +326,9 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
   counts among the first three words or as the last one ("skip it, Appy"); of two, the first wins,
   except in a stop: one that names both robots, or "everyone", stops them all. A pick you ask Dummy
   for starts at once here too, with no "say yes" (through his own ear, without the ReSpeaker, that's
-  "Confirm picks" in his settings).
+  "Confirm picks" in his settings). If a line that named a robot comes back refused or failed because
+  he can't do it, Appy says why in one ready-made sentence ("Dummy's Live is off."), no model call,
+  the same reason at most every 30 s (`robots/refusals.py`).
 - **No name needed just after.** Within 8 s of the last exchange a line is for whoever that was with:
   "yes please" after anything Appy says, "a bit more" after a line to Dummy (who takes only steps,
   again, undo, faster, slower and stop that way, and only within 15 s of his last step). Just "Appy"

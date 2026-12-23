@@ -121,11 +121,13 @@ class Router:
         self.turns: list[tuple[float, float]] = []  # when Appy's turns began and really ended
 
     # ---------- what main tells it ----------
-    def turn_started(self) -> None:
+    def turn_started(self, follow: bool = True) -> None:
+        """`follow` False: nothing said over this one follows it (a line about a robot)."""
         self.talk_from = self.clock()
         self.quiet_from = float("inf")
         self.turns = [t for t in self.turns if self.talk_from - t[1] <= KEEP_S]
-        self.turns.append((self.talk_from, float("inf")))
+        if follow:
+            self.turns.append((self.talk_from, float("inf")))
 
     def turn_done(self, replied: bool = True) -> None:
         now = self.clock()

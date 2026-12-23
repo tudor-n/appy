@@ -929,14 +929,15 @@ def main():
                 turn_queue.put(("voice", spoken, getattr(spoken, "began", None),
                                 count))
 
-    def say_ready(user_text: str, line: str, expression: str, source: str):
-        """Say a line made in code (no model round), and keep it in the history."""
+    def say_ready(user_text: str, line: str, expression: str, source: str, follow: bool = True):
+        """Say a line made in code (no model round), and keep it in the history. `follow` False:
+        no window for a line without a name after it (Robots.turn_started)."""
         turn_started()
         presence.heard()
         tools.new_turn(user_text)
         log.user(text=user_text, source=source)
         ear.pause()
-        robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
+        robots.turn_started(follow=follow)  # Dummy's mic hears Appy now, not Tudor
         # a status turn like any other: takes back a typed message's queue_turn, and a spoken
         # one's "listening"; "idle" at the end, as run_turn's finally does
         status.begin_turn(queued=source == "text")
@@ -952,7 +953,7 @@ def main():
         finally:
             status.set_phase("idle")
             ear.resume(grace=ECHO_GRACE_S)
-            robots.turn_done()
+            robots.turn_done(follow=follow)
             over_him.release_user()
             over_him.turn_over()
 
@@ -1205,12 +1206,19 @@ def main():
                                    lambda: ear.utterance + turns["begun"], FOLLOW_UP_S)
                 continue
             if route.action != "turn":
+                refused = None
                 if route.action == "robot":
-                    robots.to_robot(route, user_input, heard_at, began)
+                    refused = robots.to_robot(route, user_input, heard_at, began)
                 else:
                     print(f"[robots] {route.note}: {user_input!r}", flush=True)
                 if source == "voice" and count is not None and count == ear.utterance:
                     on_speech_discarded()
+                # why he can't, said aloud; never over what Tudor has started saying since (the
+                # pause would cut it off, and it may be a stop)
+                if refused and (count is None or count == ear.utterance):
+                    robots.refusal_said(refused)
+                    say_ready(user_input, refused, tools.pinned_expression() or "neutral",
+                              source="voice", follow=False)
                 continue
             if says_quit(user_input, source, focus, his_turn=True):
                 print("\nExiting...")

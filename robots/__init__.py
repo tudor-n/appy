@@ -5,6 +5,7 @@
 - `fifi.py`: fifi, offline until her head serves the same API (FIFI_URL).
 - `router.py`: what happens to a heard line before the model (stop, focus names, two ears).
 - `intents.py`: clear requests about Dummy, for tools.forced_call.
+- `refusals.py`: what Appy says when a robot can't do a line that named him (focus).
 
 `Robots` ties them together for main.py: routing, stopping, the tools the model calls, and the
 lines Appy says when a robot's job finishes (a self-started "robot" turn; in banter only, except
@@ -25,6 +26,7 @@ from robots.dummy import BUSY as DUMMY_BUSY, Dummy
 from robots.fifi import Fifi
 from robots.intents import is_cheer, robot_request, said_to_dummy, says_parked
 from robots.link import TIMEOUT_S, EventPump
+from robots.refusals import sentence as refusal
 from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, HINT, Banter
 from robots.tone import ABOUT, PRAISE, TEASE
 from robots.router import Route, Router, names_robot, stop_target
@@ -35,6 +37,7 @@ UNCLAIMED_S = 30.0  # a "done" that beat its job's registration waits this long 
 # and dropped. Only the wait counts, never his talking or Whisper's time. A normal one waits longest behind
 # a line to a robot that doesn't answer (TIMEOUT_S), so it's a second more than that
 LATE_S = TIMEOUT_S + 1.0
+REFUSAL_GAP_S = 30.0  # focus: Appy doesn't say the same reason again within this long
 SAID_STOP = "Not sent: Tudor said stop after he asked for this. Don't try it again; he'll ask if he still wants it."
 JOB_KEEP_S = 600.0  # a job not reported in this long is forgotten (a pick takes ~1 min)
 PLACE_BEAT_S = 60.0  # where Tudor is goes to Dummy at least this often
@@ -186,6 +189,7 @@ class Robots:
         self.clock = clock
         self.run = run or (lambda fn: threading.Thread(target=fn, daemon=True).start())
         self.router = Router(mode, clock)
+        self.refusals: dict[str, float] = {}  # the reason Appy said (to_robot) -> when
         self._talk_q = None  # Appy talking on/off, for Dummy's ear (_talking)
         self.jobs: dict = {}  # Dummy's job id -> (kind, what was asked, when, pump.breaks then)
         self.unclaimed: dict = {}  # job id -> (its "done" event, when it came)
@@ -486,19 +490,22 @@ class Robots:
         isn't Tudor."""
         return self.router.echo(self.router.clock())
 
-    def turn_started(self, text: str = "", source: str = "", said_at: float | None = None) -> None:
+    def turn_started(self, text: str = "", source: str = "", said_at: float | None = None,
+                     follow: bool = True) -> None:
         """Appy starts talking: the router's echo window, and Dummy's ear ignores what it hears
-        (his voice) until turn_done, a stop apart. `said_at`: when Tudor said `text`, if known."""
+        (his voice) until turn_done, a stop apart. `said_at`: when Tudor said `text`, if known.
+        `follow` False (here and in turn_done): a line about a robot, not a turn with Tudor, so
+        what he says without a name stays for whoever it was for."""
         self._turn, self._tudor_asked = (text or "", source or ""), False
         self._turn_said = self.clock() if said_at is None else said_at
         self._turn_running = True
         self._quiet()
-        self.router.turn_started()
+        self.router.turn_started(follow)
         self._talking(True)
 
-    def turn_done(self, reply: str = "") -> None:
+    def turn_done(self, reply: str = "", follow: bool = True) -> None:
         """Appy has finished talking; `reply` is what he said (for Dummy, robots/banter.py)."""
-        self.router.turn_done()
+        self.router.turn_done(replied=follow)
         self._talking(False)
         self._turn_running = False
         self._quiet()
@@ -568,10 +575,12 @@ class Robots:
         return said_at < self._stops.get(robot, float("-inf"))
 
     def to_robot(self, route: Route, text: str, heard_at: float | None = None,
-                 began: float | None = None) -> None:
-        """Focus mode: a line for a robot goes to that robot, which answers it itself. `text` is what
+                 began: float | None = None) -> str | None:
+        """Focus mode: a line for a robot goes to that robot, which answers it itself. Returns what
+        Appy should say if the line named him and he can't do it (refusals.py), else None. `text` is what
         was heard, `route.line` what he's sent. `heard_at`: when it was queued, `began`: when he began
-        saying it; one from before the last stop, or that waited over LATE_S, isn't sent."""
+        saying it; one from before the last stop, or that waited over LATE_S, isn't sent, and a stop
+        said while he was asked drops what there was to say."""
         robot = self.dummy if route.robot == "dummy" else self.fifi
         if robot is None:
             return
@@ -591,13 +600,22 @@ class Robots:
         if route.follow_up:
             if r.get("ok"):
                 self.router.exchanged(route.robot)
-        elif (robot is self.dummy and "error" in r  # either form: "can you wake up Dummy" is only
+            return
+        if said_at is not None and self._stopped_since(route.robot, said_at):  # while he was asked
+            print(f"[robots] stopped since, so nothing more about: {text!r}")
+            return
+        if (robot is self.dummy and "error" in r  # either form: "can you wake up Dummy" is only
                 # known as it was heard, "Dummy?" then "wake up" only as he's sent it
                 and ("dummy_power", {"on": True}) in (robot_request(text), robot_request(route.line))):
-            if said_at is not None and self._stopped_since(route.robot, said_at):  # while he was asked
-                print(f"[robots] not waking {robot.name}, said before the stop: {text!r}")
-                return
             self._start_wake()  # "Dummy, wake up" with his app not running: only Appy can
+            return
+        line = refusal(robot.name, r)
+        if line and self.clock() - self.refusals.get(line, -REFUSAL_GAP_S) >= REFUSAL_GAP_S:
+            return line
+
+    def refusal_said(self, line: str) -> None:
+        """main is saying what to_robot returned: not again for REFUSAL_GAP_S."""
+        self.refusals[line] = self.clock()
 
     # ---------- Dummy's events ----------
     def on_dummy_event(self, ev: dict) -> None:
