@@ -1,7 +1,7 @@
 # Appy knows what's finished: design
 
 Status: approved by Tudor 23 Dec 2026 (approach B, the 30-day rest), with a full comparison with
-and without the changes at the end. Nothing is built yet.
+and without the changes at the end.
 
 ## Why
 
