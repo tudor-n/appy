@@ -452,6 +452,130 @@ class MicSwitchTests(unittest.TestCase):
         self.run_ear()
         self.assertEqual(seen, [False] * 4)
 
+    def test_replugged_between_two_looks_is_reopened(self):
+        self.opens = 2
+
+        def replug(proc):
+            if len(self.procs) == 1:  # PipeWire moved the recording; the board is back already
+                self.sources = f"{RS_LINE.replace('485', '612')}\n{CAM_LINE}"
+                self.ear._check_mic()
+
+        self.on_read = replug
+        self.run_ear()
+        self.assertTrue(self.procs[0].terminated)
+        self.assertEqual(self.opened, [RS, RS])
+        self.assertEqual([len(p.reads) for p in self.procs], [1, 4])  # and only once
+
+    def stall(self, seconds, at_read):
+        """Was parec ended after `seconds` without audio, from its `at_read`th read on?"""
+        from unittest import mock
+
+        import hearing
+        seen = []
+
+        def look(proc):
+            if len(proc.reads) == at_read:
+                self.ear.speaking = True  # a sentence that gets no more audio never ends
+                later = hearing.time.monotonic() + seconds
+                with mock.patch("hearing.time.monotonic", return_value=later):
+                    self.ear._check_mic()
+                seen.append(proc.terminated)
+
+        self.on_read = look
+        self.run_ear()
+        return seen[0]
+
+    def test_a_stalled_stream_is_reopened(self):
+        self.assertTrue(self.stall(5.5, at_read=3))
+
+    def test_one_that_never_began_too(self):
+        self.assertTrue(self.stall(5.5, at_read=1))
+
+    def test_a_short_gap_is_no_stall(self):
+        self.assertFalse(self.stall(4.0, at_read=3))
+
+    def test_a_slow_start_is_no_stall(self):
+        self.assertFalse(self.stall(4.0, at_read=1))
+
+    def channels_heard(self, value):
+        """What reached the VAD, the board's channels being all 1s and all 2s."""
+        import os
+        from unittest import mock
+
+        import numpy as np
+        heard = []
+        vad = self.ear.vad
+        self.ear.vad = lambda audio, rate: heard.append(set(audio.tolist())) or vad(audio, rate)
+        frames = np.tile(np.array([1, 2], dtype=np.float32), 512).tobytes()
+        with mock.patch.object(FakeParec, "read", lambda p, size: (
+                p.reads.append(size), frames if len(p.reads) < 3 else b"")[1]), \
+                mock.patch.dict(os.environ, {"MIC_CHANNEL": value}):
+            self.run_ear()
+        return heard
+
+    def test_the_channel_setting_reaches_the_vad(self):
+        self.assertEqual(self.channels_heard("0"), [{1.0}] * 2)
+        self.ear.running, self.procs = True, []
+        self.assertEqual(self.channels_heard("1"), [{2.0}] * 2)
+
+    def test_a_channel_that_is_no_number_is_the_first(self):
+        self.assertEqual(self.channels_heard("left"), [{1.0}] * 2)
+
+    def test_an_error_in_the_loop_reopens_the_mic_after_a_moment(self):
+        import hearing
+        self.opens = 2
+        slept = []
+        sleep = hearing.time.sleep
+        hearing.time.sleep = lambda s: (slept.append(s), sleep(s))
+        vad, self.ear.vad = self.ear.vad, lambda audio, rate: 1 / 0
+        self.on_read = lambda proc: len(self.procs) == 2 and setattr(self.ear, "vad", vad)
+        try:
+            self.run_ear()
+        finally:
+            hearing.time.sleep = sleep
+        self.assertEqual(self.opened, [RS, RS])
+        self.assertTrue(self.procs[0].terminated)  # no parec left behind
+        self.assertEqual(len(self.procs[1].reads), 4)
+        self.assertEqual(slept, [hearing.MIC_RETRY_S] * 2)
+
+    def test_parec_is_ended_whatever_fails(self):
+        def fail():
+            raise RuntimeError("ui gone")
+        self.ear.open_while = fail  # asked in the clean-up too
+        self.ear.left_open = True
+        self.run_ear()
+        self.assertTrue(self.procs[0].terminated)
+
+    def test_whisper_failing_three_times_is_no_ear(self):
+        import numpy as np
+        from types import SimpleNamespace
+
+        import queue
+        self.ear.queue = queue.Queue()
+        self.ear.hotwords = None
+        broken = [True]
+
+        def transcribe(audio, **kwargs):
+            if broken[0]:
+                raise RuntimeError("cuda oom")
+            return [SimpleNamespace(text="Hello there.")], None
+        self.ear.asr = SimpleNamespace(transcribe=transcribe)
+        loud, quiet = np.full(16000, 0.1, dtype=np.float32), np.zeros(16000, dtype=np.float32)
+        seen = []
+
+        def talk(proc):
+            if len(proc.reads) != 2:
+                return
+            for audio, broken[0] in [(loud, True), (loud, True), (loud, False),  # one works: from the start
+                                     (loud, True), (loud, True), (loud, True),
+                                     (quiet, True), (loud, False)]:  # too quiet for Whisper: says nothing
+                self.ear._transcribe(audio, 1)
+                seen.append(self.ear.on_respeaker())
+
+        self.on_read = talk
+        self.run_ear()
+        self.assertEqual(seen, [True] * 5 + [False, False, True])
+
     def test_two_channels_are_read_whole(self):
         self.run_ear()
         self.assertEqual(self.procs[0].reads, [4096] * 4)

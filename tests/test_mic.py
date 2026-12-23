@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from mic import Mic, better, one_channel, pick
+from mic import Mic, better, gone, one_channel, pick
 
 RS = "alsa_input.usb-Seeed_Studio_reSpeaker_XVF3800_4-Mic_Array_1-00.analog-stereo"
 CAM_NAME = "alsa_input.usb-Sonix_Camera-02.analog-stereo"
@@ -16,14 +16,14 @@ BT = f"90\t{BT_NAME}\tPipeWire\ts16le 1ch 16000Hz\tIDLE"
 
 class PickTests(unittest.TestCase):
     def test_the_respeaker_is_picked_never_its_monitor(self):
-        self.assertEqual(pick("\n".join([RS_MON, CAM, BT, RS_IN]), None), Mic(RS, "respeaker"))
+        self.assertEqual(pick("\n".join([RS_MON, CAM, BT, RS_IN]), None), Mic(RS, "respeaker", "485"))
         self.assertEqual(pick("\n".join([RS_MON, CAM]), None), Mic(None, "default"))
 
     def test_order(self):
         self.assertEqual(pick("\n".join([CAM, BT]), None), Mic(BT_NAME, "bluetooth"))
-        self.assertEqual(pick("\n".join([RS_IN, CAM]), CAM_NAME), Mic(CAM_NAME, "fixed"))
-        self.assertEqual(pick("\n".join([RS_IN, CAM]), "gone"), Mic(RS, "respeaker"))
-        self.assertEqual(pick(RS_IN, RS), Mic(RS, "respeaker"))  # MIC_DEVICE naming it: still two channels
+        self.assertEqual(pick("\n".join([RS_IN, CAM]), CAM_NAME), Mic(CAM_NAME, "fixed", "62"))
+        self.assertEqual(pick("\n".join([RS_IN, CAM]), "gone"), Mic(RS, "respeaker", "485"))
+        self.assertEqual(pick(RS_IN, RS), Mic(RS, "respeaker", "485"))  # MIC_DEVICE naming it: still two channels
         self.assertEqual(pick("", None), Mic(None, "default"))
 
     def test_without_a_list_mic_device_is_taken_at_its_word(self):
@@ -37,7 +37,7 @@ class PickTests(unittest.TestCase):
 
 class BetterTests(unittest.TestCase):
     def test_better(self):
-        rs, cam = Mic(RS, "respeaker"), Mic(None, "default")
+        rs, cam = Mic(RS, "respeaker", "485"), Mic(None, "default")
         self.assertIsNone(better(rs, "\n".join([RS_IN, CAM]), None))
         self.assertEqual(better(rs, CAM, None), cam)  # unplugged
         self.assertEqual(better(cam, "\n".join([RS_IN, CAM]), None), rs)  # back
@@ -46,7 +46,20 @@ class BetterTests(unittest.TestCase):
 
     def test_mic_device_turning_up_takes_over(self):
         self.assertEqual(better(Mic(RS, "respeaker"), "\n".join([RS_IN, CAM]), CAM_NAME),
-                         Mic(CAM_NAME, "fixed"))
+                         Mic(CAM_NAME, "fixed", "62"))
+
+    def test_replugged_is_another_device_with_the_same_name(self):
+        rs = pick(RS_IN, None)
+        again = RS_IN.replace("485", "612")
+        self.assertFalse(gone(rs, RS_IN))
+        self.assertTrue(gone(rs, again))
+        self.assertEqual(better(rs, again, None), Mic(RS, "respeaker", "612"))
+        self.assertFalse(gone(pick("", RS), again))  # opened without a list: only the name to go by
+
+    def test_a_headset_is_known_by_its_name(self):
+        # opening it switches its profile, which makes its source anew
+        self.assertFalse(gone(pick(BT, None), BT.replace("90", "95")))
+        self.assertFalse(gone(pick(BT, BT_NAME), BT.replace("90", "95")))
 
 
 class OneChannelTests(unittest.TestCase):

@@ -113,6 +113,8 @@ class EchoCancel:
             try:
                 self._in_place, state = self._check_copy() if self.mode == "copy" else self._check_board()
                 detail = ""
+                if self._in_place and not self.on_respeaker():  # active() says no then
+                    state += ", but not cancelling: the ReSpeaker isn't the mic in use"
             except _PactlFailed as e:
                 self._in_place, state, detail = False, "not cancelling: pactl doesn't work", f" ({e})"
             if state != self._told and not self._stopped.is_set():
@@ -142,6 +144,12 @@ class EchoCancel:
             self._lock.release()
 
     # ---------- the two modes: (in place, what to print) ----------
+    def _unless_muted(self, board: str, state: str) -> tuple[bool, str]:
+        """In place, unless the board's output is muted: it gets only silence then."""
+        if self._pactl("get-sink-mute", board).strip().lower().endswith("yes"):
+            return False, "not cancelling: the ReSpeaker's output is muted"
+        return True, state
+
     def _check_copy(self) -> tuple[bool, str]:
         sinks = self._pactl("list", "sinks", "short")
         default = self._pactl("get-default-sink").strip()
@@ -163,13 +171,13 @@ class EchoCancel:
         if not board:
             return False, "not cancelling: the ReSpeaker's output isn't there"
         if default == board:  # it plays everything itself already
-            return True, "the ReSpeaker is the default output: no copy needed"
+            return self._unless_muted(board, "the ReSpeaker is the default output: no copy needed")
         if not route:
             return False, "not cancelling: there's no default output to copy"
         if not self._module:
             self._load(default, board)
             self._route = route
-        return True, f"the ReSpeaker gets a copy of {default}"
+        return self._unless_muted(board, f"the ReSpeaker gets a copy of {default}")
 
     def _load(self, default: str, board: str) -> None:
         self._pactl("set-source-volume", f"{default}.monitor", "100%")
@@ -197,7 +205,7 @@ class EchoCancel:
         self._taken = index
         if default != board:
             return False, f"not cancelling: the default output is {default}"
-        return True, "the ReSpeaker is the default output"
+        return self._unless_muted(board, "the ReSpeaker is the default output")
 
     # ---------- pactl ----------
     def _pactl(self, *args: str) -> str:
@@ -209,7 +217,8 @@ class EchoCancel:
     def _ask(self, *args: str) -> str:
         try:
             done = self._run(["pactl", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             text=True, timeout=PACTL_TIMEOUT_S)
+                             text=True, timeout=PACTL_TIMEOUT_S,
+                             env={**os.environ, "LC_ALL": "C"})  # "Mute: yes" in English
         except Exception as e:
             raise _PactlFailed(f"pactl {args[0]}: {type(e).__name__}") from None
         if done.returncode:

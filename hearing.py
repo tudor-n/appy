@@ -28,6 +28,8 @@ PAREC_LATENCY_MS = 30
 MIC_CHECK_S = 2.0  # how often to look for a mic that has gone or come back
 MIC_RETRY_S = 1.0  # wait before reopening when parec ends
 MIC_ALIVE_S = 2.0  # audio this recent means the mic is working
+MIC_STALL_S = 5.0  # no audio for this long: the stream is stuck, reopen it
+ASR_FAILS = 3  # this many failed transcriptions in a row: he's as good as deaf
 
 JUNK_PHRASES = {
     "thank you", "thank you.", "thanks for watching", "thanks for watching.",
@@ -131,6 +133,16 @@ def parec_cmd(mic_device: str | None, channels: int = 1) -> list[str]:
     return cmd
 
 
+def mic_channel() -> int:
+    """MIC_CHANNEL: which of the ReSpeaker's channels to use, 0 if it isn't a number."""
+    value = os.getenv("MIC_CHANNEL", "").strip()
+    try:
+        return int(value or 0)
+    except ValueError:
+        print(f"[hearing] MIC_CHANNEL={value!r} isn't a number: using 0", flush=True)
+        return 0
+
+
 def over_cap(chunks: int, cap_s: float | None) -> bool:
     """HEARING-WORKAROUND(respeaker): has an utterance of `chunks` reached `cap_s`?"""
     return cap_s is not None and chunks * CHUNK_SIZE / SAMPLE_RATE >= cap_s
@@ -150,6 +162,8 @@ class Ear:
     speaking = False  # Tudor is mid-sentence
     _open = None  # (parec, its Mic), swapped as one so the watcher never mixes two up
     _heard_at = -math.inf  # monotonic time of the open mic's last audio
+    _opened_at = -math.inf  # monotonic time it was opened
+    _asr_failed = 0  # transcriptions failed since the last one that worked
     _proc = None
     _bt_card = None
     # Whether the mic hears Tudor and not Appy himself (main sets it: EchoCancel.active)
@@ -224,9 +238,10 @@ class Ear:
             self._bt_card = None
 
     def on_respeaker(self) -> bool:
-        """Is the ReSpeaker the mic, with audio arriving?"""
+        """Is the ReSpeaker the mic, with audio arriving and Whisper working?"""
         opened = self._open
         return (opened is not None and opened[1].kind == "respeaker"
+                and self._asr_failed < ASR_FAILS
                 and time.monotonic() - self._heard_at <= MIC_ALIVE_S)
 
     def pause(self):
@@ -260,7 +275,10 @@ class Ear:
         """Listen on the best mic; when its parec ends (unplugged, or the watcher switching),
         pick again."""
         while self.running:
-            self._listen_on(mic.pick(mic.list_sources(), os.getenv("MIC_DEVICE") or None))
+            try:
+                self._listen_on(mic.pick(mic.list_sources(), os.getenv("MIC_DEVICE") or None))
+            except Exception as e:  # one error mustn't leave him deaf for good
+                print(f"[hearing] listening failed, trying again: {type(e).__name__}: {e}", flush=True)
             if self.running:
                 time.sleep(MIC_RETRY_S)
 
@@ -274,12 +292,17 @@ class Ear:
 
     def _check_mic(self):
         """End the open parec if there's a mic to switch to (PipeWire may move it to another
-        mic instead of ending it, so an unplug only shows in the list)."""
+        mic instead of ending it, so an unplug only shows in the list), or if it's stuck."""
         opened = self._open
         if opened is None:
             return
         proc, current = opened
         sources = mic.list_sources()
+        quiet = time.monotonic() - max(self._heard_at, self._opened_at)
+        if quiet > MIC_STALL_S and mic.listed(current, sources):
+            print("[hearing] the mic is there but sends no audio: reopening it", flush=True)
+            proc.terminate()
+            return
         if mic.better(current, sources, os.getenv("MIC_DEVICE") or None) is None:
             return
         if self.speaking and not mic.gone(current, sources):
@@ -310,17 +333,15 @@ class Ear:
                 stderr=subprocess.DEVNULL,
             )
 
-        self._heard_at = -math.inf
+        channel = mic_channel()
+        chunk_bytes = CHUNK_SIZE * 4 * current.channels  # 512 float32 samples a channel
+        self._heard_at, self._opened_at = -math.inf, time.monotonic()
         proc = self._proc = subprocess.Popen(
             parec_cmd(device, current.channels), stdout=subprocess.PIPE)
-        self._open = (proc, current)
-        if device and "bluez_input." in device:
-            self._bt_card = self._set_bt_profile("headset-head-unit")
-
-        channel = int(os.getenv("MIC_CHANNEL") or 0)
-        chunk_bytes = CHUNK_SIZE * 4 * current.channels  # 512 float32 samples a channel
-
         try:
+            self._open = (proc, current)
+            if device and "bluez_input." in device:
+                self._bt_card = self._set_bt_profile("headset-head-unit")
             while self.running:
                 raw = proc.stdout.read(chunk_bytes)
                 if len(raw) < chunk_bytes:
@@ -418,10 +439,10 @@ class Ear:
                         daemon=True,
                     ).start()
         finally:
+            proc.terminate()  # first: whatever fails below, no parec stays behind
             self._open = None
             self._heard_at = -math.inf
             self.is_deaf()  # an open turn shuts now, also if the mic is back in a moment
-            proc.terminate()
             try:
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
@@ -437,6 +458,9 @@ class Ear:
         except Exception as e:
             print(f"[hearing] transcription failed: {e}", flush=True)
             text = None
+            self._asr_failed += 1
+            if self._asr_failed == ASR_FAILS:
+                print(f"[hearing] that's {ASR_FAILS} in a row: not hearing until one works", flush=True)
         began = getattr(self, "_starts", {}).pop(utterance, None)
         if text is not None:
             self.queue.put(Heard(text, began, utterance))
@@ -466,6 +490,7 @@ class Ear:
             hotwords=self.hotwords,
         )
         text = filter_transcript(" ".join(s.text.strip() for s in segments))
+        self._asr_failed = 0
         if text is not None and is_prompt_echo(text, WHISPER_PROMPT, self.hotwords):
             print(f"[hearing] dropped a prompt echo: {text!r}", flush=True)
             text = None
