@@ -179,12 +179,14 @@ def targets(res: Results, lost: list[str]) -> list[str]:
                     f"({'better' if better else 'no worse'}; {len(both)} of {len(ids)} complete)")
 
     was, now = (first_token(res, a, ("replies", "new")) for a in (BASE, FINAL))
+    timed = all(sum(r["arm"] == a and r["id"] == id and r["first_token_s"] is not None for r in res.records)
+                >= res.runs for a in (BASE, FINAL) for id in ("cost/cold", "cost/warm"))
     return [rights("openers", OPENERS_TARGET, "openers not picked or right"),
             rights("replies", REPLIES_TARGET, "replies right in 4 of 5"),
             line(res.ids("ok"), (BASE, FINAL), not lost, f"correct rows lost: {len(lost)} (none)"),
             versus(None, True), versus("open", False), versus("small_talk", False),
             line(res.ids("replies") + res.ids("new"), (BASE, FINAL),
-                 None if not was or not now else now <= was * SLOWER,
+                 None if not timed or not was or not now else now <= was * SLOWER,
                  f"first token, median of replies and new questions: {was} s -> {now} s (at most 10% slower)")]
 
 

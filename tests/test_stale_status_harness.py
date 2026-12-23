@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -213,6 +214,18 @@ class CompareTests(unittest.TestCase):
         self.assertIn("- not measured: new questions, open: 100% -> 100% (no worse; 1 of 2 complete)", met)
         self.assertIn("| new | 1/1 (100%) | 1/1 (100%) |", self.section("By part"))
 
+    def test_the_speed_target_needs_every_cost_run_timed(self):
+        write_lines(self.out / "rows.jsonl", [{"id": "r1", "part": "replies", "label": "wrong", "truth": "T.",
+                                               "prompt": "Hm?", "history": []}])
+        for last_time, verdict in ((1.0, "met"), (None, "not measured")):
+            for arm in ("base", "all"):
+                self.runs(arm, [r for n in range(1, 6) for r in (
+                    record("r1", "replies", arm, n), record("cost/cold", "cost", arm, n),
+                    record("cost/warm", "cost", arm, n,
+                           first_token_s=last_time if (arm, n) == ("base", 5) else 1.0))])
+            self.grade(lambda k: True)
+            self.assertIn(f"- {verdict}: first token", self.section("Targets"))
+
     def test_every_reply_of_a_row_that_changed_is_shown(self):
         for arm in ("base", "all"):
             self.runs(arm, [record(id, "replies", arm, n, f"{arm} says {id} {n}.")
@@ -281,7 +294,7 @@ class CompareTests(unittest.TestCase):
 
 class FakeModel:
     """An OpenAI-compatible server on this machine. `answer(request)` gives {"content", "calls"},
-    or None for a 500."""
+    or None for a 500. For a stream it may give {"deltas"}: each is sent as it is, a number waits."""
 
     def __init__(self, answer):
         self.requests, self.answer = [], answer
@@ -306,19 +319,28 @@ class FakeModel:
                         for i, (name, args) in enumerate(said["calls"])]
                 base = {"id": "x", "created": 0, "model": "fake"}
                 if request.get("stream"):
-                    chunks = [{**base, "object": "chat.completion.chunk",
-                               "choices": [{"index": 0, "delta": message, "finish_reason": "stop"}]},
-                              {**base, "object": "chat.completion.chunk", "choices": [], "usage": usage}]
-                    body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
-                    kind = "text/event-stream"
-                else:
-                    body = json.dumps({**base, "object": "chat.completion", "usage": usage, "choices": [
-                        {"index": 0, "message": message, "finish_reason": "stop"}]})
-                    kind = "application/json"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    for delta in said.get("deltas", [message]):
+                        if isinstance(delta, float):
+                            time.sleep(delta)
+                            continue
+                        self.send({**base, "object": "chat.completion.chunk", "choices": [
+                            {"index": 0, "delta": delta, "finish_reason": None}]})
+                    self.send({**base, "object": "chat.completion.chunk", "choices": [], "usage": usage})
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    return
+                body = json.dumps({**base, "object": "chat.completion", "usage": usage, "choices": [
+                    {"index": 0, "message": message, "finish_reason": "stop"}]})
                 self.send_response(200)
-                self.send_header("Content-Type", kind)
+                self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(body.encode())
+
+            def send(self, chunk):
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
@@ -668,6 +690,33 @@ class RunTests(unittest.TestCase):
         self.assertTrue(all("error" not in r for r in got))
         rows = {r["id"]: r for r in lines(self.out / "rows.jsonl")}
         self.assertEqual(sum(r["part"] == "new" for r in rows.values()), 24)
+
+    def test_a_cost_run_always_has_a_time_or_an_error(self):
+        part, empty = ("--part", "cost", "--runs", "1"), {"role": "assistant", "content": ""}
+        # an empty first delta isn't the first token, when one comes
+        self.model.answer = lambda request: {"deltas": [empty, 0.3, {"content": "Hi"}]}
+        got = self.run_it([], *part, arm="late")
+        self.assertTrue(all(r["first_token_s"] >= 0.3 and "error" not in r for r in got), got)
+        self.assertGreater(self.model.requests[0]["max_tokens"], 1)
+        # if none does, the first delta of any kind
+        self.model.answer = lambda request: {"deltas": [empty, 0.3]}
+        got = self.run_it([], *part, arm="empty")
+        self.assertTrue(all(0 < r["first_token_s"] < 0.3 and "error" not in r for r in got), got)
+        self.model.answer = lambda request: {"deltas": []}
+        got = self.run_it([], *part, arm="none")
+        self.assertEqual([(r["id"], r["first_token_s"], "error" in r) for r in got],
+                         [("cost/cold", None, True), ("cost/warm", None, True)])
+
+    def test_a_cost_run_without_a_time_is_run_again(self):
+        """As the first results had: no error, and no time."""
+        part = ("--part", "cost", "--runs", "1")
+        self.run_it([], *part)
+        path = self.out / "base.jsonl"
+        head, cold, warm = lines(path)
+        write_lines(path, [head, {**cold, "first_token_s": None}, warm])
+        got = self.run_it([], *part)
+        self.assertEqual([r["id"] for r in got], ["cost/cold", "cost/warm", "cost/cold"])
+        self.assertGreater(got[-1]["first_token_s"], 0)
 
     def test_a_later_checkout_uses_what_it_has(self):
         later = copy_checkout(self.tmp / "later", LATER)

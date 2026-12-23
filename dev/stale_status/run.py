@@ -54,6 +54,7 @@ ANSWER_S = 180.0  # his reply this soon after an opener answers it
 HIS = ("text", "voice", "phone")
 DESK_TOOLS = {"desk", "desk_add"}
 READS, MAX_READS = {"read", "search", "agenda"}, 3  # desk actions answered in a turn, with memory_read
+COST_TOKENS = 16  # asked for in a cost request: after a single one, the server sends no text at all
 HISTORY = 6  # messages before the turn, as in the dataset
 DESK_TRUTH_CHARS = 3000
 # The version each part of him came with: a rebuilt moment claims nothing that wasn't there yet
@@ -104,17 +105,20 @@ class Stop(BaseException):
 
 
 class Timed:
-    """The model's client, noting the first request's size and time to the first token."""
+    """The model's client, noting the first request's size, and the time to its first token and to
+    its first delta of any kind (which may be empty, and come before the token)."""
 
     def __init__(self, client):
         self._create = client.chat.completions.create
         self.chat = SimpleNamespace(completions=self)
-        self.prompt_tokens = self.first_token_s = None
+        self.prompt_tokens = self.first_token_s = self.first_delta_s = None
 
     def create(self, **request):
         start = time.perf_counter()
         for chunk in self._create(**request):
             delta = chunk.choices[0].delta if chunk.choices else None
+            if self.first_delta_s is None and delta:
+                self.first_delta_s = round(time.perf_counter() - start, 3)
             if self.first_token_s is None and delta and (delta.content or delta.tool_calls):
                 self.first_token_s = round(time.perf_counter() - start, 3)
             if self.prompt_tokens is None and getattr(chunk, "usage", None):
@@ -609,17 +613,19 @@ class Runner:
                 "prompt_tokens": client.prompt_tokens, "first_token_s": client.first_token_s}
 
     def cost(self, now, cold: bool) -> dict:
-        """The system prompt and tools alone, one token back: read afresh (cold), or cached."""
+        """The system prompt and tools alone, a few tokens back: read afresh (cold), or cached."""
         system = f"[{uuid.uuid4()}]\n{now.system}" if cold else now.system
         for _ in range(1 if cold else 2):
             client = Timed(self.client)
             for _chunk in client.create(
-                    model=self.model, tools=now.tools, max_tokens=1, reasoning_effort="none", stream=True,
+                    model=self.model, tools=now.tools, max_tokens=COST_TOKENS, reasoning_effort="none", stream=True,
                     stream_options={"include_usage": True}, messages=[
                         {"role": "system", "content": system}, {"role": "user", "content": "."}]):
                 pass
-        return {"reply": None, "calls": [], "prompt_tokens": client.prompt_tokens,
-                "first_token_s": client.first_token_s}
+        took = client.first_delta_s if client.first_token_s is None else client.first_token_s
+        if took is None:
+            raise RuntimeError("the answer had nothing to time")
+        return {"reply": None, "calls": [], "prompt_tokens": client.prompt_tokens, "first_token_s": took}
 
 
 def stamp(when: datetime, place: str = "") -> str:
@@ -705,7 +711,8 @@ def main(argv: list[str] | None = None) -> None:
         latest = max((r for r in rows if r["part"] == "new"), key=lambda r: r["ts"])
         rows += [{**latest, "id": f"cost/{how}", "part": "cost"} for how in ("cold", "warm")]
         rows = [r for part in PARTS if part in parts for r in rows if r["part"] == part]
-        had = {(r["id"], r["run"]) for r in had if "error" not in r}
+        had = {(r["id"], r["run"]) for r in had if "error" not in r
+               and not (r["part"] == "cost" and r["first_token_s"] is None)}
         failed = 0
         with open(args.out, "a", encoding="utf-8") as f:
             for n, row in enumerate(rows, 1):
