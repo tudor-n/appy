@@ -6,8 +6,9 @@ See docs/superpowers/specs/2026-12-23-stale-status-design.md, "Testing".
         --prompt FILE --logs DIR --cache DIR --arm base --out RESULTS/base.jsonl [--runs 5] \\
         [--part openers|replies|ok|new|cost ...]
 
-No tool is ever run: a `desk` read is answered from the rebuilt desk, once, and any other call ends
-the turn there. Run it again to go on: what --out has is skipped, except failed requests. For arms
+No tool is ever run. In a turn of his, up to 3 reads (memory_read; desk read, search, agenda) are
+answered from the rebuilt desk and memory; any other call, or a fourth, is recorded and ends the turn
+there. In a turn Appy starts, a call is refused as live, and he answers. Run it again to go on: what --out has is skipped, except failed requests. For arms
 run in turns, raise --runs by one each time round. Prints counts and row ids only; RESULTS gets the
 replies and must stay out of the repo. compare.py reads it.
 """
@@ -43,6 +44,7 @@ TRIES = 3
 ANSWER_S = 180.0  # his reply this soon after an opener answers it
 HIS = ("text", "voice", "phone")
 DESK_TOOLS = {"desk", "desk_add"}
+READS, MAX_READS = {"read", "search", "agenda"}, 3  # desk actions answered in a turn, with memory_read
 HISTORY = 6  # messages before the turn, as in the dataset
 DESK_TRUTH_CHARS = 3000
 # The version each part of him came with: a rebuilt moment claims nothing that wasn't there yet
@@ -72,8 +74,17 @@ class Quiet:
         return lambda *args, **kwargs: None
 
 
-class ErrorLog(Quiet):
-    error = None
+class TurnLog(Quiet):
+    """The agent's session log: the turn's error, and each message that made calls."""
+
+    def __init__(self):
+        self.agent, self.error, self.rounds = None, None, []
+
+    def tool_call(self, **call):
+        """Before each call, refused ones too: some are taken out of the history after the turn."""
+        asked = next(m for m in reversed(self.agent.messages) if m.get("tool_calls"))
+        if not self.rounds or self.rounds[-1] is not asked:
+            self.rounds.append(asked)
 
     def turn_error(self, error, reply):
         self.error = error
@@ -442,29 +453,26 @@ class Runner:
         from desk_attach import SpecAttacher
         from note_attach import NoteAttacher, combine
         rng = random.Random(f"{now.row['id']}/{run}")  # the same draws for every arm
-        client, log = Timed(self.client), ErrorLog()
+        client, log = Timed(self.client), TurnLog()
         attacher = combine(NoteAttacher(now.state.memory_client, now.state.context["index"]),
                            SpecAttacher(now.view))
-        rounds, said, read = [], [], []
+        read = []
 
         def run_tool(name: str, arguments: str) -> str:
-            asked = next(m for m in reversed(agent.messages) if m.get("tool_calls"))
-            if not rounds or rounds[-1] is not asked:
-                rounds.append(asked)
-                said.append(asked["content"] or "")
             try:
                 action = json.loads(arguments).get("action")
             except (ValueError, AttributeError):
                 action = None
-            if name == "desk" and action == "read" and not read:
-                read.append(True)
-                return tools.run_tool(name, arguments)  # the checkout's own, on the rebuilt desk
+            if (name == "memory_read" or name == "desk" and action in READS) and len(read) < MAX_READS:
+                read.append(name)
+                return tools.run_tool(name, arguments)  # the checkout's own, on what was rebuilt
             raise Stop
 
         quiet = Quiet()
         agent = Agent(client, self.model, float(self.env.get("TEMPERATURE") or 0.6), now.system, quiet, quiet,
                       quiet, tools=now.tools, run_tool=run_tool, stale_tools=tools.STALE_TOOLS, log=log,
                       note_attacher=attacher, keep_latest_tools=frozenset({"look"}))
+        log.agent = agent
         before, called = self.history(now.row, attacher)
         agent.messages += before
         agent._recent_turn_tools.extend(called)
@@ -487,15 +495,15 @@ class Runner:
         try:
             agent.run_turn(now.text, effort=self.effort, speak_aloud=False, force=force,
                            stamp=stamp(now.state.at, now.place), hint=address.join(hint, titles.pick("banter", greeting)),
-                           tools=his, act=his)
+                           act=his)
             if not agent.last_turn_ok:
                 raise RuntimeError(log.error or "the turn failed")
             said = [m.get("content") or "" for m in agent.messages[start:] if m["role"] == "assistant"]
-        except Stop:
-            pass
+        except Stop:  # what he said before the call that isn't run
+            said = [m["content"] or "" for m in log.rounds]
         return {"reply": " ".join(s for s in said if s).strip(),
                 "calls": [{"name": c["function"]["name"], "args": c["function"]["arguments"]}
-                          for m in rounds for c in m["tool_calls"]],
+                          for m in log.rounds for c in m["tool_calls"]],
                 "prompt_tokens": client.prompt_tokens, "first_token_s": client.first_token_s}
 
     def cost(self, now, cold: bool) -> dict:

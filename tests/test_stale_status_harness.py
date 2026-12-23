@@ -248,6 +248,11 @@ class FakeModel:
         self.server.server_close()
 
 
+# what the model asks for, one a round, when told to "dig deep"
+READS = [("memory_read", {"slug": "zebra"}), ("desk", {"action": "agenda"}),
+         ("desk", {"action": "search", "query": "frame"}), ("desk", {"action": "read", "project": "rover"})]
+
+
 def last(request: dict) -> str:
     return str(request["messages"][-1]["content"])
 
@@ -255,6 +260,12 @@ def last(request: dict) -> str:
 def answer(request: dict) -> dict | None:
     if "stream" not in request:  # the idle pass over the desk
         return {"content": "OPEN | Idea: a horn."}
+    asked = [m for m in request["messages"] if m["role"] == "user"][-1]["content"]
+    made = [m for m in request["messages"] if m["role"] == "tool"]
+    if "dig deep" in asked:
+        return {"content": "Hm.", "calls": [READS[len(made)]]}
+    if "too pushy" in asked and not made:
+        return {"calls": [("get_weather", {"day": 1})]}
     if "boom" in last(request):
         return None
     if "pump" in last(request) and request["messages"][-1]["role"] == "user":
@@ -364,6 +375,30 @@ class RunTests(unittest.TestCase):
         for private in ("All good", "jazz", "rover?"):
             self.assertNotIn(private, self.printed)
 
+    def test_three_reads_are_answered_and_the_next_call_ends_the_turn(self):
+        got = self.run_it([reply("a#1", "dig deep")], "--part", "replies", "--runs", "1")
+        self.assertEqual([(c["name"], json.loads(c["args"])) for c in got[0]["calls"]], READS)
+        self.assertEqual(len(self.model.requests), 4)  # no answer to the fourth
+        results = [m["content"] for m in self.model.requests[-1]["messages"] if m["role"] == "tool"]
+        for result, there in zip(results, ("Striped", "Paint the lid", "Built the frame"), strict=True):
+            self.assertIn(there, result)
+        self.assertEqual(got[0]["reply"], "Hm.")  # said once: the agent drops repeats
+
+    def test_a_self_started_turn_offers_the_tools_and_refuses_the_call(self):
+        """As main.py's: no tool_choice, and a call gets NOT_ASKED_RESULT, then he speaks."""
+        from agent import NOT_ASKED_RESULT
+        thing = f"from his Rover journal, yesterday: {WHEELS}"
+        row = {**opener("a#1", "holding up", thing), "trigger": "greeting",
+               "prompt": "[presence] He's back; don't be too pushy.\n\n[For your greeting, a real "
+                         f"thing you could mention, or not: {thing}]"}
+        got = self.run_it([row], "--part", "openers", "--runs", "1")
+        first, second = self.model.requests
+        self.assertNotIn("tool_choice", first)
+        self.assertIn("get_weather", [t["function"]["name"] for t in first["tools"]])
+        self.assertEqual(last(second), NOT_ASKED_RESULT)
+        self.assertEqual([c["name"] for c in got[0]["calls"]], ["get_weather"])
+        self.assertEqual(got[0]["reply"], "All good.")
+
     def test_the_history_comes_from_the_log_with_its_calls(self):
         self.log("s", ("04T09:58:00", "user", "leds on", "text"),
                  ("04T09:58:01", "tool_call", "led_strip_set", None),
@@ -386,7 +421,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual([(r["id"], r["picked"], r["reply"]) for r in got],
                          [("a#1", True, "All good."), ("b#1", False, None), ("c#1", True, "All good.")])
         said = [r for r in self.model.requests if r.get("stream")]
-        self.assertEqual([r["tool_choice"] for r in said], ["none", "none"])
+        self.assertTrue(all("tool_choice" not in r and r["tools"] for r in said))
         self.assertIn(WHEELS.rstrip("."), last(said[0]))
         self.assertIn("at the workbench", last(said[0]))
         # the pass over the desk is made once and kept
