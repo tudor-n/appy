@@ -23,12 +23,15 @@ LIVE = ("Playing The Red by Chevelle. That's a much more intense vibe for the af
         # review of #143
         "Sure, turning it off now.", "Okay, playing it.", "Got it, playing The Red.",
         "Sure thing \u2014 playing it now.", "Lamp's off.", "I'm going to check.",
-        "I've gone ahead and turned it off.", "You're all set.")
+        "I've gone ahead and turned it off.", "You're all set.",
+        "Putting on The Red.", "Sure playing it now.", "Let me check that for you.", "The lamp has been turned off.",
+        "It's been added to the list.", "Changing it to blue.", "I've cleared your list.", "Reminder set for 5.")
 CHAT = ("That's a solid choice for audio processing. Is it going into one of the current projects?",
         "Hell yeah indeed. That's the spirit we need for the lab, sir.",
         "Hello again, sir. Ready to get back into it?",
         "I can't check Claude usage. You'll have to look at the dashboard for that one, boss.",
         "Want me to turn the lights on, play some music, or maybe look into those weather bugs?",
+        "What's on your mind?", "It's on the second shelf.", "That one's up to you.",
         "It means optimizing how I process the information we're discussing.")
 TOOLS = [{"type": "function", "function": {"name": "play_music", "description": "Play\n  music.",
           "parameters": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["track", "vibe"]}}}}}]
@@ -96,22 +99,49 @@ class CheckTests(unittest.TestCase):
         self.run_it(check, "hi", CHAT[2], "")
         self.assertEqual((llm.prompts, log.named("claim")), ([], []))
 
-    def test_one_at_a_time(self):
+    def verdict(self, why, text="c"):
+        return {"user": text, "reply": LIVE[0], "unbacked": None, "claim": "", "why": why}
+
+    def test_one_at_a_time_and_a_skip_is_logged(self):
         # they share the one model server with his next turn
-        waiting = []
-        llm = FakeLLM(*[{"why": "", "unbacked": False, "claim": ""}] * 2)
-        check = ClaimCheck(Judge(llm, TOOLS), RecordingLogger(), start=waiting.append)
+        waiting, log = [], RecordingLogger()
+        ok = {"why": "", "unbacked": False, "claim": ""}
+        check = ClaimCheck(Judge(FakeLLM(ok, ok), TOOLS), log, start=waiting.append)
         check("a", LIVE[0], "")
         check("b", LIVE[0], "")
         self.assertEqual(len(waiting), 1)
+        self.assertEqual(log.named("claim"), [self.verdict("not judged: another check was running", "b")])
         waiting.pop()()
         check("c", LIVE[0], "")
         self.assertEqual(len(waiting), 1)
 
-    def test_a_failed_judge_logs_nothing(self):
+    def test_a_failed_judge_is_logged_as_no_verdict(self):
         check, log, _ = self.check(RuntimeError("down"))
-        self.run_it(check, "x", LIVE[0], "")
-        self.assertEqual(log.named("claim"), [])
+        self.run_it(check, "c", LIVE[0], "")
+        self.assertEqual(log.named("claim"), [self.verdict("not judged: no answer")])
+
+    def test_a_failure_never_stops_the_next_check(self):
+        ok = {"why": "", "unbacked": False, "claim": ""}
+        calls = []
+
+        def start(fn):  # the first thread can't start
+            calls.append(fn)
+            if len(calls) == 1:
+                raise RuntimeError("can't start new thread")
+            fn()
+        log = RecordingLogger()
+        check = ClaimCheck(Judge(FakeLLM(ok), TOOLS), log, start=start)
+        with self.assertRaises(RuntimeError):
+            check("a", LIVE[0], "")
+        check("b", LIVE[0], "")
+        self.assertEqual([e["user"] for e in log.named("claim")], ["b"])
+
+        def broken(*_):
+            raise RuntimeError("x")
+        check = ClaimCheck(broken, log, start=now)
+        for _ in range(2):  # the second would be skipped, not raise, if the first kept the lock
+            with self.assertRaises(RuntimeError):
+                check("a", LIVE[0], "")
 
 
 class AgentTests(unittest.TestCase):

@@ -20,10 +20,11 @@ from typing import Callable
 TIMEOUT_S = 15.0
 MAX_TOKENS = 250
 
-_DOING = (r"(?:play|turn|switch|open|clos|add|check|look|pull|gett|get|start|stopp|skipp|paus|resum|sett|sav|"
+_DOING = (r"(?:play|turn|switch|open|clos|add|check|look|pull|gett|get|start|stopp|skipp|paus|resum|sett|sav|putt|chang|clear|load|bring|show|"
           r"updat|not|dimm|fil|find|search|queu|send|mak|work|wak|remov|mov)ing")
 _DONE = (r"(?:added|noted|saved|set|updated|turned|switched|started|stopped|paused|resumed|skipped|queued|"
-         r"opened|closed|filed|logged|removed|moved|sent|dimmed|made|put|written|recorded|checked|found|marked)")
+         r"opened|closed|filed|logged|removed|moved|sent|dimmed|made|put|written|recorded|checked|found|marked|"
+         r"changed|cleared|deleted|fixed|cancelled)")
 # Generous on purpose: the judge decides. "I'll", "I'm looking", "I've added", "Playing X",
 # "The LEDs are off", "Just a moment"
 _CLAIM = re.compile(
@@ -33,7 +34,10 @@ _CLAIM = re.compile(
     r"|\bi(?:'m| am)\s+(?:going\s+to|gonna)\b|\bgone\s+ahead\b|\ball\s+set\b"
     rf"|(?:^|[.!?,;:\u2026\u2013\u2014]\s*){_DOING}\b"
     rf"|(?:^|[.!?,;:\u2026\u2013\u2014]\s*)(?:done|noted|{_DONE})\b"
-    r"|\b(?:is|are|\w+'s)\s+(?:now\s+|back\s+)?(?:on|off|playing|paused|set|done|added|saved|open|up)\b"
+    rf"|\b(?:sure|ok(?:ay)?|right)\s+{_DOING}\b|\blet\s+me\s+(?:check|look|see|find|get|pull)\b"
+    rf"|\b(?:has|have|\w+'s)\s+been\s+{_DONE}\b|\b(?:reminder|timer|alarm)\s+set\b"
+    r"|\b(?:is|are|\w+'s)\s+(?:now\s+|back\s+)?(?:off|playing|paused|set|done|added|saved|open"
+    r"|on(?!\s+(?:your|my|the|a)\b)|up(?!\s+to\b))\b"
     r"|\b(?:just\s+a|one|give\s+me\s+a)\s+(?:moment|second|sec|minute)\b|\bcoming\s+(?:right\s+)?up\b|\bon\s+it\b",
     re.IGNORECASE)
 
@@ -119,7 +123,10 @@ class ClaimCheck:
         return cls(Judge(JsonLLM(client.with_options(max_retries=0), model, max_tokens=MAX_TOKENS), schemas), log)
 
     def __call__(self, user: str, reply: str, before: str) -> None:
-        if not sounds_like_claim(reply) or not self._busy.acquire(blocking=False):
+        if not sounds_like_claim(reply):
+            return
+        if not self._busy.acquire(blocking=False):
+            self._no_verdict(user, reply, "another check was running")
             return
         try:
             self.start(lambda: self._run(user, reply, before))
@@ -133,9 +140,14 @@ class ClaimCheck:
         finally:
             self._busy.release()
 
+    def _no_verdict(self, user: str, reply: str, why: str) -> None:
+        """Logged too, or the log would count too few."""
+        self.log.claim(user=user, reply=reply, unbacked=None, claim="", why=f"not judged: {why}")
+
     def _check(self, user: str, reply: str, before: str) -> None:
         got = self.judge(user, reply, before)
         if got is None:
+            self._no_verdict(user, reply, "no answer")
             return
         if got["unbacked"]:
             print(f"[claims] said without a call: {got['claim']!r} ({got['why']})")

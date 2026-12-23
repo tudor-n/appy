@@ -149,11 +149,36 @@ class HouseRouterTests(RouterCase):
                      "yes please play the red", "haha nice! play the red"):
             self.assertEqual(self.route(text), ForcedCall("play_music", {"query": "the red", "kind": "track"}), text)
 
-    def test_a_song_only_the_talk_before_names_is_the_models(self):
-        for lead in ("", "yes, ", "no, "):
-            for what in ("the other one", "the first one", "the second one", "the same one", "both", "them all",
-                         "whatever you want", "anything you like"):
-                self.assertIsNone(self.route(f"{lead}play {what}"), lead + what)
+    def test_behind_small_talk_only_a_plain_play_x_is_forced(self):
+        # second review of #143: "yeah, play ..." often answers Appy, or isn't about music. All of
+        # these are the model's, as they were before small talk was looked through
+        for text in (
+                # points back at what was just said
+                "yes play it now", "yeah play that one instead", "yeah play the one you mentioned",
+                "yes play one of those", "yeah play both songs", "yeah play the first song", "yes, play the first one",
+                "no, play the other song", "no, play the other version", "no, play the last one", "yeah play it again",
+                "yes, play whatever you want", "yeah, play them all", "nah, play me the other one",
+                # not a request, or not for music
+                "Nice. Play button works now.", "yeah play button is broken", "Cool. Play services is broken again.",
+                "actually play is broken in the overlay", "no, play is what i said, not pause",
+                "yeah play testing went well", "yeah play time is over", "that's cool. play store is down again",
+                "yeah play with dummy", "nah play with the settings first", "yeah play dead",
+                # a second ask
+                "yeah play the red then turn off the lamp", "yeah play the red. turn off the lamp",
+                "yeah, play the red by chevelle and remind me in 10 minutes to stretch"):
+            self.assertIsNone(self.route(text), text)
+        for text in ("nice. play the red, what's the weather tomorrow", "nice. play some music. what's the weather tomorrow"):
+            self.assertEqual(self.name(text)[0], "get_weather", text)
+
+    def test_other_ways_to_lead_in(self):
+        for text in ("alright. play the red", "nice\u2026 play the red", "yes, can you play the red",
+                     "Yeah, that\u2019s nice. Play the red."):
+            self.assertEqual(self.route(text), ForcedCall("play_music", {"query": "the red", "kind": "track"}), text)
+
+    def test_without_small_talk_nothing_changed(self):
+        for text in ("play whatever you want", "play whatever you like", "play both", "play the other one",
+                     "play with fire by sam tinnesz", "play time by pink floyd"):
+            self.assertEqual(self.name(text)[0], "play_music", text)
 
     def test_small_talk_counts_as_words_while_the_mic_hears_the_music(self):
         long = "yeah that's really nice man. play the red by chevelle for me now"

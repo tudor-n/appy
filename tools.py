@@ -1633,18 +1633,30 @@ _MUSIC_PREFIX = re.compile(
     re.IGNORECASE,
 )
 # Small talk in front of a play request: "yeah that's nice. play chevelle the red" (live 23 Dec:
-# nothing was forced, and he said it was playing with no call). Only these words, the whole lead:
-# "turn on the lamp. play X" is two asks, and a forced round would lose the first
+# nothing was forced, and he said it was playing with no call). The whole lead must be these words
+# ("turn on the lamp. play X" is two asks), with punctuation or a yes/nah right before "play"
+# ("nice play bro" isn't a request)
 _CHAT = (r"(?:yeah|yea|yep|yup|yes|nah|nope|no|nice|cool|great|good|perfect|awesome|sweet|lol|haha+|hah|true|"
          r"fair(?:\s+enough)?|thanks|thank\s+you|thx|love\s+(?:it|that)|sounds\s+(?:good|great|nice)|"
          r"(?:that|it)(?:'s|\s+is|s)\s+(?:(?:really|pretty|so|very)\s+)?"
          r"(?:nice|cool|great|good|awesome|perfect|true|fair|fine|sweet|neat|ok(?:ay)?)|"
-         r"ok(?:ay)?|so|well|now|man|bro|dude|bud(?:dy)?|sir|appy|happy|actually|anyway)")
-# Right before "play" there's punctuation or a yes/nah: "nice play bro" isn't a request (review)
+         r"ok(?:ay)?|alright|so|well|now|man|bro|dude|bud(?:dy)?|sir|appy|happy|actually|anyway)")
 _CHAT_THEN_PLAY = re.compile(
-    rf"^\s*(?:{_CHAT}[\s,.!]+)*"
-    rf"(?:{_CHAT}\s*[,.!][\s,.!]*|(?:yeah|yea|yep|yup|yes|nah|nope|ok(?:ay)?|actually)(?:\s+(?:man|bro|dude|bud(?:dy)?))?\s+)"
-    r"(?=(?:please\s+)?(?:play|put\s+on)\s)", re.IGNORECASE)
+    rf"^\s*(?:{_CHAT}[\s,.!\u2026]+)*"
+    rf"(?:{_CHAT}\s*[,.!\u2026][\s,.!\u2026]*|(?:yeah|yea|yep|yup|yes|nah|nope|ok(?:ay)?|actually)"
+    r"(?:\s+(?:man|bro|dude|bud(?:dy)?))?\s+)"
+    r"(?=(?:(?:can|could)\s+you\s+)?(?:please\s+)?(?:play|put\s+on)\s)", re.IGNORECASE)
+# What stays the model's behind small talk, where "yeah, play ..." is often an answer to Appy: a
+# song only the talk before names, "play" that's no request, a second ask. Wide on purpose: a title
+# caught here ("play time by pink floyd") is only not forced, as before
+_CHAT_NOT_PLAIN = re.compile(
+    r"^(?:(?:can|could)\s+you\s+)?(?:please\s+)?(?:play|put\s+on)\s+(?:me\s+)?(?:"
+    r"(?:it|that|this|them|those|these|both|whatever|anything|one\s+of|"
+    r"the\s+(?:one|first|second|third|last|other|same|next|previous))\b(?!')"
+    r"|(?:is|isn't|was|wasn't|has|works?|buttons?|services?|store|time|testing|wise|stations?|dead|with)\b)"
+    r"|[.!?;\u2026]\s+\S|,\s*(?:what|how|when|where|who|is|can|could|and|then|also)\b"
+    r"|\b(?:and|then)\s+(?:then\s+|also\s+)?(?:turn|switch|set|make|dim|remind|add|open|close|show|tell|send|"
+    r"start|stop|wake|skip|pause|check|what|how)\b", re.IGNORECASE)
 # "you can play some music" (live 20 Dec: nothing was forced) is a request, but "you can play
 # with Dummy" or "you can play dead" isn't: after it, only the music forms count, not a
 # free-text song or artist
@@ -1732,9 +1744,7 @@ _PLAY_TRACK = re.compile(r"play\s+(?P<x>.+)")
 # "play it" after Appy named Chasing Cars searched for "it" and played It's Been Awhile)
 _POINTS_BACK = re.compile(r"play\s+(?:it|that|this|them|those|these)(?:\s+(?:one|song|track|tune)s?)?"
                           r"(?:\s+again)?(?:\s+on\s+the\s+tv)?(?:\s+for\s+me)?|"
-                          r"play\s+the\s+(?:last|previous)\s+(?:song|track|one)\s+again|"
-                          r"play\s+(?:the\s+(?:first|second|third|last|other|same)\s+one|both(?:\s+of\s+them)?|them\s+all|"
-                          r"(?:whatever|anything)\s+you\s+(?:want|like))|queue\s+(?:it|that|this)")
+                          r"play\s+the\s+(?:last|previous)\s+(?:song|track|one)\s+again|queue\s+(?:it|that|this)")
 # "play" that's about a game or a part, not a song
 _NOT_MUSIC = re.compile(
     r"\bleds\b|\bled\s+(?:strip|lights?)\b|\blight\s+show\b|\btime\s*-?\s*lapse$|\bvideo$|"  # not Led Zeppelin
@@ -1742,7 +1752,7 @@ _NOT_MUSIC = re.compile(
     r"\bgames?\b|\bwith\s+me\b|\bwith\s+you\b|\brole\b|\bpretend\b|devil'?s\s+advocate|\bchess\b|"
     r"\bcheckers\b|\bhangman\b|rock\s*,?\s*paper\s*,?\s*scissors|\btrivia\b|\b(?:twenty|20)\s+questions\b|"
     r"\briddles?\b|\bquiz\b|\bi\s+spy\b|\btic\s*-?\s*tac\s*-?\s*toe\b|\bcards\b|\bdumb\b|"
-    r"^play\s+store\b|^play\s+(?:a\s+|an\s+)?(?:round|around|along|it\s+cool|it\s+safe|nice|fair)\b"
+    r"^play\s+(?:a\s+|an\s+)?(?:round|around|along|it\s+cool|it\s+safe|nice|fair)\b"
 )
 # Playlist commands (music_playlist). Making one needs no player; adding or removing "this"
 # means the song playing now, so only while a player is open, and only when he says
@@ -1839,7 +1849,10 @@ def music_call(user_text: str, strict: bool = False,
     if (chat := _CHAT_THEN_PLAY.match(text)) and not re.match(r"(?:play|put)\s", head, re.IGNORECASE):
         if strict and len(text.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
             return None
-        return music_call(text[chat.end():], strict, riff_state, names_artist, names_playlist)
+        asked = text[chat.end():]
+        call = None if _CHAT_NOT_PLAIN.search(asked) else music_call(asked, strict, riff_state, names_artist,
+                                                                     names_playlist)
+        return call if call and call.name == "play_music" else None
     if you_can := _YOU_CAN.match(head):
         call = music_call(text[:len(text) - len(head)] + head[you_can.end():], strict, riff_state,
                           names_artist, names_playlist)
