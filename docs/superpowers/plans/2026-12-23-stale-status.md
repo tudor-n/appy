@@ -92,12 +92,15 @@
 
 **Design (changed after the first review):** corrections are not part of the rewrite. After the facts are in, `correct` makes its own small model call, answered with one line per edit: `REPLACE | <news number> | <existing line> | <new line>` or `REMOVE | <news number> | <existing line>`, or `NONE`. Code makes the edits and skips any it can't use, logging why; every other line stays byte for byte. If the model fails during a correction, the window is retried whole, as for a rewrite; on its last try corrections are left out, so the facts are still saved.
 
+**News comes from code (changed after the live check):** the routing model leaves out what's already in the desk, so `journal_news(window, existing) -> dict[str, list[str]]` reads every successful `journal` desk_add and gives its text to the note with the project's slug. `spec:` lines, failed calls and projects without a note don't count. What `route` returns in `fixes` still counts, but not the same news twice.
+
 - [ ] **Step 1: Failing tests**
   - `route` with a `journal` desk_add of "Pump is broken; ordered another." and a routed "The rover's pump is broken." returns it in `fixes`, with `facts == []`, when the note exists; for a new slug it's dropped. The same with kind `spec` is dropped, as now.
   - `correct` replaces "The pump is finished." by "The pump is broken and being replaced.", and lines like "The rover is in progress." by "The rover is finished and drives."
   - Half-formed answers, lines that aren't in the note, more than 2 edits for one piece of news, removing the description or the last line: nothing changes.
   - With facts too: both land; an unusable correction keeps the facts, and one that keeps crashing the model is left out; a rejected rewrite still gets its correction.
   - A refreshed proposal still carries its `fixes`.
+  - Journal news with a route answer of `NONE` still ends in a corrected proposal.
 - [ ] **Step 2: Run, expect FAIL. Step 3: Implement.** **Step 4: Run the whole suite, expect PASS. Step 5: Commit.**
 - [ ] **Step 6: Live check** with `dev/check_consolidator.py 2`: no fixture that passed on `origin/main` fails.
 - [ ] **Step 7: Run the harness** as arm `fix1`. PR 1 is ready for Tudor: ask about its version, the Mac deploy and the one-off correction of the `smart-board` and `fifi` notes.
