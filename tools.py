@@ -230,7 +230,7 @@ def _condition(code) -> str:
 
 
 def _fetch_weather() -> dict:
-    """Fetch (and cache) current conditions, 12 hours and 7 days from Open-Meteo."""
+    """Fetch (and cache) current conditions and 7 days, by the day and the hour, from Open-Meteo."""
     lat = os.getenv("WEATHER_LAT", "45.7983")
     lon = os.getenv("WEATHER_LON", "24.1256")
     url = (
@@ -239,7 +239,7 @@ def _fetch_weather() -> dict:
         f"&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day"
         f"&hourly=temperature_2m,weather_code,precipitation_probability"
         f"&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-        f"&forecast_hours=12&forecast_days={MAX_FORECAST_DAY + 1}&timezone=auto"
+        f"&forecast_days={MAX_FORECAST_DAY + 1}&timezone=auto"
     )
     r = _http.get(url)
     r.raise_for_status()
@@ -267,6 +267,33 @@ def _day(daily: dict, i: int) -> dict:
     }
 
 
+def _local_now(data: dict) -> datetime.datetime:
+    """The time where the weather is, as Open-Meteo writes its hours (no timezone on it)."""
+    offset = data.get("utc_offset_seconds")
+    if offset is None:
+        return datetime.datetime.now()
+    zone = datetime.timezone(datetime.timedelta(seconds=offset))
+    return datetime.datetime.now(zone).replace(tzinfo=None)
+
+
+def _today(data: dict, now: datetime.datetime) -> dict:
+    """Today's forecast, with whether its high and low are past: from the figures alone the model
+    told of a past high as one still to come."""
+    today, hourly = _day(data["daily"], 0), data["hourly"]
+    temps = {t: c for t, c in zip(hourly["time"], hourly["temperature_2m"])
+             if t.startswith(today["date"]) and c is not None}
+    this_hour = now.strftime("%Y-%m-%dT%H:00")
+    for key, extreme in (("high_when", max), ("low_when", min)):
+        if not temps:
+            break
+        peak = extreme(temps.values())
+        at = max(t for t, c in temps.items() if c == peak)  # reached twice: the later one counts
+        clock = at.split("T")[1]
+        today[key] = ("about now" if at == this_hour else f"still to come, around {clock}" if at > this_hour
+                      else f"already past, was around {clock}")
+    return today
+
+
 def get_weather(day: int = 0) -> str:
     """Only the requested day, so asking about another day means calling again (which
     is what brings up the UI's weather card)."""
@@ -287,7 +314,10 @@ def get_weather(day: int = 0) -> str:
         return json.dumps({"city": city, "day": day, "forecast": _day(daily, day)},
                           separators=(",", ":"))
 
-    cur, hourly = data["current"], data["hourly"]
+    cur, hourly, now = data["current"], data["hourly"], _local_now(data)
+    # from the next full hour on: `current` is this one, and the cache can be from the hour before
+    coming = [i for i, t in enumerate(hourly["time"]) if datetime.datetime.fromisoformat(t)
+              >= now.replace(second=0, microsecond=0)][:12]
     return json.dumps({
         "city": city,
         "day": 0,
@@ -299,7 +329,7 @@ def get_weather(day: int = 0) -> str:
             "is_day": bool(cur["is_day"]),
             "code": cur["weather_code"],
         },
-        "today": _day(daily, 0),
+        "today": _today(data, now),
         "next_12_hours": [
             {
                 "time": hourly["time"][i].split("T")[1],
@@ -307,7 +337,7 @@ def get_weather(day: int = 0) -> str:
                 "condition": _condition(hourly["weather_code"][i]),
                 "rain_chance_pct": hourly["precipitation_probability"][i],
             }
-            for i in range(len(hourly["time"]))
+            for i in coming
         ],
     }, separators=(",", ":"))
 
@@ -931,10 +961,10 @@ def led_strip_status() -> str:
     return _led_strip.status() if _led_strip else _NO_LED_STRIP
 
 
-def led_strip_set(on=None, white=None, color=None, brightness=None) -> str:
+def led_strip_set(on=None, white=None, color=None, brightness=None, change=None) -> str:
     if not _led_strip:
         return _NO_LED_STRIP
-    return _led_strip.set(on=on, white=white, color=color, brightness=brightness)
+    return _led_strip.set(on=on, white=white, color=color, brightness=brightness, change=change)
 
 
 _printer = None  # a printer.Printer, set by main() when PRINTER_IP etc. are set
@@ -1456,11 +1486,41 @@ _BENCH_HEAT = re.compile(
     r".*\b(?:bed|nozzle|hot\s*end|hotend|printer|print|filament|chamber|cpu|gpu|oven|soldering|iron"
     r"|resin|room|lab|in\s+here|enclosure)\b", re.IGNORECASE)
 # Not the weather, whatever weather word is in it: a light ("set the leds to a snow white") or a
-# sound to play ("put on some rain sounds"). Forcing the weather threw the right call away
-_NOT_WEATHER = re.compile(r"\b(?:leds?|lights?|lamp|(?:led|power)\s+strip|sounds?|playlist)\b", re.IGNORECASE)
+# sound to play ("put on some rain sounds"). Forcing the weather threw the right call away. "Light
+# snow" is weather
+_NOT_WEATHER = re.compile(
+    r"\b(?:leds?|lights|light(?!\s+(?:snow(?!\s+white)|rain|drizzle|freezing|showers|hail|fog|wind)\b)|lamp"
+    r"|(?:led|power)\s+strip|sounds?|playlist)\b", re.IGNORECASE)
 # A bare follow-up after a weather answer, question mark or not ("and saturday", "wb in 2 days")
 _WEATHER_FOLLOW_UP_LEAD = re.compile(r"^\s*(and|wb|what\s+about|how\s+about|same\s+for)\b",
                                      re.IGNORECASE)
+# Appy's own last reply spoke about the weather (a greeting's seed: no get_weather call), and not
+# about something else with a reading ("it's snowing, and the print's at 60%")
+_SPOKE_WEATHER = re.compile(
+    _WEATHER_WORDS.pattern + r"|\d\s*\u00b0|\b(?:chilly|freezing|frosty|(?:cold|warm|hot)\s+(?:one|out|outside"
+    r"|day|night|morning|evening))\b", re.IGNORECASE)
+_OTHER_READING = re.compile(r"\b(?:print\w*|nozzle|bed|filament|battery|cpu|gpu|usage)\b", re.IGNORECASE)
+# Right after that, a message that is only a question back about it, with no weather word of its own
+# ("what's it reading?", "is it that cold?", "and tomorrow?"), or that says it isn't so ("actually
+# it's quite warm"): the model made up a temperature and a sky for these. Agreeing ("yeah it's
+# cold") is small talk, and so is "how about tomorrow", an answer to something he offered
+_HEAT = r"(?:cold|warm|hot|chilly|freezing|mild|cool)"
+_WEATHER_ASK_BACK = re.compile(
+    r"^\W*(?:(?:so|and|but|ok(?:ay)?|oh|hm+|wait|hey|well|really|actually|h?appy|bro)\b\W*)*(?:"
+    r"what(?:'s|s|\s+is)\s+(?:it\s+(?:reading|showing|at|like)|the\s+(?:temp|reading))"
+    r"|what\s+does\s+it\s+feel\s+like"
+    rf"|how\s+(?:{_HEAT}|bad)(?:\s+(?:is\s+it|it\s+is|does\s+it\s+feel))?"
+    rf"|is\s+it\s+(?:(?:still|really|actually|that|very|so|quite|pretty)\s+)*{_HEAT}"
+    r"|is\s+it\s+(?:(?:still|really|actually)\s+)*that\s+bad"
+    r"|(?:and|what\s+about|wb)\s+(?:(?:on|for)\s+)?(?:the\s+)?(?:later|tonight|tomorrow|weekend"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
+    r")(?:\s+(?:out|outside|out\s+there|right|now|today|exactly|then|actually))*\W*$", re.IGNORECASE)
+_WEATHER_DISPUTE = re.compile(
+    r"^(?=.*\b(?:actually|no|nah|not|isn't)\b|.*\b(?:warm|cold|hott|cool|mild)er\b)"
+    r"\W*(?:(?:no|nah|but|well|hm+|oh|really|actually|bro)\b\W*)*(?:it's|its|it\s+is|it\s+isn't|it\s+feels)\s+"
+    r"(?:(?:actually|not|really|that|quite|pretty|very|so|kinda|a\s+bit|much)\s+)*"
+    rf"(?:{_HEAT}|(?:warm|cold|hott|cool|mild)er)"
+    r"(?:\s+(?:out|outside|out\s+there|now|today|though|actually))*\W*$", re.IGNORECASE)
 # Music words veto a time follow-up ("what's playin now?" after the weather) and a message with
 # no weather word at all; a weather word wins ("show me the weather and the current song")
 _MUSIC_TALK = re.compile(r"\b(play|playing|playin|song|songs|track|tracks|music|album)\b",
@@ -2752,7 +2812,8 @@ def _names_open_spec_line(text: str) -> bool:
 
 def forced_call(user_text: str, recent_tools: frozenset[str],
                 strict_music: bool = False,
-                now: datetime.datetime | None = None) -> ForcedCall | None:
+                now: datetime.datetime | None = None,
+                last_reply: str = "") -> ForcedCall | None:
     """The call the next turn must make: memory_forget / memory_remember for a clear
     request to forget / remember something (only while memory is on), set_mode for a clear
     request to switch to the other mode, a music tool for a clear music command (only
@@ -2768,7 +2829,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     hint too (ignored in ~40% of forced turns), so the agent falls back to making the
     call itself. `recent_tools` is Agent.recent_tools (the last few turns), so a
     "thanks!" in between doesn't break the follow-up. `now` is the turn's time, for reminder
-    times and "tomorrow" after midnight: turn_time() (see new_turn) if left out.
+    times and "tomorrow" after midnight: turn_time() (see new_turn) if left out. `last_reply` is
+    what Appy said right before (Agent.last_reply), for a question back about its weather.
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
@@ -2794,13 +2856,13 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
         rest = mode and mode.group("rest")
         # A forced round offers one tool: what the rest asks for ("chill, play some lofi")
         # mustn't be lost to the switch
-        if rest and (other := forced_call(rest, recent_tools, strict_music, now)):
+        if rest and (other := forced_call(rest, recent_tools, strict_music, now, last_reply)):
             return other
         if target != _mode["value"]:
             return ForcedCall("set_mode", {"mode": target})
     if robot := robot_call(text):
         return robot
-    if strip := strip_call(text):
+    if strip := strip_call(text) or led_call(text, recent_tools):
         return strip
     if _TURN_IT.match(text) and recent_tools & _LED_TOOLS and not recent_tools & _MUSIC_TOOLS:
         return None  # the LEDs he was just on about, not the music's volume
@@ -2816,7 +2878,7 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
         return ForcedCall("printer_status", {})
     if (looking := look_call(text, recent_tools)) or (looking := apps_call(text)):
         return looking
-    if weather := weather_call(text, recent_tools, now):
+    if weather := weather_call(text, recent_tools, now, last_reply):
         return weather
     return desk_spec_call(text)
 
@@ -2847,6 +2909,66 @@ def strip_call(text: str) -> ForcedCall | None:
     if _power_strip is None or "lamp" not in getattr(_power_strip, "names", ()):
         return None
     return ForcedCall("power_strip_switch", {"outlet": "lamp", "on": on}, pinned=("outlet", "on"))
+
+
+# "leds 60%", "make the lights a bit warmer", and right after a light change "60%", "70% warmth",
+# "a bit cooler": the whole message again, one setting and nothing else. "Lights" is the LEDs here,
+# as the lamp only goes on and off
+_LED_ASK = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|hey|yo|h?appy|please|and|now|(?P<ask>(?:can|could|would|will)\s+you))[,.!]?\s+)*"
+    r"(?:(?P<verb>make|set|put|turn|change|bring|dim|brighten)\s+)?"
+    rf"(?:(?:(?P<leds>{_LEDS}|(?:the\s+|my\s+)?lights)|(?P<it>it|them|that|this))\b\s*)?"
+    r"(?:(?:the\s+)?(?P<kind>(?:colou?r\s+)?temperature|warmth|brightness)\s+)?"
+    r"(?:(?:up|down)\s+(?=to\b))?(?:(?:to|at)\s+)?"
+    r"(?:(?P<percent>\d{1,3})\s*(?:%|percent\b)(?:\s*(?P<of>warm|warmth|cool|cold|brightness))?"
+    r"|(?:(?:just\s+)?(?:an?\s+(?:(?:tiny|little|small)\s+)?(?:bit|touch|tad)|a\s+little|slightly)\s*)?"
+    r"(?P<change>warmer|cooler|colder|dimmer|darker|brighter)"
+    r"|(?P<bit>an?\s+(?:(?:tiny|little|small)\s+)?(?:bit|touch|tad)|a\s+little|slightly)"
+    r"|(?P<look>[a-z]+)(?P<white>\s+white)?)"
+    r"(?:,?\s*(?:please|thanks|appy|now))?\s*(?P<end>[.!?]*)\s*$", re.IGNORECASE)
+_LED_CHANGES = {"colder": "cooler", "darker": "dimmer", "dim": "dimmer", "brighten": "brighter"}
+
+
+def led_call(text: str, recent_tools: frozenset[str]) -> ForcedCall | None:
+    """led_strip_set for a clear light command (_LED_ASK), or for a short follow-up to a light
+    change. A follow-up that could be about anything ("60%", "make it red") counts only when the
+    turn right before changed the LEDs and did nothing else; one in the words of light ("a bit
+    cooler", "50% warm") also after a "thanks", while no other tool was called since."""
+    if _led_strip is None or not (m := _LED_ASK.match(text)) or ("?" in m["end"] and not m["ask"]):
+        return None
+    verb, percent, change = (m["verb"] or "").lower(), m["percent"], (m["change"] or "").lower()
+    dims = verb in ("dim", "brighten")
+    kind = (m["of"] or m["kind"] or "").lower()
+    if percent:
+        value = int(percent)
+        if kind in ("", "brightness"):
+            args = {"brightness": value} if 1 <= value <= 100 else None
+        else:  # the warmth in %, "temperature" too: the more, the warmer
+            tint = getattr(_led_strip, "tint", lambda warmth: None)
+            white = tint(100 - value if kind in ("cool", "cold") else value) if value <= 100 else None
+            args = {"white": white} if white else None
+    elif change:
+        args = None if dims else {"change": _LED_CHANGES.get(change, change)}
+    elif m["bit"]:  # "dim them a bit"
+        args = {"change": _LED_CHANGES[verb]} if dims and (m["leds"] or m["it"]) else None
+    else:  # a tint or a colour of the strip's own; alone, "cool" is just an answer
+        look = m["look"].lower()
+        args = None
+        if not dims and not kind and (m["leds"] or (verb and m["it"])):
+            if look in getattr(_led_strip, "whites", ()):
+                args = {"white": look}
+            elif look in getattr(_led_strip, "colors", ()) and not m["white"]:
+                args = {"color": look}
+    if args is None:
+        return None
+    if m["leds"]:
+        return ForcedCall("led_strip_set", args, pinned=tuple(args))
+    bare = "color" in args or m["look"] or (percent and not kind)
+    before = _turn["tools_before"] if bare else _turn["last_tools"]
+    if not ("led_strip_set" in recent_tools and "led_strip_set" in before and _LED_TOOLS.issuperset(before)):
+        return None
+    # A bare "60%" after "50% warm" may mean the warmth: the model picks what it's of
+    return ForcedCall("led_strip_set", args, pinned=() if percent and not kind else tuple(args))
 
 
 def remember_call(text: str) -> ForcedCall | None:
@@ -3064,9 +3186,11 @@ def apps_call(text: str) -> ForcedCall | None:
     return None
 
 
-def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime) -> ForcedCall | None:
-    """get_weather for a weather question or request, or a time follow-up ("and saturday?")
-    after a weather answer that isn't about the music. After midnight a "tomorrow" pins the
+def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime,
+                 last_reply: str = "") -> ForcedCall | None:
+    """get_weather for a weather question or request, a time follow-up ("and saturday?") after a
+    weather answer that isn't about the music, or a question back ("what's it reading?") right
+    after Appy himself spoke about the weather (`last_reply`). After midnight a "tomorrow" pins the
     day: the model would count it from the calendar date."""
     said = normalise_days(text)
     if _BENCH_HEAT.search(said) or _NOT_WEATHER.search(said) or claude_usage_named.search(said):  # "my cloud usage"
@@ -3075,7 +3199,11 @@ def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime
     follow_up = ("get_weather" in recent_tools and _TIME_FOLLOW_UP.search(said)
                  and not _MUSIC_TALK.search(said)
                  and (asked or _WEATHER_FOLLOW_UP_LEAD.match(said)))
-    if not (follow_up or (asked and _WEATHER_WORDS.search(said))):
+    ask_back = ((_WEATHER_ASK_BACK.match(said) or _WEATHER_DISPUTE.match(said))
+                and not _OTHER_READING.search(last_reply)
+                and any(_SPOKE_WEATHER.search(s) and not _NOT_WEATHER.search(s)
+                        for s in re.split(r"[.!?]\s", last_reply)))
+    if not (follow_up or ask_back or (asked and _WEATHER_WORDS.search(said))):
         return None
     after_midnight = effective_today(now) != now.date()
     pinned = ("day",) if after_midnight and re.search(r"\btomorrow\b", said, re.IGNORECASE) else ()
@@ -3091,9 +3219,10 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 
 # Tudor's words for the current turn, when it began, his message before ("remind me in a
 # minute" ... "yes please"), what desk_add filed this turn with its remind time dropped, and
-# the tools called this turn and the turn before, in order (a look follow-up: look_call)
+# the tools called this turn and the turn before, in order (a look follow-up: look_call), and
+# those of the last turn before this one that called any (a light follow-up: led_call)
 _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
-         "tools": [], "tools_before": (), "tablet_look": None, "look_failed": None}
+         "tools": [], "tools_before": (), "last_tools": (), "tablet_look": None, "look_failed": None}
 
 
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
@@ -3104,6 +3233,7 @@ def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
     _turn["no_time"] = {}
     _turn["tools_before"], _turn["tools"] = tuple(_turn["tools"]), []
+    _turn["last_tools"] = _turn["tools_before"] or _turn["last_tools"]
     _turn["tablet_look"] = None  # the look show_on_tablet took this turn, its result
     _turn["look_failed"] = None  # why this turn's last look kept no new screenshot
     if new := getattr(_dj, "new_turn", None):

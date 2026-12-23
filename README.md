@@ -250,7 +250,8 @@ The Calex LED strip in the lab (RGB + warm/cold white, one colour for the whole 
 through the same CLI (`strip --json light ...`, see `led_strip.py`), so it needs no extra `.env`
 line: the tools are on when `POWER_STRIP_CMD` is set and `~/nedis-strip/config.toml` has a
 `[light]` section. Two tools: `led_strip_status`, and `led_strip_set` with optional `on`, `white`
-(warm, soft, neutral, cool, pure), `color` (a name or hex code) and `brightness` (1-100 %).
+(warm, soft, neutral, cool, pure), `color` (a name or hex code), `brightness` (1-100 %) and
+`change` (warmer, cooler, dimmer, brighter: one tint or 10 % from the state the strip reports).
 A plain "turn the LEDs on" gives pure white at full brightness (`default_white` in that
 config.toml); a colour, tint or brightness on its own keeps the rest.
 `dev/check_led_strip_tools.py` checks live that the model picks the right settings.

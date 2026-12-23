@@ -246,6 +246,16 @@ class ActiveTests(LiteCase):
                 self.run_for(1)
             self.assertEqual(self.client.calls[before].get("tool_choice") == "required", forced, name)
 
+    def test_a_question_back_about_his_own_weather_is_forced(self):
+        self.role()
+        for reply, forced in (("Evening, sir. Snowing out there.", True), ("Evening, sir.", False)):
+            self.lite.agent.record_said("hey", reply, "neutral")
+            before = len(self.client.calls)
+            self.type("what's it reading?")
+            with mock.patch.dict(tools.TOOL_MAP, get_weather=lambda day=0: '{"error":"offline"}'):
+                self.run_for(1)
+            self.assertEqual(self.client.calls[before].get("tool_choice") == "required", forced, reply)
+
     def test_he_never_pretends_to_play_music(self):
         self.role()
         for text in ("play my liked songs", "play some music", "play Creep by Radiohead"):

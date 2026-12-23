@@ -571,7 +571,7 @@ class Lite:
             threading.Thread(target=self.memory.activity, daemon=True).start()
         self.status.begin_turn(queued=True)
         self.voice.begin()
-        force = tools.forced_call(text, self.agent.recent_tools)
+        force = tools.forced_call(text, self.agent.recent_tools, last_reply=self.agent.last_reply())
         if force and force.name not in self.offered:
             force = None
         hint = self.titles.pick(tools.current_mode())
