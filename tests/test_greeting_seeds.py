@@ -196,6 +196,74 @@ class PickTests(unittest.TestCase):
         self.state.write_text("{not json")
         self.assertEqual(self.seeds(static(A)).pick(), A.text)
 
+    def test_a_rest_is_30_days_for_greetings_and_openers(self):
+        s = self.seeds(static(A))
+        s.rest("a")
+        self.t += 29 * 86400
+        self.assertFalse(s.is_fresh("a"))
+        self.assertIsNone(s.pick())
+        self.assertTrue(s.is_fresh("b"))
+        self.t += 2 * 86400
+        self.assertTrue(s.is_fresh("a"))
+        self.assertEqual(s.pick(), A.text)
+
+    def test_a_rest_survives_a_restart_and_the_3_day_pruning(self):
+        s = self.seeds(static(A, B))
+        s.rest("a")
+        self.t += 5 * 86400
+        s.use("c")
+        self.assertEqual(s.pick(), B.text)
+        self.t += 86400
+        again = self.seeds(static(A))
+        self.assertFalse(again.is_fresh("a"))
+        self.assertIsNone(again.pick())
+        self.assertFalse(again.is_fresh("b"))  # the cooldown is kept beside it
+        self.t += 25 * 86400
+        again.use("c")
+        self.assertNotIn("rest", json.loads(self.state.read_text()))  # over: not kept for ever
+
+    def test_an_old_state_file_has_no_rest(self):
+        self.state.write_text(json.dumps({gs._hash("a"): self.t - 86400}))
+        s = self.seeds(static(A, B))
+        self.assertFalse(s.is_fresh("a"))
+        self.assertTrue(s.is_fresh("b"))
+        s.rest("b")
+        self.assertFalse(self.seeds().is_fresh("a"))
+        self.assertFalse(self.seeds().is_fresh("b"))
+
+    def test_a_broken_rest_costs_only_itself(self):
+        a, b, c = (gs._hash(k) for k in "abc")
+        for rest in ({a: "soon", b: None, c: self.t}, {a: [1], b: float("nan"), c: self.t}):
+            self.state.write_text(json.dumps({c: self.t, "rest": rest}))
+            s = self.seeds()
+            self.assertEqual([s.is_fresh(k) for k in "abc"], [True, True, False])
+        for rest in (None, [], "x", 5):
+            self.state.write_text(json.dumps({c: self.t, "rest": rest}))
+            s = self.seeds()
+            self.assertEqual([s.is_fresh(k) for k in "abc"], [True, True, False])
+
+    def test_a_clock_set_back_never_rests_for_ever(self):
+        s = self.seeds()
+        s.rest("a")
+        self.t -= 3600
+        self.assertFalse(s.is_fresh("a"))  # a small step back loses nothing
+        self.t -= 365 * 86400              # it was a year ahead when he answered
+        self.assertTrue(s.is_fresh("a"))
+        s.use("b")
+        self.t -= 365 * 86400
+        self.assertTrue(s.is_fresh("b"))
+
+    def test_rests_from_many_threads_are_all_saved(self):
+        s = self.seeds()
+        threads = [threading.Thread(target=(s.rest if n % 2 else s.use), args=(f"k{n}",))
+                   for n in range(40)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        again = self.seeds()
+        self.assertEqual([n for n in range(40) if again.is_fresh(f"k{n}")], [])
+
     def test_a_pick_never_waits_for_the_sources(self):
         gate = threading.Event()
 

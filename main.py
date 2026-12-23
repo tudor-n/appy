@@ -612,13 +612,13 @@ def main():
     # specs, memory; the cooldown is the greeting seeds' own. Only with the cameras (no remarks,
     # no openers); APPY_OPENERS=0 turns them off
     # Loose ends (4.4 PR 4): the Mac's open threads as one more kind; his answer to one gets a
-    # hint so the model can close it (loose_ends.py)
+    # hint so the model can close it (loose_ends.py). Any topic he answers rests for 30 days
     topics = loose = None
     if presence.remarks is not None and presence.remarks.openers is not None:
         loose = LooseEnds(desk_client) if desk_client else None
         topics = opener_topics.build(seeds, desk_view, desk_client, memory.context if memory else None)
         topics.start()
-        presence.set_topics(topics, loose)
+        presence.set_topics(topics, loose, opener_topics.Answered(seeds))
     if os.getenv("APPY_DUMP_PROMPT"):  # exactly what the model gets as its system prompt
         dump = log.path.with_suffix(".prompt.txt")
         try:
@@ -956,6 +956,7 @@ def main():
                                       stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                              now.strftime("%a %-d %b %Y"),
                                                              presence.place_words()))
+                    presence.turn_answered("bye", ())  # he left: an opener before it wasn't answered
                     speaker.wait()
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
@@ -1040,6 +1041,7 @@ def main():
                     said = agent.last_turn_ok  # an LLM error rolled it back: not said (review)
                     if said:
                         presence.appy_spoke(source)  # no opener right after it
+                        presence.turn_answered(source, ())  # his next turn isn't to an older opener
                         if source in TALK_ONLY:  # HEARING-WORKAROUND(respeaker)
                             replied_at = time.monotonic()  # his answer needs no "Appy"
                 finally:
@@ -1089,6 +1091,8 @@ def main():
             # the robots: a stop goes out now; in focus, a line for Dummy or fifi goes to them, and
             # one for nobody here is dropped; a line both mics heard counts once (robots/router.py)
             route = robots.route(user_input, source, heard_at)
+            if route.action == "robot" or route.stop:
+                presence.not_an_answer()
             if route.action != "turn":
                 if route.action == "robot":
                     robots.to_robot(route, user_input)
@@ -1113,6 +1117,7 @@ def main():
             if (tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
                     ready := claude.route(user_input, tools.pinned_expression() or "neutral")):
                 turn_times["user"] = time.monotonic()
+                presence.not_an_answer()
                 say_ready(user_input, *ready, source=source)
                 continue
 
@@ -1145,11 +1150,14 @@ def main():
                                       claude.hint(user_input)),  # old usage numbers: say how old
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
-                    force=tools.forced_call(
+                    force=(force := tools.forced_call(
                         user_input, agent.recent_tools,
                         # HEARING-WORKAROUND(respeaker): only short music commands count
-                        strict_music=hearing_workaround.strict_music(source, music)),
+                        strict_music=hearing_workaround.strict_music(source, music))),
                 )
+                if agent.last_turn_ok:  # a failed one was rolled back: his next try counts
+                    presence.turn_answered(source, agent.last_turn_tools | ({force.name} if force else set()),
+                                           turn_times["user"])
                 speaker.wait()
                 if source == "voice" and verdict == "ok":  # HEARING-WORKAROUND(respeaker)
                     replied_at = time.monotonic()  # an answer to this needs no name

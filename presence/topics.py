@@ -12,7 +12,8 @@ docs/superpowers/specs/2026-12-12-proactivity-design.md, "What an opener is abou
 Regexes, not a model, sort the lines (the spec leaves it to the builder): the greeting seeds'
 win and to-do words already work on the same journals. A thing brought up isn't brought up
 again for greeting_seeds.COOLDOWN_S, through the greeting seeds' own used-map and keys, so a
-greeting and an opener never both bring up the same thing. A line that a later one or a release
+greeting and an opener never both bring up the same thing; once he answered an opener, its thing
+rests for greeting_seeds.REST_S (`Answered`). A line that a later one or a release
 settled (the Mac's idle pass, appy_memory/threads.py) is only still a moment. A source that fails
 (the Mac down, a broken journal) only adds nothing: fewer kinds rotate.
 """
@@ -25,13 +26,16 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Callable
+from typing import Callable, Iterable
 
 import greeting_seeds as gs
+from presence.remarks import REPLY_S
 
 JOURNAL_DAYS = 30   # journal lines this recent can come up
 REFRESH_S = 20 * 60
 NEW_THREAD_S = 2 * 86400  # a loose end first seen on the Mac this recently isn't asked about yet
+HIS_TURNS = ("voice", "text")       # main.py's sources for a turn of his (Dummy's mic: "voice" too)
+DESK_TOOLS = frozenset({"desk", "desk_add"})  # filing what he answered; any other tool is a command
 
 # a journal line about something that happened, beside the seeds' win words
 _EVENT = re.compile(r"\b(fell|broke|crash\w*|first|record|finally)\b", re.I)
@@ -45,8 +49,8 @@ _NOT_AN_IDEA = re.compile(r"\bjv\d|\bremind", re.I)  # version lines, reminders
 # a spec line, or its heading, about what isn't there (yet), beside the seeds' to-do words. Wide:
 # a miss tells the model an unbuilt part is in place, a false hit only leaves that out
 _PLANNED = re.compile(r"\b(will|plan(s|ned|ning)?|later|future|roadmap|not|yet|going to|to be|next|upcoming"
-                      r"|soon|eventually|someday|maybe|perhaps|might|would|could|should|in progress|wip"
-                      r"|unfinished|ideas?|goals?|wish\w*|tb[cd]|pending|waiting|missing|broken|needs?)\b"
+                      r"|coming|soon|eventually|someday|maybe|perhaps|might|would|could|should|in progress|wip"
+                      r"|unfinished|ideas?|goals?|wish\w*|tb[cd]|pending|waiting|missing|broken|needs?|wants?)\b"
                       r"|['\u2019]ll\b|n['\u2019]t\b|\?", re.I)
 
 
@@ -306,6 +310,39 @@ class OpenerTopics:
         if self._seeds is not None:
             return self._seeds.is_fresh(key)
         return self._clock() - self._own_used.get(key, -gs.COOLDOWN_S) >= gs.COOLDOWN_S
+
+
+class Answered:
+    """Whether he answered the opener just said: his next turn, within REPLY_S of it, and no
+    command (no tool but the desk's). Its topic then rests, under all its keys. The clock is
+    main.py's for his turns."""
+
+    def __init__(self, seeds: gs.GreetingSeeds | None, clock: Callable[[], float] = time.monotonic):
+        self._seeds, self._clock = seeds, clock
+        self._lock = threading.Lock()
+        self._said: tuple[Topic, float] | None = None  # waiting for his next turn, and since when
+
+    def said(self, topic: Topic) -> None:
+        with self._lock:
+            self._said = (topic, self._clock())
+
+    def turn_done(self, source: str, tools_used: Iterable[str], at: float | None = None) -> None:
+        """A turn that ended well, his or Appy's own, which came in `at` (None: now)."""
+        with self._lock:
+            said, self._said = self._said, None
+        if said is None or self._seeds is None or source not in HIS_TURNS:
+            return
+        topic, since = said
+        came = self._clock() if at is None else at
+        if came - since > REPLY_S or not DESK_TOOLS.issuperset(tools_used):
+            return
+        for key in (topic.key, *topic.aliases):
+            self._seeds.rest(key)
+
+    def not_an_answer(self) -> None:
+        """His next turn was a command that code did, with no model turn."""
+        with self._lock:
+            self._said = None
 
 
 def build(seeds: gs.GreetingSeeds | None, desk, client, memory_context: Callable[[], dict | None] | None,

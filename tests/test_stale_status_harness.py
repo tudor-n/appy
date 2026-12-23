@@ -622,7 +622,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.header["commit"], git(self.now, "rev-parse", "HEAD"))
         self.assertEqual((self.header["arm"], self.header["model"], self.header["temperature"],
                           self.header["features"]), ("base", "fake", 0.1,
-                         ["self_block", "news", "settled_keys", "set_releases"]))
+                         ["self_block", "news", "settled_keys", "set_releases", "rest"]))
         self.run_it(rows, *part, MODEL="other", refused="another model")
         self.run_it(rows, *part, TEMPERATURE="0.9", refused="another temperature")
         self.run_it([reply("a#1", "hello")], *part, refused="another dataset")
@@ -739,7 +739,7 @@ class RunTests(unittest.TestCase):
         self.assertIn("latest: {'rover': ['2026-03-04: news']}", system)
         self.assertNotIn("handwriting", system)  # not there yet on that day
         before = self.run_it(rows, "--part", "openers", "--runs", "1")
-        self.assertEqual({r["id"]: r["picked"] for r in before}, {"a#1": True, "b#1": True})
+        self.assertEqual({r["id"]: r["picked"] for r in before}, {"a#1": True, "b#1": False})  # rests here too
 
 
 if __name__ == "__main__":

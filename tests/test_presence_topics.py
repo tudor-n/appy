@@ -249,6 +249,78 @@ class LooseEndTopicsTests(unittest.TestCase):
         self.assertEqual(picked.key, "thread:aaa")
 
 
+class AnsweredTests(unittest.TestCase):
+    """An opener he answered: its topic rests for 30 days."""
+    LINE = "Glued  the mast back on."
+    KEYS = ("thread:m1", gs.line_key("journal", "rover", LINE))
+
+    def setUp(self):
+        self.wall, self.t = 1_000_000.0, 500.0
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.seeds = gs.GreetingSeeds([], Path(self.dir.name) / "seeds.json", clock=lambda: self.wall)
+        self.answered = tp.Answered(self.seeds, clock=lambda: self.t)
+        self.topic = tp.Topic(self.KEYS[0], "loose_end", "the mast", aliases=self.KEYS[1:])
+
+    def rests(self):
+        found = {not self.seeds.is_fresh(key) for key in self.KEYS}
+        self.assertEqual(len(found), 1)  # all of its keys, or none
+        return found.pop()
+
+    def test_an_answer_rests_every_key_for_30_days(self):
+        self.answered.said(self.topic)
+        self.t += 100
+        self.answered.turn_done("voice", ())
+        self.wall += 29 * 86400
+        self.assertTrue(self.rests())
+        self.wall += 2 * 86400
+        self.assertFalse(self.rests())
+
+    def test_the_greeting_seed_of_the_same_line_rests_too(self):
+        self.answered.said(self.topic)
+        self.answered.turn_done("text", ())
+        self.wall += 10 * 86400
+        self.assertFalse(self.seeds.is_fresh(gs.line_key("journal", "rover", "glued the mast back on.")))
+
+    def test_only_the_desks_tools_go_with_an_answer(self):
+        for tools, rests in ((["play_music"], False), (["desk", "play_music"], False),
+                             (["desk_add"], True), (["desk", "desk_add"], True)):
+            self.setUp()
+            self.answered.said(self.topic)
+            self.answered.turn_done("voice", tools)
+            self.assertEqual(self.rests(), rests, tools)
+
+    def test_too_late_is_no_answer(self):
+        self.answered.said(self.topic)
+        self.t += 181
+        self.answered.turn_done("voice", ())
+        self.assertFalse(self.rests())
+
+    def test_it_counts_when_he_spoke_not_when_the_reply_was_over(self):
+        self.answered.said(self.topic)
+        self.t += 200
+        self.answered.turn_done("voice", (), at=self.t - 30)
+        self.assertTrue(self.rests())
+
+    def test_only_his_next_turn_can_answer(self):
+        for between in (("proactive", ()), ("robot", ()), ("bye", ()), ("voice", ["play_music"])):
+            self.setUp()
+            self.answered.said(self.topic)
+            self.answered.turn_done(*between)
+            self.answered.turn_done("voice", ())
+            self.assertFalse(self.rests(), between)
+        self.setUp()
+        self.answered.said(self.topic)
+        self.answered.not_an_answer()  # a line done in code
+        self.answered.turn_done("voice", ())
+        self.assertFalse(self.rests())
+
+    def test_nothing_said_nothing_rests(self):
+        self.answered.turn_done("voice", ())
+        self.assertFalse(self.rests())
+        tp.Answered(None).said(self.topic)
+
+
 class RoverClient:
     """An invented desk whose Mac says which lines are settled."""
 
@@ -368,7 +440,8 @@ class SettledTests(unittest.TestCase):
                      "Speaker: would be nice", "Arm: upcoming", "Arm: yet to come", "Arm: eventually steel",
                      "Arm: might be steel", "Arm: could be steel", "Arm: should be steel", "Idea: a horn",
                      "Goal: 2 m/s", "Arm: TBD", "Arm: steel?", "Arm: pending", "Arm: waiting for parts",
-                     "Arm: missing", "Arm: broken", "Arm: needs a motor", "Arm: isn't on"):
+                     "Arm: missing", "Arm: broken", "Arm: needs a motor", "Arm: isn't on",
+                     "Camera: coming in v2", "Want: a bigger screen", "Arm: wants a cover"):
             self.assertEqual(self.spec_ideas(f"# Rover\n- {line}"), [f"from his Rover spec: {line}"])
         for line in ("Wheels: TPU", "Battery: 2S LiPo", "Chassis: printed in PETG"):
             self.assertEqual(self.spec_ideas(f"# Rover\n- {line}"),

@@ -449,6 +449,46 @@ class LooseEndWiringTests(OpenersWiringTests):
         self.assertEqual(told, [])
 
 
+class AnsweredWiringTests(OpenersWiringTests):
+    """The topic of an opener that was said, then answered (presence.topics.Answered)."""
+
+    def opener(self, kind="idea"):
+        from presence.hub import Hub
+        told = []
+        r = self.remarks(state=lambda place: {})
+        hub = Hub(None)
+        hub.remarks = r
+        answered = type("A", (), {
+            "said": lambda self, topic: told.append(topic.key),
+            "turn_done": lambda self, *turn: told.append(turn),
+            "not_an_answer": lambda self: told.append("no")})()
+        hub.set_topics(self.topics([kind]), None, answered)
+        self.due(r, "opener", "desk", 0)
+        return hub, told
+
+    def test_a_said_opener_is_waiting_for_his_answer(self):
+        hub, told = self.opener()
+        self.assertEqual(told, [])
+        hub.remark_result(True, "What about a second seat?")
+        self.assertEqual(told, ["idea:x"])
+        hub.turn_answered("voice", {"desk"}, 7.0)
+        hub.not_an_answer()
+        self.assertEqual(told[1:], [("voice", {"desk"}, 7.0), "no"])
+        hub.remark_result(True, "An event line.")  # not the same opener again
+        self.assertEqual(len(told), 3)
+
+    def test_a_dropped_opener_isnt_said(self):
+        hub, told = self.opener()
+        hub.remark_result(False)
+        hub.remark_result(True, "Something else.")
+        self.assertEqual(told, [])
+
+    def test_without_openers_nothing_happens(self):
+        from presence.hub import Hub
+        Hub(None).turn_answered("voice", ())
+        Hub(None).not_an_answer()
+
+
 class ScreenWiringTests(unittest.TestCase):
     """Appy 4.5 PR 5: a due screen event or screen opener becomes a "proactive" turn."""
 

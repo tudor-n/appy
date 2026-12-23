@@ -19,7 +19,8 @@ Agent.run_turn's `hint`: the note and spec attachers and the forced-call router 
 Tudor said. A presence hello carries it the same way; main.py splits it off (`split_note`).
 
 A thing picked is not picked again for COOLDOWN_S, remembered across restarts in
-~/.local/share/appy/greeting_seeds.json (hashes only, never the text). Nothing to pick, or
+~/.local/share/appy/greeting_seeds.json (hashes only, never the text). An opener's topic that he
+answered rests for REST_S instead (`rest`), in the same file under "rest". Nothing to pick, or
 anything broken: no seed, and the greeting is what it was before.
 """
 from __future__ import annotations
@@ -38,6 +39,7 @@ from pathlib import Path
 from typing import Callable
 
 COOLDOWN_S = 3 * 86400  # a thing mentioned isn't picked again for about 3 days
+REST_S = 30 * 86400     # a thing he answered an opener about (presence.topics.Answered)
 REFRESH_S = 20 * 60     # gathered again in the background this often
 WEATHER_FRESH_S = 45 * 60  # an older gathering's weather isn't used
 MEMO_S = 30             # one greeting, one seed: hello_with_news builds the hello twice
@@ -249,6 +251,23 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
+def _recent(at: float | None, now: float, span: float) -> bool:
+    """Whether `at` is within `span` of `now`. Either way: a time ahead of a clock that was set
+    back doesn't count for ever."""
+    return at is not None and abs(now - at) < span
+
+
+def _times(data) -> dict[str, float]:
+    """The hash -> time entries of a state file's object, without any broken ones."""
+    times = {}
+    for key, at in data.items() if isinstance(data, dict) else ():
+        try:
+            times[str(key)] = float(at)
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return times
+
+
 class GreetingSeeds:
     """Picks one seed per greeting from what `sources` gathered, never one picked within
     COOLDOWN_S. Thread-safe: presence picks from its own thread."""
@@ -269,7 +288,9 @@ class GreetingSeeds:
         self._stop = threading.Event()
         self._memo: dict[str, tuple[float, str]] = {}
         self._first_turn_done = False
-        self._used = self._load()  # hash of a seed's key -> when it was picked
+        self._save_lock = threading.Lock()
+        # hash of a seed's key -> when it was picked, and when he answered an opener about it
+        self._used, self._rest = self._load()
 
     # gathering
 
@@ -325,40 +346,48 @@ class GreetingSeeds:
                 return self._memo[purpose][1]
             age = None if self._gathered_at is None else now - self._gathered_at
             fresh = [s for s in self._seeds
-                     if now - self._used.get(_hash(s.key), -COOLDOWN_S) >= COOLDOWN_S
+                     if self._is_free(s.key, now)
                      and (s.fresh_s is None or age <= s.fresh_s)
                      and (s.day is None or (today - s.day).days <= JOURNAL_DAYS)]
             seed = self._rng.choices(fresh, [s.weight for s in fresh])[0] if fresh else None
             text = seed.render(today) if seed else None
             if seed is not None:
                 self._used[_hash(seed.key)] = now
-                self._used = {k: t for k, t in self._used.items() if now - t < COOLDOWN_S}
-                used = dict(self._used)
                 if purpose:
                     self._memo[purpose] = (now, text)
         if age is None or age > REFRESH_S:  # next time it's fresher; this greeting doesn't wait
             self.refresh_async()
         if seed is None:
             return None
-        self._save(used)
+        self._save()
         return text
 
     # the cooldown, shared with Appy's openers (presence/topics.py, 4.4 PR 3): a thing an opener
     # brought up isn't a greeting's seed for COOLDOWN_S, and the other way round
 
     def is_fresh(self, key: str) -> bool:
-        """Whether the thing with this key wasn't brought up within COOLDOWN_S."""
+        """Whether the thing with this key wasn't brought up within COOLDOWN_S, or answered
+        within REST_S."""
         with self._lock:
-            return self._clock() - self._used.get(_hash(key), -COOLDOWN_S) >= COOLDOWN_S
+            return self._is_free(key, self._clock())
+
+    def _is_free(self, key: str, now: float) -> bool:  # with the lock held
+        hashed = _hash(key)
+        return not (_recent(self._used.get(hashed), now, COOLDOWN_S)
+                    or _recent(self._rest.get(hashed), now, REST_S))
 
     def use(self, key: str) -> None:
         """The thing with this key was brought up now (saved, as a pick is)."""
         with self._lock:
-            now = self._clock()
-            self._used[_hash(key)] = now
-            self._used = {k: t for k, t in self._used.items() if now - t < COOLDOWN_S}
-            used = dict(self._used)
-        self._save(used)
+            self._used[_hash(key)] = self._clock()
+        self._save()
+
+    def rest(self, key: str) -> None:
+        """He answered an opener about the thing with this key: not brought up for REST_S, by an
+        opener or a greeting (saved, as a pick is)."""
+        with self._lock:
+            self._rest[_hash(key)] = self._clock()
+        self._save()
 
     def first_turn(self, text: str) -> str:
         """The seed note for Tudor's first message of the session when the whole message is a
@@ -370,24 +399,38 @@ class GreetingSeeds:
 
     # the state file
 
-    def _load(self) -> dict[str, float]:
+    def _load(self) -> tuple[dict[str, float], dict[str, float]]:
+        """(the cooldowns, the rests): {hash: time, ..., "rest": {hash: time}}, no "rest" in an
+        older file."""
         try:
-            data = json.loads(self._state_file.read_text(encoding="utf-8"))
-            return {str(k): float(v) for k, v in data.items()}
+            data = dict(json.loads(self._state_file.read_text(encoding="utf-8")))
+            rest = data.pop("rest", None)
+            return _times(data), _times(rest)
         except FileNotFoundError:
-            return {}
+            return {}, {}
         except Exception as exc:
             print(f"[seeds] ignoring {self._state_file}: {type(exc).__name__}")
-            return {}
+            return {}, {}
 
-    def _save(self, used: dict[str, float]) -> None:
+    def _save(self) -> None:
+        """Both maps as they are now, without what's over. One save at a time, so an older one
+        never lands on a newer."""
+        with self._save_lock:
+            with self._lock:
+                now = self._clock()
+                self._used = {k: t for k, t in self._used.items() if _recent(t, now, COOLDOWN_S)}
+                self._rest = {k: t for k, t in self._rest.items() if _recent(t, now, REST_S)}
+                state = {**self._used, **({"rest": dict(self._rest)} if self._rest else {})}
+            self._write(state)
+
+    def _write(self, state: dict) -> None:
         tmp = None
         try:
             self._state_file.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=self._state_file.parent, prefix=self._state_file.name,
                                        suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(used, f)
+                json.dump(state, f)
             os.replace(tmp, self._state_file)
         except OSError as exc:
             print(f"[seeds] couldn't save {self._state_file}: {exc}")

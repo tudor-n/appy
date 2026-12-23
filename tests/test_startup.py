@@ -289,8 +289,26 @@ class WiringTests(unittest.TestCase):
         self.assertIn("opener_topics.build(seeds, desk_view, desk_client, memory.context if memory", src)
         # and what's settled is no greeting seed either
         self.assertIn("settled=lambda: opener_topics.settled_keys(desk_client))", src)
-        self.assertIn("presence.set_topics(topics, loose)", src)
+        self.assertIn("presence.set_topics(topics, loose, opener_topics.Answered(seeds))", src)
         self.assertIn("loose.replied(user_input) if loose else", src)
+
+    def test_main_tells_when_an_opener_was_answered(self):
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        # a line of Appy's own in between: before remark_result says the next opener was said
+        between = src.index("presence.turn_answered(source, ())")
+        self.assertLess(src.index("said = agent.last_turn_ok"), between)
+        self.assertLess(between, src.index("presence.remark_result(said, agent.last_reply()"))
+        self.assertIn('presence.turn_answered("bye", ())', src)
+        # his turn: only one that didn't fail, with the tool code forced, called or not
+        self.assertIn("if agent.last_turn_ok:  # a failed one was rolled back: his next try counts\n"
+                      "                    presence.turn_answered(source, agent.last_turn_tools | "
+                      "({force.name} if force else set()),\n"
+                      "                                           turn_times[\"user\"])", src)
+        # done in code, or for a robot: a command
+        self.assertEqual(src.count("presence.not_an_answer()"), 2)
 
     def test_main_sends_the_release_notes_in_the_background(self):
         import inspect

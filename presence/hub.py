@@ -138,12 +138,24 @@ class Hub:
         if self.remarks is not None:
             self.remarks.devices(on)
 
-    def set_topics(self, topics, loose=None) -> None:
-        """What openers talk about (presence.topics.OpenerTopics), and who hears that a
-        loose-end question was said (loose_ends.LooseEnds, 4.4 PR 4)."""
+    def set_topics(self, topics, loose=None, answered=None) -> None:
+        """What openers talk about (presence.topics.OpenerTopics), who hears that a loose-end
+        question was said (loose_ends.LooseEnds, 4.4 PR 4), and who hears of every opener and
+        whether he answered it (presence.topics.Answered)."""
         if self.remarks is not None:
             self.remarks.topics = topics
             self.remarks.loose = loose
+            self.remarks.answered = answered
+
+    def turn_answered(self, source: str, tools_used, at: float | None = None) -> None:
+        """A turn that ended well, his or Appy's own (presence.topics.Answered.turn_done)."""
+        if self.remarks is not None and self.remarks.answered is not None:
+            self.remarks.answered.turn_done(source, tools_used, at)
+
+    def not_an_answer(self) -> None:
+        """A command of his that code did, with no model turn."""
+        if self.remarks is not None and self.remarks.answered is not None:
+            self.remarks.answered.not_an_answer()
 
     def set_screen(self, screen) -> None:
         """What screen remarks read (presence.screen.ScreenWatch; 4.5 PR 5). None: none."""
