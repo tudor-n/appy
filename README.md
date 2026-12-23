@@ -92,6 +92,23 @@ running a dev copy doesn't use up the news. `APPY_OWN_STARTS=1` / `0` overrides 
 `APPY_STARTS_FILE` moves the state file (test runs). `dev/check_startup.py` checks the greeting
 against the real model.
 
+## What he knows about himself
+
+`self_block.py` adds a short `[You, right now]` block to the system prompt, after the version: the
+places he runs, what he does without being asked, and that all of it is finished. It's built once
+at start from what's switched on, so a part that's off isn't mentioned (`APPY_LAB_HUB`,
+`APPY_TABLET`, the cameras running, `APPY_OPENERS`, `APPY_ALARMS`, the printer,
+`APPY_CLAUDE_WATCH`; "a lite you takes over" once a board that hands over has asked for him, so
+not on the very first run). The lite Appy builds his own from his own parts.
+
+One line of `prompt.txt` has to be changed by hand, as it's gitignored: the one saying he has no
+body or senses (it denies that he ever saw anything, though he has cameras and can look at the
+screen). Replace that whole line with:
+
+```
+- You have no body: never claim a song is stuck in your head, that you're tired, cold or hungry, or that you smelled something. You do see through the lab's cameras and his screen, but only say you saw something when a tool or a note this turn told you.
+```
+
 ## Spoken reminders
 
 `alarms.py`: every 30 s Appy reads the desk's agenda and says the items whose `remind` time has
@@ -342,7 +359,9 @@ behind his projects. It sits on the Mac next to memory, served by the same servi
 repo at `DESK_DIR` (default `~/appy-desk`; set it in the Mac's `~/appy-memory/.env`). Every
 change is a commit starting with `desk: ` that names the session. Appy gets two tools, `desk_add`
 and `desk`, and the project list in its system prompt; a project's spec is attached to your
-message when you name the project. It needs `MEMORY_URL`.
+message when you name the project. Under each project in that list, `latest:` lines give its two
+newest journal entries of the last 14 days, as they were when Appy started. "Read me the journal"
+reads that part even when the model's call leaves it out. It needs `MEMORY_URL`.
 
 The card is a panel on the overlay. Ask "show me Dummy's journal" or click a project row or tab
 to open it, and say "close it" to close it. It stays open until asked (no timeout, and a click
@@ -366,8 +385,12 @@ asks the model which lines are still open (a bug, "need to look into…", an ide
 with nothing later saying it was sorted), and, as a second question, which open tasks a later
 line says are done. It keeps only lines that really are on the desk, plus every open task, in
 `MEMORY_DIR/threads.json` (not in the desk repo, so Undo never meets a commit Tudor didn't make).
-A pass runs when the desk changed, or every 3 hours, only while the laptop is idle.
-`GET /desk/threads` lists them; `POST /desk/threads/{id}` with `{"action": "asked"}` or
+A pass runs when the desk changed, or every 3 hours, only while the laptop is idle. A third
+question finds the settled lines: notes and journal lines that a later line shows as built, fixed
+or replaced, each pair checked by a small call of its own. For the projects `appy` and `smart-board`, `WHATS_NEW.md` counts too: the launcher's
+Appy sends it at start (`POST /desk/releases`), and the Mac keeps the newest version, whole.
+The model reads its newest lines (up to 16,000 characters); a line an older one settled stays settled.
+`GET /desk/threads` lists both (`threads`, `settled`); `POST /desk/threads/{id}` with `{"action": "asked"}` or
 `"dismiss"` marks one. `APPY_THREADS=0` in the Mac's `.env` turns it off.
 
 On the laptop they're one more opener kind ("loose_end", with the openers: `APPY_OPENERS=0` turns
@@ -377,7 +400,8 @@ as one question that could close it. His first answer within 3 minutes is read i
 (`loose_ends.py`): "drop it" dismisses it on the Mac (and a task gets a hint to remove it),
 "done"/"fixed"/"sorted" (or a short yes, when the journal said it may be done) adds a hint to
 tick the task off or note it in the journal if his words say so, and "not yet", "don't forget
-it" or anything else changes nothing.
+it" or anything else leaves it open: it can come back after the 30 days an answered topic rests
+(see "Openers").
 
 ```sh
 git clone macmini:appy-desk /tmp/desk-copy
@@ -432,17 +456,20 @@ thing, picked in code, taking turns between the kinds: a journal win or event ("
 when..."), a journal or note line about a fix or change ("how's the hot glue holding up?"), an
 idea of his own on a note or spec line, something from long-term memory, or what's on in the
 room (with the usual offers). A thing brought up isn't brought up again for about 3 days, shared
-with the greeting seeds. Any voice the ear hears breaks the quiet (a call, a visitor), except
-while music plays: then only his turns do. Event lines can come in any 30 s pause: the music
-stopped 10 min ago and stayed off, the first quiet moment after 21:00 and after midnight, and
-Dummy or the USB ports on for an hour while he stays away from the workbench (the strip is read
-every 5 min). Two of these lines unanswered (3 min each) and he says one dry "I'll leave you to
-it" line, then none of them for an hour, or until Tudor speaks first. Remarks, "back" lines, the
-break nudge, hellos and printer news don't count and are never silenced. `APPY_OPENERS=0` turns
-openers and event lines off. The USB ports' things come from the strip: in
+with the greeting seeds (`~/.local/share/appy/greeting_seeds.json`). Once he answered it, it rests
+for 30 days, in greetings too: his next turn came within 3 minutes and called no tool but the desk's
+(a command isn't an answer, nor is a turn after another line of Appy's own). Settled lines (see
+"Loose ends") aren't brought up, except as a "remember when". Any voice the ear hears breaks the
+quiet (a call, a visitor), except while music plays: then only his turns do. Event lines can come in
+any 30 s pause: the music stopped 10 min ago and stayed off, the first quiet moment after 21:00 and
+after midnight, and Dummy or the USB ports on for an hour while he stays away from the workbench
+(the strip is read every 5 min). Two of these lines unanswered (3 min each) and he says one dry
+"I'll leave you to it" line, then none of them for an hour, or until Tudor speaks first. Remarks,
+"back" lines, the break nudge, hellos and printer news don't count and are never silenced.
+`APPY_OPENERS=0` turns openers and event lines off. The USB ports' things come from the strip: in
 `~/nedis-strip/config.toml`, the `usb` outlet's location after a ":" (`location = "all USB ports
-(one switch): Dummy's tablet charger and the magnifying glass light"`); offers then name them,
-and the desk can offer the USB ports too. `dev/check_openers.py` checks what the model says.
+(one switch): Dummy's tablet charger and the magnifying glass light"`); offers then name them, and
+the desk can offer the USB ports too. `dev/check_openers.py` checks what the model says.
 
 **Setup** (once; quit Appy first): `appy --setup-presence`. It downloads the models into
 `~/.local/share/appy/models/`, then you drag a box over the doorway, then it learns your face
@@ -935,7 +962,10 @@ You don't have to say "remember". After a session's log reaches the Mac, the mem
 reads it in the background: it cuts the transcript into ~2.5k-token windows, asks the model which
 notes each window adds durable facts to (project details, decisions, preferences; never small
 talk), and rewrites those notes with the new facts folded in. Code checks every rewrite (title and
-gist kept, bullets only, under the size cap, actually changed). The result waits as a proposal in
+gist kept, bullets only, under the size cap, actually changed). What Appy filed in the desk stays
+there, but journal news can correct a note: a separate, small model call names the lines the news
+shows are no longer true ("the pump is finished" once it broke), and code replaces or removes just
+those, never adding one. The result waits as a proposal in
 `~/appy-data/pending/<note>.json`, one per note, for you to approve in the overlay; nothing reaches
 memory without that (unless auto-approve is on, below). While you're talking to Appy the consolidator waits (the laptop pings
 `/activity` at each turn), so it never competes with live chat for the model.

@@ -191,7 +191,7 @@ class Remarks:
     def __init__(self, on_due: Callable[..., None], mode: Callable[[], str],
                  timings: Timings = Timings(), clock: Callable[[], float] = time.monotonic,
                  log: Callable[[str], None] = print,
-                 on_result: Callable[[bool], None] | None = None,
+                 on_result: Callable[[bool, str], None] | None = None,
                  openers=None, hour: Callable[[], int] = lambda: datetime.now().hour,
                  rng: random.Random | None = None):
         self._on_due, self._mode, self._t, self._clock, self._log = on_due, mode, timings, clock, log
@@ -201,10 +201,11 @@ class Remarks:
         self._rng = rng or random.Random()
         self.topics = None  # presence.topics.OpenerTopics, once main.py has made them
         self.loose = None  # loose_ends.LooseEnds: told when a loose-end question was said
+        self.answered = None  # presence.topics.Answered: told when an opener about a topic was said
         self.screen = None  # presence.screen.ScreenWatch (4.5 PR 5), once main.py has made it
         self._screen_ev = None                  # the screen event the pending line is about
         self._screen_err: str | None = None     # the last failure reading it (logged once)
-        self._on_result = on_result  # told what became of each due line (the printer's marks)
+        self._on_result = on_result  # told what became of each due line, and the line
         self._lock = threading.Lock()
         self._place: str | None = None
         self._since = 0.0
@@ -425,7 +426,7 @@ class Remarks:
             self._pending, self._offering, self._event = None, None, None
             self._screen_ev, self._opener_kind = None, None
         if self._on_result is not None:
-            self._on_result(said)
+            self._on_result(said, line)
 
     def skip_opener(self) -> None:
         """The due opener had nothing to talk about (presence/__init__.py): nothing is said, and

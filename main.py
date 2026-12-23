@@ -28,10 +28,10 @@ import presence.screen as screen_pkg
 from presence.byes import Byes
 from presence.state import led_on, outlet_on, project_names, today_tasks
 from loose_ends import LooseEnds
-from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, loose_end_topics,
-                             memory_topics, moment_topics)
+from presence import topics as opener_topics
 from presence.turns import READS, printer_busy, set_usb_things, usb_things
 import lab_hub as lab_hub_pkg
+import self_block
 import lab_hosts
 import screenshots as shots_pkg
 import tablet as tablet_pkg
@@ -178,7 +178,7 @@ def main():
         ui.effort(value)  # echo so every connected UI converges on the same value
 
     def on_user_text(text: str):
-        turn_queue.put(("text", text))
+        turn_queue.put(("text", text, time.monotonic()))
         status.queue_turn()
 
     # The workbench tablet (tablet/), once it's made below: its APPY tile shows his state too
@@ -575,11 +575,15 @@ def main():
     version = startup.read_version()
     if startup.version_line(version):
         prompt += "\n\n" + startup.version_line(version)
-    if robots.chatty:  # testing the robots: he can say so when asked
-        prompt += "\n\n" + robots_pkg.CHATTY_PROMPT
     # The desk (tasks, reminders, project notes) lives on the Mac beside memory
     desk_client = DeskClient.from_memory(memory)
     desk_box["client"] = desk_client
+    # What he is and where he runs, from what's on at start
+    board_mark = Path.home() / ".local/share/appy/board-asked"  # a board asked for him (handover.py)
+    prompt += "\n\n" + self_block.at_start(os.environ, presence=presence, printer=printer,
+                                            desk=desk_client, mark=board_mark)
+    if robots.chatty:  # testing the robots: he can say so when asked
+        prompt += "\n\n" + robots_pkg.CHATTY_PROMPT
     desk_view = None
     spec_attacher = None
     if desk_client:
@@ -593,7 +597,7 @@ def main():
         tools.set_desk(desk_view)
         desk_view.refresh_projects()
         # Only at startup: the prompt stays fixed (KV cache). New projects arrive in tool results.
-        prompt += "\n\n" + projects_block(desk_view.projects())
+        prompt += "\n\n" + projects_block(desk_view.projects(), desk_view.news(date.today()))
         spec_attacher = spec_box["attacher"] = SpecAttacher(desk_view)
     else:
         tools.set_desk(None)
@@ -601,24 +605,20 @@ def main():
     attacher = NoteAttacher(memory, context["index"]) if memory and context else None
     # One real thing of his for the greetings (desk, memory, weather), gathered in the background
     seeds = greeting_seeds.start(desk_view, memory.context if memory else None,
-                                 lambda: tools.TOOL_MAP["get_weather"](0))
+                                 lambda: tools.TOOL_MAP["get_weather"](0),
+                                 settled=lambda: opener_topics.settled_keys(desk_client))
     titles = address.Address()  # when he says "sir"/"boss": about 1 reply in 3, chosen in code
     # What openers talk about (4.4 PR 3): journal moments and follow-ups, ideas on notes and
     # specs, memory; the cooldown is the greeting seeds' own. Only with the cameras (no remarks,
     # no openers); APPY_OPENERS=0 turns them off
     # Loose ends (4.4 PR 4): the Mac's open threads as one more kind; his answer to one gets a
-    # hint so the model can close it (loose_ends.py)
+    # hint so the model can close it (loose_ends.py). Any topic he answers rests for 30 days
     topics = loose = None
     if presence.remarks is not None and presence.remarks.openers is not None:
         loose = LooseEnds(desk_client) if desk_client else None
-        topics = OpenerTopics(seeds, {
-            "moment": lambda: moment_topics(desk_view, date.today()),
-            "follow_up": lambda: follow_up_topics(desk_view, date.today()),
-            "idea": lambda: idea_topics(desk_view, date.today()),
-            "memory": lambda: memory_topics(memory.context() if memory else None),
-            "loose_end": lambda: loose_end_topics(desk_client, date.today())})
+        topics = opener_topics.build(seeds, desk_view, desk_client, memory.context if memory else None)
         topics.start()
-        presence.set_topics(topics, loose)
+        presence.set_topics(topics, loose, opener_topics.Answered(seeds))
     if os.getenv("APPY_DUMP_PROMPT"):  # exactly what the model gets as its system prompt
         dump = log.path.with_suffix(".prompt.txt")
         try:
@@ -773,7 +773,7 @@ def main():
             on_settings=adopt_settings,
             on_told=lambda job, kind: news.told(job, kind) if news else None,
             on_news=lambda event: news.take_over(event) if news else None,
-            mark=Path.home() / ".local/share/appy/board-asked")
+            mark=board_mark)
         handover.news = news
         handover.song, song_carry.touch = song_carry.export, handover.touch
         handover.on_song = lambda song: song_carry.receive(song, play=True)
@@ -864,6 +864,9 @@ def main():
     print(f"[startup] start {start_count} today" if starts else "[startup] dev run: not counted")
     if start_news:
         print(f"[startup] announcing {version}")
+    if starts and desk_client:  # what was built, for the Mac's idle pass (not from a dev run)
+        threading.Thread(target=startup.send_releases, args=(desk_client, version),
+                         daemon=True).start()
     queue_self_started("startup", startup.startup_turn(
         datetime.now().hour, start_count, startup.mention_count(start_count, random.Random()),
         start_news, version))
@@ -953,6 +956,7 @@ def main():
                                       stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                              now.strftime("%a %-d %b %Y"),
                                                              presence.place_words()))
+                    presence.turn_answered("bye", ())  # he left: an opener before it wasn't answered
                     speaker.wait()
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
@@ -1037,6 +1041,7 @@ def main():
                     said = agent.last_turn_ok  # an LLM error rolled it back: not said (review)
                     if said:
                         presence.appy_spoke(source)  # no opener right after it
+                        presence.turn_answered(source, ())  # his next turn isn't to an older opener
                         if source in TALK_ONLY:  # HEARING-WORKAROUND(respeaker)
                             replied_at = time.monotonic()  # his answer needs no "Appy"
                 finally:
@@ -1065,9 +1070,10 @@ def main():
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
             # Before the quit words, so a lyric can't quit Appy either.
             heard_at = getattr(user_input, "queued", None)  # Appy's mic: when it was heard
-            if source == "dummy_ear":  # Dummy's mic: queued as (text, when it came in)
+            if source in ("dummy_ear", "text"):  # queued as (text, when it came in)
                 heard_at, heard_meta = (heard_meta[0] if heard_meta else None), []
             began, count = heard_meta if heard_meta else (None, None)
+            came_in = heard_at if began is None else began
             verdict = hearing_workaround.judge(
                 "voice" if source == "dummy_ear" else source, music, user_input or "",
                 None if replied_at is None or began is None else began - replied_at)
@@ -1086,6 +1092,8 @@ def main():
             # the robots: a stop goes out now; in focus, a line for Dummy or fifi goes to them, and
             # one for nobody here is dropped; a line both mics heard counts once (robots/router.py)
             route = robots.route(user_input, source, heard_at)
+            if route.action == "robot" or route.stop:
+                presence.not_an_answer()
             if route.action != "turn":
                 if route.action == "robot":
                     robots.to_robot(route, user_input)
@@ -1110,6 +1118,7 @@ def main():
             if (tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
                     ready := claude.route(user_input, tools.pinned_expression() or "neutral")):
                 turn_times["user"] = time.monotonic()
+                presence.not_an_answer()
                 say_ready(user_input, *ready, source=source)
                 continue
 
@@ -1142,11 +1151,14 @@ def main():
                                       claude.hint(user_input)),  # old usage numbers: say how old
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
-                    force=tools.forced_call(
+                    force=(force := tools.forced_call(
                         user_input, agent.recent_tools,
                         # HEARING-WORKAROUND(respeaker): only short music commands count
-                        strict_music=hearing_workaround.strict_music(source, music)),
+                        strict_music=hearing_workaround.strict_music(source, music))),
                 )
+                if agent.last_turn_ok:  # a failed one was rolled back: his next try counts
+                    presence.turn_answered(source, agent.last_turn_tools | ({force.name} if force else set()),
+                                           turn_times["user"] if came_in is None else came_in)
                 speaker.wait()
                 if source == "voice" and verdict == "ok":  # HEARING-WORKAROUND(respeaker)
                     replied_at = time.monotonic()  # an answer to this needs no name

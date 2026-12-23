@@ -336,6 +336,11 @@ class Agent:
         """Tools called in any of the last RECENT_TURNS turns."""
         return frozenset().union(*self._recent_turn_tools)
 
+    @property
+    def last_turn_tools(self) -> frozenset[str]:
+        """Tools called in the last turn (none if it failed: it was rolled back)."""
+        return self._recent_turn_tools[-1] if self._recent_turn_tools else frozenset()
+
     def preheat_async(self) -> None:
         """preheat on its own thread; turns wait for it (up to PREHEAT_WAIT_S)."""
         self._preheated.clear()

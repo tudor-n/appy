@@ -1,7 +1,17 @@
 import json
+import tempfile
 import unittest
+from datetime import date
+from pathlib import Path
 
-from desk_client import UNREACHABLE
+import httpx
+from fastapi.testclient import TestClient
+
+from appy_memory.desk import Desk
+from appy_memory.server import create_app
+from appy_memory.vault import Vault
+from desk_client import UNREACHABLE, DeskClient
+from tests.fakes import capture_stdout
 from desk_view import UNREACHABLE_TEXT, DeskView
 
 
@@ -470,6 +480,27 @@ class DeskViewTests(unittest.TestCase):
         self.view.run("read", project="dummy", part="overview")
         self.assertEqual(calls, [("dummy", "spec")])
 
+    def test_a_read_without_a_part_says_it_is_only_the_spec(self):
+        calls = []
+        self.client.read = lambda project, part: calls.append(part) or '{"text": "x"}'
+        only = ("This is only the spec. The journal, notes and tasks are separate parts: read "
+                "them before saying something isn't there.")
+        for args in ({}, {"part": "overview"}):
+            with self.subTest(args):
+                self.assertEqual(json.loads(self.view.run("read", project="dummy", **args)),
+                                 {"text": "x", "only": only})
+        for part in ("spec", "journal", "notes", "tasks"):
+            with self.subTest(part):
+                self.assertEqual(json.loads(self.view.run("read", project="dummy", part=part)),
+                                 {"text": "x"})
+        self.assertEqual(calls, ["spec", "spec", "spec", "journal", "notes", "tasks"])
+
+    def test_a_failed_read_has_no_only_line(self):
+        for answer in ('{"error": "no project \'nope\'", "status": 404}', "not json"):
+            with self.subTest(answer):
+                self.client.read = lambda project, part: answer
+                self.assertEqual(self.view.run("read", project="nope"), answer)
+
     def test_the_back_button_shows_the_projects(self):
         self.view.run("open", project="dummy", part="journal")
         self.view.clicked_projects()
@@ -747,6 +778,101 @@ class DeskViewTests(unittest.TestCase):
         finally:
             self.view.stop()
         self.assertEqual(self.ui.cards()[-1]["slug"], "dummy")
+
+
+TODAY = date(2026, 12, 20)
+
+
+def journal(*days):
+    """A journal as /desk/read gives it: newest day first, and each day's newest entry first."""
+    return "\n".join(line for day, *entries in days
+                     for line in [f"## 2026-12-{day:02d}", *("- " + e for e in entries)])
+
+
+class JournalClient:
+    def __init__(self, journals, changed="2026-12-19"):
+        self.listed = [{"slug": s, "title": s.title(), "changed": changed} for s in journals]
+        self.journals, self.read_of = journals, []
+
+    def projects(self):
+        return self.listed
+
+    def read(self, project, part):
+        self.read_of.append((project, part))
+        text = self.journals[project]
+        if isinstance(text, dict):  # an error
+            return json.dumps(text)
+        return json.dumps({"project": project, "part": part, "text": text, "more": 0})
+
+
+class NewsTests(unittest.TestCase):
+    def news(self, client):
+        view = DeskView(client, FakeUi())
+        view.refresh_projects()
+        return view.news(TODAY)
+
+    def test_the_two_newest_entries(self):
+        client = JournalClient({"arm": journal((13, "Pump replaced."), (12, "Hose cut."),
+                                               (10, "Base bolted."), (1, "Box opened."))})
+        self.assertEqual(self.news(client), {"arm": ["13 Dec: Pump replaced.", "12 Dec: Hose cut."]})
+        self.assertEqual(client.read_of, [("arm", "journal")])
+
+    def test_fourteen_days_is_in_and_fifteen_is_out(self):
+        client = JournalClient({"arm": journal((6, "Just in.")), "cart": journal((5, "Too old."))})
+        self.assertEqual(self.news(client), {"arm": ["6 Dec: Just in."]})
+
+    def test_spec_lines_and_bad_headings_are_skipped(self):
+        client = JournalClient({"arm": "## 2026-12-19\n- spec: Pump: 6 V\n- Spec: Hose: 4 mm\n"
+                                       "- Primed.\n## someday\n- Undated."})
+        self.assertEqual(self.news(client), {"arm": ["19 Dec: Primed."]})
+
+    def test_a_long_entry_is_cut_to_160(self):
+        client = JournalClient({"arm": journal((19, "word " * 60), (18, "x" * 160))})
+        long, exact = (line.split(": ", 1)[1] for line in self.news(client)["arm"])
+        self.assertEqual(len(long), 160)
+        self.assertTrue(long.startswith("word word") and long.endswith("…"))
+        self.assertEqual(exact, "x" * 160)
+
+    def test_only_projects_changed_in_the_last_fourteen_days_are_read(self):
+        client = JournalClient({s: journal((19, "Primed.")) for s in ("old", "edge", "blank", "odd")})
+        for project, changed in zip(client.listed, ("2026-12-05", "2026-12-06", "", "lately")):
+            project["changed"] = changed
+        del client.listed[2]["changed"]
+        self.assertEqual(sorted(self.news(client)), ["blank", "edge", "odd"])
+        self.assertNotIn(("old", "journal"), client.read_of)
+
+    def test_errors_mean_no_news(self):
+        gone = {"error": "no such project", "status": 404}
+        client = JournalClient({"a": gone, "b": journal((19, "Primed."))})
+        self.assertEqual(self.news(client), {"b": ["19 Dec: Primed."]})
+        client = JournalClient({"a": gone, "b": gone})
+        self.assertEqual(self.news(client), {})
+
+    def test_the_first_outage_stops_the_reads(self):
+        for down in (json.loads(UNREACHABLE), {"error": "boom", "status": 500}):
+            client = JournalClient({"a": journal((19, "Primed.")), "b": down,
+                                    "c": journal((19, "Never read."))})
+            self.assertEqual(self.news(client), {"a": ["19 Dec: Primed."]})
+            self.assertEqual([slug for slug, _ in client.read_of], ["a", "b"])
+
+    def test_no_project_list_no_reads(self):
+        down = DeskClient(httpx.Client(base_url="http://127.0.0.1:9", timeout=0.5), "x")
+        capture_stdout(self)
+        self.assertEqual(self.news(down), {})
+
+    def test_the_later_entry_of_a_day_is_the_newer_one(self):
+        capture_stdout(self)  # the service logs each call
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        desk = Desk(root / "desk").open()
+        (root / "desk/projects/arm").mkdir(parents=True)
+        (root / "desk/projects/arm/journal.md").write_text(
+            "# Arm\n\n## 2026-12-18\n- Older day.\n\n## 2026-12-19\n- First.\n- Second.\n"
+            "- Third.\n", encoding="utf-8")
+        app = create_app(Vault(root / "vault").open(), "t", desk=desk)
+        client = DeskClient(TestClient(app, headers={"Authorization": "Bearer t"}), "x")
+        self.assertEqual(self.news(client), {"arm": ["19 Dec: Third.", "19 Dec: Second."]})
 
 
 if __name__ == "__main__":

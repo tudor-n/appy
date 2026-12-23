@@ -42,6 +42,11 @@ class EmptyOutput(LLMError):
     """The model answered with nothing (e.g. it ran out of tokens while reasoning)."""
 
 
+class Answer(str):
+    """What the model said. `cut`: it ran out of tokens, so the end is missing."""
+    cut = False
+
+
 class LLM:
     def __init__(self, base_url: str, model: str, api_key: str = "", effort: str = "none",
                  timeout: float = 300, http: httpx.Client | None = None):
@@ -81,7 +86,8 @@ class LLM:
             r.raise_for_status()
             data = r.json()
             choice = data["choices"][0]
-            content = str(choice["message"]["content"] or "")
+            content = Answer(choice["message"]["content"] or "")
+            content.cut = choice.get("finish_reason") == "length"
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
             raise LLMError(f"{type(exc).__name__}: {exc}") from exc
         if not content.strip():

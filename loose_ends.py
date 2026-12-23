@@ -7,7 +7,8 @@ first answer within REPLY_S is read here:
   remove it.
 - "done", "fixed", "sorted": a hint naming the thing, so the model ticks the task off or adds
   a short journal line with the desk tools it already has.
-- "not yet", or anything else: nothing; it comes up again after its cooldown.
+- "not yet", or anything else: nothing here; still open, it can come up again once its
+  rest is over (presence.topics.Answered).
 See docs/superpowers/specs/2026-12-12-proactivity-design.md, "PR 4".
 """
 import re

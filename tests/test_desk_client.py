@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import httpx
 from fastapi.testclient import TestClient
@@ -164,6 +165,17 @@ class DeskClientTests(unittest.TestCase):
         self.assertIn("arm | Robot arm", full)
         self.assertTrue(full.endswith(DESK_RULES))
 
+    def test_projects_block_with_news(self):
+        ps = [{"slug": "arm", "title": "Robot arm"}, {"slug": "cart", "title": "Cart"}]
+        full = projects_block(ps, {"arm": ["22 Dec: Pump replaced.", "20 Dec: Hose cut."]})
+        self.assertIn("arm | Robot arm\n  latest: 22 Dec: Pump replaced.\n"
+                      "  latest: 20 Dec: Hose cut.\ncart | Cart\n\n", full)
+        self.assertTrue(full.endswith(DESK_RULES))
+        plain = "[Projects]\narm | Robot arm\ncart | Cart\n\n" + DESK_RULES
+        for news in (None, {}, {"gone": ["22 Dec: x"]}):
+            self.assertEqual(projects_block(ps, news), plain)
+        self.assertEqual(projects_block(ps), plain)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -206,3 +218,62 @@ class ThreadsClientTests(unittest.TestCase):
     def test_mac_down_is_none(self):
         down = DeskClient(httpx.Client(base_url="http://127.0.0.1:9", timeout=0.5), SID)
         self.assertIsNone(down.threads())
+
+    def test_settled_and_releases_through_the_service(self):
+        self.assertEqual(self.desk.settled(), [])
+        notes = "## jv1.2.0\n- The wall screen has a drawing board now.\n"
+        self.assertEqual(self.desk.send_releases("jv1.2.0", notes), {"stored": True, "version": "jv1.2.0"})
+        self.assertEqual(self.desk.send_releases("jv1.2.0", notes), {"stored": False, "version": "jv1.2.0"})
+
+    def test_settled_and_releases_with_the_mac_down(self):
+        down = DeskClient(httpx.Client(base_url="http://127.0.0.1:9", timeout=0.5), SID)
+        self.assertIsNone(down.settled())
+        self.assertIsNone(down.send_releases("jv1.2.0", "## jv1.2.0\n- x\n"))
+
+
+class OneGetTests(unittest.TestCase):
+    """threads() and settled() are two halves of one answer: asked together, one GET."""
+
+    def setUp(self):
+        capture_stdout(self)
+        self.gets = 0
+        self.answer = lambda: httpx.Response(200, json={"threads": [{"id": str(self.gets)}],
+                                                        "settled": [{"line": str(self.gets)}]})
+
+        def handle(request):
+            self.gets += request.method == "GET"
+            return self.answer()
+        self.desk = DeskClient(httpx.Client(base_url="http://mac.test",
+                                            transport=httpx.MockTransport(handle)), SID)
+
+    def test_a_pair_is_one_request_in_either_order(self):
+        self.assertEqual((self.desk.settled(), self.desk.threads()), ([{"line": "1"}], [{"id": "1"}]))
+        self.assertEqual((self.desk.threads(), self.desk.settled()), ([{"id": "2"}], [{"line": "2"}]))
+        self.assertEqual(self.gets, 2)
+
+    def test_the_same_half_again_is_asked_again(self):
+        self.desk.threads()
+        self.assertEqual(self.desk.threads(), [{"id": "2"}])
+        self.assertEqual(self.desk.settled(), [{"line": "2"}])
+
+    def test_an_old_half_or_one_from_before_a_change_isnt_used(self):
+        with mock.patch("desk_client.time.monotonic", side_effect=[100.0, 200.0, 200.0]):
+            self.desk.settled()
+            self.assertEqual(self.desk.threads(), [{"id": "2"}])
+        self.desk.settled()
+        self.desk.thread("x", "dismiss")
+        self.assertEqual(self.desk.threads(), [{"id": "4"}])
+
+    def test_the_mac_away_is_waited_for_once(self):
+        def down():
+            raise httpx.ConnectError("down")
+        self.answer = down
+        self.assertEqual((self.desk.settled(), self.desk.threads()), (None, None))
+        self.assertEqual(self.gets, 1)
+
+    def test_an_older_service(self):
+        self.answer = lambda: httpx.Response(200, json={"threads": []})
+        self.assertEqual(self.desk.settled(), [])
+        self.answer = lambda: httpx.Response(404, json={"detail": "Not Found"})
+        self.assertEqual(self.desk.settled(), [])
+        self.assertIsNone(self.desk.send_releases("jv1.2.0", "## jv1.2.0\n- x\n"))
