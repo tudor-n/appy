@@ -9,6 +9,7 @@ import io
 import subprocess
 import json
 import threading
+import time
 from contextlib import redirect_stdout
 import tempfile
 import unittest
@@ -16,7 +17,8 @@ from pathlib import Path
 
 import httpx
 
-from appy_memory.consolidator import Consolidator, Rejected, Worker, desk_texts, rewrite, route
+from appy_memory.consolidator import (Consolidator, Rejected, Worker, correct, desk_adds, desk_texts,
+                                     journal_news, rewrite, route)
 from appy_memory.llm import LLM, LLMError
 from appy_memory.vault import Vault
 
@@ -261,10 +263,12 @@ class RouteRewriteTests(unittest.TestCase):
         self.assertEqual(tokens, 100)
         self.assertEqual(notes, [
             {"slug": "core", "new": False, "title": "Core",
-             "facts": ["Tudor's full name is Tudor-Ioan."]},
+             "facts": ["Tudor's full name is Tudor-Ioan."], "fixes": []},
             {"slug": "mark-i-suit", "new": False, "title": "Mark i suit",
-             "facts": ["The suit gets a helmet HUD.", "The HUD shows text and a few gauges."]},
-            {"slug": "lumen", "new": True, "title": "Lumen BI", "facts": ["Lumen uses DuckDB."]},
+             "facts": ["The suit gets a helmet HUD.", "The HUD shows text and a few gauges."],
+             "fixes": []},
+            {"slug": "lumen", "new": True, "title": "Lumen BI", "facts": ["Lumen uses DuckDB."],
+             "fixes": []},
         ])  # three notes at most: the rest is dropped, and logged
 
     def test_route_titles_a_new_note_from_its_slug(self):
@@ -1182,6 +1186,748 @@ class FocusRunTests(RunBase):
         item = next(p for p in self.vault.proposals() if p["slug"] == "mark-i-suit")
         self.assertNotIn("Slayer", item["new_text"])  # music already has it
         self.assertIn("Pi Zero", item["new_text"])
+
+
+def filed(kind: str, text: str) -> str:
+    return f'[21:01] A called desk_add({{"kind": "{kind}", "project": "rover", "text": "{text}"}})'
+
+
+ROVER = ("# Rover\n> Tudor's plant watering robot\n- The rover has four wheels.\n"
+         "- The pump is finished.\n- The rover drives.\n- Its tank is an old Jam jar\n")
+BROKEN = "The rover's pump is broken."
+
+
+class CorrectionRouteTests(unittest.TestCase):
+    """A fact filed in a project's journal may correct what memory says, never add to it."""
+
+    def route(self, answer, window, existing=("rover",)):
+        with redirect_stdout(io.StringIO()):
+            return route(FakeLLM([answer]), "", "", [], window, existing=set(existing))[0]
+
+    def test_desk_adds_name_the_kind(self):
+        window = (filed("journal", "Pump is broken.") + "\n" + filed("spec", "Tank: 1 l") + "\n"
+                  '[21:02] A called desk_add({"text": "No \\"kind\\": \\"journal\\" here')
+        self.assertEqual(desk_adds(window), [
+            ("journal", "Pump is broken."), ("spec", "Tank: 1 l"),
+            ("", 'No "kind": "journal" here')])
+        self.assertEqual(desk_texts(window), [t for _, t in desk_adds(window)])
+
+    def test_journal_news_is_a_correction_for_a_note_that_exists(self):
+        window = filed("journal", "Pump is broken; ordered another.")
+        notes = self.route(f"rover: {BROKEN}\nrover: {BROKEN}", window)
+        self.assertEqual(notes, [{"slug": "rover", "new": False, "title": "Rover",
+                                  "facts": [], "fixes": [BROKEN]}])
+        self.assertEqual(self.route(f"rover: {BROKEN}", window, existing=()), [])
+        # nor does it come along with the facts that make a new note
+        notes = self.route(f"rover: {BROKEN}\nrover: Tudor named it after a dog.", window,
+                           existing=())
+        self.assertEqual((notes[0]["new"], notes[0]["fixes"]), (True, []))
+
+    def test_other_kinds_are_dropped(self):
+        journal = filed("journal", "Pump is broken; ordered another.")
+        for kind in ("spec", "task", "reminder", "note"):
+            other = filed(kind, "Pump is broken; ordered another.")
+            for window in (other, journal + "\n" + other, other + "\n" + journal):
+                with self.subTest(kind=kind, window=window):
+                    self.assertEqual(self.route(f"rover: {BROKEN}", window), [])
+
+    def test_facts_come_before_corrections_when_there_are_too_many_notes(self):
+        answer = (f"rover: {BROKEN}\na: Alpha is a kite.\nb: Beta is a boat.\n"
+                  "c: Gamma is a drum.\n")
+        window = filed("journal", "Pump is broken; ordered another.")
+        self.assertEqual([n["slug"] for n in self.route(answer, window)], ["a", "b", "c"])
+        notes = self.route(answer.replace("c: Gamma is a drum.\n", ""), window)
+        self.assertEqual([n["slug"] for n in notes], ["a", "b", "rover"])
+
+
+def result(**data) -> str:
+    return "\n  -> " + json.dumps(data)
+
+
+def journaled(text: str) -> str:
+    """A journal entry the desk took."""
+    return filed("journal", text) + result(id=None, kind="journal", project="rover")
+
+
+class JournalNewsTests(unittest.TestCase):
+    """What was filed in a journal reaches its note by code, whatever route answers."""
+    NEWS = "Pump is broken; ordered another."
+
+    def news(self, *lines, existing=("rover", "smart-board", "general")):
+        return journal_news("\n".join(lines), set(existing))
+
+    def test_journal_news_goes_to_its_project_s_note(self):
+        self.assertEqual(self.news("[21:00] U: hi", journaled(self.NEWS)), {"rover": [self.NEWS]})
+        self.assertEqual(self.news("[21:00] U: hi"), {})
+        self.assertEqual(self.news(journaled(self.NEWS), existing=("other",)), {})
+
+    def test_only_what_the_desk_took_is_news(self):
+        for kind in ("spec", "task", "reminder", "note"):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.news(filed(kind, self.NEWS) + result(
+                    id=None, kind=kind, project="rover")), {})
+        call = filed("journal", self.NEWS)
+        for after in ("", "\n  -> ", '\n  -> {"id": nu\u2026', "\n[21:02] A: Noted.",
+                      "\n[21:02] A called desk({})" + result(kind="journal", project="rover"),
+                      result(error="the desk is unreachable right now"),
+                      result(error="no", status=400, filed_before_it=0),
+                      # filed as a spec after all (a project's description)
+                      result(id=None, kind="spec", project="rover")):
+            with self.subTest(after=after):
+                self.assertEqual(self.news(call + after), {})
+        # one failed, then done again; and a line that only quotes an error
+        self.assertEqual(self.news(call + result(error="no"), journaled(self.NEWS)),
+                         {"rover": [self.NEWS]})
+        self.assertEqual(self.news(call + result(kind="journal", project="rover",
+                                                 line='- it says "error": 5')), {"rover": [self.NEWS]})
+
+    def test_a_call_that_is_only_quoted_is_no_call(self):
+        call = filed("journal", self.NEWS)[len("[21:01] "):]
+        for start in ("[21:01] U: you wrote ", "[21:01] A: I'd write ", "  -> ", "",
+                      "[21:01] (summary of earlier conversation) ", "[21:01] U: [21:01] "):
+            with self.subTest(start=start):
+                line = start + call
+                self.assertEqual(self.news(line + result(kind="journal", project="rover")), {})
+                self.assertEqual((desk_adds(line), desk_texts(line)), ([], []))
+        self.assertEqual(desk_texts("[--:--] " + call), [self.NEWS])  # an event without a time
+
+    def test_the_project_is_the_one_the_desk_filed_it_under(self):
+        def call(sent, **answer):
+            return (filed("journal", self.NEWS).replace('"project": "rover"', sent)
+                    + result(kind="journal", **answer))
+        self.assertEqual(self.news(call('"project": "rover-robot"', project="rover")),
+                         {"rover": [self.NEWS]})
+        for name in ("Smart Board", "smart board", "Smart-board", " smart_board "):
+            with self.subTest(name=name):
+                self.assertEqual(self.news(call(f'"project": "{name}"')), {"smart-board": [self.NEWS]})
+        for other in ('"project": "general"', '"project": ""', '"x": "rover"', '"project": "core"',
+                      '"project": "unknown"', '"project": null'):
+            with self.subTest(other=other):
+                self.assertEqual(self.news(call(other)), {})
+
+    def test_each_entry_is_a_line_of_news_but_not_a_spec_line(self):
+        self.assertEqual(self.news(
+            journaled("Pump broke.\\n- Tank leaks.\\nspec: Tank 1 l \u2192 2 l\\n"),
+            journaled("Spec: Pump A \u2192 B"), journaled("It says \\u201cno\\u201d.")),
+            {"rover": ["Pump broke.", "Tank leaks.", "It says \u201cno\u201d."]})
+
+    def test_news_said_again_counts_where_it_was_said_last(self):
+        self.assertEqual(self.news(journaled("The pump broke."), journaled("Fixed the pump."),
+                                   journaled("the pump broke")),
+                         {"rover": ["Fixed the pump.", "the pump broke"]})
+        for pair in (["Swapped motor A2 for B2.", "Swapped motor B2 for A2."],
+                     ["The pump is not working.", "The pump is working."]):
+            with self.subTest(pair=pair):
+                self.assertEqual(self.news(*map(journaled, pair)), {"rover": pair})
+
+
+class CorrectTests(unittest.TestCase):
+    """The model names line edits; code makes them, and nothing else changes."""
+
+    def correct(self, answer, note=ROVER, fixes=(BROKEN,), slug="rover", **kw) -> str:
+        self.llm = FakeLLM([answer])
+        with redirect_stdout(io.StringIO()) as out:
+            text, self.tokens = correct(self.llm, slug, note, list(fixes), **kw)
+        self.log = out.getvalue()
+        return text
+
+    def unchanged(self, answer, why="", note=ROVER, **kw):
+        self.assertEqual(self.correct(answer, note=note, **kw), note)
+        self.assertIn(why, self.log)
+
+    def test_lines_the_news_contradicts_are_replaced(self):
+        for old, new in (
+            ("The rover is in progress.", "The rover is finished and drives."),
+            ("Tudor plans to build the rover.", "The rover is built and driving."),
+            ("The rover is not installed yet.", "The rover is mounted on the wall and in use."),
+            ("The rover is planned for next month.", "The rover was finished today."),
+            ("The rover is a prototype.", "The rover is finished."),
+            ("The rover is still being built.", "The rover is finished."),
+            ("The pump is finished.", "The pump is broken and being replaced."),
+        ):
+            with self.subTest(old=old):
+                note = ROVER.replace("The pump is finished.", old)
+                self.assertEqual(self.correct(f"REPLACE | 1 | {old} | {new}", note=note),
+                                 note.replace(old, new))
+                self.assertEqual(self.tokens, 100)
+
+    def test_the_prompt_has_the_note_and_the_numbered_news(self):
+        self.unchanged("NONE", fixes=[BROKEN, "The tank leaks."])
+        prompt = self.llm.prompt()
+        self.assertIn("> Tudor's plant watering robot\n- The rover has four wheels.\n", prompt)
+        self.assertIn(f"1. {BROKEN}\n2. The tank leaks.", prompt)
+        self.assertIn("a later one counts over an earlier one", prompt)
+
+    def test_a_line_is_removed(self):
+        self.assertEqual(self.correct("REMOVE | 1 | The pump is finished."),
+                         ROVER.replace("- The pump is finished.\n", ""))
+
+    def test_the_old_line_may_differ_in_case_dash_quotes_and_full_stop(self):
+        for old in ("- The pump is finished.", "the pump is finished", '"The pump is finished."',
+                    '- "The pump is finished".', "  The pump is finished.  "):
+            with self.subTest(old=old):
+                self.assertEqual(self.correct(f"REPLACE | 1 | {old} | - The pump is broken."),
+                                 ROVER.replace("pump is finished", "pump is broken"))
+
+    def test_other_lines_stay_byte_for_byte(self):
+        note = ("# rover\r\n> A  robot\n\n- the  pump is OK \n- One  odd   line!! \r\n"
+                "- The pump is finished.\r\n- last, without an ending")
+        self.assertEqual(self.correct("REPLACE | 1 | The pump is finished. | The pump is broken.",
+                                      note=note), note.replace("finished", "broken"))
+        self.assertEqual(self.correct("REPLACE | 1 | last, without an ending | It ended well.",
+                                      note=note),
+                         note.replace("last, without an ending", "It ended well."))
+
+    def test_answers_that_are_no_edits_change_nothing(self):
+        for answer in ("NONE", "none.", "- NONE", "", "\n \n"):
+            with self.subTest(answer=answer):
+                self.unchanged(answer)
+                self.assertEqual(self.log, "")
+        edit = " | The pump is finished. | The pump is broken."
+        for answer, why in (
+            ("The pump is broken.", "not an edit"), ("- The pump is broken.", "not an edit"),
+            ("WAS: The pump is finished.", "not an edit"), ("ADD | 1 | The pump broke.", "not an edit"),
+            ("REMOVE The pump is finished.", "not an edit"),
+            ("REMOVE | The pump is finished.", "parts"), ("REMOVE | 1" + edit, "parts"),
+            ("REPLACE | 1 | The pump is finished.", "parts"),
+            ("REPLACE | 1 | The pump is finished. | ", "parts"),
+            ("REPLACE | 1 | The pump is finished. | The pump | is broken.", "parts"),
+            ("REPLACE | one" + edit, "number"), ("REPLACE | \u00b2" + edit, "number"),
+            ("REPLACE | 0" + edit, "number"), ("REPLACE | 2" + edit, "number"),
+        ):
+            with self.subTest(answer=answer):
+                self.unchanged(answer, why)
+                self.assertNotIn("pump", self.log)  # why, not what
+        self.unchanged(ROVER)
+        self.assertEqual(self.log.count("not an edit"), len(ROVER.splitlines()))
+
+    def test_harmless_forms_of_an_edit_are_accepted(self):
+        for start in ("- REPLACE | 1", "* REPLACE | 1", "REPLACE | 1.", "REPLACE | #1",
+                      "replace | 1", "- Replace | #1."):
+            with self.subTest(start=start):
+                self.assertEqual(self.correct(f"{start} | The pump is finished. | The pump is broken."),
+                                 ROVER.replace("pump is finished", "pump is broken"))
+                self.assertEqual(self.log, "")
+
+    def test_the_answer_s_own_words_never_become_a_line(self):
+        for new in ("REMOVE this line", "REMOVE - news 1", "REPLACE: The pump is broken.",
+                    "REMOVE", "NONE", "NONE needed", "(REMOVE it)", "**NONE** at all",
+                    "`REMOVE` it", "_REMOVE_ this", "-- REMOVE it", "1. REMOVE it", "\u201cNONE needed",
+                    "the line as it is now: The pump is broken.", "No longer applies.",
+                    "The line is no longer relevant.", "It doesn't apply any more.", "the line as it is now",
+                    "<the line as it is now>", "(the line as it is now)", "[The line as it is now.]",
+                    "(line removed)", "Line removed.", "This line was removed.", "no longer true",
+                    "This is no longer true.", "(removed, no longer true)", "remove this line",
+                    "The line was removed because it is no longer true.",
+                    "This line has been removed because it is no longer true.",
+                    "The line was removed since it is now no longer true.",
+                    "This line should be removed as it is no longer true."):
+            with self.subTest(new=new):
+                self.unchanged(f"REPLACE | 1 | The pump is finished. | {new}", "isn't a fact")
+        for new in ("The pump was removed.", "The pump is no longer in use.", "The pump is no longer used.",
+                    "The pump is gone, so this is no longer true.", "2 pumps are broken.", "None of it works.",
+                    "Removed the pump."):  # these do say something
+            with self.subTest(new=new):
+                self.assertEqual(self.correct(f"REPLACE | 1 | The pump is finished. | {new}"),
+                                 ROVER.replace("The pump is finished.", new))
+
+    def test_a_long_repeated_answer_is_judged_at_once(self):
+        # a pattern with nested repetition took seconds on these, holding up the whole service
+        started = time.monotonic()
+        for part in ("this line removed ", "this gone ", "the ", "is no longer true, ", "removed. ",
+                     "- ", "(", "gone and ", "REMOVE ", "12 V "):
+            for size in (22, 290 // len(part), 5000):
+                self.correct(f"REPLACE | 1 | The pump is finished. | {part * size}x")
+                self.correct(f"REPLACE | 1 | {part * size}x | The pump is broken.")
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_value_the_old_line_had_may_stay(self):
+        old = "The pump is a 12 V MG996R and is planned."
+        note = ROVER.replace("The pump is finished.", old)
+        for new in ("The pump is a 12V MG996R and works.", "The 12 V pump works."):
+            self.assertEqual(self.correct(f"REPLACE | 1 | {old} | {new}", note=note),
+                             note.replace(old, new))
+        for new in ("The pump is a 24 V MG996R.", "The pump is an MG946R.", "The pump is v2.1."):
+            with self.subTest(new=new):
+                self.unchanged(f"REPLACE | 1 | {old} | {new}", "spec", note=note)
+
+    def test_the_prompt_carries_the_forgotten_lines(self):
+        self.unchanged("NONE", forgotten=["The pump is cursed."])
+        self.assertIn("FORGOTTEN (never add these back):\nThe pump is cursed.", self.llm.prompt())
+
+    def test_edits_that_can_t_be_used_are_skipped(self):
+        old = "REPLACE | 1 | The pump is finished. | "
+        for answer, why in (
+            ("REMOVE | 1 | The pump hums.", "no line"),
+            ("REMOVE | 1 | The pump", "no line"),
+            ("REMOVE | 1 | # Rover", "no line"),
+            (old + "The rover drives", "already"),
+            (old + "the pump is finished", "already"),
+            (old + "Broken", "isn't a fact"),
+            (old + "The pump is broken. |", "isn't a fact"),
+            (old + "word " * 80, "too long"),
+            (old + "The pump is a broken MG996R.", "spec"),
+        ):
+            with self.subTest(answer=answer):
+                self.unchanged(answer, why)
+                self.assertNotIn("pump", self.log)  # why, not what
+                self.assertEqual(self.correct(answer + "\nREMOVE | 1 | The rover drives."),
+                                 ROVER.replace("- The rover drives.\n", ""))
+
+    def test_naming_the_wrong_line_changes_only_that_line(self):
+        text = self.correct("REPLACE | 1 | The rover drives. | The pump is broken.")
+        self.assertEqual(text, ROVER.replace("The rover drives.", "The pump is broken."))
+        self.assertEqual(len(text.splitlines()), len(ROVER.splitlines()))
+
+    def test_a_line_is_edited_once_and_as_it_was(self):
+        text = self.correct("REPLACE | 1 | The pump is finished. | The pump is broken.\n"
+                            "REPLACE | 1 | The pump is broken. | The pump is lost.")
+        self.assertEqual(text, ROVER.replace("pump is finished", "pump is broken"))
+        text = self.correct("REPLACE | 1 | The pump is finished. | The pump is broken.\n"
+                            "REMOVE | 1 | The pump is finished.")
+        self.assertEqual(text, ROVER.replace("pump is finished", "pump is broken"))
+        # two edits can't make the same line twice
+        text = self.correct("REPLACE | 1 | The pump is finished. | The pump is broken.\n"
+                            "REPLACE | 1 | The rover drives. | The pump is broken.")
+        self.assertEqual(text, ROVER.replace("pump is finished", "pump is broken"))
+
+    def test_a_line_the_note_has_twice_is_left_alone(self):
+        self.unchanged("REMOVE | 1 | The rover drives.", "more than one",
+                       note=ROVER + "- the rover drives\n")
+
+    def test_news_with_more_than_two_edits_makes_none(self):
+        three = ("REMOVE | 1 | The pump is finished.\nREMOVE | 1 | The rover drives.\n"
+                 "REMOVE | 1 | The rover has four wheels.\n")
+        self.unchanged(three, "more than 2 edits for news 1")
+        self.assertEqual(self.correct(three + "REMOVE | 2 | Its tank is an old jam jar",
+                                      fixes=[BROKEN, "The tank is gone."]),
+                         ROVER.replace("- Its tank is an old Jam jar\n", ""))
+        self.assertEqual(self.correct(three.replace("REMOVE | 1 | The rover has four wheels.\n", "")),
+                         ROVER.replace("- The pump is finished.\n- The rover drives.\n", ""))
+
+    def test_the_description_can_be_replaced_not_removed(self):
+        about = "Tudor's plant watering robot"
+        self.assertEqual(self.correct(f"REPLACE | 1 | > {about} | > Tudor's broken robot"),
+                         ROVER.replace(about, "Tudor's broken robot"))
+        self.assertEqual(self.correct(f"REPLACE | 1 | {about} | Tudor's broken robot"),
+                         ROVER.replace(about, "Tudor's broken robot"))
+        self.unchanged(f"REMOVE | 1 | > {about}", "description")
+        self.unchanged(f"REPLACE | 1 | > {about} | {'broken robot ' * 10}", "too long")
+
+    def test_a_description_that_repeats_a_line_changes_with_it(self):
+        note = "# Rover\n> The pump is finished.\n- The pump is finished.\n- The rover drives.\n"
+        bullet = "REPLACE | 1 | The pump is finished. | The pump is broken."
+        self.assertEqual(self.correct(bullet, note=note),
+                         note.replace("- The pump is finished.", "- The pump is broken."))
+        about = "\nREPLACE | 1 | > The pump is finished. | > The pump is broken."
+        self.assertEqual(self.correct(bullet + about, note=note), note.replace("finished", "broken"))
+
+    def test_the_last_line_stays(self):
+        note = "# Rover\n> A robot\n- The pump is finished.\n- The rover drives.\n"
+        text = self.correct("REMOVE | 1 | The pump is finished.\nREMOVE | 1 | The rover drives.",
+                            note=note)
+        self.assertEqual(text, "# Rover\n> A robot\n- The rover drives.\n")
+        self.assertIn("last line", self.log)
+
+    def test_core_has_no_description(self):
+        core = "- Tudor has a cat.\n- Tudor's bike is working.\n"
+        self.assertEqual(self.correct("REPLACE | 1 | Tudor's bike is working. | Tudor's bike broke.",
+                                      note=core, slug="core"),
+                         core.replace("bike is working", "bike broke"))
+        self.assertEqual(correct(FakeLLM(), "core", "", [BROKEN]), ("", 0))  # nothing to correct
+
+    def test_a_note_at_its_cap_doesn_t_grow(self):
+        note = ROVER + "- " + "plant " * 410 + "\n"
+        self.unchanged("REPLACE | 1 | The pump is finished. | The pump is " + "really " * 30
+                       + "broken.", "cap", note=note)
+        self.assertNotEqual(self.correct("REPLACE | 1 | The pump is finished. | The pump broke.",
+                                         note=note), note)
+
+    def test_an_answer_the_model_couldn_t_give_is_rejected(self):
+        from appy_memory.llm import BadRequest, EmptyOutput
+        for exc in (BadRequest("400"), EmptyOutput("nothing")):
+            with self.subTest(exc=exc), self.assertRaises(Rejected):
+                correct(FakeLLM([exc]), "rover", ROVER, [BROKEN])
+
+
+class CorrectionRunTests(RunBase):
+    FACT = "The rover is named after a dog."
+    NEWS = "Pump is broken; ordered another."
+    BOTH = "\n".join(("REPLACE | 1 | - The pump is finished. | The pump is broken.",
+                      "REPLACE | 1 | > The pump is finished. | The pump is broken."))
+
+    def setUp(self):
+        super().setUp()
+        self.vault.remember("The pump is finished.", "rover", "s0")
+        self.vault.remember("The rover has four wheels.", "rover", "s0")
+        self.note = self.vault.note_text("rover")
+        self.fixed = self.note.replace("finished", "broken")
+        events = [json.loads(l) for l in log_bytes(("the pump broke", "Noted.")).splitlines()]
+        events.insert(2, {"ts": "2026-11-27T00:14:02+02:00", "type": "tool_call",
+                          "name": "desk_add", "args": json.dumps(
+                              {"kind": "journal", "project": "rover",
+                               "text": self.NEWS})})
+        events.insert(3, {"ts": "2026-11-27T00:14:03+02:00", "type": "tool_result", "name": "desk_add",
+                          "result": json.dumps({"id": None, "kind": "journal", "project": "rover",
+                                                "line": "- " + self.NEWS})})
+        self.vault.store_log(S1, "".join(json.dumps(e) + "\n" for e in events).encode())
+        self.c = self.consolidator()
+
+    def run_with(self, *responses):
+        self.llm.responses = list(responses)
+        self.llm.calls = []
+        stats, self.log = self.run_quietly(self.c)
+        self.assertEqual(self.llm.responses, [])  # every call was made
+        return stats[0], self.vault.proposal("rover")
+
+    def with_fact(self) -> str:
+        return self.note + f"- {self.FACT}\n"
+
+    def test_a_correction_is_proposed_and_survives_a_redo(self):
+        stats, item = self.run_with(f"rover: {BROKEN}", self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed)
+        self.assertEqual(item["summary"], "Corrected from the journal: The pump is broken.")
+        self.assertEqual(item["fixes"], {f"{S1}/0": [self.NEWS]})  # as filed, and once
+        self.assertNotIn("facts", item)
+        self.assertEqual(stats["tokens"], 200)
+        self.vault.remember("The rover is red.", "rover", "live")
+        self.vault.mark_stale("rover")
+        now = self.vault.note_text("rover")
+        self.llm.responses = [self.BOTH]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "updated")
+        item = self.vault.proposal("rover")
+        self.assertEqual(item["new_text"], now.replace("finished", "broken"))
+        self.assertEqual(item["fixes"], {f"{S1}/0": [self.NEWS]})
+        self.assertIn(f"NEWS:\n1. {self.NEWS}\n", self.llm.prompt(-1))
+
+    def test_journal_news_alone_corrects_the_note(self):
+        # seen in the live check: the routing model leaves out what's already in the desk
+        for answer in ("NONE", "I found nothing."):  # the second is rejected
+            with self.subTest(answer=answer):
+                self.vault.delete_proposal("rover")
+                self.vault.set_session_state(S1, 0, 0, False)
+                stats, item = self.run_with(answer, self.BOTH)
+                self.assertEqual(item["new_text"], self.fixed)
+                self.assertEqual(item["fixes"], {f"{S1}/0": [self.NEWS]})
+                self.assertEqual(stats["routed"], ["rover"])
+
+    def test_a_failed_desk_add_corrects_nothing(self):
+        path = self.root / "logs" / f"{S1}.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        at = next(i for i, l in enumerate(lines) if "tool_result" in l)
+        lines[at] = json.dumps({"ts": "2026-11-27T00:14:03+02:00", "type": "tool_result",
+                                "name": "desk_add", "result": json.dumps({"error": "no"})})
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _, item = self.run_with("NONE")  # route only
+        self.assertIsNone(item)
+
+    def test_the_same_news_from_route_is_given_once(self):
+        self.run_with(f"rover: {BROKEN}\nrover: The rover's pump is not broken.", "NONE")
+        news = self.llm.prompt(-1).split("NEWS:\n")[1]
+        # what route adds has no place in the order, so what was filed comes last and counts
+        self.assertEqual(news, f"1. The rover's pump is not broken.\n2. {self.NEWS}\n")
+
+    def given(self, routed_news, *filed_news) -> list:
+        """The news of the rover's note, when route names `routed_news` too."""
+        window = "\n".join(map(journaled, filed_news))
+        self.llm.responses = [f"rover: {routed_news}", "NONE"]
+        stats = {"routed": [], "proposals": 0, "rejected": [], "tokens": 0}
+        with redirect_stdout(io.StringIO()):
+            self.c._window(S1, 0, window, stats)
+        news = self.llm.prompt(-1).split("NEWS:\n")[1].splitlines()
+        return [l.split(". ", 1)[1] for l in news]
+
+    def test_an_old_paraphrase_from_route_is_not_the_latest_news(self):
+        filed_news = ["Pump broke; ordered another.", "Fitted the new pump; it runs well."]
+        self.assertEqual(self.given("The rover's pump broke down.", *filed_news),
+                         ["The rover's pump broke down."] + filed_news)
+
+    def test_only_what_one_filed_line_says_whole_is_dropped_from_route(self):
+        for said, filed_news, kept in (
+            ("The rover's pump broke.", "Pump broke; ordered another.", False),
+            ("The rover's right wheel motor broke.", "Left wheel motor broke.", True),
+            ("The pump is working.", "The pump is broken.", True),
+            ("The rover's pump is working.", "The pump is not working.", True),
+        ):
+            with self.subTest(said=said, filed=filed_news):
+                self.assertEqual(self.given(said, filed_news), [said] * kept + [filed_news])
+        both = ["Pump broke.", "Tank leaks."]  # in two lines, not in one
+        said = "The rover's pump broke and its tank leaks."
+        self.assertEqual(self.given(said, *both)[-2:], both)
+
+    def test_news_still_reaches_its_note_when_three_others_have_facts(self):
+        facts = "a: Alpha is a kite.\nb: Beta is a boat.\nc: Gamma is a drum."
+        new = [f"# {s}\n> {d}\n- {d}\nSUMMARY: s" for s, d in
+               (("A", "Alpha is a kite."), ("B", "Beta is a boat."), ("C", "Gamma is a drum."))]
+        _, item = self.run_with(facts, *new, self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed)
+
+    def test_a_removal_says_so(self):
+        _, item = self.run_with(f"rover: {BROKEN}", "REMOVE | 1 | The pump is finished.")
+        self.assertEqual(item["summary"], "Corrected from the journal, removed: The pump is finished.")
+
+    def talks_during_the_rewrite(self, meanwhile=lambda: None):
+        """He starts talking while a rewrite runs, and `meanwhile` happens in the wait after it.
+        -> how long he'd been quiet at each correction."""
+        quiet = []
+        chat, sleep = self.llm.chat, self.c.sleep
+        self.c.idle_seconds = 120
+
+        def talking(messages, **kw):
+            if "NEWS:\n1. " in messages[-1]["content"]:
+                quiet.append(self.now[0] - self.activity[0])
+            else:
+                self.activity[0] = self.now[0]
+            return chat(messages, **kw)
+
+        def waiting(seconds):
+            if self.llm.calls and "SUMMARY" in self.llm.calls[-1]["messages"][0]["content"]:
+                meanwhile()
+            sleep(seconds)
+        self.llm.chat, self.c.sleep = talking, waiting
+        return quiet
+
+    def test_the_correction_waits_when_he_talks_during_the_rewrite(self):
+        both = [self.with_fact() + "SUMMARY: s", self.BOTH]
+        quiet = self.talks_during_the_rewrite()
+        _, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}", *both)
+        self.assertEqual(item["new_text"], self.fixed + f"- {self.FACT}\n")
+        self.vault.mark_stale("rover")
+        self.llm.responses = both
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "updated")
+        self.assertEqual(len(quiet), 2)
+        self.assertGreaterEqual(min(quiet), 120)
+
+    def test_a_note_changed_while_the_correction_waits_is_done_again(self):
+        red = "- The rover is red.\n"
+        changes = []
+
+        def remember():
+            if not changes:
+                changes.append(self.vault.remember("The rover is red.", "rover", "live"))
+        self.talks_during_the_rewrite(remember)
+        first, again = (n + f"- {self.FACT}\nSUMMARY: s" for n in (self.note, self.note + red))
+        _, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}",
+                                first, self.BOTH, again, self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed + red + f"- {self.FACT}\n")
+        self.vault.undo()                                          # and a redo says it has to be
+        changes.clear()
+        self.vault.mark_stale("rover")
+        self.llm.responses = [first, self.BOTH]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "stale")
+
+    def test_a_forget_in_another_note_while_the_correction_waits_counts(self):
+        secret = "The rover belongs to Ana."
+        first, again = (n + f"- {self.FACT}\nSUMMARY: s" for n in (self.note + f"- {secret}\n", self.note))
+        done = []
+
+        def forget():
+            if not done:
+                done.append(self.vault.forget("mark-i-suit", secret, "live"))
+        self.vault.remember(secret, "mark-i-suit", "s0")
+        self.talks_during_the_rewrite(forget)
+        _, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}",
+                                first, self.BOTH, again, self.BOTH)
+        self.assertNotIn(secret, item["new_text"])
+        self.assertIn(self.FACT, item["new_text"])
+        self.assertIn(secret, self.llm.prompt(3))                  # on the redo's forgotten list
+        self.vault.remember(secret, "mark-i-suit", "s0")           # and the same for a redo
+        done.clear()
+        self.vault.mark_stale("rover")
+        self.llm.responses = [first, self.BOTH]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "stale")
+        self.assertNotIn(secret, self.vault.proposal("rover")["new_text"])
+
+    def test_a_correction_that_changes_nothing_is_no_proposal(self):
+        stats, item = self.run_with(f"rover: {BROKEN}", "NONE")
+        self.assertIsNone(item)
+        self.assertEqual(stats["rejected"], ["rover: no change"])
+
+    def test_news_with_the_words_of_the_line_it_corrects_still_counts(self):
+        self.vault.remember("The pump is not working.", "rover", "s0")
+        stats = {"routed": [], "proposals": 0, "rejected": [], "tokens": 0}
+        self.llm.responses = ["rover: The pump is working.",
+                              "REPLACE | 1 | The pump is not working. | The pump is working."]
+        with redirect_stdout(io.StringIO()):
+            self.c._window(S1, 0, filed("journal", "Pump is working."), stats)
+        self.assertIn("- The pump is working.\n", self.vault.proposal("rover")["new_text"])
+
+    def test_facts_are_added_first_then_the_note_is_corrected(self):
+        stats, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}",
+                                    self.with_fact() + "SUMMARY: the name", self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed + f"- {self.FACT}\n")
+        self.assertEqual(item["summary"],
+                         "the name; Corrected from the journal: The pump is broken.")
+        self.assertEqual((item["facts"], item["fixes"]),
+                         ({f"{S1}/0": [self.FACT]}, {f"{S1}/0": [self.NEWS]}))
+        self.assertEqual(stats["tokens"], 300)
+        self.assertNotIn(self.NEWS, self.llm.prompt(1).split("CONVERSATION:")[0])  # the rewrite is told only the facts
+        self.assertIn(self.FACT, self.llm.prompt(2))
+        # and a redo does the same
+        self.vault.remember("The rover is red.", "rover", "live")
+        self.vault.mark_stale("rover")
+        now = self.vault.note_text("rover") + f"- {self.FACT}\n"
+        self.llm.responses = [now + "SUMMARY: r", self.BOTH]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "updated")
+        self.assertEqual(self.vault.proposal("rover")["new_text"], now.replace("finished", "broken"))
+
+    def test_a_bad_correction_never_costs_the_facts(self):
+        from appy_memory.llm import EmptyOutput
+        for bad in ("NONE", "- The pump is broken.", "replace | 1 | x | REMOVE it", "REMOVE | 1 | nothing",
+                    EmptyOutput("nothing"), RuntimeError("a bug")):
+            with self.subTest(bad=bad):
+                self.vault.delete_proposal("rover")
+                self.vault.set_session_state(S1, 0, 0, False)
+                _, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}",
+                                        self.with_fact() + "SUMMARY: s", bad)
+                self.assertEqual((item["new_text"], item["summary"]), (self.with_fact(), "s"))
+
+    def test_a_rejected_rewrite_still_gets_its_correction(self):
+        stats, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}", "no note at all",
+                                    self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed)
+        self.assertIn("lost the title line", self.log)
+
+    def test_when_both_fail_the_rewrite_s_reason_is_reported(self):
+        stats, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}", "no note at all", "NONE")
+        self.assertIsNone(item)
+        self.assertEqual(stats["rejected"], ["rover: lost the title line"])
+
+    def test_two_notes_with_the_same_stale_line_are_both_corrected(self):
+        self.vault.remember("The pump is finished.", "garden", "s0")
+        self.vault.remember("The pump is not broken.", "shed", "s0")  # has all the new words
+        self.run_with(f"rover: {BROKEN}\ngarden: {BROKEN}", self.BOTH, self.BOTH)
+        for slug in ("rover", "garden"):
+            self.assertIn("- The pump is broken.\n", self.vault.proposal(slug)["new_text"])
+            self.assertNotIn("finished", self.vault.proposal(slug)["new_text"])
+
+    def crash(self, *responses):
+        """One run that ends with the model gone."""
+        self.llm.responses = list(responses)
+        with self.assertRaises(LLMError) as ctx, redirect_stdout(io.StringIO()):
+            self.c.run_pending()
+        self.assertEqual(self.llm.responses, [])
+        return ctx.exception
+
+    def test_a_correction_that_keeps_crashing_the_model_is_left_out(self):
+        # LM Studio's next answer after a crash is "The model has crashed", which doesn't
+        # count: going on to the next note hid the crash that did, and it retried forever
+        from appy_memory.llm import ModelCrashed
+        suit = self.vault.note_text("mark-i-suit") + "- The suit is named Bob.\n"
+        route_all = f"rover: {self.FACT}\nrover: {BROKEN}\nmark-i-suit: The suit is named Bob."
+        rewritten = self.with_fact() + "SUMMARY: s"
+        for tries in (1, 2):
+            exc = self.crash(route_all, rewritten, ModelCrashed("fatal exception: OutOfMemory"))
+            self.assertTrue(exc.counts)
+            self.assertEqual(self.c._crashes, {(S1, 0): tries})
+            self.assertIsNone(self.vault.proposal("rover"))  # nothing saved before the retry
+            self.crash(ModelCrashed("The model has crashed without additional information."))
+            self.assertEqual(self.c._crashes, {(S1, 0): tries})
+        stats, item = self.run_with(route_all, rewritten, suit + "SUMMARY: s")
+        self.assertEqual(item["new_text"], self.with_fact())
+        self.assertNotIn("fixes", item)
+        self.assertEqual(self.vault.proposal("mark-i-suit")["new_text"], suit)
+        self.assertEqual(stats["rejected"], ["rover: correction left out after 2 crashes"])
+        self.assertEqual(self.vault.sessions_to_consolidate(), [])
+
+    def test_only_a_correction_that_keeps_crashing_ends_too(self):
+        from appy_memory.llm import ModelCrashed
+        for _ in range(2):
+            self.crash(f"rover: {BROKEN}", ModelCrashed("OutOfMemory"))
+        _, item = self.run_with(f"rover: {BROKEN}")
+        self.assertIsNone(item)
+        self.assertEqual(self.vault.sessions_to_consolidate(), [])
+
+    def test_a_retry_after_a_correction_failed_leaves_one_copy_of_a_fact(self):
+        self.crash(f"rover: {self.FACT}\nrover: {BROKEN}", self.with_fact() + "SUMMARY: s",
+                   LLMError("away"))
+        self.assertIsNone(self.vault.proposal("rover"))
+        again = "Tudor named his rover for the family dog."
+        _, item = self.run_with(f"rover: {again}\nrover: {BROKEN}",
+                                self.note + f"- {again}\nSUMMARY: s", self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed + f"- {again}\n")
+        self.assertEqual(item["facts"], {f"{S1}/0": [again]})
+
+    def test_a_window_stored_twice_keeps_what_it_had(self):
+        def save(**kw):
+            return self.vault.save_proposal("rover", "Rover", self.note, "s", S1, 0, **kw)
+        save(facts=["a", "b"], fixes=["x"])
+        item = save(facts=["b", "c"], fixes=["y", "x"])
+        self.assertEqual((item["facts"], item["fixes"]),
+                         ({f"{S1}/0": ["a", "b", "c"]}, {f"{S1}/0": ["x", "y"]}))
+        self.assertEqual(save()["facts"], {f"{S1}/0": ["a", "b", "c"]})
+
+    def test_a_redo_whose_correction_keeps_crashing_keeps_the_facts(self):
+        from appy_memory.llm import ModelCrashed
+        self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}", self.with_fact() + "SUMMARY: s",
+                      self.BOTH)
+        self.vault.mark_stale("rover")
+        rewritten = self.with_fact() + "SUMMARY: s"
+        for _ in range(2):
+            self.llm.responses = [rewritten, ModelCrashed("OutOfMemory")]
+            with redirect_stdout(io.StringIO()), self.assertRaises(LLMError):
+                self.c.refresh("rover")
+        self.llm.responses = [rewritten]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "updated")
+        self.assertEqual(self.vault.proposal("rover")["new_text"], self.with_fact())
+
+    def test_a_redo_that_succeeds_forgets_its_crashes(self):
+        from appy_memory.llm import ModelCrashed
+        self.run_with(f"rover: {BROKEN}", self.BOTH)
+        for _ in range(3):  # one crash each time never adds up to leaving the correction out
+            self.vault.mark_stale("rover")
+            self.llm.responses = [ModelCrashed("OutOfMemory")]
+            with redirect_stdout(io.StringIO()), self.assertRaises(LLMError):
+                self.c.refresh("rover")
+            self.assertEqual(self.c._crashes, {("rover", S1, 0): 1})
+            self.llm.responses = [self.BOTH]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(self.c.refresh("rover"), "updated")
+            self.assertEqual(self.c._crashes, {})
+        self.assertEqual(self.vault.proposal("rover")["new_text"], self.fixed)
+
+    def test_a_redo_with_only_a_crashing_correction_ends(self):
+        from appy_memory.llm import ModelCrashed
+        self.run_with(f"rover: {BROKEN}", self.BOTH)
+        self.vault.mark_stale("rover")
+        for _ in range(2):
+            self.llm.responses = [ModelCrashed("OutOfMemory")]
+            with redirect_stdout(io.StringIO()), self.assertRaises(LLMError):
+                self.c.refresh("rover")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "deleted")
+
+    def test_without_journal_news_the_calls_are_the_same_as_before(self):
+        (self.root / "logs" / f"{S1}.jsonl").write_bytes(
+            log_bytes(("the pump broke, and it's named after a dog", "Noted.")))
+        self.run_with(f"rover: {self.FACT}", self.with_fact() + "SUMMARY: s")
+        self.assertEqual(len(self.llm.calls), 2)
+        self.assertNotIn("fixes", self.vault.proposal("rover"))
+
+    def test_other_notes_aren_t_told_about_one_with_only_news(self):
+        self.run_with(f"rover: {BROKEN}\nmark-i-suit: The suit is named Bob.",
+                      self.vault.note_text("mark-i-suit") + "- The suit is named Bob.\nSUMMARY: s",
+                      "NONE")
+        self.assertNotIn("rover", self.llm.prompt(1).split("CONVERSATION:")[0].lower())
+
+    def test_a_proposal_from_before_corrections_still_loads(self):
+        self.run_with(f"rover: {BROKEN}", self.BOTH)
+        path = self.root / "pending" / "rover.json"
+        item = json.loads(path.read_text(encoding="utf-8"))
+        del item["fixes"]
+        item["facts"] = {f"{S1}/0": [BROKEN]}
+        path.write_text(json.dumps(item), encoding="utf-8")
+        self.vault.mark_stale("rover")
+        self.llm.responses = [self.fixed + "SUMMARY: r"]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "updated")
+        self.assertNotIn("fixes", self.vault.proposal("rover"))
 
 
 if __name__ == "__main__":

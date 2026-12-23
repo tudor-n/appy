@@ -501,7 +501,8 @@ class Lite:
         if line := startup.version_line(self.version):
             prompt += "\n\n" + line
         if self.desk:
-            prompt += "\n\n" + projects_block(self.desk.projects())
+            news = self.desk.news(self.now().date()) if projects else {}  # the Mac away: not asked
+            prompt += "\n\n" + projects_block(self.desk.projects(), news)
         self._prompt = prompt
         self._say_why()
         # new ones each time: what was attached in an earlier stint may have changed since

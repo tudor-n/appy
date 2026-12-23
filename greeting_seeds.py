@@ -100,6 +100,21 @@ def _ago(day: date, today: date) -> str:
     return "today" if n <= 0 else "yesterday" if n == 1 else f"{n} days ago"
 
 
+def journal_entries(text: str):
+    """(day, entry) for each line of a journal as the desk gives it, under its "## day"."""
+    day = None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            try:
+                day = date.fromisoformat(line[3:].strip())
+            except ValueError:
+                day = None
+            continue
+        entry = line[2:].strip() if line.startswith("- ") else ""
+        if entry and day is not None:
+            yield day, entry
+
+
 def journal_seeds(desk, today: date) -> list[Seed]:
     """Recent journal entries (what he got done lately) from projects changed lately."""
     if desk is None:
@@ -111,16 +126,8 @@ def journal_seeds(desk, today: date) -> list[Seed]:
         if not slug or (changed and _days_before(changed, today) > JOURNAL_DAYS):
             continue
         data = json.loads(desk.client.read(slug, "journal"))
-        day = None
-        for line in str(data.get("text") or "").splitlines():
-            if line.startswith("## "):
-                try:
-                    day = date.fromisoformat(line[3:].strip())
-                except ValueError:
-                    day = None
-                continue
-            entry = line[2:].strip() if line.startswith("- ") else ""
-            if (not entry or day is None or (today - day).days > JOURNAL_DAYS
+        for day, entry in journal_entries(str(data.get("text") or "")):
+            if ((today - day).days > JOURNAL_DAYS
                     or entry.lower().startswith("spec:") or _TODO.search(entry)):
                 continue
             seeds.append(Seed(f"journal:{slug}:{entry.lower()}",

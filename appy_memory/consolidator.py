@@ -3,6 +3,8 @@
 For each window of a session's transcript:
   1. route:   which notes (if any) does this conversation add durable facts to?  (JSON)
   2. rewrite: each routed note in full, with the new facts folded in.             (markdown)
+  3. correct: news filed in a project's journal stays out of memory, but may replace or
+     remove a line of its note that it shows is no longer true.               (line edits)
 Code checks every rewrite (title and gist kept, bullets only, under the cap, actually
 changed) and stores it in pending/<slug>.json for the user to accept in the overlay.
 Nothing here writes memory/ itself.
@@ -14,10 +16,12 @@ import re
 from pathlib import Path
 
 from .llm import LLM, BadRequest, EmptyOutput, LLMError, ModelCrashed
-from .vault import (_SLUG, CORE, CORE_CAP, NOTE_CAP, NoteFormatError, VaultError, _gist,
-                    _match_key, _one_line, check_lines, check_note, estimate_tokens)
+from .vault import (_SLUG, CORE, CORE_CAP, GIST_CHARS, MAX_FACT_CHARS, NOTE_CAP, NoteFormatError,
+                    VaultError, _gist, _match_key, _one_line, check_lines, check_note,
+                    estimate_tokens)
 
 MAX_ROUTED = 3
+MAX_EDITS = 2  # lines one piece of journal news may correct in a note
 MAX_REFRESHES = 3  # redos in a row for a proposal whose note keeps changing
 # Tries for a window that crashes LM Studio (e.g. out of GPU memory) before it's skipped,
 # so one window the Mac can't handle doesn't hold up every later session forever
@@ -200,21 +204,97 @@ def _dump(path: Path | None, prompt: str, outputs: list[str]) -> None:
 
 # desk_add calls in a window: `A called desk_add({"kind": ..., "text": "..."` (the args may be cut
 # short, so the text is pulled out with a regex, not json.loads)
-_DESK_ADD = re.compile(r'A called desk_add\((.*)')
+# Only a transcript line of its own is a call: a message or a result may quote one
+_DESK_ADD = re.compile(r'\[[\d:-]{5}\] A called desk_add\((.*)')
 # (no closing quote needed: a call the transcript cut short still counts, up to the cut)
 _DESK_TEXT = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)')
+_DESK_KIND = re.compile(r'"kind"\s*:\s*"(\w+)"')
+_DESK_PROJECT = re.compile(r'"project"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _unescaped(text: str) -> str:
+    """The inside of a JSON string, also one that was cut short."""
+    try:
+        return json.loads(f'"{text}"', strict=False)
+    except ValueError:
+        return re.sub(r'\\(["\\n])', lambda e: "\n" if e[1] == "n" else e[1], text)
+
+
+def _desk_calls(window: str) -> list[tuple[str, str, str, str]]:
+    """(kind, text, project, result) of every desk_add call the live model made in this
+    window; "" for what isn't shown. The result is the start of its JSON."""
+    out = []
+    lines = window.splitlines()
+    for line, after in zip(lines, lines[1:] + [""]):
+        m = _DESK_ADD.match(line)
+        t = _DESK_TEXT.search(m.group(1)) if m else None
+        if t:
+            kind, project = _DESK_KIND.search(m.group(1)), _DESK_PROJECT.search(m.group(1))
+            out.append((kind.group(1) if kind else "",
+                        _unescaped(re.sub(r"…\)?$", "", t.group(1))),
+                        _unescaped(project.group(1)) if project else "",
+                        after[len("  -> "):] if after.startswith("  -> ") else ""))
+    return out
+
+
+def desk_adds(window: str) -> list[tuple[str, str]]:
+    """(kind, text) of every desk_add call in this window."""
+    return [(kind, text) for kind, text, _, _ in _desk_calls(window)]
 
 
 def desk_texts(window: str) -> list[str]:
     """The text of every desk_add call the live model made in this window."""
-    out = []
-    for line in window.splitlines():
-        m = _DESK_ADD.search(line)
-        t = _DESK_TEXT.search(m.group(1)) if m else None
-        if t:
-            text = re.sub(r"…\)?$", "", t.group(1))
-            out.append(re.sub(r'\\(["\\n])', lambda e: "\n" if e[1] == "n" else e[1], text))
-    return out
+    return [text for _, text in desk_adds(window)]
+
+
+def _entries(text: str) -> list[str]:
+    """A journal text's entries, one per line, without its spec changes ("spec: ...")."""
+    lines = (_one_line(l) for l in re.split(r"\n|\\n", text))
+    return [l for l in lines if l and not l.casefold().startswith("spec:")]
+
+
+def _says(filed: str, fact: str, slug: str) -> bool:
+    """Whether the filed line already says all of `fact` (the project's name aside), and
+    neither denies what the other says."""
+    said, words = _words(filed), _words(fact) - _words(slug)
+    denies = {"not", "no", "never", "isnt", "doesnt", "cant", "wont", "wasnt", "didnt"}
+    return words <= said and words & denies == said & denies
+
+
+def journal_news(window: str, existing: set[str]) -> dict[str, list[str]]:
+    """What was filed in projects' journals in this window, oldest first, by the slug of the
+    note about that project, if there is one. Only what the desk's answer says went into a
+    journal; the project is the one it names, else the one in the call. Code reads it because
+    the routing model leaves out what's in the desk."""
+    news: dict[str, list[str]] = {}
+    for _, text, project, result in _desk_calls(window):
+        filed_as = _DESK_KIND.search(result)  # an error has none
+        if not filed_as or filed_as.group(1) != "journal":
+            continue
+        named = _DESK_PROJECT.search(result)
+        slugs = [re.sub(r"[^a-z0-9]+", "-", p.lower()).strip("-")
+                 for p in (named.group(1) if named else "", project)]
+        slug = next((s for s in slugs if s in existing and s not in (CORE, "general")), None)
+        if slug is None:
+            continue
+        lines = news.setdefault(slug, [])
+        for entry in _entries(text):
+            # said again: it counts where it was said last ("broke", "fixed", "broke")
+            lines[:] = [l for l in lines if _match_key(l) != _match_key(entry)] + [entry]
+    return {slug: lines for slug, lines in news.items() if lines}
+
+
+def _with_news(notes: list[dict], news: dict[str, list[str]]) -> list[dict]:
+    """route's notes with the journal news in their fixes; a note with only news comes last.
+    What route adds goes before the filed lines: when it was said isn't known, and the last
+    line counts most."""
+    out = {n["slug"]: n for n in notes}
+    for slug, lines in news.items():
+        note = out.setdefault(slug, {"slug": slug, "new": False, "facts": [], "fixes": [],
+                                     "title": slug.replace("-", " ").capitalize()})
+        note["fixes"] = [f for f in note["fixes"]
+                         if not any(_says(l, f, slug) for l in lines)] + lines
+    return list(out.values())
 
 
 # A part number (MG996R, KA3005P), a version (v4), a dotted number (4.2, 1.3) or a number
@@ -232,10 +312,30 @@ _REASON = re.compile(r"\b(?:because|so that|so (?:he|she|it|they|tudor)|since|id
 _ROUTE_LINE = re.compile(r"^\s*(?:[-*]\s+)?`?([^`:()]+?)`?\s*(?:\(([^()]*)\))?\s*:\s*(.+?)\s*$")
 
 
+def _file(notes: dict[str, dict], key: str, slug: str, title: str, fact: str,
+          existing: set[str]) -> None:
+    """Put `fact` in `notes` under its note's `key` ("facts" or "fixes")."""
+    if slug not in notes:
+        if len(notes) == MAX_ROUTED:  # bounds the rewrites one window can cost
+            print(f"[consolidator] route: over {MAX_ROUTED} notes, dropped "
+                  f"{slug}: {fact}", flush=True)
+            return
+        if slug == CORE:
+            title = "Core"
+        elif not title:
+            title = slug.replace("-", " ").capitalize()
+        notes[slug] = {"slug": slug, "new": slug != CORE and slug not in existing,
+                       "title": title, "facts": [], "fixes": []}
+    if fact not in notes[slug][key]:
+        notes[slug][key].append(fact)
+
+
 def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
           existing: set[str], dump: Path | None = None) -> tuple[list[dict], int]:
-    """The notes this window should update, as [{slug, new, title, facts}] (at most
-    MAX_ROUTED, in the order the model named them), and tokens used."""
+    """The notes this window should update, as [{slug, new, title, facts, fixes}] (at most
+    MAX_ROUTED, in the order the model named them), and tokens used. `fixes`: facts filed in
+    a project's journal, which may only `correct` a note that exists; notes with nothing else
+    come last, so they never take a new fact's place."""
     prompt = ROUTE_PROMPT.format(index=index or "(no notes yet)", core=core or "(empty)",
                                  forgotten=_listed(forgotten), window=window)
     try:
@@ -247,7 +347,9 @@ def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
     _dump(dump, prompt, [out])
     notes: dict[str, dict] = {}
     parsed = False
-    filed = [_words(t) for t in desk_texts(window)]
+    filed = [("spec" if kind == "journal" and not _entries(t) else kind, _words(t))
+             for kind, t in desk_adds(window)]
+    fixes: list[tuple[str, str, str]] = []
     for line in out.splitlines():
         if line.strip().strip(".").upper() == "NONE":
             parsed = True
@@ -263,22 +365,15 @@ def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
         if not fact:
             continue
         fw = _words(fact)
-        if any(len(fw & dw) >= max(1, len(fw) / 2) for dw in filed):
+        kinds = {kind for kind, dw in filed if len(fw & dw) >= max(1, len(fw) / 2)}
+        if kinds == {"journal"} and (slug == CORE or slug in existing):
+            fixes.append((slug, title, fact))
+        elif kinds:
             print(f"[consolidator] route: already in the desk, dropped {slug}: {fact}", flush=True)
-            continue
-        if slug not in notes:
-            if len(notes) == MAX_ROUTED:  # bounds the rewrites one window can cost
-                print(f"[consolidator] route: over {MAX_ROUTED} notes, dropped "
-                      f"{slug}: {fact}", flush=True)
-                continue
-            if slug == CORE:
-                title = "Core"
-            elif not title:
-                title = slug.replace("-", " ").capitalize()
-            notes[slug] = {"slug": slug, "new": slug != CORE and slug not in existing,
-                           "title": title, "facts": []}
-        if fact not in notes[slug]["facts"]:
-            notes[slug]["facts"].append(fact)
+        else:
+            _file(notes, "facts", slug, title, fact, existing)
+    for slug, title, fact in fixes:
+        _file(notes, "fixes", slug, title, fact, existing)
     if not parsed and out.strip():
         raise Rejected("route: no fact lines in the answer")
     return list(notes.values()), tokens
@@ -486,6 +581,232 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
     return text, summary or f"updated {slug}", tokens
 
 
+CORRECT_PROMPT = """\
+You keep one note in the long-term memory of Appy, the desktop assistant of a person named \
+Tudor, true. Below are the note and some news from Tudor's project journal, in order: \
+a later one counts over an earlier one. Find the lines of the note that the news shows are no \
+longer true.
+
+Write one line per edit, exactly like this, and nothing else:
+REPLACE | <news number> | <existing line, copied exactly> | <the line as it is now>
+REMOVE | <news number> | <existing line, copied exactly>
+For example, for the news "1. The kite's tail tore off." and the line "- The kite is ready.":
+REPLACE | 1 | The kite is ready. | The kite needs a new tail.
+
+Rules:
+- Only list a line the news shows is no longer true. Don't list a line about something else, \
+or one that is still true. When unsure, leave it out.
+- Never add anything: news that contradicts no line changes nothing.
+- The new line is one short fact in the third person, without part numbers, measurements or \
+versions the old line didn't have. Never write one that is on the forgotten list.
+- The line starting with ">" is the note's description: it can be replaced (under 120 \
+characters), not removed.
+- When no line has to change, write only NONE.
+
+FORGOTTEN (never add these back):
+{forgotten}
+
+NOTE:
+{note}
+
+NEWS:
+{news}
+"""
+
+_QUOTES = " \t\r\n\"'`\u2018\u2019\u201c\u201d"
+
+
+def _bare(line: str) -> str:
+    """A line as an edit names it: without case, the leading "- " or "> ", surrounding
+    spaces and quotes, and a final full stop."""
+    text = re.sub(r"^[->]\s+", "", line.strip(_QUOTES)).strip(_QUOTES)
+    return text.removesuffix(".").strip(_QUOTES).casefold()
+
+
+# What isn't a fact but part of the answer's form, or a removal written as a replacement
+# (seen stored: "REMOVE this line", "the line as it is now", "(line removed)")
+_PROTOCOL = re.compile(r"(?:REPLACE|REMOVE|NONE)\b")
+_PLACEHOLDER = "the line as it is now"
+# One part of a sentence that only says the line went. No repetition in it: nested, it took
+# seconds on a long repeated answer, and a regex holds up the whole service
+_GONE = re.compile(r"(?:(?:the|this|that) )?(?:(?:old|existing) )?(?:(?:line|fact|it) )?"
+                   r"(?:(?:is|was|has been|should be|to be) )?(?:now )?"
+                   r"(?:removed?|deleted?|gone|outdated|obsolete"
+                   r"|no longer (?:true|valid|correct|relevant|needed|applicable|applies|the case)"
+                   r"|(?:not|isn't) true(?: any ?more)?|(?:does not|doesn't) apply(?: any ?more)?)"
+                   r"(?: (?:this|the) line)?")
+_PART_ENDS = re.compile(r"[,;.:()-]| (?:and|as|because|since|so) ")
+
+
+def _no_fact(line: str) -> bool:
+    """Whether a new line is the answer's own wording rather than a fact."""
+    text = re.sub(r"^[\W\d_]+", "", line)
+    if _PROTOCOL.match(text.replace("_", " ")):
+        return True
+    text = text.casefold().replace("\u2019", "'")
+    if text.startswith(_PLACEHOLDER):
+        return True
+    parts = [p.strip(_QUOTES + "[]{}*_!") for p in _PART_ENDS.split(text)]
+    return all(_GONE.fullmatch(p) for p in parts if p)
+
+
+def _edits(out: str, news: int) -> tuple[list[tuple[int, str, str | None]], list[str]]:
+    """The edits in correct's answer, as (news number, old line, new line or None to remove
+    it), and why its other lines are no use. News with more than MAX_EDITS gets none."""
+    found, skipped = [], []
+    for line in out.splitlines():
+        line = re.sub(r"^[-*]\s+", "", line.strip())
+        if not line or _bare(line) == "none":
+            continue
+        parts = [p.strip() for p in line.split(" | ")]
+        verb, number = parts[0].upper(), re.fullmatch(r"#?([0-9]{1,3})\.?", (parts + [""])[1])
+        if verb not in ("REPLACE", "REMOVE"):
+            skipped.append("not an edit")
+        elif len(parts) != (4 if verb == "REPLACE" else 3):
+            skipped.append("wrong number of parts")
+        elif not number or not 1 <= int(number[1]) <= news:
+            skipped.append("no such news number")
+        else:
+            found.append((int(number[1]), parts[2], parts[3] if verb == "REPLACE" else None))
+    numbers = [n for n, _, _ in found]
+    over = {n for n in numbers if numbers.count(n) > MAX_EDITS}
+    skipped += [f"more than {MAX_EDITS} edits for news {n}" for n in sorted(over)]
+    return [e for e in found if e[0] not in over], skipped
+
+
+def _values(line: str) -> set[str]:
+    """The exact values in a line, each as the whole word it is in ("MG996R", "12v")."""
+    out = set()
+    for m in _EXACT_VALUE.finditer(line):
+        end = line.find(" ", m.end())
+        word = line[line.rfind(" ", 0, m.start()) + 1:end if end >= 0 else len(line)]
+        out.add(re.sub(r"\s", "", word).strip(",.;:()\"'").casefold())
+    return out
+
+
+def correct(llm: LLM, slug: str, text: str, fixes: list[str] | tuple, dump: Path | None = None,
+            forgotten: list[str] | tuple = ()) -> tuple[str, int]:
+    """The note `text` with the lines that `fixes` (journal news) shows are no longer true
+    replaced or removed, and the tokens used. The model only names the edits; code makes
+    them, so every other line stays as it is and none is ever added. An edit that can't be
+    used is skipped, and why is logged."""
+    lines = (text or "").splitlines(keepends=True)
+    bullets = [i for i, l in enumerate(lines) if l.startswith("- ")]
+    if not bullets:
+        return text, 0
+    about = 1 if slug != CORE and len(lines) > 1 and lines[1].startswith("> ") else None
+    shown = ([about] if about is not None else []) + bullets
+    prompt = CORRECT_PROMPT.format(note="\n".join(lines[i].strip() for i in shown),
+                                   news="\n".join(f"{n}. {f}" for n, f in enumerate(fixes, 1)),
+                                   forgotten=_listed(list(forgotten)))
+    try:
+        out, tokens = llm.chat([{"role": "user", "content": prompt}], temperature=0.1,
+                               max_tokens=600)
+    except (EmptyOutput, BadRequest) as exc:
+        _dump(dump, prompt, [""])
+        raise Rejected(f"correct: {exc}")
+    _dump(dump, prompt, [out])
+    cap = CORE_CAP if slug == CORE else NOTE_CAP
+    before = [_bare(l) for l in lines]  # an edit names a line as it was, never another edit's
+    edited: set[int] = set()
+
+    def problem(old: str, new: str | None) -> str:
+        """Makes one edit, or says why it can't be used."""
+        named = old.lstrip(_QUOTES)
+        # a description often repeats a bullet: "> " names it, else it's the bullet
+        match = [i for i in bullets if before[i] == _bare(old)] if named[:2] != "> " else []
+        if not match and about is not None and named[:2] != "- " and before[about] == _bare(old):
+            match = [about]
+        if len(match) != 1:
+            return "names no line of the note" if not match else "names more than one line"
+        i = match[0]
+        if i in edited:
+            return "that line was edited already"
+        if new is None:
+            if i == about:
+                return "removes the description"
+            if sum(bool(lines[b]) for b in bullets) == 1:
+                return "removes the last line"
+            lines[i] = ""
+            edited.add(i)
+            return ""
+        new = re.sub(r"^[->]\s+", "", _one_line(new))
+        if len(new) > 1 and new[0] == new[-1] and new[0] in "\"'`" and new.count(new[0]) == 2:
+            new = new[1:-1].strip()
+        if len(new) > (GIST_CHARS if i == about else MAX_FACT_CHARS):
+            return "the new line is too long"
+        if len(new.split()) < 2 or "|" in new or new[0] in "<#>" or _no_fact(new):
+            return "the new line isn't a fact"
+        same_kind = [about] if i == about else bullets
+        if _bare(new) in {before[b] for b in same_kind} | {_bare(lines[b]) for b in same_kind}:
+            return "the note has that line already"
+        line = lines[i][:2] + new
+        if slug != CORE and _spec_line(line, set()) and not _values(line) <= _values(lines[i]):
+            return "the new line holds a new spec"
+        ending = lines[i][len(lines[i].rstrip("\r\n")):]
+        size = estimate_tokens("".join(lines[:i] + [line + ending] + lines[i + 1:]))
+        if size > cap and len(line + ending) > len(lines[i]):
+            return "the note would be over its cap"
+        lines[i] = line + ending
+        edited.add(i)
+        return ""
+
+    edits, skipped = _edits(out, len(fixes))
+    skipped += [why for why in (problem(old, new) for _, old, new in edits) if why]
+    for why in skipped:
+        print(f"[consolidator] correct {slug}: skipped an edit: {why}", flush=True)
+    return "".join(lines), tokens
+
+
+def _correction_summary(before: str, after: str) -> str:
+    """What correct changed, as one line."""
+    old, now = before.splitlines(), after.splitlines()
+    new = sorted((l for l in now if l not in old), key=lambda l: not l.startswith("- "))
+    if new:
+        return f"Corrected from the journal: {new[0][2:]}"
+    gone = [l for l in old if l not in now]
+    return f"Corrected from the journal, removed: {gone[0][2:] if gone else 'a repeated line'}"
+
+
+def update(llm: LLM, slug: str, current: str | None, title: str, window: str,
+           forgotten: list[str], facts: list[str] | tuple = (), fixes: list[str] | tuple = (),
+           dump: Path | None = None, correct_dump: Path | None = None, wait=lambda: None,
+           **focus) -> tuple[str, str, int]:
+    """The note with this window's facts in (rewrite), then corrected by its journal news
+    (correct): (new_text, summary, tokens). An unusable correction leaves what the rewrite
+    made; LLMError (the model is away) propagates from either. Rejected when nothing changes.
+    `wait` runs before the correction: he may have started talking during the rewrite."""
+    text, summaries, tokens, rejected = current, [], 0, None
+    if facts or not fixes:
+        try:
+            text, summary, tokens = rewrite(llm, slug, current, title, window, forgotten,
+                                            facts=facts, dump=dump, **focus)
+            summaries.append(summary)
+        except Rejected as exc:
+            if not fixes:
+                raise
+            rejected = exc
+            print(f"[consolidator] rewrite {slug}: {exc.reason}; only correcting", flush=True)
+    if fixes:
+        wait()
+        try:
+            corrected, used = correct(llm, slug, text or "", fixes, dump=correct_dump,
+                                      forgotten=forgotten)
+            tokens += used
+            if corrected != (text or ""):
+                summaries.append(_correction_summary(text or "", corrected))
+                text = corrected
+        except LLMError:
+            raise
+        except Exception as exc:
+            rejected = rejected or (exc if isinstance(exc, Rejected) else
+                                    Rejected(f"correct: {type(exc).__name__}"))
+            print(f"[consolidator] correct {slug} failed: {type(exc).__name__}: {exc}", flush=True)
+    if not summaries:
+        raise rejected or Rejected("no change")
+    return text, "; ".join(summaries), tokens
+
+
 class Consolidator:
     """Works through uploaded sessions that haven't been consolidated, oldest first.
 
@@ -522,6 +843,11 @@ class Consolidator:
             return False
         self._crashes[key] = self._crashes.get(key, 0) + 1
         return self._crashes[key] >= MAX_CRASHES
+
+    def _last_try(self, key) -> bool:
+        """Whether one more crash gives up on this window. Corrections are left out then, so
+        one that crashes the model doesn't take the window's new facts with it."""
+        return self._crashes.get(key, 0) >= MAX_CRASHES - 1
 
     def run_session(self, sid: str) -> dict:
         from .transcript import load_log, render_turns, windows
@@ -585,7 +911,7 @@ class Consolidator:
         if slug == CORE and current is None:
             current = ""
         title = item.get("title") or slug
-        text, summaries = current, []
+        text, summaries, done = current, [], []
         # Sources are window numbers: cut the logs the way they were cut then
         size = item.get("window_tokens") or LEGACY_WINDOW_TOKENS
         for sid, k in item.get("sources", []):
@@ -595,8 +921,15 @@ class Consolidator:
             self._wait_quiet()
             try:
                 facts = (item.get("facts") or {}).get(f"{sid}/{k}", ())
-                text, summary, _ = rewrite(self.llm, slug, text, title, wins[k], forgotten,
-                                           facts=facts)
+                fixes = (item.get("fixes") or {}).get(f"{sid}/{k}", ())
+                if fixes and self._last_try((slug, sid, k)):
+                    print(f"[consolidator] refresh {slug} ({sid} w{k}): correction left out after "
+                          f"{MAX_CRASHES - 1} crashes", flush=True)
+                    fixes = ()
+                    if not facts:
+                        continue
+                text, summary, _ = update(self.llm, slug, text, title, wins[k], forgotten,
+                                          facts=facts, fixes=fixes, wait=self._wait_quiet)
             except Rejected as exc:
                 print(f"[consolidator] refresh {slug} ({sid} w{k}): {exc.reason}", flush=True)
                 continue
@@ -607,6 +940,7 @@ class Consolidator:
                       f"{MAX_CRASHES} times; skipped", flush=True)
                 continue
             summaries.append(summary)
+            done.append((slug, sid, k))
             if slug != CORE:
                 title = text.splitlines()[0][2:].strip()
         with self.lock:
@@ -615,8 +949,8 @@ class Consolidator:
                 return "missing"  # denied (or forgotten) while it was being redone
             if now.get("updated") != item.get("updated"):
                 return "changed"  # a newer version was saved meanwhile; that one stands
-            if self.vault.note_hash(slug) != seen:
-                return "stale"  # the note changed again meanwhile: the worker redoes it
+            if self.vault.note_hash(slug) != seen or self.vault.forgotten_lines() != forgotten:
+                return "stale"  # the note changed again meanwhile, or he forgot something: redone
             if not summaries:
                 self.vault.delete_proposal(slug)
                 print(f"[consolidator] refresh {slug}: nothing new left, proposal dropped",
@@ -624,6 +958,8 @@ class Consolidator:
                 return "deleted"
             self.vault.replace_proposal(slug, title, text, "; ".join(summaries),
                                         item.get("sessions", []), item.get("sources", []))
+            for key in done:  # old crashes mustn't leave a later redo's correction out
+                self._crashes.pop(key, None)
             self._auto_commit(slug)
         print(f"[consolidator] refresh {slug}: redone against the current note", flush=True)
         return "updated"
@@ -690,16 +1026,26 @@ class Consolidator:
                                 existing, dump=self._dump(f"{sid}-w{k}-route.txt"))
         except Rejected as exc:
             stats["rejected"].append(exc.reason)
-            return
+            notes, used = [], 0  # the journal's news doesn't depend on it
         stats["tokens"] += used
+        notes = _with_news(notes, journal_news(window, existing))
         with self.lock:
             known = self._elsewhere(None)
             kept = []
+            last_try = self._last_try((sid, k))
             for note in notes:
+                if note["fixes"] and last_try:
+                    stats["rejected"].append(f"{note['slug']}: correction left out after "
+                                             f"{MAX_CRASHES - 1} crashes")
+                    note["fixes"] = []
+                    if not note["facts"]:
+                        continue
                 # a fact the memory already has (even in other words) never reaches a rewrite
                 note["facts"] = [f for f in note["facts"]
                                  if not any(_adds_nothing(f, b) for b in known)]
-                if note["facts"]:
+                # (not so for news: "the pump is not working" has every word of "the pump is
+                # working", and is what it corrects)
+                if note["facts"] or note["fixes"]:
                     kept.append(note)
                 else:
                     stats["rejected"].append(f"{note['slug']}: already in memory")
@@ -708,7 +1054,7 @@ class Consolidator:
         for note in notes:
             stats["routed"].append(note["slug"])
             others = [f"{n['slug']} \u2014 {abouts[n['slug']]}" for n in notes
-                      if n["slug"] != note["slug"]]
+                      if n["slug"] != note["slug"] and n["facts"]]
             self._note(sid, k, window, note, stats, about=abouts[note["slug"]], others=others)
 
     def _about(self, note: dict) -> str:
@@ -760,10 +1106,11 @@ class Consolidator:
                 current = ""
             self._wait_quiet()
             try:
-                text, summary, used = rewrite(
+                text, summary, used = update(
                     self.llm, slug, current, title, window, forgotten, facts=note["facts"],
-                    dump=self._dump(f"{sid}-w{k}-rewrite-{slug}.txt"), about=about,
-                    others=others, elsewhere=elsewhere)
+                    fixes=note["fixes"], dump=self._dump(f"{sid}-w{k}-rewrite-{slug}.txt"),
+                    correct_dump=self._dump(f"{sid}-w{k}-correct-{slug}.txt"),
+                    wait=self._wait_quiet, about=about, others=others, elsewhere=elsewhere)
             except Rejected as exc:
                 stats["rejected"].append(f"{slug}: {exc.reason}")
                 return
@@ -772,14 +1119,14 @@ class Consolidator:
                 title = text.splitlines()[0][2:].strip()  # may carry a casing fix
             with self.lock:
                 now = (self.vault.note_hash(slug), (self.vault.proposal(slug) or {}).get("updated"))
-                if now == seen:
+                if now == seen and self.vault.forgotten_lines() == forgotten:
                     self.vault.save_proposal(slug, title, text, summary, sid, k,
                                              window_tokens=self.window_tokens,
-                                             facts=note["facts"])
+                                             facts=note["facts"], fixes=note["fixes"])
                     stats["proposals"] += 1
                     self._auto_commit(slug)
                     return
-            # the note or its proposal changed while the model was writing: redo it once
+            # the note, its proposal or what's forgotten changed meanwhile: redo it once
         stats["rejected"].append(f"{slug}: kept changing during the rewrite")
 
 
