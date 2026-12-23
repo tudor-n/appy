@@ -96,6 +96,14 @@ class SourceTests(unittest.TestCase):
         self.assertGreater(weights["Health check passed; no damage detected from the fall"],
                            weights["Moved the sensor to the left arch"])  # wins first
 
+    def test_a_settled_journal_line_is_no_seed(self):
+        key = "journal:fifi:moved the sensor to the left arch."
+        everything = gs.journal_seeds(Desk(), TODAY)
+        self.assertIn(key, [s.key for s in everything])
+        self.assertEqual(gs.journal_seeds(Desk(), TODAY, frozenset({key})),
+                         [s for s in everything if s.key != key])
+        self.assertEqual(gs.journal_seeds(Desk(), TODAY, frozenset()), everything)
+
     def test_tasks_are_rare_and_never_reminders(self):
         seeds = gs.task_seeds(Desk())  # no agenda: read each project's tasks
         self.assertEqual(len(seeds), 1)
@@ -272,6 +280,35 @@ class PickTests(unittest.TestCase):
         for said in ("Hey Appy, turn off the lights", "hey, what's the weather?", "morning, play some jazz",
                      "turn on the lamp", "", "good", "hey what time is it", "evening plans?"):
             self.assertFalse(gs.is_greeting(said), said)
+
+
+class StartTests(unittest.TestCase):
+    """What main.py starts asks which lines are settled once per gathering."""
+
+    def gather(self, desk, settled):
+        capture_stdout(self)
+        self.addCleanup(gs.install, None)
+        s = gs.start(desk, None, lambda: json.dumps(CALM), Path(tempfile.mkdtemp()) / "s.json",
+                     today=lambda: TODAY, settled=settled)
+        self.addCleanup(s.stop)
+        self.assertTrue(s.wait_refreshed(5))
+        return {x.key for x in s._seeds}
+
+    def test_settled_lines_are_left_out(self):
+        key, asked = "journal:fifi:moved the sensor to the left arch.", []
+        self.assertIn(key, self.gather(Desk(), None))
+        got = self.gather(Desk(), lambda: asked.append(1) or frozenset({key}))
+        self.assertNotIn(key, got)
+        self.assertIn("journal:fifi:health check passed; no damage detected from the fall.", got)
+        self.assertEqual(len(asked), 1)
+
+    def test_no_desk_or_no_projects_yet_asks_nothing(self):
+        # the Mac's away: his first hello doesn't wait for one more call to time out
+        empty, asked = Desk(), []
+        empty.projects = lambda: []
+        for desk in (None, empty):
+            self.gather(desk, lambda: asked.append(1) or frozenset())
+        self.assertEqual(asked, [])
 
 
 class HelloTests(unittest.TestCase):

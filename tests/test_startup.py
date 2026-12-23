@@ -286,7 +286,9 @@ class WiringTests(unittest.TestCase):
 
         import main
         src = inspect.getsource(main.main)
-        self.assertIn('"loose_end": lambda: loose_end_topics(desk_client, date.today())', src)
+        self.assertIn("opener_topics.build(seeds, desk_view, desk_client, memory.context if memory", src)
+        # and what's settled is no greeting seed either
+        self.assertIn("settled=lambda: opener_topics.settled_keys(desk_client))", src)
         self.assertIn("presence.set_topics(topics, loose)", src)
         self.assertIn("loose.replied(user_input) if loose else", src)
 
@@ -333,7 +335,7 @@ class WiringTests(unittest.TestCase):
         import main
         source = inspect.getsource(main.main)
         for wiring in ("presence.heard_speech(", "presence.set_topics(", '["hub"].music(',
-                       "presence.devices(", "set_usb_things(", "OpenerTopics("):
+                       "presence.devices(", "set_usb_things(", "opener_topics.build("):
             self.assertIn(wiring, source)
         # a proactive line is reported back like a remark, with what Appy said
         self.assertIn('if source in REMARK_LIKE:', source)

@@ -534,7 +534,7 @@ class RunTests(unittest.TestCase):
                "prompt": "[presence] He's back; don't be too pushy.\n\n[For your greeting, a real "
                          f"thing you could mention, or not: {thing}]"}
         got = self.run_it([row], "--part", "openers", "--runs", "1")
-        first, second = self.model.requests
+        *_, first, second = self.model.requests  # after the idle pass, for the settled lines
         self.assertNotIn("tool_choice", first)
         self.assertIn("get_weather", [t["function"]["name"] for t in first["tools"]])
         self.assertEqual(last(second), NOT_ASKED_RESULT)
@@ -620,7 +620,8 @@ class RunTests(unittest.TestCase):
         self.run_it(rows, *part)
         self.assertEqual(self.header["commit"], git(self.now, "rev-parse", "HEAD"))
         self.assertEqual((self.header["arm"], self.header["model"], self.header["temperature"],
-                          self.header["features"]), ("base", "fake", 0.1, ["self_block", "news", "set_releases"]))
+                          self.header["features"]), ("base", "fake", 0.1,
+                         ["self_block", "news", "settled_keys", "set_releases"]))
         self.run_it(rows, *part, MODEL="other", refused="another model")
         self.run_it(rows, *part, TEMPERATURE="0.9", refused="another temperature")
         self.run_it([reply("a#1", "hello")], *part, refused="another dataset")
@@ -650,7 +651,7 @@ class RunTests(unittest.TestCase):
         broken = copy_checkout(self.tmp / "broken", {"self_block.py": "import not_there_at_all\n"})
         self.run_it(rows, *part, checkout=broken, refused="not_there_at_all")
         half = copy_checkout(self.tmp / "half", {
-            "presence/topics.py": "\ndef settled_keys(client):\n    return frozenset()\n"})
+            "presence/topics.py": "\ndef idea_topics(desk, today):\n    return []\n"})
         self.run_it(rows, *part, checkout=half, refused="takes no settled lines")
 
     def test_a_turn_starts_from_the_desk_as_it_was_when_it_began(self):

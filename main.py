@@ -28,8 +28,7 @@ import presence.screen as screen_pkg
 from presence.byes import Byes
 from presence.state import led_on, outlet_on, project_names, today_tasks
 from loose_ends import LooseEnds
-from presence.topics import (OpenerTopics, follow_up_topics, idea_topics, loose_end_topics,
-                             memory_topics, moment_topics)
+from presence import topics as opener_topics
 from presence.turns import READS, printer_busy, set_usb_things, usb_things
 import lab_hub as lab_hub_pkg
 import self_block
@@ -606,7 +605,8 @@ def main():
     attacher = NoteAttacher(memory, context["index"]) if memory and context else None
     # One real thing of his for the greetings (desk, memory, weather), gathered in the background
     seeds = greeting_seeds.start(desk_view, memory.context if memory else None,
-                                 lambda: tools.TOOL_MAP["get_weather"](0))
+                                 lambda: tools.TOOL_MAP["get_weather"](0),
+                                 settled=lambda: opener_topics.settled_keys(desk_client))
     titles = address.Address()  # when he says "sir"/"boss": about 1 reply in 3, chosen in code
     # What openers talk about (4.4 PR 3): journal moments and follow-ups, ideas on notes and
     # specs, memory; the cooldown is the greeting seeds' own. Only with the cameras (no remarks,
@@ -616,12 +616,7 @@ def main():
     topics = loose = None
     if presence.remarks is not None and presence.remarks.openers is not None:
         loose = LooseEnds(desk_client) if desk_client else None
-        topics = OpenerTopics(seeds, {
-            "moment": lambda: moment_topics(desk_view, date.today()),
-            "follow_up": lambda: follow_up_topics(desk_view, date.today()),
-            "idea": lambda: idea_topics(desk_view, date.today()),
-            "memory": lambda: memory_topics(memory.context() if memory else None),
-            "loose_end": lambda: loose_end_topics(desk_client, date.today())})
+        topics = opener_topics.build(seeds, desk_view, desk_client, memory.context if memory else None)
         topics.start()
         presence.set_topics(topics, loose)
     if os.getenv("APPY_DUMP_PROMPT"):  # exactly what the model gets as its system prompt

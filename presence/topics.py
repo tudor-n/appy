@@ -12,8 +12,9 @@ docs/superpowers/specs/2026-12-12-proactivity-design.md, "What an opener is abou
 Regexes, not a model, sort the lines (the spec leaves it to the builder): the greeting seeds'
 win and to-do words already work on the same journals. A thing brought up isn't brought up
 again for greeting_seeds.COOLDOWN_S, through the greeting seeds' own used-map and keys, so a
-greeting and an opener never both bring up the same thing. A source that fails (the Mac down,
-a broken journal) only adds nothing: fewer kinds rotate.
+greeting and an opener never both bring up the same thing. A line that a later one or a release
+settled (the Mac's idle pass, appy_memory/threads.py) is only still a moment. A source that fails
+(the Mac down, a broken journal) only adds nothing: fewer kinds rotate.
 """
 from __future__ import annotations
 
@@ -41,6 +42,8 @@ _CHANGE = re.compile(r"\b(glue[d]?|hot glue|replac\w+|swap\w*|switch\w*|reprint\
                      r"|fix\w*|redesign\w*|rewir\w*|upgrad\w*|install\w*|added|mounted|spacers?"
                      r"|caused by|cold joints?)\b", re.I)
 _NOT_AN_IDEA = re.compile(r"\bjv\d|\bremind", re.I)  # version lines, reminders
+# a spec line, or its heading, about what isn't there yet (beside the seeds' to-do words)
+_PLANNED = re.compile(r"\b(will|planned|later|future|roadmap)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,23 @@ def _bullets(text: str) -> list[str]:
             and line[2:].strip()]
 
 
+def settled_keys(client) -> frozenset[str]:
+    """The keys of the lines that a later line or a release settled; none with the Mac away or
+    anything broken. The Mac takes the same words in a note and in the journal, with or without
+    the full stop, as one line: here they're all of them."""
+    keys = set()
+    try:
+        for s in (client.settled() if client is not None else None) or []:
+            line = str(s["line"]).strip()
+            bare = line.rstrip(" .")
+            keys |= {gs.line_key(source, s["project"], text)
+                     for source in ("journal", "note") for text in (line, bare, bare + ".")}
+    except Exception as exc:
+        print(f"[openers] settled: {type(exc).__name__}: {exc}")
+        return frozenset()
+    return frozenset(keys)
+
+
 def _projects(desk, recent: date | None = None) -> list[tuple[str, str]]:
     """(slug, title) of each project; with `recent`, only those changed in the last
     JOURNAL_DAYS (their journals are the ones with recent lines)."""
@@ -95,7 +115,7 @@ def _journal(desk, today: date):
 
 
 def _journal_topic(kind, slug, title, day, entry) -> Topic:
-    return Topic(f"journal:{slug}:{entry.lower()}", kind,
+    return Topic(gs.line_key("journal", slug, entry), kind,
                  gs._short(f"from his {title} journal, {{ago}}: {entry}"), day)
 
 
@@ -107,6 +127,16 @@ def _notes(desk):
             yield slug, title, (text if sep else line).strip()
 
 
+def _spec_lines(desk, slug: str):
+    """(line, whether it or its heading says it's still planned) for each spec line."""
+    heading = ""
+    for line in _part(desk, slug, "spec").splitlines():
+        if line.startswith("## "):
+            heading = line
+        for text in _bullets(line):
+            yield text, any(p.search(t) for p in (_PLANNED, gs._TODO) for t in (heading, text))
+
+
 def moment_topics(desk, today: date) -> list[Topic]:
     if desk is None:
         return []
@@ -114,30 +144,33 @@ def moment_topics(desk, today: date) -> list[Topic]:
             if gs._WIN.search(line[3]) or _EVENT.search(line[3])]
 
 
-def follow_up_topics(desk, today: date) -> list[Topic]:
+def follow_up_topics(desk, today: date, settled: frozenset[str] = frozenset()) -> list[Topic]:
     if desk is None:
         return []
     topics = [_journal_topic("follow_up", *line) for line in _journal(desk, today)
               if _CHANGE.search(line[3])]
-    topics += [Topic(f"note:{slug}:{text.lower()}", "follow_up",
+    topics += [Topic(gs.line_key("note", slug, text), "follow_up",
                      gs._short(f"from his {title} notes: {text}"))
                for slug, title, text in _notes(desk)
                if text and _CHANGE.search(text) and not gs._TODO.search(text)]
-    return topics
+    return [t for t in topics if t.key not in settled]
 
 
-def idea_topics(desk, today: date) -> list[Topic]:
+def idea_topics(desk, today: date, settled: frozenset[str] = frozenset()) -> list[Topic]:
     if desk is None:
         return []
-    lines = [(slug, title, "notes", text) for slug, title, text in _notes(desk)]
+    lines = [(slug, title, "notes", text) for slug, title, text in _notes(desk)
+             if gs.line_key("note", slug, text) not in settled]
     for slug, title in _projects(desk):
-        lines += [(slug, title, "spec", text) for text in _bullets(_part(desk, slug, "spec"))]
+        # Said to be there: Appy asked about finished parts as if they were still to be built
+        lines += [(slug, title, "spec" if planned else "spec (how it is today, already in place)", text)
+                  for text, planned in _spec_lines(desk, slug)]
     return [Topic(f"idea:{slug}:{text.lower()}", "idea", gs._short(f"from his {title} {part}: {text}"))
             for slug, title, part, text in lines
             if text and not _CHANGE.search(text) and not _NOT_AN_IDEA.search(text)]
 
 
-def loose_end_topics(client, today: date) -> list[Topic]:
+def loose_end_topics(client, today: date, settled: frozenset[str] = frozenset()) -> list[Topic]:
     """The Mac's loose ends (appy_memory/threads.py, 4.4 PR 4): an open task, or a note or journal
     line nothing later resolved. One asked on the Mac within the cooldown (by another laptop,
     or before a restart lost the seeds) is left alone."""
@@ -160,7 +193,9 @@ def loose_end_topics(client, today: date) -> list[Topic]:
             text = f"an open task in his {project} project: '{line}'"
             day, aliases = None, (source,)  # greeting_seeds.task_seeds' key
         else:
-            aliases = (f"{source}:{slug}:{line.lower()}",)  # a journal moment / note follow-up
+            aliases = (gs.line_key(source, slug, line),)  # a journal moment / note follow-up
+            if aliases[0] in settled:
+                continue
             text = f"from his {project} {t.get('source')}, {{ago}}: '{line}'"
             try:
                 day = date.fromisoformat(str(t.get("date")))
@@ -186,12 +221,15 @@ def memory_topics(context: dict | None) -> list[Topic]:
 class OpenerTopics:
     """What each opener kind has to talk about, gathered in the background; pick() hands out one
     thing not brought up within greeting_seeds.COOLDOWN_S (through `seeds`, the greeting
-    seeds' cooldown; without them, one of its own)."""
+    seeds' cooldown; without them, one of its own). `ask_settled` gives the keys of the settled
+    lines, asked once at the start of each refresh: `settled`, for the sources."""
 
     def __init__(self, seeds: gs.GreetingSeeds | None,
                  sources: dict[str, Callable[[], list[Topic]]],
                  today: Callable[[], date] = date.today, rng: random.Random | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 ask_settled: Callable[[], frozenset[str]] = frozenset):
+        self._ask_settled, self.settled = ask_settled, frozenset()
         self._seeds, self._sources, self._today = seeds, sources, today
         self._rng, self._clock = rng or random.Random(), clock
         self._lock = threading.Lock()
@@ -200,6 +238,7 @@ class OpenerTopics:
         self._stop = threading.Event()
 
     def refresh(self) -> None:
+        self.settled = self._ask_settled()
         topics: list[Topic] = []
         for kind, source in self._sources.items():
             try:
@@ -255,3 +294,17 @@ class OpenerTopics:
         if self._seeds is not None:
             return self._seeds.is_fresh(key)
         return self._clock() - self._own_used.get(key, -gs.COOLDOWN_S) >= gs.COOLDOWN_S
+
+
+def build(seeds: gs.GreetingSeeds | None, desk, client, memory_context: Callable[[], dict | None] | None,
+          today: Callable[[], date] = date.today) -> OpenerTopics:
+    """What Appy's openers talk about, from his desk (a DeskView and its DeskClient, or None) and
+    long-term memory (its `context` method, or None). Not started yet."""
+    topics = OpenerTopics(seeds, {
+        "moment": lambda: moment_topics(desk, today()),
+        "follow_up": lambda: follow_up_topics(desk, today(), topics.settled),
+        "idea": lambda: idea_topics(desk, today(), topics.settled),
+        "memory": lambda: memory_topics(memory_context() if memory_context else None),
+        "loose_end": lambda: loose_end_topics(client, today(), topics.settled)},
+        today=today, ask_settled=lambda: settled_keys(client))
+    return topics

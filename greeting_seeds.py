@@ -100,6 +100,11 @@ def _ago(day: date, today: date) -> str:
     return "today" if n <= 0 else "yesterday" if n == 1 else f"{n} days ago"
 
 
+def line_key(source: str, slug: str, line: str) -> str:
+    """The key of a project's "journal" or "note" line, for the cooldown and for what's settled."""
+    return f"{source}:{slug}:{' '.join(line.split()).lower()}"
+
+
 def journal_entries(text: str):
     """(day, entry) for each line of a journal as the desk gives it, under its "## day"."""
     day = None
@@ -115,8 +120,9 @@ def journal_entries(text: str):
             yield day, entry
 
 
-def journal_seeds(desk, today: date) -> list[Seed]:
-    """Recent journal entries (what he got done lately) from projects changed lately."""
+def journal_seeds(desk, today: date, settled: frozenset[str] = frozenset()) -> list[Seed]:
+    """Recent journal entries (what he got done lately) from projects changed lately, without
+    the `settled` ones (presence.topics.settled_keys)."""
     if desk is None:
         return []
     seeds = []
@@ -130,7 +136,10 @@ def journal_seeds(desk, today: date) -> list[Seed]:
             if ((today - day).days > JOURNAL_DAYS
                     or entry.lower().startswith("spec:") or _TODO.search(entry)):
                 continue
-            seeds.append(Seed(f"journal:{slug}:{entry.lower()}",
+            key = line_key("journal", slug, entry)
+            if key in settled:
+                continue
+            seeds.append(Seed(key,
                               _short(f"from his {title} journal, {{ago}}: {entry}"),
                               JOURNAL_WEIGHT if _WIN.search(entry) else JOURNAL_WEIGHT / 2, day=day))
     return seeds
@@ -433,12 +442,16 @@ def fill_later(text: str, wait_s: float = LATER_WAIT_S) -> str:
 
 
 def start(desk, memory_context: Callable[[], dict | None] | None, get_weather: Callable[[], str],
-          state_file: Path = STATE_FILE, today: Callable[[], date] = date.today) -> GreetingSeeds:
+          state_file: Path = STATE_FILE, today: Callable[[], date] = date.today,
+          settled: Callable[[], frozenset[str]] | None = None) -> GreetingSeeds:
     """The seeds from Appy's desk (a DeskView, or None), long-term memory (its `context`
     method, read afresh at each gathering, or None) and the weather, installed for presence's
-    hello and gathered in the background from now on."""
+    hello and gathered in the background from now on. `settled` gives the keys of the settled
+    lines, asked once per gathering."""
     def journal():
-        return journal_seeds(desk, today())
+        # Not without projects: with the Mac away, the first hello would wait for one more timeout
+        ask = settled is not None and desk is not None and desk.projects()
+        return journal_seeds(desk, today(), settled() if ask else frozenset())
 
     def tasks():
         return task_seeds(desk)

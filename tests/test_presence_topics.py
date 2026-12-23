@@ -249,5 +249,131 @@ class LooseEndTopicsTests(unittest.TestCase):
         self.assertEqual(picked.key, "thread:aaa")
 
 
+class RoverClient:
+    """An invented desk whose Mac says which lines are settled."""
+
+    LONG = "The charging dock should sit by the window " + "so the cable reaches the outlet " * 8 + "."
+    PARTS = {
+        "journal": "## 2026-12-10\n- Swapped the left wheel and the first lap worked.\n"
+                   "- Installed the bumper.",
+        "notes": "- 2026-12-05 · A camera mast would be nice.\n- 2026-12-04 · Glued the  antenna on.\n"
+                 f"- 2026-12-03 · {LONG}\n- 2026-12-02 · A second seat would be nice.",
+        "spec": "# Rover\n- Wheels: TPU\n- Arm: will be aluminium\n- Lidar: planned\n"
+                "- Later: a trailer\n## Roadmap\n- Mast: carbon"}
+    WIN = "Swapped the left wheel and the first lap worked."
+
+    def __init__(self, settled=None, threads=()):
+        self.answer, self.loose, self.asked = settled, list(threads), 0
+
+    def read(self, project, part):
+        return json.dumps({"text": self.PARTS[part]})
+
+    def settled(self):
+        self.asked += 1
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+    def threads(self):
+        return self.loose
+
+
+class RoverDesk:
+    def __init__(self, client):
+        self.client = client
+
+    def projects(self):
+        return [{"slug": "rover", "title": "Rover", "changed": "2026-12-10"}]
+
+
+def settled(source, line, project="rover"):
+    return {"project": project, "source": source, "line": line, "evidence": "Done.",
+            "evidence_source": "journal"}
+
+
+class SettledTests(unittest.TestCase):
+    """What a later line or a release settled isn't brought up as if it were still to come."""
+
+    THREADS = [{"id": "aaa", "project": "rover", "source": "note", "date": "2026-12-05",
+                "line": "A camera mast would be nice.", "status": "open"}]
+
+    def everything(self, client):
+        desk, keys = RoverDesk(client), tp.settled_keys(client)
+        return (tp.moment_topics(desk, TODAY) + tp.follow_up_topics(desk, TODAY, keys)
+                + tp.idea_topics(desk, TODAY, keys) + tp.loose_end_topics(client, TODAY, keys))
+
+    def found(self, *lines):
+        return self.everything(RoverClient(list(lines), self.THREADS))
+
+    def test_the_keys_are_the_topics_own(self):
+        keys = tp.settled_keys(RoverClient([settled("journal", "Installed the bumper."),
+                                            settled("note", "Glued the  antenna on.")]))
+        self.assertLessEqual({"journal:rover:installed the bumper.", "note:rover:glued the antenna on."}, keys)
+        topics = {t.key for t in tp.follow_up_topics(RoverDesk(RoverClient()), TODAY)}
+        self.assertEqual(len(topics & keys), 2)
+
+    def test_a_settled_note_is_no_idea_follow_up_or_loose_end(self):
+        found = self.found(settled("note", "A camera mast would be nice."),
+                           settled("note", "Glued the antenna on."))
+        self.assertFalse(has(found, "camera mast"))
+        self.assertFalse(has(found, "antenna"))
+        self.assertTrue(has(found, "second seat"))
+        self.assertEqual([t for t in found if t.kind == "loose_end"], [])
+
+    def test_a_settled_win_is_still_a_moment(self):
+        found = self.found(settled("journal", RoverClient.WIN))
+        self.assertEqual([t.kind for t in found if "left wheel" in t.text], ["moment"])
+        self.assertEqual([t.kind for t in self.found() if "left wheel" in t.text], ["moment", "follow_up"])
+
+    def test_a_line_too_long_to_say_whole_is_known(self):
+        self.assertTrue(has(self.found(), "charging dock"))
+        self.assertFalse(has(self.found(settled("note", RoverClient.LONG)), "charging dock"))
+
+    def test_a_line_written_twice_is_settled_in_both(self):
+        # the Mac takes the same words in the notes and the journal, with or without the full
+        # stop, as one line, and gives one of them
+        for source, line in (("note", "Installed the bumper."), ("journal", "installed the bumper")):
+            self.assertFalse(has(self.found(settled(source, line)), "bumper"), line)
+
+    def test_another_projects_line_is_left_alone(self):
+        self.assertTrue(has(self.found(settled("note", "A camera mast would be nice.", "boat")), "camera mast"))
+
+    def test_mac_away_none_settled_or_broken_changes_nothing(self):
+        capture_stdout(self)
+        plain = RoverDesk(RoverClient())
+        today = (tp.moment_topics(plain, TODAY) + tp.follow_up_topics(plain, TODAY)
+                 + tp.idea_topics(plain, TODAY) + tp.loose_end_topics(RoverClient(None, self.THREADS), TODAY))
+        self.assertEqual({t.kind for t in today}, {"moment", "follow_up", "idea", "loose_end"})
+        for answer in (None, [], OSError("down"), ["odd"]):
+            self.assertEqual(self.everything(RoverClient(answer, self.THREADS)), today, answer)
+        self.assertEqual(tp.settled_keys(None), frozenset())
+
+    def test_a_spec_line_is_how_it_is_today(self):
+        ideas = texts(tp.idea_topics(RoverDesk(RoverClient()), TODAY))
+        self.assertIn("from his Rover spec (how it is today, already in place): Wheels: TPU", ideas)
+        for planned in ("Arm: will be aluminium", "Lidar: planned", "Later: a trailer",
+                        "Mast: carbon"):  # its heading says so
+            self.assertIn(f"from his Rover spec: {planned}", ideas)
+        self.assertIn("from his Rover notes: A second seat would be nice", ideas)
+
+    def test_a_refresh_asks_once_and_the_next_one_again(self):
+        client = RoverClient([settled("note", "A camera mast would be nice.")], self.THREADS)
+        topics = tp.build(None, RoverDesk(client), client, lambda: {"core": "- He likes tea."},
+                          today=lambda: TODAY)
+        self.assertEqual(client.asked, 0)
+        topics.refresh()
+        self.assertEqual(client.asked, 1)
+        self.assertEqual(sorted(topics.kinds()), ["follow_up", "idea", "memory", "moment"])
+        client.answer = None  # the Mac's away: as without settled lines
+        topics.refresh()
+        self.assertEqual(client.asked, 2)
+        self.assertIn("loose_end", topics.kinds())
+
+    def test_no_desk_and_no_memory_is_nothing(self):
+        topics = tp.build(None, None, None, None, today=lambda: TODAY)
+        topics.refresh()
+        self.assertEqual(topics.kinds(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
