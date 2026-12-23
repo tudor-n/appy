@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.25
+- You know what you are and where you run: the workstation, the Mac mini and the lab board, and what you do without being asked. You no longer call finished parts of yourself plans. The lite you knows it too.
+
 ## jv4.7.24
 - You know each project's latest journal news from the first message, also when Tudor doesn't name the project.
 - When the journal says something broke or got finished, your memory note about it is corrected too. Tudor still approves the change, unless auto-approve is on.
