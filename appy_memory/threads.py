@@ -40,6 +40,7 @@ INPUT_CAP = 24000    # characters of one project the model reads (~6k tokens; Ge
 SETTLED_TOKENS = 2000  # each answer copies two lines, and a release line can be long
 VERDICT_TOKENS = 90
 EVIDENCE_TRIES = 3   # pieces of evidence checked for one line
+CALL_TRIES = 3       # passes a check may fail in before its pair counts as not settled
 RELEASES_FOR = ("appy", "smart-board")  # the projects whose features the release notes describe
 RELEASES_CAP = 16000  # characters of release notes kept, the newest
 MAX_VERSION = 40      # characters of a version
@@ -222,8 +223,10 @@ def _all_said(notes_text: str, journal_text: str) -> Dict[str, List[Said]]:
     said: Dict[str, List[Said]] = {}
     for nth, n in enumerate(reversed(df.parse_notes(notes_text))):  # oldest first
         said.setdefault(_norm(n["text"]), []).append((n["date"], "note", nth))
-    for day in df.parse_journal(journal_text):
-        for nth, entry in enumerate(day["entries"]):
+    places: Dict[str, int] = {}  # a day can have more than one heading
+    for day in df.parse_journal(journal_text):  # one day's headings stay in the file's order
+        for entry in day["entries"]:
+            nth = places[day["date"]] = places.get(day["date"], 0) + 1
             said.setdefault(_norm(entry), []).append((day["date"], "journal", nth))
     return said
 
@@ -312,28 +315,9 @@ def _pair(claim: dict) -> Tuple[str, str]:
     return _norm(claim["line"]), _norm(claim["evidence"])
 
 
-def _wording() -> str:
-    """Which VERDICT_PROMPT confirmed a settled line: another wording judges it again."""
-    return hashlib.sha1(VERDICT_PROMPT.encode("utf-8")).hexdigest()[:10]
-
-
-def confirmed(claims: List[dict], old: List[dict], ask: Callable[[str, str, int], str]) -> List[dict]:
-    """The `claims` VERDICT_PROMPT finds the same thing, at most one per line, each asked about on
-    its own. One already among the `old` settled lines isn't asked about again."""
-    wording = _wording()
-    known = {_pair(s) for s in old if s.get("by") == wording}
-    by_line: Dict[str, Dict[Tuple[str, str], dict]] = {}
-    for c in claims:
-        by_line.setdefault(_norm(c["line"]), {}).setdefault(_pair(c), c)
-    found = []
-    for pairs in by_line.values():
-        for pair in sorted(pairs, key=lambda p: p not in known)[:EVIDENCE_TRIES]:
-            c = pairs[pair]
-            if pair in known or parse_verdict(ask(
-                    VERDICT_PROMPT, f"NOTE: {c['line']}\nLATER: {c['evidence']}", VERDICT_TOKENS)) == "SAME":
-                found.append({**c, "by": wording})
-                break
-    return found
+def _verdict_key(pair: Tuple[str, str]) -> str:
+    """A pair under this wording of the check: another wording judges it again."""
+    return hashlib.sha1("\n".join((VERDICT_PROMPT,) + pair).encode("utf-8")).hexdigest()[:16]
 
 
 def parse_answer(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]],
@@ -373,8 +357,8 @@ class Threads:
     """The pass and its state. Per thread id the Mac keeps `marks` (asked_at, dismissed,
     first_seen, seen_at) whether or not the latest pass found it (4.4 PR 4 review: a dismissed
     thread came back when one pass left it out); per project a hash of what the model read, so
-    an unchanged project isn't asked again. Beside them the settled lines, and the newest release
-    notes it was sent."""
+    an unchanged project isn't asked again. Beside them the settled lines, every verdict on a
+    pair (so it's asked about once), and the newest release notes it was sent."""
 
     def __init__(self, desk, llm, path: Path, idle_seconds: float,
                  last_activity: Callable[[], float], clock: Callable[[], float] = time.time,
@@ -391,6 +375,8 @@ class Threads:
         self._marks: Dict[str, dict] = state.get("marks") or {}
         self._hashes: Dict[str, str] = state.get("hashes") or {}
         self._settled: List[dict] = state.get("settled") or []
+        # slug -> _verdict_key -> {line, evidence, verdict (None: only failed so far), failed}
+        self._verdicts: Dict[str, Dict[str, dict]] = state.get("verdicts") or {}
         self._releases: Dict[str, str] = state.get("releases") or {}  # version, text
         self._releases_read: Optional[str] = state.get("releases_read")  # the last pass's version
         self._head: Optional[str] = state.get("head")
@@ -432,7 +418,8 @@ class Threads:
         found: List[dict] = []
         settled: List[dict] = []
         stopped = False
-        for slug in self.desk._project_slugs():
+        slugs = self.desk._project_slugs()
+        for slug in slugs:
             old = old_by_project.get(slug, [])
             told = releases.get("text", "") if slug in RELEASES_FOR else ""
             old_settled = self._still_settled(slug, settled_by_project.get(slug, []), told)
@@ -460,6 +447,7 @@ class Threads:
             self._marks = {k: m for k, m in self._marks.items()
                            if now - float(m.get("seen_at") or now) < KEEP_MARKS_S}
             self._threads, self._settled, self._hashes = found, settled, hashes
+            self._verdicts = {k: v for k, v in self._verdicts.items() if v and k in slugs}
             if not stopped:  # stopped: the next idle moment finishes it
                 self._head, self._ran_at, self._first = head, now, False
                 self._releases_read = releases.get("version")
@@ -485,12 +473,71 @@ class Threads:
 
     def _still_settled(self, slug: str, settled: List[dict], releases_text: str) -> List[dict]:
         """The last pass's settled lines that still hold up on the desk as it is now: they may be
-        kept without asking the model again."""
-        if not settled:
+        kept without asking the model again. Verdicts on what's gone from it are forgotten."""
+        judged = self._verdicts.get(slug, {})
+        if not settled and not judged:
             return []
         notes, journal = self.desk._file(slug, "notes"), self.desk._file(slug, "journal")
         releases = [line for _, some in parse_releases(releases_text) for line in some]
-        return holding(settled, _lines(notes, journal), _all_said(notes, journal), releases)
+        lines = _lines(notes, journal)
+        evidence = set(lines) | {_norm(line) for line in releases}
+        with self._lock:
+            self._verdicts[slug] = {
+                k: v for k, v in judged.items() if v["line"] in lines and v["evidence"] in evidence
+                and k == _verdict_key((v["line"], v["evidence"]))}
+        return holding(settled, lines, _all_said(notes, journal), releases)
+
+    def _verdict(self, slug: str, pair: Tuple[str, str]) -> Optional[str]:
+        """What the check said of this pair, "" when it's given up on. None: to be asked."""
+        kept = self._verdicts.get(slug, {}).get(_verdict_key(pair))
+        if kept is None or (kept["verdict"] is None and kept["failed"] < CALL_TRIES):
+            return None
+        return kept["verdict"] or ""
+
+    def _judged(self, slug: str, pair: Tuple[str, str], verdict: Optional[str]) -> None:
+        """Keep a verdict as it comes, so a pass that stops has got somewhere. None: the call
+        failed. That counts against the pair: the settled question got its answer just before, so
+        a model that's down altogether never gets here."""
+        with self._lock:  # _save may run meanwhile
+            kept = self._verdicts.setdefault(slug, {}).setdefault(
+                _verdict_key(pair), {"line": pair[0], "evidence": pair[1], "verdict": None, "failed": 0})
+            kept["verdict"] = verdict
+            kept["failed"] += verdict is None
+
+    def _confirmed(self, slug: str, claims: List[dict],
+                   ask: Callable[[str, str, int], str]) -> List[dict]:
+        """The `claims` VERDICT_PROMPT finds the same thing, at most one per line. Each pair is
+        asked about on its own, once. A failing call doesn't stop the others, two in a row do; it
+        raises at the end, unless the pair is given up on."""
+        by_line: Dict[str, Dict[Tuple[str, str], dict]] = {}
+        for c in claims:
+            by_line.setdefault(_norm(c["line"]), {}).setdefault(_pair(c), c)
+        found: List[dict] = []
+        error: Optional[Exception] = None
+        failed_last = False
+        for pairs in by_line.values():
+            for pair in sorted(pairs, key=lambda p: self._verdict(slug, p) != "SAME")[:EVIDENCE_TRIES]:
+                if self._verdict(slug, pair) is None:
+                    c = pairs[pair]
+                    try:
+                        answer = ask(VERDICT_PROMPT, f"NOTE: {c['line']}\nLATER: {c['evidence']}",
+                                     VERDICT_TOKENS)
+                    except (LLMError, OSError, ValueError) as exc:
+                        self._judged(slug, pair, None)
+                        if failed_last:
+                            raise
+                        failed_last = True
+                        if self._verdict(slug, pair) is None:
+                            error = exc
+                        continue
+                    failed_last = False
+                    self._judged(slug, pair, parse_verdict(answer))
+                if self._verdict(slug, pair) == "SAME":
+                    found.append(pairs[pair])
+                    break
+        if error is not None:
+            raise error
+        return found
 
     def _project(self, slug: str, last_hash: Optional[str], old: List[dict],
                  old_settled: List[dict], releases_text: str):
@@ -509,6 +556,12 @@ class Threads:
             return old, old_settled, digest
         if self.llm is None or not lines:
             return parse_answer(slug, "", lines, tasks), old_settled, digest
+
+        told, fit = (sum(len(some) for _, some in parse_releases(x))
+                     for x in (releases_text, everything[len(text):]))
+        if fit < told:
+            print(f"[threads] {slug}: {fit} of {told} release lines fit beside its own lines",
+                  flush=True)
 
         def ask(prompt: str, about: str, max_tokens: int = MAX_TOKENS) -> str:
             if not self._idle():
@@ -531,7 +584,7 @@ class Threads:
             said = _all_said(notes, journal)
             claims = parse_settled(slug, ask(SETTLED_PROMPT, everything, SETTLED_TOKENS), lines,
                                    said, releases)
-            settled = holding(confirmed(claims, old_settled, ask), lines, said, releases)
+            settled = holding(self._confirmed(slug, claims, ask), lines, said, releases)
         except (LLMError, OSError, ValueError) as exc:
             print(f"[threads] {slug}: {type(exc).__name__}: {exc}; keeping its old settled lines",
                   flush=True)
@@ -555,7 +608,7 @@ class Threads:
     def settled(self) -> List[dict]:
         """The note and journal lines a later line or a release shows as done, each with it."""
         with self._lock:
-            return [{k: v for k, v in s.items() if k != "by"} for s in self._settled]
+            return [dict(s) for s in self._settled]
 
     def releases_version(self) -> str:
         """The version of the release notes held, "" without any."""
@@ -622,7 +675,8 @@ class Threads:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(json.dumps({"threads": self._threads, "marks": self._marks,
-                                       "settled": self._settled, "releases": self._releases,
+                                       "settled": self._settled, "verdicts": self._verdicts,
+                                       "releases": self._releases,
                                        "releases_read": self._releases_read,
                                        "hashes": self._hashes, "head": self._head,
                                        "ran_at": self._ran_at}, indent=1), encoding="utf-8")

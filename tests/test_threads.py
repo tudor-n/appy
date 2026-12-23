@@ -2,8 +2,10 @@
 3.9 too: no `X | Y` at runtime, no tests/fakes.py."""
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -499,7 +501,7 @@ class SettledTests(unittest.TestCase):
         self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {WIN}"),
                          [(JAMS, FIXED)])
 
-    def test_a_confirmed_pair_isnt_asked_about_again_a_refused_one_is(self):
+    def test_a_judged_pair_isnt_asked_about_again(self):
         self.add("note", JAMS, 1)
         self.add("note", IDEA, 1)
         self.add("journal", FIXED, 2)
@@ -511,8 +513,9 @@ class SettledTests(unittest.TestCase):
         self.llm.checked.clear()
         self.llm.settled["rover"] = (f"SETTLED | {JAMS} | {WIN}\nSETTLED | {JAMS} | {FIXED}\n"
                                      f"SETTLED | {IDEA} | {FIXED}")
+        t = self.threads()                                         # nor after a restart
         self.run_pass(t)
-        self.assertEqual(self.llm.checked, [(IDEA, FIXED)])
+        self.assertEqual(self.llm.checked, [])
         self.assertEqual([(x["line"], x["evidence"]) for x in t.settled()], [(JAMS, FIXED)])
 
     def test_a_failing_check_keeps_the_old_marks_and_asks_again(self):
@@ -532,6 +535,106 @@ class SettledTests(unittest.TestCase):
         del self.llm.verdicts[(IDEA, WIN)]
         self.run_pass(t)
         self.assertEqual([x["line"] for x in t.settled()], [IDEA])
+
+    def many(self, count):
+        """`count` notes, each settled by its own journal line; the pairs."""
+        self.add("journal", WIN, 1)
+        pairs = [(f"Build part {n}.", f"Part {n} is built.") for n in range(count)]
+        for line, evidence in pairs:
+            self.add("note", line, 1)
+            self.add("journal", evidence, 2)
+        self.llm.settled["rover"] = "".join(f"SETTLED | {a} | {b}\n" for a, b in pairs)
+        return pairs
+
+    def test_interrupted_passes_get_there(self):
+        pairs = self.many(10)
+        t = self.threads()
+        for _ in range(4):                                         # he talks after 3 checks each time
+            before = len(self.llm.checked)
+            t.last_activity = lambda: self.now if len(self.llm.checked) >= before + 3 else 0.0
+            self.run_pass(t)
+            t = self.threads()
+        self.assertEqual(self.llm.checked, pairs)                  # each asked once
+        self.assertEqual(len(t.settled()), 10)
+
+    def test_a_pair_that_always_fails_doesnt_block_the_others(self):
+        pairs = self.many(6)
+        self.llm.verdicts[pairs[2]] = th.LLMError("too odd")
+        t = self.threads()
+        self.run_pass(t)
+        self.assertEqual(self.llm.checked, pairs)                  # the rest is asked all the same
+        self.assertEqual(t.settled(), [])
+        self.run_pass(t)
+        t = self.threads()
+        self.run_pass(t)
+        self.assertEqual(len(t.settled()), 5)                      # the third time it's given up
+        self.assertEqual(self.llm.checked.count(pairs[2]), 3)
+        self.assertEqual(len(self.llm.checked), 8)
+        calls = len(self.llm.calls)
+        self.run_pass(t)
+        self.assertEqual(len(self.llm.calls), calls)               # and the project is read
+
+    def test_two_failures_in_a_row_stop_the_checks(self):
+        pairs = self.many(6)
+        for pair in pairs:
+            self.llm.verdicts[pair] = th.LLMError("down")
+        self.run_pass(self.threads())
+        self.assertEqual(self.llm.checked, pairs[:2])
+
+    def test_a_model_thats_down_uses_up_no_tries(self):
+        pairs = self.many(2)
+        self.llm.verdicts[pairs[0]] = th.LLMError("down")
+        t = self.threads()
+        self.run_pass(t)
+        self.llm.open["rover"] = self.llm.settled["rover"] = th.LLMError("down")
+        for _ in range(5):
+            self.run_pass(t)
+        self.llm.open["rover"] = "NONE"
+        self.llm.settled["rover"] = "".join(f"SETTLED | {a} | {b}\n" for a, b in pairs)
+        self.llm.verdicts.clear()
+        self.run_pass(t)
+        self.assertEqual(len(t.settled()), 2)
+
+    def test_changed_evidence_is_asked_about_anew_and_the_old_verdict_forgotten(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.verdicts[(JAMS, FIXED)] = "no idea"               # an unreadable one is kept too
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        self.assertEqual(len(json.loads(self.path.read_text(encoding="utf-8"))["verdicts"]["rover"]), 1)
+        journal = self.desk.root / "projects" / "rover" / "journal.md"
+        changed = FIXED + " For good."
+        journal.write_text(journal.read_text(encoding="utf-8").replace(FIXED, changed), encoding="utf-8")
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {changed}"
+        self.run_pass(t)
+        self.assertEqual(self.llm.checked, [(JAMS, FIXED), (JAMS, changed)])
+        self.assertEqual([x["evidence"] for x in t.settled()], [changed])
+        self.assertEqual(set(t.settled()[0]), {"project", "source", "line", "evidence", "evidence_source"})
+        kept = json.loads(self.path.read_text(encoding="utf-8"))["verdicts"]["rover"]
+        self.assertEqual([v["evidence"] for v in kept.values()], [th._norm(changed)])
+
+    def test_two_headings_of_one_day_count_as_one(self):
+        self.add("journal", WIN, 1)
+        journal = self.desk.root / "projects" / "rover" / "journal.md"
+        journal.write_text(f"# Rover\n## 2026-03-02\n- {WIN}\n- {FIXED}\n## 2026-03-02\n- {JAMS}\n",
+                           encoding="utf-8")
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {WIN} | {JAMS}"), [(WIN, JAMS)])
+
+    def test_cut_releases_are_said_without_whats_in_them(self):
+        self.add("note", IDEA, 1, project="appy")
+        t = self.threads()
+        t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT, OTHER))
+        room = len(th.project_input("appy", "", self.desk._file("appy", "notes"), "")) + len(BUILT) + 60
+        for cap, said in ((th.INPUT_CAP, False), (room, True)):
+            self.path.unlink()
+            t = self.threads()
+            t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT, OTHER))
+            out = io.StringIO()
+            with unittest.mock.patch.object(th, "INPUT_CAP", cap), contextlib.redirect_stdout(out):
+                self.run_pass(t)
+            self.assertEqual("appy: 1 of 2 release lines fit" in out.getvalue(), said)
+            self.assertNotIn("board", out.getvalue())
 
     def test_the_checks_stop_when_he_talks(self):
         self.add("note", JAMS, 1)
