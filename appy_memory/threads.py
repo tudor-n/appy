@@ -201,6 +201,12 @@ def _release_lines(text: str) -> List[str]:
     return [line for _, lines in parse_releases(text) for line in lines]
 
 
+def _release_days(text: str, known: Dict[str, str]) -> Dict[str, str]:
+    """Normalized release line -> the day it first came: today for one not `known`."""
+    today = datetime.date.today().isoformat()
+    return {_norm(line): known.get(_norm(line), today) for line in _release_lines(text)}
+
+
 def _lines(notes_text: str, journal_text: str) -> Dict[str, Tuple[str, str, str]]:
     """Normalized line -> (the line, source, date) for the project's notes and journal."""
     found: Dict[str, Tuple[str, str, str]] = {}
@@ -245,6 +251,7 @@ class Project(NamedTuple):
     lines: Dict[str, Tuple[str, str, str]]  # _lines
     said: Dict[str, List[Said]]             # _all_said
     releases: List[str]
+    release_days: Dict[str, str]            # _release_days
 
 
 def _pair(claim: dict) -> Tuple[str, str]:
@@ -253,12 +260,14 @@ def _pair(claim: dict) -> Tuple[str, str]:
 
 def _can_be(claim: dict, project: Project) -> bool:
     """Whether a claim ({line, evidence, evidence_source, ...}) can be true: the line is there,
-    and its evidence is a release line, or another line that's later."""
+    and its evidence is another line that's later, or a release line that came no earlier than the
+    day the line was last written (a release has no day of its own)."""
     line, shows = _pair(claim)
     if line not in project.lines or line == shows:
         return False
     if claim["evidence_source"] == "release":
-        return claim["evidence"] in project.releases
+        return claim["evidence"] in project.releases and all(
+            day <= project.release_days[shows] for day, _, _ in project.said[line])
     return shows in project.lines and _is_later(project.said[shows], project.said[line])
 
 
@@ -310,8 +319,8 @@ def parse_settled(answer: str, project: Project) -> Tuple[List[dict], int, int]:
 
 def parse_verdict(answer: str) -> str:
     """SAME, PART or OTHER: the word after the last "VERDICT:". "" without one."""
-    _, found, after = (answer or "").upper().rpartition("VERDICT:")
-    word = re.match(r"[\s*]*(\w+)", after) if found else None
+    _, found, after = (answer or "").replace("*", "").upper().rpartition("VERDICT:")
+    word = re.match(r"\s*(\w+)", after) if found else None
     return word.group(1) if word else ""
 
 
@@ -373,12 +382,14 @@ class Threads:
         state = self._load()
         self._threads: List[dict] = state.get("threads") or []
         self._marks: Dict[str, dict] = state.get("marks") or {}
-        self._hashes: Dict[str, str] = state.get("hashes") or {}
+        self._hashes: Dict[str, Optional[str]] = state.get("hashes") or {}
         self._settled: List[dict] = [{k: v for k, v in s.items() if k != "by"}  # an older file's
                                      for s in state.get("settled") or []]
         # slug -> _verdict_key -> {line, evidence, verdict (None: none yet), failed}
         self._verdicts: Dict[str, Dict[str, dict]] = state.get("verdicts") or {}
-        self._releases: Dict[str, str] = state.get("releases") or {}  # version, text
+        self._releases: dict = state.get("releases") or {}  # version, text, days (_release_days)
+        if self._releases:  # an older file has no days
+            self._releases["days"] = _release_days(self._releases["text"], self._releases.get("days") or {})
         self._releases_read: Optional[str] = state.get("releases_read")  # the last pass's version
         self._head: Optional[str] = state.get("head")
         self._ran_at: Optional[float] = state.get("ran_at")
@@ -414,17 +425,20 @@ class Threads:
             settled_by_project: Dict[str, List[dict]] = {}
             for s in self._settled:
                 settled_by_project.setdefault(s["project"], []).append(s)
-            hashes = dict(self._hashes)
+            hashes: Dict[str, Optional[str]] = dict(self._hashes)  # None: to be read again
             releases = dict(self._releases)
         found: List[dict] = []
         settled: List[dict] = []
         stopped = False
         slugs = self.desk._project_slugs()
         for slug in slugs:
-            project = self._read(slug, releases.get("text", "") if slug in RELEASES_FOR else "")
+            project = self._read(slug, releases if slug in RELEASES_FOR else {})
             self._forget_verdicts(project)
             old = old_by_project.get(slug, [])
-            old_settled = self._holding(settled_by_project.get(slug, []), project)
+            before = settled_by_project.get(slug, [])
+            old_settled = self._holding(before, project)
+            if len(old_settled) < len(before):  # no longer what the text of this hash gave
+                hashes[slug] = None
             if stopped:
                 found += old
                 settled += old_settled
@@ -438,6 +452,7 @@ class Threads:
                 stopped = True
                 found += old
                 settled += self._holding(old_settled, project)  # new pairs may put one in doubt
+                hashes[slug] = None
                 print("[threads] he's talking: the pass stops here", flush=True)
         with self._lock:
             for t in found:
@@ -473,10 +488,11 @@ class Threads:
             tasks[it.id] = it.text
         return tasks
 
-    def _read(self, slug: str, releases_text: str) -> Project:
+    def _read(self, slug: str, releases: dict) -> Project:
         notes, journal = self.desk._file(slug, "notes"), self.desk._file(slug, "journal")
-        return Project(slug, notes, journal, releases_text, _lines(notes, journal),
-                       _all_said(notes, journal), _release_lines(releases_text))
+        text = releases.get("text", "")
+        return Project(slug, notes, journal, text, _lines(notes, journal),
+                       _all_said(notes, journal), _release_lines(text), releases.get("days", {}))
 
     # -- settled lines and their verdicts -----------------------------------------------------
 
@@ -558,9 +574,9 @@ class Threads:
 
     def _project(self, project: Project, last_hash: Optional[str], old: List[dict],
                  old_settled: List[dict]) -> Tuple[List[dict], List[dict], Optional[str]]:
-        """(the project's threads, its settled lines, the hash of what was read). Unchanged since
-        the last pass: its old ones. The model failing: its tasks, and its old note/journal
-        threads and settled lines."""
+        """(the project's threads, its settled lines, the hash of what was read: None when it has
+        to be read again). Unchanged since the last pass: its old ones. The model failing: its
+        tasks, and its old note/journal threads and settled lines."""
         slug, notes, journal, lines = project.slug, project.notes, project.journal, project.lines
         tasks = self._tasks(slug)
         text = project_input(slug, "\n".join(f"- {i}: {t}" for i, t in tasks.items()),
@@ -600,7 +616,7 @@ class Threads:
             print(f"[threads] {slug}: {type(exc).__name__}: {exc}; keeping its old ones",
                   flush=True)
             kept = [t for t in old if not str(t.get("source")).startswith("task:")]
-            return parse_answer(slug, "", lines, tasks) + kept, old_settled, last_hash
+            return parse_answer(slug, "", lines, tasks) + kept, old_settled, None
         try:
             answer = ask(SETTLED_PROMPT, settled_text, SETTLED_TOKENS)
             claims, offered, unmatched = parse_settled(answer, project)
@@ -611,12 +627,12 @@ class Threads:
                       "nothing", flush=True)
             confirmed, all_judged = self._confirmed(claims, project, ask)
             settled = self._holding(confirmed, project)
-            if not all_judged:  # read it again next time
-                digest = last_hash
+            if not all_judged:
+                digest = None
         except (LLMError, OSError, ValueError) as exc:
             print(f"[threads] {slug}: {type(exc).__name__}: {exc}; keeping its old settled lines",
                   flush=True)
-            settled, digest = self._holding(old_settled, project), last_hash
+            settled, digest = self._holding(old_settled, project), None
         gone = {(s["source"], _norm(s["line"])) for s in settled}
         return [t for t in threads if (t["source"], _norm(t["line"])) not in gone], settled, digest
 
@@ -653,8 +669,9 @@ class Threads:
             held = parse_version(self._releases.get("version", ""))
             if held is not None and newer <= held:
                 return False
-            self._releases = {"version": version.strip(),
-                              "text": _fit_releases(releases, RELEASES_CAP)}
+            kept = _fit_releases(releases, RELEASES_CAP)
+            self._releases = {"version": version.strip(), "text": kept,
+                              "days": _release_days(kept, self._releases.get("days", {}))}
             self._save()
         return True
 
