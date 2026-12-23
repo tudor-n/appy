@@ -949,8 +949,8 @@ class Consolidator:
                 return "missing"  # denied (or forgotten) while it was being redone
             if now.get("updated") != item.get("updated"):
                 return "changed"  # a newer version was saved meanwhile; that one stands
-            if self.vault.note_hash(slug) != seen:
-                return "stale"  # the note changed again meanwhile: the worker redoes it
+            if self.vault.note_hash(slug) != seen or self.vault.forgotten_lines() != forgotten:
+                return "stale"  # the note changed again meanwhile, or he forgot something: redone
             if not summaries:
                 self.vault.delete_proposal(slug)
                 print(f"[consolidator] refresh {slug}: nothing new left, proposal dropped",
@@ -1119,14 +1119,14 @@ class Consolidator:
                 title = text.splitlines()[0][2:].strip()  # may carry a casing fix
             with self.lock:
                 now = (self.vault.note_hash(slug), (self.vault.proposal(slug) or {}).get("updated"))
-                if now == seen:
+                if now == seen and self.vault.forgotten_lines() == forgotten:
                     self.vault.save_proposal(slug, title, text, summary, sid, k,
                                              window_tokens=self.window_tokens,
                                              facts=note["facts"], fixes=note["fixes"])
                     stats["proposals"] += 1
                     self._auto_commit(slug)
                     return
-            # the note or its proposal changed while the model was writing: redo it once
+            # the note, its proposal or what's forgotten changed meanwhile: redo it once
         stats["rejected"].append(f"{slug}: kept changing during the rewrite")
 
 
