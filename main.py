@@ -148,15 +148,15 @@ def self_started_waits(pending: list[str], talking_since: float | None, now: flo
     return talking_since is not None and now - talking_since < TALKING_S
 
 
-def says_quit(text: str, source: str, needs_name: bool = False) -> bool:
-    """Whether a line is only "quit" (spoken: "Appy, quit" too). `needs_name`: spoken, it counts only
-    with his name. Never from Dummy's mic, which may be hearing Appy say it."""
+def says_quit(text: str, source: str, focus: bool, his_turn: bool = False) -> bool:
+    """Whether a line is only "quit". Spoken in focus it needs his name ("Appy, quit"), unless the
+    router has said it's his turn. Never from Dummy's mic, which may be hearing Appy say it."""
     if source == "dummy_ear":
         return False
-    if source == "voice":
+    if source == "voice" and focus:
         if (to := names.addressed(text)) and to.who == "appy":
             text = to.line
-        elif needs_name:
+        elif not his_turn:
             return False
     return text.lower().strip(".!?") in QUIT_WORDS
 
@@ -1098,10 +1098,11 @@ def main():
             if source == "dummy_ear":  # Dummy's mic: queued as (text, when it came in)
                 heard_at, heard_meta = (heard_meta[0] if heard_meta else None), []
             began, count = heard_meta if heard_meta else (None, None)
+            focus = tools.current_mode() == "focus"
             verdict = hearing_workaround.judge(
                 "voice" if source == "dummy_ear" else source, music, user_input or "",
                 None if replied_at is None or began is None else began - replied_at,
-                robots_too=tools.current_mode() == "focus")
+                robots_too=focus)
             if user_input and verdict == "drop":
                 print(f"[hearing] not for me (music playing, no \"Appy\"): {user_input!r}", flush=True)
                 talking["since"] = None
@@ -1109,8 +1110,7 @@ def main():
                     on_speech_discarded()
                 continue
             # in focus a "quit" without his name waits for the routing: it may not be for him
-            if source == "quit" or says_quit(user_input, source,
-                                             needs_name=tools.current_mode() == "focus"):
+            if source == "quit" or says_quit(user_input, source, focus):
                 print("\nExiting...")
                 break
             if not user_input:
@@ -1132,7 +1132,7 @@ def main():
                 if source == "voice" and count is not None and count == ear.utterance:
                     on_speech_discarded()
                 continue
-            if says_quit(user_input, source):
+            if says_quit(user_input, source, focus, his_turn=True):
                 print("\nExiting...")
                 break
             dummys_ear = source == "dummy_ear"  # it may be hearing anybody: never a goodbye

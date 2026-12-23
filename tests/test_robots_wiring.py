@@ -515,21 +515,36 @@ class MainWiringSourceTests(unittest.TestCase):
         src = inspect.getsource(main.main)
         self.assertIn('robots.heard_now(spoken, "voice")', src)
         self.assertIn('robots.heard_now(text, "dummy_ear")', src)
-        self.assertFalse(main.says_quit("quit", "dummy_ear"))
+        self.assertFalse(main.says_quit("quit", "dummy_ear", False))
         self.assertLess(src.index('robots.heard_now(spoken, "voice")'), src.index('turn_queue.put(("voice"'))
 
     def test_a_spoken_quit(self):
         from main import says_quit
-        for text in ("quit", "Exit.", "Appy, quit", "quit, Appy", "Hey Appy, shutdown!"):
-            self.assertTrue(says_quit(text, "voice"), text)
-        for text in ("quit it", "Dummy, quit", "Appy, quit the music", "Appy"):
-            self.assertFalse(says_quit(text, "voice"), text)
-        self.assertTrue(says_quit("Quit!", "text"))
-        self.assertFalse(says_quit("Appy, quit", "text"))  # typed: as it was
-        # focus, before the router has said whose it is: only with his name
-        self.assertFalse(says_quit("quit", "voice", needs_name=True))
-        self.assertTrue(says_quit("Appy, quit", "voice", needs_name=True))
-        self.assertTrue(says_quit("quit", "text", needs_name=True))
+        # (line, focus, before the routing, after it)
+        for text, focus, before, after in [
+                ("quit", False, True, True), ("Exit.", False, True, True),  # banter: as it always was
+                ("Appy, quit", False, False, False), ("quit, Appy", False, False, False),
+                ("Appy, quit", True, True, True), ("quit, Appy", True, True, True),
+                ("Hey Appy, shutdown!", True, True, True),
+                ("quit", True, False, True),  # focus, no name: only once it's his turn
+                ("Dummy, quit", True, False, False), ("Appy, quit the music", True, False, False),
+                ("quit it", True, False, False), ("Appy", True, False, False)]:
+            self.assertEqual(says_quit(text, "voice", focus), before, (text, focus))
+            self.assertEqual(says_quit(text, "voice", focus, his_turn=True), after, (text, focus))
+        for focus in (True, False):
+            self.assertTrue(says_quit("Quit!", "text", focus))
+            self.assertFalse(says_quit("Appy, quit", "text", focus))
+            for text in ("quit", "Appy, quit"):
+                self.assertFalse(says_quit(text, "dummy_ear", focus, his_turn=True))
+
+    def test_quit_is_checked_before_and_after_the_routing(self):
+        import inspect
+        import main
+        src = inspect.getsource(main.main)
+        before = src.index("says_quit(user_input, source, focus)")
+        after = src.index("says_quit(user_input, source, focus, his_turn=True)")
+        self.assertLess(before, src.index("robots.route(user_input"))
+        self.assertLess(src.index('if route.action != "turn":'), after)
 
     def test_listening_ends_unless_something_began(self):
         import time
@@ -550,7 +565,8 @@ class MainWiringSourceTests(unittest.TestCase):
         import main
         src = inspect.getsource(main.main)
         self.assertIn("robots.one_ear = ear.on_respeaker", src)
-        self.assertIn('robots_too=tools.current_mode() == "focus"', src)
+        self.assertIn('focus = tools.current_mode() == "focus"', src)
+        self.assertIn("robots_too=focus", src)
         self.assertIn("robots.route(user_input, source, heard_at, began)", src)
 
     def test_the_lab_hub_gets_the_robots(self):
