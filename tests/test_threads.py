@@ -446,13 +446,10 @@ class SettledTests(unittest.TestCase):
                          [(FIXED, AGAIN)])
 
     def test_two_lines_that_settle_each_other_are_both_dropped(self):
-        lines = {th._norm(x): (x, "journal", "2026-03-02") for x in (JAMS, FIXED)}
-        pair = [{"project": "rover", "source": "journal", "line": a, "evidence": b,
-                 "evidence_source": "journal"} for a, b in ((JAMS, FIXED), (FIXED, JAMS))]
-        said = {key: [] for key in lines}
+        self.add("journal", JAMS, 1)
+        self.add("journal", FIXED, 2)
         with unittest.mock.patch.object(th, "_is_later", return_value=True):  # whatever the order
-            self.assertEqual(th.holding(pair[:1], lines, said, []), pair[:1])
-            self.assertEqual(th.holding(pair, lines, said, []), [])
+            self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {JAMS}"), [])
 
     # -- every pair is checked by a call of its own ----------------------------------------------
 
@@ -494,7 +491,7 @@ class SettledTests(unittest.TestCase):
         del self.llm.verdicts[(JAMS, later[1])]
         self.path.unlink()
         self.assertEqual(self.settled(answer), [(JAMS, later[1])])
-        self.assertEqual(len(self.llm.checked), 2)
+        self.assertEqual(len(self.llm.checked), 3)                 # it doesn't stop at the first
 
     def test_only_confirmed_lines_rule_out_evidence(self):
         self.add("journal", JAMS, 1)
@@ -514,8 +511,6 @@ class SettledTests(unittest.TestCase):
         self.run_pass(t)
         self.add("journal", WIN, 3)
         self.llm.checked.clear()
-        self.llm.settled["rover"] = (f"SETTLED | {JAMS} | {WIN}\nSETTLED | {JAMS} | {FIXED}\n"
-                                     f"SETTLED | {IDEA} | {FIXED}")
         t = self.threads()                                         # nor after a restart
         self.run_pass(t)
         self.assertEqual(self.llm.checked, [])
@@ -735,8 +730,55 @@ class SettledTests(unittest.TestCase):
             self.llm.verdicts[(FIXED, line)] = "VERDICT: OTHER"
         answer = f"SETTLED | {JAMS} | {FIXED}\n" + "".join(f"SETTLED | {FIXED} | {x}\n" for x in later)
         self.assertEqual(self.settled(answer), [])
-        self.add("journal", WIN, 4)                                # the fourth is asked next time
-        self.assertEqual(self.settled(answer), [(JAMS, FIXED)])
+        self.assertEqual(self.settled(answer), [(JAMS, FIXED)])    # the fourth is asked next time
+        calls = len(self.llm.calls)
+        self.settled(answer)
+        self.assertEqual(len(self.llm.calls), calls)               # and then the project is read
+
+    def test_a_pair_offered_once_is_judged_even_if_it_isnt_offered_again(self):
+        for why in ("he talked first", "it failed once"):
+            with self.subTest(why):
+                self.setUp()
+                self.add("note", JAMS, 1)
+                self.add("journal", FIXED, 2)
+                self.add("journal", AGAIN, 3)
+                self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {AGAIN}"
+                t = self.threads()
+                if why == "it failed once":
+                    self.llm.verdicts[(FIXED, AGAIN)] = th.LLMError("odd")
+                else:
+                    t.last_activity = lambda: (
+                        self.now if self.llm.asked("rover", th.SETTLED_PROMPT) else 0.0)
+                self.run_pass(t)
+                self.assertEqual(t.settled(), [])
+                self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+                self.llm.verdicts[(FIXED, AGAIN)] = "VERDICT: OTHER"
+                t.last_activity = lambda: 0.0
+                self.run_pass(t)
+                self.assertEqual([x["line"] for x in t.settled()], [JAMS])
+
+    def test_a_pair_thats_only_kept_settles_nothing(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        self.llm.verdicts[(JAMS, FIXED)] = th.LLMError("odd")
+        t = self.threads()
+        self.run_pass(t)
+        self.add("journal", AGAIN, 3)
+        self.llm.settled["rover"] = "NONE"                         # it has seen "jams again"
+        self.llm.verdicts.clear()
+        self.run_pass(t)
+        self.assertEqual(self.llm.checked, [(JAMS, FIXED)] * 2)
+        self.assertEqual(t.settled(), [])
+
+    def test_fixed_broke_again_and_fixed_for_good_ends_settled(self):
+        good = "New arm mounted: it lifts all day."
+        steps = [JAMS, FIXED, AGAIN, good]
+        for day, line in enumerate(steps, 1):
+            self.add("journal", line, day)
+        got = self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {AGAIN}\n"
+                           f"SETTLED | {JAMS} | {good}\nSETTLED | {AGAIN} | {good}")
+        self.assertEqual(sorted(got), sorted([(JAMS, good), (AGAIN, good)]))
 
     def test_remembered_refusals_use_up_no_tries(self):
         self.add("note", JAMS, 1)
@@ -748,7 +790,6 @@ class SettledTests(unittest.TestCase):
         answer = "".join(f"SETTLED | {JAMS} | {x}\n" for x in later)
         self.assertEqual(self.settled(answer), [])
         self.assertEqual(len(self.llm.checked), 3)
-        self.add("journal", WIN, 3)
         self.assertEqual(self.settled(answer), [(JAMS, later[4])])
         self.assertEqual(len(self.llm.checked), 5)
 
