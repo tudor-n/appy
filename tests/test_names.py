@@ -14,6 +14,16 @@ CASES = [
     ("Appy.", ("appy", "", True)), ("Hey Happy!", ("appy", "", True)),
     ("Dummy?", ("dummy", "Dummy", True)),
     ("Appy, quit", ("appy", "quit", False)),
+    # words before a robot's name: greetings and "tell", "can you"... go, the rest follow it
+    ("tell Dummy to wave", ("dummy", "Dummy, to wave", False)),
+    ("wave Dummy now", ("dummy", "Dummy, wave now", False)),
+    ("please Dummy, go up", ("dummy", "Dummy, go up", False)),
+    ("go up Dummy a bit", ("dummy", "Dummy, go up a bit", False)),
+    # a greeting before Appy's name goes with it
+    ("Hey Appy, play jazz", ("appy", "play jazz", False)),
+    ("Hey Appy, quit", ("appy", "quit", False)),
+    ("Dummy's not moving", ("dummy", "Dummy's not moving", False)),
+    ("why is Dummy's arm stuck", ("dummy", "Dummy, why is Dummy's arm stuck", False)),
 ]
 NOBODY = ["what's the weather", "I told you that Dummy broke it again", "I'm so happy today",
           "a dummy variable", "yesterday I asked Appy about it", "", "stop"]

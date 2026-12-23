@@ -42,6 +42,8 @@ def without_common_dummy(text: str) -> str:
 
 _CLEAN = {"dummy": "Dummy", "fifi": "fifi"}
 _GREETINGS = {"hey", "hi", "ok", "okay", "yo"}
+# before a robot's name, these only pass the line on to him ("tell Dummy to", "can you")
+_RELAY = _GREETINGS | {"so", "please", "tell", "ask", "make", "get", "let", "can", "could", "you"}
 _APPY_WORD = re.compile(r"\b(?:appy|appie|apy)\b", re.IGNORECASE)
 _HAPPY_WORD = re.compile(r"\b(?:happy|abby)\b", re.IGNORECASE)
 _HAPPY_ALONE = re.compile(rf"{_LEAD}(?:happy|abby)\W*$", re.IGNORECASE)
@@ -81,14 +83,20 @@ def addressed(text: str) -> Addressed | None:
             break
     else:
         return None
-    before, after = text[:start].strip(), text[end:]
+    before, after = text[:start].strip().rstrip(_EDGE), text[end:].rstrip()
     others = (said[:start] + " " + said[end:]).lower()
     bare = all(w in _GREETINGS for w in _WORD.findall(others))
+    # words before his name that go with it
+    lead = _GREETINGS if who == "appy" else _RELAY
+    if all(w in lead for w in _WORD.findall(said[:start].lower())):
+        before = ""
     if who == "appy":
-        rest = (before.rstrip(_EDGE), after.lstrip(_EDGE).rstrip())
-        line = "" if bare else " ".join(part for part in rest if part)
-    elif last and not bare:  # "wave, Dummy": his name moves to the front
-        line = f"{_CLEAN[who]}, {before.rstrip(_EDGE)}"
-    else:  # what came before his name is dropped
-        line = _CLEAN[who] + (after.rstrip() if _WORD.search(after) else "")
+        line = "" if bare else " ".join(part for part in (before, after.lstrip(_EDGE)) if part)
+    else:
+        name = _CLEAN[who]
+        rest = " ".join(part for part in (before, after.lstrip(_EDGE)) if part)
+        if after.startswith(("'", "\u2019")):  # "Dummy's arm": the name can't be taken out of it
+            line = f"{name}, {text.strip()}" if before else name + after
+        else:
+            line = f"{name}, {rest}" if _WORD.search(rest) else name
     return Addressed(who, line, bare)
