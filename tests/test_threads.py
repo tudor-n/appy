@@ -12,8 +12,11 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import httpx
+
 from appy_memory import threads as th
 from appy_memory.desk import Desk
+from appy_memory.llm import LLM, Answer
 from appy_memory.vault import VaultError
 
 DRIFT = "Tends to drive a bit to the side; need to look into a software fix."
@@ -613,6 +616,147 @@ class SettledTests(unittest.TestCase):
         self.assertEqual(set(t.settled()[0]), {"project", "source", "line", "evidence", "evidence_source"})
         kept = json.loads(self.path.read_text(encoding="utf-8"))["verdicts"]["rover"]
         self.assertEqual([v["evidence"] for v in kept.values()], [th._norm(changed)])
+
+    # -- what the settled question is asked, and answers -------------------------------------------
+
+    def test_the_settled_question_has_no_open_tasks(self):
+        self.add("note", JAMS, 1)
+        self.add("task", "Order a spare arm", 1)
+        self.threads().run_once()
+        for prompt, there in ((th.PROMPT, True), (th.DONE_PROMPT, True), (th.SETTLED_PROMPT, False)):
+            asked = self.llm.asked("rover", prompt)[0]
+            self.assertEqual(("Order a spare arm" in asked, "Open tasks" in asked), (there, there))
+            self.assertIn(JAMS, asked)
+
+    def test_a_changed_task_still_reads_the_project_again(self):
+        self.add("note", JAMS, 1)
+        t = self.threads()
+        self.run_pass(t)
+        self.add("task", "Order a spare arm", 1)
+        self.run_pass(t)
+        self.assertEqual(len(self.llm.asked("rover", th.PROMPT)), 2)
+
+    def test_an_answer_cut_off_counts_without_its_half_line(self):
+        half = "Arm greased"                                       # a line, and the start of another
+        self.add("note", JAMS, 1)
+        self.add("note", IDEA, 1)
+        self.add("journal", half, 2)
+        self.add("journal", FIXED, 2)
+        whole = f"SETTLED | {JAMS} | {FIXED}\n"
+        for cut, want in ((True, [JAMS]), (False, [JAMS, IDEA])):
+            answer = Answer(whole + f"SETTLED | {IDEA} | {half}")
+            answer.cut = cut
+            self.path.unlink(missing_ok=True)
+            self.assertEqual([line for line, _ in self.settled(answer)], want)
+        answer = Answer(whole)                                     # cut right after a whole line
+        answer.cut = True
+        self.path.unlink()
+        self.assertEqual(self.settled(answer), [(JAMS, FIXED)])
+
+    def test_the_model_client_says_when_an_answer_was_cut_off(self):
+        for reason, cut in (("length", True), ("stop", False)):
+            reply = {"choices": [{"message": {"content": "Hi."}, "finish_reason": reason}]}
+            http = httpx.Client(base_url="http://model.test", transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json=reply)))
+            said, _ = LLM("http://model.test", "m", http=http).chat([], temperature=0, max_tokens=5)
+            self.assertEqual((said, said.cut), ("Hi.", cut))
+
+    def test_lines_that_match_nothing_are_counted_in_the_log(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | A secret task | done\nSETTLED | {JAMS} | nope\n")
+        self.assertIn("rover: 2 of 3 settled lines offered match nothing", out.getvalue())
+        self.assertNotIn("secret", out.getvalue())
+
+    # -- evidence that's in doubt itself ---------------------------------------------------------
+
+    def doubted(self, verdict, project="rover", by=None, passes=1):
+        """What's settled when the fix is offered as settled too, with this `verdict`."""
+        self.add("note", JAMS, 1, project=project)
+        self.add("journal", FIXED, 2, project=project)
+        self.add("journal", AGAIN, 3, project=project)
+        by = by or AGAIN
+        self.llm.verdicts[(FIXED, by)] = verdict
+        self.llm.settled[project] = f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {by}"
+        t = self.threads()
+        t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT))
+        for _ in range(passes):
+            self.run_pass(t)
+        return t, [x["line"] for x in t.settled()]
+
+    def test_evidence_in_doubt_confirms_nothing(self):
+        for verdict, passes, want in (("VERDICT: OTHER", 1, [JAMS]), ("VERDICT: PART", 1, []),
+                                      ("hm", 1, []), (th.LLMError("odd"), th.CALL_TRIES, [])):
+            with self.subTest(verdict=verdict):
+                self.setUp()
+                self.assertEqual(self.doubted(verdict, passes=passes)[1], want)
+
+    def test_a_release_that_did_part_of_it_is_no_doubt(self):
+        self.assertEqual(self.doubted("VERDICT: PART", "appy", BUILT)[1], [JAMS])
+
+    def test_an_unreadable_verdict_on_a_release_is(self):
+        self.assertEqual(self.doubted("hm", "appy", BUILT)[1], [])
+
+    def test_the_doubt_stays_when_the_pair_isnt_offered_again(self):
+        t, _ = self.doubted("VERDICT: PART")
+        self.add("journal", WIN, 4)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        self.run_pass(t)
+        self.assertEqual(t.settled(), [])
+
+    def test_a_mark_goes_as_soon_as_its_evidence_is_in_doubt(self):
+        for why in ("fails", "talks"):
+            with self.subTest(why):
+                self.setUp()
+                self.add("note", JAMS, 1)
+                self.add("journal", FIXED, 2)
+                self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+                t = self.threads()
+                self.run_pass(t)
+                self.assertEqual(len(t.settled()), 1)
+                self.add("journal", AGAIN, 3)
+                self.llm.settled["rover"] += f"\nSETTLED | {FIXED} | {AGAIN}"
+                if why == "fails":
+                    self.llm.verdicts[(FIXED, AGAIN)] = th.LLMError("odd")
+                else:
+                    t.last_activity = lambda: (
+                        self.now if len(self.llm.asked("rover", th.SETTLED_PROMPT)) > 1 else 0.0)
+                self.run_pass(t)
+                self.assertEqual(t.settled(), [])
+
+    def test_evidence_past_the_three_tries_is_in_doubt(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        later = [f"Arm log {n}." for n in range(4)]
+        for line in later:
+            self.add("journal", line, 3)
+            self.llm.verdicts[(FIXED, line)] = "VERDICT: OTHER"
+        answer = f"SETTLED | {JAMS} | {FIXED}\n" + "".join(f"SETTLED | {FIXED} | {x}\n" for x in later)
+        self.assertEqual(self.settled(answer), [])
+        self.add("journal", WIN, 4)                                # the fourth is asked next time
+        self.assertEqual(self.settled(answer), [(JAMS, FIXED)])
+
+    def test_remembered_refusals_use_up_no_tries(self):
+        self.add("note", JAMS, 1)
+        later = [f"Arm log {n}." for n in range(5)]
+        for line in later[:4]:
+            self.add("journal", line, 2)
+            self.llm.verdicts[(JAMS, line)] = "VERDICT: OTHER"
+        self.add("journal", later[4], 2)
+        answer = "".join(f"SETTLED | {JAMS} | {x}\n" for x in later)
+        self.assertEqual(self.settled(answer), [])
+        self.assertEqual(len(self.llm.checked), 3)
+        self.add("journal", WIN, 3)
+        self.assertEqual(self.settled(answer), [(JAMS, later[4])])
+        self.assertEqual(len(self.llm.checked), 5)
+
+    def test_an_older_marks_wording_isnt_served(self):
+        mark = {"project": "rover", "source": "note", "line": JAMS, "evidence": FIXED,
+                "evidence_source": "journal"}
+        self.path.write_text(json.dumps({"settled": [{**mark, "by": "abc"}]}), encoding="utf-8")
+        self.assertEqual(self.threads().settled(), [mark])
 
     def test_two_headings_of_one_day_count_as_one(self):
         self.add("journal", WIN, 1)
