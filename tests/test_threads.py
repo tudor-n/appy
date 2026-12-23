@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import tempfile
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -467,7 +468,7 @@ class SettledTests(unittest.TestCase):
 
     def test_the_verdict_is_the_word_after_the_last_one(self):
         for answer, want in (("VERDICT: SAME", "SAME"), ("x\nverdict: same.", "SAME"),
-                             ("VERDICT: **SAME**", "SAME"), ("VERDICT: SAME\nVERDICT: PART", "PART"),
+                             ("VERDICT: **SAME**", "SAME"), ("**VERDICT**: SAME", "SAME"), ("VERDICT: SAME\nVERDICT: PART", "PART"),
                              ("VERDICT: SAME\nVERDICT:", ""), ("SAME", ""), ("", ""),
                              ("VERDICT: SAMEISH", "SAMEISH")):
             self.assertEqual(th.parse_verdict(answer), want, answer)
@@ -861,7 +862,111 @@ class SettledTests(unittest.TestCase):
         self.add("journal", JAMS, 3)
         self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}"), [])
 
-    def test_a_release_is_evidence_whatever_the_day(self):
+    # -- a release's day: when its line first came ------------------------------------------------
+
+    @contextlib.contextmanager
+    def on(self, day):
+        """`datetime.date.today()` in the pass is that day of March."""
+        fake = types.ModuleType("datetime")
+        fake.__dict__.update(vars(datetime))
+        fake.date = type("Day", (datetime.date,), {
+            "today": classmethod(lambda cls: datetime.date(2026, 3, day))})
+        with unittest.mock.patch.object(th, "datetime", fake):
+            yield
+
+    def test_a_line_written_again_after_the_release_is_open(self):
+        self.add("journal", JAMS, 1, project="appy")
+        self.llm.open["appy"] = f"OPEN | {JAMS}"
+        self.llm.settled["appy"] = f"SETTLED | {JAMS} | {BUILT}"
+        t = self.threads()
+        with self.on(2):
+            t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT))
+        self.run_pass(t)
+        self.assertEqual([x["line"] for x in t.settled()], [JAMS])
+        self.add("journal", JAMS, 10, project="appy")
+        self.run_pass(t)
+        self.assertEqual((t.settled(), [x["line"] for x in t.threads()]), ([], [JAMS]))
+
+    def test_the_backlog_can_be_settled_up_to_the_day_the_release_came(self):
+        for day, count in ((1, 1), (5, 1), (6, 0)):
+            with self.subTest(day=day):
+                self.setUp()
+                self.add("note", IDEA, day, project="appy")
+                with self.on(5):
+                    got = self.settled(f"SETTLED | {IDEA} | {BUILT}", "appy", notes_of("jv1.2.0", BUILT))
+                self.assertEqual(len(got), count)
+
+    def test_a_release_line_keeps_its_first_day(self):
+        self.add("note", IDEA, 4, project="appy")
+        self.llm.settled["appy"] = f"SETTLED | {IDEA} | {BUILT}\nSETTLED | {IDEA} | {OTHER}"
+        t = self.threads()
+        with self.on(2):
+            t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT))
+        with self.on(6):
+            self.assertFalse(t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT)))
+            t = self.threads()                                     # after a restart too
+            t.set_releases("jv1.3.0", notes_of("jv1.3.0", OTHER) + notes_of("jv1.2.0", BUILT))
+            self.run_pass(t)
+        self.assertEqual([x["evidence"] for x in t.settled()], [OTHER])
+        self.assertEqual(set(t.settled()[0]), {"project", "source", "line", "evidence", "evidence_source"})
+
+    def test_releases_from_a_file_without_days_came_the_day_its_loaded(self):
+        self.path.write_text(json.dumps({"releases": {
+            "version": "jv1.2.0", "text": notes_of("jv1.2.0", BUILT)}}), encoding="utf-8")
+        self.add("note", IDEA, 4, project="appy")
+        self.add("note", JAMS, 6, project="appy")
+        self.llm.settled["appy"] = f"SETTLED | {IDEA} | {BUILT}\nSETTLED | {JAMS} | {BUILT}"
+        with self.on(5):
+            t = self.threads()
+        self.run_pass(t)
+        self.assertEqual([x["line"] for x in t.settled()], [IDEA])
+
+    # -- results of one text are never taken for another's ----------------------------------------
+
+    def test_undoing_a_change_before_its_read_reads_the_project_again(self):
+        for why in ("leftovers", "a failed check", "a failed question", "he talked", "he talked before"):
+            with self.subTest(why):
+                self.setUp()
+                if why == "he talked before":                      # to a project before this one
+                    self.add("note", WIN, 1, project="boat")
+                self.add("note", JAMS, 1)
+                self.add("journal", FIXED, 2)
+                self.llm.settled["rover"] = first = f"SETTLED | {JAMS} | {FIXED}"
+                t = self.threads()
+                self.run_pass(t)
+                self.assertEqual(len(t.settled()), 1)
+                journal = self.desk.root / "projects" / "rover" / "journal.md"
+                before = journal.read_text(encoding="utf-8")
+                later = [f"Arm log {n}." for n in range(4)]
+                for line in later:
+                    self.add("journal", line, 3)
+                    self.llm.verdicts[(FIXED, line)] = "VERDICT: PART"
+                self.llm.settled["rover"] = first + "".join(f"\nSETTLED | {FIXED} | {x}" for x in later)
+                if why == "a failed check":
+                    self.llm.verdicts[(FIXED, later[0])] = th.LLMError("odd")
+                elif why == "a failed question":
+                    self.llm.open["rover"] = th.LLMError("down")
+                    journal.write_text(journal.read_text(encoding="utf-8").replace(FIXED, WIN), encoding="utf-8")
+                elif why == "he talked":
+                    asked = len(self.llm.asked("rover", th.SETTLED_PROMPT))
+                    t.last_activity = lambda: (
+                        self.now if len(self.llm.asked("rover", th.SETTLED_PROMPT)) > asked else 0.0)
+                elif why == "he talked before":
+                    self.add("note", IDEA, 2, project="boat")
+                    journal.write_text(journal.read_text(encoding="utf-8").replace(FIXED, WIN), encoding="utf-8")
+                    calls = len(self.llm.calls)
+                    t.last_activity = lambda: self.now if len(self.llm.calls) > calls else 0.0
+                self.run_pass(t)
+                self.assertEqual(t.settled(), [])
+                if "talked" not in why:
+                    self.assertFalse(t.run_once())                 # again in 3 hours, not at once
+                t.last_activity = lambda: 0.0
+                journal.write_text(before, encoding="utf-8")
+                self.llm.open["rover"], self.llm.settled["rover"] = "NONE", first
+                self.run_pass(t)
+                self.assertEqual([x["line"] for x in t.settled()], [JAMS])
+
+    def test_a_release_is_evidence_for_a_note(self):
         self.add("note", IDEA, 20, project="appy")
         self.llm.settled["appy"] = f"SETTLED | {IDEA} | {BUILT}"
         t = self.threads()
