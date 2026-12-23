@@ -1667,6 +1667,58 @@ class CorrectionRunTests(RunBase):
         _, item = self.run_with(f"rover: {BROKEN}", "REMOVE | 1 | The pump is finished.")
         self.assertEqual(item["summary"], "Corrected from the journal, removed: The pump is finished.")
 
+    def talks_during_the_rewrite(self, meanwhile=lambda: None):
+        """He starts talking while a rewrite runs, and `meanwhile` happens in the wait after it.
+        -> how long he'd been quiet at each correction."""
+        quiet = []
+        chat, sleep = self.llm.chat, self.c.sleep
+        self.c.idle_seconds = 120
+
+        def talking(messages, **kw):
+            if "NEWS:\n1. " in messages[-1]["content"]:
+                quiet.append(self.now[0] - self.activity[0])
+            else:
+                self.activity[0] = self.now[0]
+            return chat(messages, **kw)
+
+        def waiting(seconds):
+            if self.llm.calls and "SUMMARY" in self.llm.calls[-1]["messages"][0]["content"]:
+                meanwhile()
+            sleep(seconds)
+        self.llm.chat, self.c.sleep = talking, waiting
+        return quiet
+
+    def test_the_correction_waits_when_he_talks_during_the_rewrite(self):
+        both = [self.with_fact() + "SUMMARY: s", self.BOTH]
+        quiet = self.talks_during_the_rewrite()
+        _, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}", *both)
+        self.assertEqual(item["new_text"], self.fixed + f"- {self.FACT}\n")
+        self.vault.mark_stale("rover")
+        self.llm.responses = both
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "updated")
+        self.assertEqual(len(quiet), 2)
+        self.assertGreaterEqual(min(quiet), 120)
+
+    def test_a_note_changed_while_the_correction_waits_is_done_again(self):
+        red = "- The rover is red.\n"
+        changes = []
+
+        def remember():
+            if not changes:
+                changes.append(self.vault.remember("The rover is red.", "rover", "live"))
+        self.talks_during_the_rewrite(remember)
+        first, again = (n + f"- {self.FACT}\nSUMMARY: s" for n in (self.note, self.note + red))
+        _, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}",
+                                first, self.BOTH, again, self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed + red + f"- {self.FACT}\n")
+        self.vault.undo()                                          # and a redo says it has to be
+        changes.clear()
+        self.vault.mark_stale("rover")
+        self.llm.responses = [first, self.BOTH]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "stale")
+
     def test_a_correction_that_changes_nothing_is_no_proposal(self):
         stats, item = self.run_with(f"rover: {BROKEN}", "NONE")
         self.assertIsNone(item)
