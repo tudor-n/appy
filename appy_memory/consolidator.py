@@ -204,14 +204,12 @@ def _dump(path: Path | None, prompt: str, outputs: list[str]) -> None:
 
 # desk_add calls in a window: `A called desk_add({"kind": ..., "text": "..."` (the args may be cut
 # short, so the text is pulled out with a regex, not json.loads)
-_DESK_ADD = re.compile(r'A called desk_add\((.*)')
+# Only a transcript line of its own is a call: a message or a result may quote one
+_DESK_ADD = re.compile(r'\[[\d:-]{5}\] A called desk_add\((.*)')
 # (no closing quote needed: a call the transcript cut short still counts, up to the cut)
 _DESK_TEXT = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)')
 _DESK_KIND = re.compile(r'"kind"\s*:\s*"(\w+)"')
-
-
 _DESK_PROJECT = re.compile(r'"project"\s*:\s*"((?:[^"\\]|\\.)*)"')
-_FAILED = re.compile(r'(?<!\\)"error"\s*:')
 
 
 def _unescaped(text: str) -> str:
@@ -228,7 +226,7 @@ def _desk_calls(window: str) -> list[tuple[str, str, str, str]]:
     out = []
     lines = window.splitlines()
     for line, after in zip(lines, lines[1:] + [""]):
-        m = _DESK_ADD.search(line)
+        m = _DESK_ADD.match(line)
         t = _DESK_TEXT.search(m.group(1)) if m else None
         if t:
             kind, project = _DESK_KIND.search(m.group(1)), _DESK_PROJECT.search(m.group(1))
@@ -255,23 +253,23 @@ def _entries(text: str) -> list[str]:
     return [l for l in lines if l and not l.casefold().startswith("spec:")]
 
 
-def _same_news(a: str, b: str, slug: str) -> bool:
-    """Whether two pieces of news about a project say about the same: nearly all the words
-    of the shorter one are in the other, and neither denies what the other says."""
-    wa, wb = _words(a) - _words(slug), _words(b) - _words(slug)
+def _says(filed: str, fact: str, slug: str) -> bool:
+    """Whether the filed line already says all of `fact` (the project's name aside), and
+    neither denies what the other says."""
+    said, words = _words(filed), _words(fact) - _words(slug)
     denies = {"not", "no", "never", "isnt", "doesnt", "cant", "wont", "wasnt", "didnt"}
-    return (wa & denies == wb & denies
-            and len(wa & wb) > 0.7 * max(1, min(len(wa), len(wb))))
+    return words <= said and words & denies == said & denies
 
 
 def journal_news(window: str, existing: set[str]) -> dict[str, list[str]]:
-    """What was filed in projects' journals in this window, by the slug of the note about
-    that project, if there is one. The project is the one the desk's answer names, else the
-    one in the call. Code reads it because the routing model leaves out what's in the desk."""
+    """What was filed in projects' journals in this window, oldest first, by the slug of the
+    note about that project, if there is one. Only what the desk's answer says went into a
+    journal; the project is the one it names, else the one in the call. Code reads it because
+    the routing model leaves out what's in the desk."""
     news: dict[str, list[str]] = {}
-    for kind, text, project, result in _desk_calls(window):
-        filed_as = _DESK_KIND.search(result)
-        if (filed_as.group(1) if filed_as else kind) != "journal" or _FAILED.search(result):
+    for _, text, project, result in _desk_calls(window):
+        filed_as = _DESK_KIND.search(result)  # an error has none
+        if not filed_as or filed_as.group(1) != "journal":
             continue
         named = _DESK_PROJECT.search(result)
         slugs = [re.sub(r"[^a-z0-9]+", "-", p.lower()).strip("-")
@@ -281,19 +279,21 @@ def journal_news(window: str, existing: set[str]) -> dict[str, list[str]]:
             continue
         lines = news.setdefault(slug, [])
         for entry in _entries(text):
-            if all(_words(entry) != _words(l) for l in lines):
-                lines.append(entry)
+            # said again: it counts where it was said last ("broke", "fixed", "broke")
+            lines[:] = [l for l in lines if _match_key(l) != _match_key(entry)] + [entry]
     return {slug: lines for slug, lines in news.items() if lines}
 
 
 def _with_news(notes: list[dict], news: dict[str, list[str]]) -> list[dict]:
-    """route's notes with the journal news in their fixes; a note with only news comes last."""
+    """route's notes with the journal news in their fixes; a note with only news comes last.
+    What route adds goes before the filed lines: when it was said isn't known, and the last
+    line counts most."""
     out = {n["slug"]: n for n in notes}
     for slug, lines in news.items():
         note = out.setdefault(slug, {"slug": slug, "new": False, "facts": [], "fixes": [],
                                      "title": slug.replace("-", " ").capitalize()})
-        note["fixes"] = lines + [f for f in note["fixes"]
-                                 if not any(_same_news(f, l, slug) for l in lines)]
+        note["fixes"] = [f for f in note["fixes"]
+                         if not any(_says(l, f, slug) for l in lines)] + lines
     return list(out.values())
 
 

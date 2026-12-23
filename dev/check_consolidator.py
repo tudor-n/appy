@@ -168,7 +168,8 @@ ROVER_SEED = {
 
 
 def _journal(text: str) -> tuple:
-    return ("desk_add", {"kind": "journal", "text": text, "project": "rover"}, {"id": "j-0001"})
+    return ("desk_add", {"kind": "journal", "text": text, "project": "rover"},
+            {"id": None, "kind": "journal", "project": "rover", "line": "- " + text})
 
 
 def _rover_corrected(p: dict, extra: str = "") -> bool:
