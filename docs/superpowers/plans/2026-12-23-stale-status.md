@@ -86,16 +86,19 @@
 
 ### Task 4: Journal news corrects memory (fix 1)
 
-**Files:** Modify `appy_memory/consolidator.py`. Test: `tests/test_consolidator.py`.
+**Files:** Modify `appy_memory/consolidator.py`, `appy_memory/vault.py` (stores `fixes`), `dev/check_consolidator.py`. Test: `tests/test_consolidator.py`.
 
-**Interfaces:** Produces `desk_adds(window: str) -> list[tuple[str, str]]` (kind, text; `desk_texts` stays, built on it); each note from `route` gains `"fixes": list[str]`; `rewrite(..., fixes: list[str] | tuple = ())`. A proposal item stores `fixes` beside `facts`, and the refresh path (line 597) passes both.
+**Interfaces:** Produces `desk_adds(window: str) -> list[tuple[str, str]]` (kind, text; `desk_texts` stays, built on it); each note from `route` gains `"fixes": list[str]`; `correct(llm, slug, text, fixes, dump=None) -> (new_text, tokens)`. `rewrite` is unchanged. A proposal item stores `fixes` beside `facts`, and a refresh uses both.
+
+**Design (changed after the first review):** corrections are not part of the rewrite. After the facts are in, `correct` makes its own small model call, answered with one line per edit: `REPLACE | <news number> | <existing line> | <new line>` or `REMOVE | <news number> | <existing line>`, or `NONE`. Code makes the edits and skips any it can't use; every other line stays byte for byte.
 
 - [ ] **Step 1: Failing tests**
   - `route` with a `journal` desk_add of "Pump is broken; ordered another." and a routed "The rover's pump is broken." returns it in `fixes`, with `facts == []`, when the note exists; for a new slug it's dropped. The same with kind `spec` is dropped, as now.
-  - `rewrite` with only `fixes`, where the model replaces "The pump is finished." by "The pump is broken and being replaced.": accepted.
-  - The same where the model adds a bullet and replaces none: `Rejected("a correction may not add a line")`.
+  - `correct` replaces "The pump is finished." by "The pump is broken and being replaced.", and lines like "The rover is in progress." by "The rover is finished and drives."
+  - Half-formed answers, lines that aren't in the note, more than 2 edits for one piece of news, removing the description or the last line: nothing changes.
+  - With facts too: both land; a bad or failed correction keeps the facts; a rejected rewrite still gets its correction.
   - A refreshed proposal still carries its `fixes`.
-- [ ] **Step 2: Run, expect FAIL. Step 3: Implement.** The prompt gets, when there are fixes: "These were filed in the project's journal, so don't add them. If one shows that an existing line is no longer true, replace or remove that line; otherwise leave the note exactly as it is:". In code, the new bullet count may be at most the old count plus `len(facts)`. **Step 4: Run the whole suite, expect PASS. Step 5: Commit.**
+- [ ] **Step 2: Run, expect FAIL. Step 3: Implement.** **Step 4: Run the whole suite, expect PASS. Step 5: Commit.**
 - [ ] **Step 6: Live check** with `dev/check_consolidator.py 2`: no fixture that passed on `origin/main` fails.
 - [ ] **Step 7: Run the harness** as arm `fix1`. PR 1 is ready for Tudor: ask about its version, the Mac deploy and the one-off correction of the `smart-board` and `fifi` notes.
 

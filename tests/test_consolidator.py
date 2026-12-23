@@ -16,8 +16,8 @@ from pathlib import Path
 
 import httpx
 
-from appy_memory.consolidator import (Consolidator, Rejected, Worker, desk_adds, desk_texts, rewrite,
-                                     route)
+from appy_memory.consolidator import (Consolidator, Rejected, Worker, correct, desk_adds, desk_texts,
+                                     rewrite, route)
 from appy_memory.llm import LLM, LLMError
 from appy_memory.vault import Vault
 
@@ -1239,203 +1239,335 @@ class CorrectionRouteTests(unittest.TestCase):
         self.assertEqual([n["slug"] for n in notes], ["a", "b", "rover"])
 
 
-class CorrectionRewriteTests(unittest.TestCase):
-    def rewrite(self, *answers, note=ROVER, **kw):
-        self.llm = FakeLLM(answers)
-        kw.setdefault("fixes", [BROKEN])
-        with redirect_stdout(io.StringIO()):
-            return rewrite(self.llm, "rover", note, "Rover", "w", [], **kw)[0]
+class CorrectTests(unittest.TestCase):
+    """The model names line edits; code makes them, and nothing else changes."""
 
-    def rejected(self, *answers, **kw) -> str:
-        with self.assertRaises(Rejected) as ctx:
-            self.rewrite(*answers, **kw)
-        return ctx.exception.reason
+    def correct(self, answer, note=ROVER, fixes=(BROKEN,), slug="rover", **kw) -> str:
+        self.llm = FakeLLM([answer])
+        with redirect_stdout(io.StringIO()) as out:
+            text, self.tokens = correct(self.llm, slug, note, list(fixes), **kw)
+        self.log = out.getvalue()
+        return text
 
-    def assertSameLines(self, text, wanted):
-        """Word for word; a line put back may land beside its old place."""
-        self.assertEqual(sorted(text.splitlines()), sorted(wanted.splitlines()))
+    def unchanged(self, answer, why="", note=ROVER, **kw):
+        self.assertEqual(self.correct(answer, note=note, **kw), note)
+        self.assertIn(why, self.log)
 
-    def test_a_correction_replaces_the_line_it_contradicts(self):
-        new = ROVER.replace("The pump is finished.", "The pump is broken and being replaced.")
-        self.assertEqual(self.rewrite(new + "SUMMARY: pump broke"), new)
+    def test_lines_the_news_contradicts_are_replaced(self):
+        for old, new in (
+            ("The rover is in progress.", "The rover is finished and drives."),
+            ("Tudor plans to build the rover.", "The rover is built and driving."),
+            ("The rover is not installed yet.", "The rover is mounted on the wall and in use."),
+            ("The rover is planned for next month.", "The rover was finished today."),
+            ("The rover is a prototype.", "The rover is finished."),
+            ("The rover is still being built.", "The rover is finished."),
+            ("The pump is finished.", "The pump is broken and being replaced."),
+        ):
+            with self.subTest(old=old):
+                note = ROVER.replace("The pump is finished.", old)
+                self.assertEqual(self.correct(f"REPLACE | 1 | {old} | {new}", note=note),
+                                 note.replace(old, new))
+                self.assertEqual(self.tokens, 100)
+
+    def test_the_prompt_has_the_note_and_the_numbered_news(self):
+        self.unchanged("NONE", fixes=[BROKEN, "The tank leaks."])
         prompt = self.llm.prompt()
-        self.assertIn("These were filed in the project's journal, so don't add them. If one shows "
-                      "that an existing line is no longer true, replace or remove that line; "
-                      f"otherwise leave the note exactly as it is:\n- {BROKEN}", prompt)
-        self.assertNotIn("so it also contains the new durable facts", prompt)
-        self.assertNotIn("The new facts for this note", prompt)
+        self.assertIn("> Tudor's plant watering robot\n- The rover has four wheels.\n", prompt)
+        self.assertIn(f"1. {BROKEN}\n2. The tank leaks.", prompt)
 
-    def test_a_correction_adds_no_line(self):
-        self.assertEqual(self.rejected(ROVER + "- The pump is broken.\nSUMMARY: pump"),
-                         "a correction may not add a line")
+    def test_a_line_is_removed(self):
+        self.assertEqual(self.correct("REMOVE | 1 | The pump is finished."),
+                         ROVER.replace("- The pump is finished.\n", ""))
 
-    def test_a_removed_line_named_in_the_answer_stays_out(self):
-        new = ROVER.replace("- The pump is finished.\n", "")
-        for mark in ("WAS: - The pump is finished.", 'WAS: "The pump is finished"',
-                     "- WAS: The pump is finished."):
-            with self.subTest(mark=mark):
-                self.assertEqual(self.rewrite(new + f"{mark}\nSUMMARY: pump"), new)
-        self.assertEqual(self.rejected(new + "SUMMARY: pump"), "no change")  # not named: back
+    def test_the_old_line_may_differ_in_case_dash_quotes_and_full_stop(self):
+        for old in ("- The pump is finished.", "the pump is finished", '"The pump is finished."',
+                    '- "The pump is finished".', "  The pump is finished.  "):
+            with self.subTest(old=old):
+                self.assertEqual(self.correct(f"REPLACE | 1 | {old} | - The pump is broken."),
+                                 ROVER.replace("pump is finished", "pump is broken"))
 
-    def test_a_replacement_in_other_words(self):
-        old = "The rover waters every plant by itself with its pump."
-        note = ROVER.replace("The pump is finished.", old)
-        new = note.replace(old, "A broken pump keeps Tudor busy.")
-        self.assertEqual(self.rewrite(new + f"WAS: {old}\nSUMMARY: pump", note=note), new)
-        self.assertEqual(self.rejected(new + "SUMMARY: pump", note=note),
-                         "a correction may not add a line")
+    def test_other_lines_stay_byte_for_byte(self):
+        note = ("# rover\r\n> A  robot\n\n- the  pump is OK \n- One  odd   line!! \r\n"
+                "- The pump is finished.\r\n- last, without an ending")
+        self.assertEqual(self.correct("REPLACE | 1 | The pump is finished. | The pump is broken.",
+                                      note=note), note.replace("finished", "broken"))
+        self.assertEqual(self.correct("REPLACE | 1 | last, without an ending | It ended well.",
+                                      note=note),
+                         note.replace("last, without an ending", "It ended well."))
 
-    def test_a_line_about_the_whole_project_can_go(self):
-        note = ROVER.replace("The pump is finished.", "The rover is finished and works.")
-        new = note.replace("- The rover is finished and works.\n", "")
-        self.assertEqual(self.rewrite(
-            new + "WAS: The rover is finished and works.\nSUMMARY: pump", note=note), new)
+    def test_answers_that_are_no_edits_change_nothing(self):
+        for answer in ("NONE", "", "The pump is broken.", "- The pump is broken.", ROVER,
+                       "replace | 1 | The pump is finished. | The pump is broken.",
+                       "remove | 1 | The pump is finished.", "WAS: The pump is finished.",
+                       "REMOVE The pump is finished.", "REMOVE | The pump is finished.",
+                       "REPLACE | 1 | The pump is finished.", "REPLACE | 1 | The pump is finished. | ",
+                       "REPLACE | one | The pump is finished. | The pump is broken.",
+                       "REPLACE | \u00b2 | The pump is finished. | The pump is broken.",
+                       "REPLACE | 0 | The pump is finished. | The pump is broken.",
+                       "REPLACE | 2 | The pump is finished. | The pump is broken.",
+                       "REPLACE | 1 | The pump is finished. | The pump | is broken.",
+                       "ADD | 1 | The pump is broken."):
+            with self.subTest(answer=answer):
+                self.unchanged(answer)
 
-    def test_unrelated_lines_survive_word_for_word(self):
-        new = ROVER.replace("The pump is finished.", "The pump is broken.")
-        messy = (new.replace("# Rover", "# ROVER").replace("plant watering", "small")
-                 .replace("The rover has", "the Rover has").replace("- The rover drives.\n", "")
-                 .replace("old Jam jar", "old jam jar."))
-        # even when the answer says they were replaced
-        marks = "WAS: The rover drives.\nWAS: The pump is finished.\n"
-        for tail in ("", marks):
-            with self.subTest(tail=tail):
-                self.assertSameLines(self.rewrite(messy + tail + "SUMMARY: pump"), new)
-        note = ROVER.replace("The rover drives.", "The rover's arm is working.")
-        new = note.replace("The pump is finished.", "The pump is broken.")
-        self.assertSameLines(self.rewrite(
-            new.replace("- The rover's arm is working.\n", "")
-            + "WAS: The rover's arm is working.\nSUMMARY: pump", note=note,
-            fixes=["The rover's pump is not working."]), new)
+    def test_edits_that_can_t_be_used_are_skipped(self):
+        old = "REPLACE | 1 | The pump is finished. | "
+        for answer, why in (
+            ("REMOVE | 1 | The pump hums.", "no line"),
+            ("REMOVE | 1 | The pump", "no line"),
+            ("REMOVE | 1 | # Rover", "no line"),
+            (old + "The rover drives", "already"),
+            (old + "the pump is finished", "already"),
+            (old + "REMOVED", "sentence"),
+            (old + "The pump is broken. |", "sentence"),
+            (old + "<the line as it is now>", "sentence"),
+            (old + "word " * 80, "too long"),
+            (old + "The pump is a broken MG996R.", "spec"),
+        ):
+            with self.subTest(answer=answer):
+                self.unchanged(answer, why)
+                self.assertNotIn("pump", self.log)  # why, not what
+                self.assertEqual(self.correct(answer + "\nREMOVE | 1 | The rover drives."),
+                                 ROVER.replace("- The rover drives.\n", ""))
 
-    def test_a_line_lost_beside_a_replaced_one_comes_back(self):
-        # half its words are in the new line, but that one replaced the other
-        note = ROVER.replace("The rover drives.", "The pump hums.")
-        new = note.replace("The pump is finished.", "The pump is broken.")
-        lost = new.replace("- The pump hums.\n", "")
-        self.assertSameLines(
-            self.rewrite(lost + "WAS: The pump is finished.\nSUMMARY: s", note=note), new)
-        self.assertEqual(self.rejected(lost + "SUMMARY: s", note=note),
-                         "a correction may not add a line")
+    def test_another_note_s_line_is_not_copied_here(self):
+        self.unchanged("REPLACE | 1 | The pump is finished. | The pump is broken.", "another note",
+                       elsewhere=["- The green pump is broken."])
 
-    def test_core_can_be_corrected(self):
-        core = "- Tudor has a cat.\n- Tudor's bike is working.\n"
-        new = core.replace("working", "broken")
-        llm = FakeLLM([new + "SUMMARY: bike"])
-        self.assertEqual(rewrite(llm, "core", core, "Core", "w", [],
-                                 fixes=["Tudor's bike broke down."])[0], new)
+    def test_naming_the_wrong_line_changes_only_that_line(self):
+        text = self.correct("REPLACE | 1 | The rover drives. | The pump is broken.")
+        self.assertEqual(text, ROVER.replace("The rover drives.", "The pump is broken."))
+        self.assertEqual(len(text.splitlines()), len(ROVER.splitlines()))
 
-    def test_a_freed_place_is_not_for_other_news(self):
-        new = ROVER.replace("The pump is finished.", "The rover gets a camera.")
-        self.assertEqual(self.rejected(new + "WAS: The pump is finished.\nSUMMARY: camera"),
-                         "a correction may not add a line")
+    def test_a_line_is_edited_once_and_as_it_was(self):
+        text = self.correct("REPLACE | 1 | The pump is finished. | The pump is broken.\n"
+                            "REPLACE | 1 | The pump is broken. | The pump is lost.")
+        self.assertEqual(text, ROVER.replace("pump is finished", "pump is broken"))
+        text = self.correct("REPLACE | 1 | The pump is finished. | The pump is broken.\n"
+                            "REMOVE | 1 | The pump is finished.")
+        self.assertEqual(text, ROVER.replace("pump is finished", "pump is broken"))
+        # two edits can't make the same line twice
+        text = self.correct("REPLACE | 1 | The pump is finished. | The pump is broken.\n"
+                            "REPLACE | 1 | The rover drives. | The pump is broken.")
+        self.assertEqual(text, ROVER.replace("pump is finished", "pump is broken"))
 
-    def test_the_description_follows_only_when_it_says_how_things_stand(self):
+    def test_a_line_the_note_has_twice_is_left_alone(self):
+        self.unchanged("REMOVE | 1 | The rover drives.", "more than one",
+                       note=ROVER + "- the rover drives\n")
+
+    def test_news_with_more_than_two_edits_makes_none(self):
+        three = ("REMOVE | 1 | The pump is finished.\nREMOVE | 1 | The rover drives.\n"
+                 "REMOVE | 1 | The rover has four wheels.\n")
+        self.unchanged(three)
+        self.assertEqual(self.correct(three + "REMOVE | 2 | Its tank is an old jam jar",
+                                      fixes=[BROKEN, "The tank is gone."]),
+                         ROVER.replace("- Its tank is an old Jam jar\n", ""))
+        self.assertEqual(self.correct(three.replace("REMOVE | 1 | The rover has four wheels.\n", "")),
+                         ROVER.replace("- The pump is finished.\n- The rover drives.\n", ""))
+
+    def test_the_description_can_be_replaced_not_removed(self):
+        about = "Tudor's plant watering robot"
+        self.assertEqual(self.correct(f"REPLACE | 1 | > {about} | > Tudor's broken robot"),
+                         ROVER.replace(about, "Tudor's broken robot"))
+        self.assertEqual(self.correct(f"REPLACE | 1 | {about} | Tudor's broken robot"),
+                         ROVER.replace(about, "Tudor's broken robot"))
+        self.unchanged(f"REMOVE | 1 | > {about}", "description")
+        self.unchanged(f"REPLACE | 1 | > {about} | {'broken robot ' * 10}", "too long")
+
+    def test_a_description_that_repeats_a_line_changes_with_it(self):
         note = "# Rover\n> The pump is finished.\n- The pump is finished.\n- The rover drives.\n"
-        new = note.replace("finished", "broken")
-        self.assertEqual(self.rewrite(new + "SUMMARY: pump", note=note), new)
-        self.assertEqual(self.rejected(
-            ROVER.replace("plant watering robot", "robot with a pump") + "SUMMARY: s"), "no change")
+        bullet = "REPLACE | 1 | The pump is finished. | The pump is broken."
+        self.assertEqual(self.correct(bullet, note=note),
+                         note.replace("- The pump is finished.", "- The pump is broken."))
+        about = "\nREPLACE | 1 | > The pump is finished. | > The pump is broken."
+        self.assertEqual(self.correct(bullet + about, note=note), note.replace("finished", "broken"))
 
-    def test_an_unchanged_note_is_no_change(self):
-        self.assertEqual(self.rejected(ROVER + "WAS: none\nSUMMARY: nothing"), "no change")
+    def test_the_last_line_stays(self):
+        note = "# Rover\n> A robot\n- The pump is finished.\n- The rover drives.\n"
+        text = self.correct("REMOVE | 1 | The pump is finished.\nREMOVE | 1 | The rover drives.",
+                            note=note)
+        self.assertEqual(text, "# Rover\n> A robot\n- The rover drives.\n")
+        self.assertIn("last line", self.log)
 
-    def test_a_correction_never_starts_a_note(self):
-        for note in (None, ""):
-            with self.subTest(note=note):
-                self.assertEqual(self.rejected(note=note), "no note to correct")
+    def test_core_has_no_description(self):
+        core = "- Tudor has a cat.\n- Tudor's bike is working.\n"
+        self.assertEqual(self.correct("REPLACE | 1 | Tudor's bike is working. | Tudor's bike broke.",
+                                      note=core, slug="core"),
+                         core.replace("bike is working", "bike broke"))
+        self.assertEqual(correct(FakeLLM(), "core", "", [BROKEN]), ("", 0))  # nothing to correct
 
-    def test_facts_and_corrections_together(self):
-        fact = "The rover is named after a dog."
-        new = ROVER.replace("- The pump is finished.\n", "") + f"- {fact}\n"
-        self.assertEqual(self.rewrite(new + "WAS: The pump is finished.\nSUMMARY: s",
-                                      facts=[fact]), new)
-        self.assertIn(f"add only these; the conversation is there to word them right):\n- {fact}",
-                      self.llm.prompt())
-        self.assertIn("WAS:", self.llm.prompt())
-        self.assertEqual(self.rewrite(ROVER + f"- {fact}\nSUMMARY: s", facts=[fact]),
-                         ROVER + f"- {fact}\n")
-        self.assertEqual(self.rejected(ROVER + f"- {fact}\n- {BROKEN}\nSUMMARY: s", facts=[fact]),
-                         "a correction may not add a line")
+    def test_a_note_at_its_cap_doesn_t_grow(self):
+        note = ROVER + "- " + "plant " * 410 + "\n"
+        self.unchanged("REPLACE | 1 | The pump is finished. | The pump is " + "really " * 30
+                       + "broken.", "cap", note=note)
+        self.assertNotEqual(self.correct("REPLACE | 1 | The pump is finished. | The pump broke.",
+                                         note=note), note)
 
-    def test_a_correction_doesn_t_take_a_fact_s_place(self):
-        self.assertEqual(self.rejected(ROVER + f"- {BROKEN}\nSUMMARY: s",
-                                       facts=["The rover is named after a dog."]),
-                         "a correction may not add a line")
-
-    def test_what_went_stays_out_when_asked_to_leave_specs_out(self):
-        first = ROVER.replace("The pump is finished.", "The pump is broken; a 12 V one is coming.")
-        without = ROVER.replace("- The pump is finished.\n", "")
-        self.assertEqual(self.rewrite(first + "SUMMARY: s", without + "SUMMARY: s"), without)
-
-    def test_a_correction_over_the_cap_is_not_shortened(self):
-        note = ROVER + "".join(f"- Shelf {i} holds plant number {i}.\n" for i in range(400))
-        new = note.replace("The pump is finished.", "The pump is broken.")
-        self.assertIn("over cap", self.rejected(new + "SUMMARY: s", note=note))
-
-    def test_the_prompt_without_corrections_has_none_of_it(self):
-        self.rewrite(ROVER + "- The rover is red.\nSUMMARY: s", fixes=(), facts=["The rover is red."])
-        self.assertNotIn("WAS:", self.llm.prompt())
-        self.assertNotIn("journal", self.llm.prompt())
+    def test_an_answer_the_model_couldn_t_give_is_rejected(self):
+        from appy_memory.llm import BadRequest, EmptyOutput
+        for exc in (BadRequest("400"), EmptyOutput("nothing")):
+            with self.subTest(exc=exc), self.assertRaises(Rejected):
+                correct(FakeLLM([exc]), "rover", ROVER, [BROKEN])
 
 
 class CorrectionRunTests(RunBase):
-    def propose(self):
+    FACT = "The rover is named after a dog."
+    BOTH = "\n".join(("REPLACE | 1 | - The pump is finished. | The pump is broken.",
+                      "REPLACE | 1 | > The pump is finished. | The pump is broken."))
+
+    def setUp(self):
+        super().setUp()
         self.vault.remember("The pump is finished.", "rover", "s0")
         self.vault.remember("The rover has four wheels.", "rover", "s0")
-        note = self.vault.note_text("rover")
+        self.note = self.vault.note_text("rover")
+        self.fixed = self.note.replace("finished", "broken")
         events = [json.loads(l) for l in log_bytes(("the pump broke", "Noted.")).splitlines()]
         events.insert(2, {"ts": "2026-11-27T00:14:02+02:00", "type": "tool_call",
                           "name": "desk_add", "args": json.dumps(
                               {"kind": "journal", "project": "rover",
                                "text": "Pump is broken; ordered another."})})
         self.vault.store_log(S1, "".join(json.dumps(e) + "\n" for e in events).encode())
-        self.llm.responses = [f"rover: {BROKEN}",
-                              note.replace("finished", "broken") + "SUMMARY: pump"]
-        self.run_quietly()
-        return note
+        self.c = self.consolidator()
+
+    def run_with(self, *responses):
+        self.llm.responses = list(responses)
+        self.llm.calls = []
+        stats, self.log = self.run_quietly(self.c)
+        self.assertEqual(self.llm.responses, [])  # every call was made
+        return stats[0], self.vault.proposal("rover")
+
+    def with_fact(self) -> str:
+        return self.note + f"- {self.FACT}\n"
 
     def test_a_correction_is_proposed_and_survives_a_redo(self):
-        note = self.propose()
-        item = self.vault.proposal("rover")
-        self.assertEqual(item["new_text"], note.replace("finished", "broken"))
+        stats, item = self.run_with(f"rover: {BROKEN}", self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed)
+        self.assertEqual(item["summary"], "Corrected from the journal: The pump is broken.")
         self.assertEqual(item["fixes"], {f"{S1}/0": [BROKEN]})
         self.assertNotIn("facts", item)
+        self.assertEqual(stats["tokens"], 200)
         self.vault.remember("The rover is red.", "rover", "live")
         self.vault.mark_stale("rover")
         now = self.vault.note_text("rover")
-        self.llm.responses = [now.replace("finished", "broken") + "SUMMARY: r"]
+        self.llm.responses = [self.BOTH]
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(self.consolidator().refresh("rover"), "updated")
-        self.assertIn(f"leave the note exactly as it is:\n- {BROKEN}", self.llm.prompt(-1))
-        self.assertEqual(self.vault.proposal("rover")["fixes"], {f"{S1}/0": [BROKEN]})
-        self.assertIn("The rover is red.", self.vault.proposal("rover")["new_text"])
+            self.assertEqual(self.c.refresh("rover"), "updated")
+        item = self.vault.proposal("rover")
+        self.assertEqual(item["new_text"], now.replace("finished", "broken"))
+        self.assertEqual(item["fixes"], {f"{S1}/0": [BROKEN]})
+
+    def test_a_removal_says_so(self):
+        _, item = self.run_with(f"rover: {BROKEN}", "REMOVE | 1 | The pump is finished.")
+        self.assertEqual(item["summary"], "Corrected from the journal, removed: The pump is finished.")
 
     def test_a_correction_that_changes_nothing_is_no_proposal(self):
-        self.vault.remember("The pump is not working.", "rover", "s0")
-        self.vault.store_log(S1, log_bytes(("w", "ok")))
-        note = self.vault.note_text("rover")
-        c = self.consolidator()
-        stats = {"routed": [], "proposals": 0, "rejected": [], "tokens": 0}
-        self.llm.responses = ["rover: The pump is working.", note + "SUMMARY: none"]
-        with redirect_stdout(io.StringIO()):
-            c._window(S1, 0, filed("journal", "Pump is working."), stats)
-        self.assertEqual(len(self.llm.calls), 2)  # "not working" doesn't already say "working"
+        stats, item = self.run_with(f"rover: {BROKEN}", "NONE")
+        self.assertIsNone(item)
         self.assertEqual(stats["rejected"], ["rover: no change"])
-        self.assertIsNone(self.vault.proposal("rover"))
+
+    def test_news_with_the_words_of_the_line_it_corrects_still_counts(self):
+        self.vault.remember("The pump is not working.", "rover", "s0")
+        stats = {"routed": [], "proposals": 0, "rejected": [], "tokens": 0}
+        self.llm.responses = ["rover: The pump is working.",
+                              "REPLACE | 1 | The pump is not working. | The pump is working."]
+        with redirect_stdout(io.StringIO()):
+            self.c._window(S1, 0, filed("journal", "Pump is working."), stats)
+        self.assertIn("- The pump is working.\n", self.vault.proposal("rover")["new_text"])
+
+    def test_facts_are_added_first_then_the_note_is_corrected(self):
+        stats, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}",
+                                    self.with_fact() + "SUMMARY: the name", self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed + f"- {self.FACT}\n")
+        self.assertEqual(item["summary"],
+                         "the name; Corrected from the journal: The pump is broken.")
+        self.assertEqual((item["facts"], item["fixes"]),
+                         ({f"{S1}/0": [self.FACT]}, {f"{S1}/0": [BROKEN]}))
+        self.assertEqual(stats["tokens"], 300)
+        self.assertNotIn(BROKEN, self.llm.prompt(1))  # the rewrite is told only the facts
+        self.assertIn(self.FACT, self.llm.prompt(2))
+        # and a redo does the same
+        self.vault.remember("The rover is red.", "rover", "live")
+        self.vault.mark_stale("rover")
+        now = self.vault.note_text("rover") + f"- {self.FACT}\n"
+        self.llm.responses = [now + "SUMMARY: r", self.BOTH]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "updated")
+        self.assertEqual(self.vault.proposal("rover")["new_text"], now.replace("finished", "broken"))
+
+    def test_a_bad_correction_never_costs_the_facts(self):
+        from appy_memory.llm import EmptyOutput
+        for bad in ("NONE", "- The pump is broken.", "replace | 1 | x | y", "REMOVE | 1 | nothing",
+                    EmptyOutput("nothing"), RuntimeError("a bug")):
+            with self.subTest(bad=bad):
+                self.vault.delete_proposal("rover")
+                self.vault.set_session_state(S1, 0, 0, False)
+                _, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}",
+                                        self.with_fact() + "SUMMARY: s", bad)
+                self.assertEqual((item["new_text"], item["summary"]), (self.with_fact(), "s"))
+
+    def test_a_rejected_rewrite_still_gets_its_correction(self):
+        stats, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}", "no note at all",
+                                    self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed)
+        self.assertIn("lost the title line", self.log)
+
+    def test_when_both_fail_the_rewrite_s_reason_is_reported(self):
+        stats, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}", "no note at all", "NONE")
+        self.assertIsNone(item)
+        self.assertEqual(stats["rejected"], ["rover: lost the title line"])
+
+    def test_the_model_gone_during_a_correction_keeps_the_facts_and_retries(self):
+        route_all = f"rover: {self.FACT}\nrover: {BROKEN}\nmark-i-suit: The suit is named Bob."
+        suit = self.vault.note_text("mark-i-suit") + "- The suit is named Bob.\n"
+        self.llm.responses = [route_all, self.with_fact() + "SUMMARY: s", LLMError("away"),
+                              suit + "SUMMARY: s"]
+        with self.assertRaises(LLMError), redirect_stdout(io.StringIO()):
+            self.c.run_pending()
+        self.assertEqual(self.vault.proposal("rover")["new_text"], self.with_fact())
+        self.assertEqual(self.vault.proposal("mark-i-suit")["new_text"], suit)  # nor other notes'
+        self.assertEqual(self.vault.sessions_to_consolidate(), [S1])
+        # back: the facts are known by now, so only the correction is left
+        _, item = self.run_with(route_all, self.BOTH)
+        self.assertEqual(item["new_text"], self.fixed + f"- {self.FACT}\n")
+        self.assertEqual(item["facts"], {f"{S1}/0": [self.FACT]})
+
+    def test_a_redo_whose_correction_keeps_crashing_keeps_the_facts(self):
+        from appy_memory.llm import ModelCrashed
+        self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}", self.with_fact() + "SUMMARY: s",
+                      self.BOTH)
+        self.vault.mark_stale("rover")
+        for last in (False, False, True):
+            self.llm.responses = [self.with_fact() + "SUMMARY: s", ModelCrashed("OutOfMemory")]
+            with redirect_stdout(io.StringIO()):
+                if last:
+                    self.assertEqual(self.c.refresh("rover"), "updated")
+                else:
+                    with self.assertRaises(LLMError):
+                        self.c.refresh("rover")
+        self.assertEqual(self.vault.proposal("rover")["new_text"], self.with_fact())
+
+    def test_without_journal_news_the_calls_are_the_same_as_before(self):
+        self.run_with(f"rover: {self.FACT}", self.with_fact() + "SUMMARY: s")
+        self.assertEqual(len(self.llm.calls), 2)
+        self.assertNotIn("fixes", self.vault.proposal("rover"))
+
+    def test_other_notes_aren_t_told_about_one_with_only_news(self):
+        self.run_with(f"rover: {BROKEN}\nmark-i-suit: The suit is named Bob.",
+                      self.vault.note_text("mark-i-suit") + "- The suit is named Bob.\nSUMMARY: s",
+                      "NONE")
+        self.assertNotIn("rover", self.llm.prompt(1).split("CONVERSATION:")[0].lower())
 
     def test_a_proposal_from_before_corrections_still_loads(self):
-        self.propose()
+        self.run_with(f"rover: {BROKEN}", self.BOTH)
         path = self.root / "pending" / "rover.json"
         item = json.loads(path.read_text(encoding="utf-8"))
         del item["fixes"]
         item["facts"] = {f"{S1}/0": [BROKEN]}
         path.write_text(json.dumps(item), encoding="utf-8")
         self.vault.mark_stale("rover")
-        self.llm.responses = [self.vault.note_text("rover").replace("finished", "broken")
-                              + "SUMMARY: r"]
+        self.llm.responses = [self.fixed + "SUMMARY: r"]
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(self.consolidator().refresh("rover"), "updated")
+            self.assertEqual(self.c.refresh("rover"), "updated")
         self.assertNotIn("fixes", self.vault.proposal("rover"))
 
 

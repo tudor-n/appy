@@ -936,8 +936,9 @@ reads it in the background: it cuts the transcript into ~2.5k-token windows, ask
 notes each window adds durable facts to (project details, decisions, preferences; never small
 talk), and rewrites those notes with the new facts folded in. Code checks every rewrite (title and
 gist kept, bullets only, under the size cap, actually changed). What Appy filed in the desk stays
-there, but journal news can correct a note: replace or remove a line it shows is no longer true
-("the pump is finished" once it broke), never add one. The result waits as a proposal in
+there, but journal news can correct a note: a separate, small model call names the lines the news
+shows are no longer true ("the pump is finished" once it broke), and code replaces or removes just
+those, never adding one. The result waits as a proposal in
 `~/appy-data/pending/<note>.json`, one per note, for you to approve in the overlay; nothing reaches
 memory without that (unless auto-approve is on, below). While you're talking to Appy the consolidator waits (the laptop pings
 `/activity` at each turn), so it never competes with live chat for the model.
