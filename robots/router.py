@@ -7,7 +7,7 @@
 3. Focus mode: Appy, Dummy and fifi each answer to their own name (names.py), and a line naming
    nobody is dropped. Appy's is his turn; a robot's goes to that robot's own matcher (he decides,
    as his own ear does). Within FOLLOW_UP_S of the last exchange no name is needed: the line is for
-   whoever that was with ("yes please", "a bit more"). Just "Appy" and he listens; just "Dummy" and
+   whoever that was with ("yes please", "a bit more"); said over Appy, it's for him. Just "Appy" and he listens; just "Dummy" and
    the line right after it gets his name.
 4. Banter mode: Appy routes everything: every line is his turn.
 
@@ -120,15 +120,20 @@ class Router:
         # hearing Appy himself
         self.talk_from = float("inf")
         self.quiet_from = float("-inf")
+        self.turns: list[tuple[float, float]] = []  # when Appy's turns began and really ended
 
     # ---------- what main tells it ----------
     def turn_started(self) -> None:
         self.talk_from = self.clock()
         self.quiet_from = float("inf")
+        self.turns = [t for t in self.turns if self.talk_from - t[1] <= KEEP_S]
+        self.turns.append((self.talk_from, float("inf")))
 
     def turn_done(self, replied: bool = True) -> None:
         now = self.clock()
         self.quiet_from = now + ECHO_S
+        if self.turns and self.turns[-1][1] == float("inf"):
+            self.turns[-1] = (self.turns[-1][0], now)
         if replied:
             self.exchanged("appy", now)
 
@@ -144,13 +149,18 @@ class Router:
         return self.talk_from <= at < self.quiet_from
 
     # ---------- the decision ----------
-    def _last_exchange(self, began: float) -> tuple[str, bool] | None:
-        """(who, bare) of the exchange a line begun at `began` follows, or None."""
+    def _last_exchange(self, began: float, source: str) -> tuple[str, bool] | None:
+        """(who, bare) of the exchange a line begun at `began` follows, or None. Said over Appy
+        (his own mic stays open while his voice is cancelled), it follows one with him, unless
+        Tudor has named somebody since that turn began."""
+        over = max((start for start, end in self.turns if source == "voice" and start <= began <= end),
+                   default=None)
         before = [e for e in self.exchanges if e[0] <= began + FOLLOW_UP_GRACE_S]
-        if not before:
-            return None
-        when, who, bare = max(reversed(before), key=lambda e: e[0])  # the later one of a tie
-        return (who, bare) if began - when <= FOLLOW_UP_S else None
+        if before:
+            when, who, bare = max(reversed(before), key=lambda e: e[0])  # the later one of a tie
+            if began - when <= FOLLOW_UP_S and (over is None or when >= over):
+                return who, bare
+        return None if over is None else ("appy", False)
 
     def _duplicate(self, text: str, source: str, at: float, now: float) -> bool:
         """The other ear brought the same line within DEDUPE_S of this one, by when each was
@@ -178,7 +188,7 @@ class Router:
             return Route("drop", note="the other mic already brought this")
         if source == "text":
             return Route("turn")
-        last = self._last_exchange(at if began is None else began)
+        last = self._last_exchange(at if began is None else began, source)
         # only the line right after just a robot's name gets it put in front
         self.exchanges = [(when, who, False) for when, who, _ in self.exchanges]
         stop = stop_target(text)

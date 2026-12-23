@@ -1,3 +1,4 @@
+import atexit
 import json
 import math
 import os
@@ -46,6 +47,7 @@ from whiteboard.read import MAX_TOKENS as WHITEBOARD_MAX_TOKENS
 from agent import Agent, model_client
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
+from echo import EchoCancel, Said, own_voice
 from player import BackgroundPlayer
 from hearing import Ear, Heard
 from memory_client import MemoryClient, system_prompt
@@ -371,7 +373,10 @@ def main():
         if claude_box["news"]:
             claude_box["news"].turn_started()
 
+    own_words = Said()  # what Appy says, to tell what the mic hears of it from Tudor
+
     def turn_done():
+        own_words.turn_done()
         presence.turn_done()
         if news:
             news.turn_done()
@@ -422,7 +427,7 @@ def main():
             ducker.hold("appy")
             ducker.release("user")  # Tudor's done: his music comes back up to "softer"
 
-    speaker = Speaker(on_audio=on_audio)
+    speaker = Speaker(on_audio=on_audio, on_text=own_words.add)
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
     # re-send the real state so the mascot doesn't stay stuck listening.
     talking = {"since": None}  # when he last started talking, until his turn is taken
@@ -437,7 +442,8 @@ def main():
 
     def on_speech_discarded():
         talking["since"] = None
-        turn_done()
+        if not ear.left_open:  # else it was during a turn of Appy's, which isn't done yet
+            turn_done()
         status.speech_discarded()
         ducker.release("user")
 
@@ -528,6 +534,13 @@ def main():
               utterance_cap=lambda: hearing_workaround.utterance_cap(music))
     robots.one_ear = ear.on_respeaker  # while it hears the room, Dummy's own mic can rest
     ear.start()
+    # The ReSpeaker gets what the speakers play, to cancel it (APPY_ECHO_CANCEL, echo.py): while
+    # that works, the ear stays open as Appy talks
+    echo_cancel = EchoCancel(os.getenv("APPY_ECHO_CANCEL", ""), ear.on_respeaker)
+    ear.open_while = echo_cancel.active
+    hearing_workaround.cancelling = echo_cancel.active  # HEARING-WORKAROUND(respeaker)
+    atexit.register(echo_cancel.stop)  # also when he ends before the main loop's finally
+    echo_cancel.start()
 
     def load_music_names():
         """Teach Whisper the names in Tudor's library ("Kiss" was heard as "give me a
@@ -843,6 +856,11 @@ def main():
             if spoken is None:
                 turn_queue.put(("quit", ""))
                 break
+            if echo_cancel.on and own_voice(spoken, own_words.near(getattr(spoken, "began", None))):
+                print("[hearing] that was me", flush=True)
+                if getattr(spoken, "utterance", None) == ear.utterance:  # nobody's talking since
+                    on_speech_discarded()
+                continue
             if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
                 # a stop for the robots goes out now, not behind a turn or the music filter
                 robots.heard_now(spoken, "voice")
@@ -975,7 +993,7 @@ def main():
                 try:
                     print(f"Appy [{expression}]: {line}\n", flush=True)
                     if samples is not None:
-                        speaker.play(samples)
+                        speaker.play(samples, line)
                     else:  # its audio isn't made yet (just started): make it now
                         speaker.speak(line)
                     now = datetime.now()
@@ -1219,6 +1237,7 @@ def main():
             except Exception as exc:
                 print(f"[activity] couldn't stop: {type(exc).__name__}: {exc}")
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
+        echo_cancel.stop()
         if alarms:
             alarms.stop()
         devices_stop.set()

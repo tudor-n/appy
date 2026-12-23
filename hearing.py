@@ -152,6 +152,10 @@ class Ear:
     _heard_at = -math.inf  # monotonic time of the open mic's last audio
     _proc = None
     _bt_card = None
+    # Whether the mic hears Tudor and not Appy himself (main sets it: EchoCancel.active)
+    open_while = staticmethod(lambda: False)
+    left_open = False  # this turn of Appy's began with the ear open
+    _gate = threading.Lock()  # pause, resume and an open turn's shutting
 
     def __init__(self, on_speech_start=None, on_speech_discarded=None, utterance_cap=None):
         """on_speech_start fires when speech begins; on_speech_discarded fires if that
@@ -225,14 +229,25 @@ class Ear:
                 and time.monotonic() - self._heard_at <= MIC_ALIVE_S)
 
     def pause(self):
-        self._deaf_until = math.inf
+        """A turn of Appy's starts: shut until resume(), or stay open while open_while()."""
+        with self._gate:
+            self.left_open = self.open_while()
+            if not self.left_open:
+                self._deaf_until = math.inf
 
     def resume(self, grace: float = 0.0, now: float | None = None):
         """Start listening again, after `grace` seconds (lets the speakers' last
-        sound and the room's echo die away first)."""
-        self._deaf_until = (time.monotonic() if now is None else now) + grace
+        sound and the room's echo die away first). Still open: nothing to do."""
+        with self._gate:
+            if not self.left_open or self._deaf_until == math.inf:
+                self._deaf_until = (time.monotonic() if now is None else now) + grace
+            self.left_open = False
 
     def is_deaf(self, now: float | None = None) -> bool:
+        if self.left_open:
+            with self._gate:
+                if self.left_open and not self.open_while():
+                    self._deaf_until = math.inf  # shut after all, for the rest of the turn
         return (time.monotonic() if now is None else now) < self._deaf_until
 
     def _vad_loop(self):
@@ -307,6 +322,8 @@ class Ear:
                 self._heard_at = time.monotonic()
                 if self.is_deaf():
                     ring_buffer.clear()  # no pre-roll from before the pause
+                    if self.speaking and self.left_open and self.on_speech_discarded:
+                        self.on_speech_discarded()  # cut off mid-turn: no new turn resets the UI
                     self.speaking = False
                     speech_chunks = 0
                     silence_chunks = 0
@@ -397,6 +414,7 @@ class Ear:
         finally:
             self._open = None
             self._heard_at = -math.inf
+            self.is_deaf()  # an open turn shuts now, also if the mic is back in a moment
             proc.terminate()
             try:
                 proc.wait(timeout=2)

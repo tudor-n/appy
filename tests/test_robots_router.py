@@ -137,6 +137,30 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(self.r.route("a bit more", "voice", at=111, began=103).robot, "dummy")
         self.assertEqual(self.r.route("yes", "voice", at=111, began=109.5).action, "turn")  # just as he ended
 
+    def test_focus_talking_over_appy_is_for_appy(self):
+        self.mode = "focus"
+        self.r.turn_started()  # at 100
+        self.clock.t = 120
+        self.r.turn_done()
+        self.assertEqual(self.r.route("what about tomorrow", "voice", at=117, began=115).action, "turn")
+        self.assertEqual(self.r.route("and on friday", "dummy_ear", at=125, began=115).action, "drop")
+        self.assertEqual(self.r.route("what is this", "voice", began=99.5).action, "drop")  # before it
+        # a second line said over him is still his, after the turn the first one got
+        self.clock.t = 125
+        self.r.turn_started()
+        self.clock.t = 140
+        self.r.turn_done()
+        self.assertEqual(self.r.route("and the day after", "voice", at=119, began=118).action, "turn")
+
+    def test_focus_naming_dummy_over_appy_is_the_later_exchange(self):
+        self.mode = "focus"
+        self.r.turn_started()
+        self.clock.t = 120
+        self.r.turn_done()
+        self.r.route("Dummy, up", "voice", at=110, began=109)
+        self.assertEqual(self.r.route("a bit more", "voice", at=113, began=112).robot, "dummy")
+        self.assertEqual(self.r.route("what else", "voice", at=123, began=119).action, "turn")
+
     def test_focus_a_line_counts_from_when_it_was_heard(self):
         self.mode = "focus"
         self.clock.t = 120  # it waited behind a turn

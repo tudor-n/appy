@@ -41,6 +41,13 @@ class HearingWorkaroundTests(unittest.TestCase):
         with self.env("1"):
             self.assertFalse(hearing_workaround.strict_music("text", FakeRiff(True)))
 
+    def test_rules_off_while_cancelling(self):
+        with self.env("1"), mock.patch.object(hearing_workaround, "cancelling", lambda: True):
+            self.assertFalse(hearing_workaround.enabled())
+            self.assertEqual(hearing_workaround.judge("voice", FakeRiff(True), "skip", None), "ok")
+            self.assertIsNone(hearing_workaround.utterance_cap(FakeRiff(True)))
+            self.assertFalse(hearing_workaround.strict_music("voice", FakeRiff(True)))
+
 
 if __name__ == "__main__":
     unittest.main()

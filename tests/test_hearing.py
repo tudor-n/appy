@@ -116,6 +116,45 @@ class SelfHearingTests(unittest.TestCase):
         ear.resume(now=100.0)
         self.assertFalse(ear.is_deaf(now=100.0))
 
+    def open_turn(self):
+        """An ear over a turn of Appy's, its echo cancelled while self.cancelled."""
+        ear = self.make_ear()
+        ear.resume(now=0.0)
+        self.cancelled = True
+        ear.open_while = lambda: self.cancelled
+        ear.pause()
+        return ear
+
+    def test_cancelled_echo_leaves_the_ear_open(self):
+        ear = self.open_turn()
+        self.assertTrue(ear.left_open)
+        self.assertFalse(ear.is_deaf(now=100.0))
+        ear.resume(grace=0.3, now=100.0)
+        self.assertFalse(ear.is_deaf(now=100.1))  # he was never shut: no grace either
+        self.assertFalse(ear.left_open)
+
+    def test_cancelling_lost_mid_turn_shuts_it_until_the_end(self):
+        ear = self.open_turn()
+        self.cancelled = False
+        self.assertTrue(ear.is_deaf(now=50.0))
+        self.cancelled = True
+        self.assertTrue(ear.is_deaf(now=60.0))
+        self.assertTrue(ear.left_open)
+        ear.resume(grace=0.3, now=100.0)
+        self.assertTrue(ear.is_deaf(now=100.2))
+        self.assertFalse(ear.is_deaf(now=100.31))
+        self.cancelled = False  # between turns it changes nothing
+        self.assertFalse(ear.is_deaf(now=101.0))
+
+    def test_not_cancelling_at_the_start_shuts_it_as_always(self):
+        ear = self.make_ear()
+        ear.open_while = lambda: False
+        ear.pause()
+        self.assertFalse(ear.left_open)
+        self.assertTrue(ear.is_deaf(now=1e12))
+        ear.open_while = lambda: True  # back mid-turn: it opens at the end
+        self.assertTrue(ear.is_deaf(now=1e12))
+
 
 @unittest.skipIf(filter_transcript is None, "hearing deps unavailable")
 class UtteranceCapTests(unittest.TestCase):
@@ -346,6 +385,39 @@ class MicSwitchTests(unittest.TestCase):
         self.assertTrue(self.procs[0].terminated)
         self.assertEqual(self.discarded, 1)
         self.assertFalse(self.ear.speaking)
+
+    def shut_mid_sentence(self, cancelling):
+        self.ear.open_while = cancelling
+
+        def shut(proc):
+            if len(proc.reads) == 2:
+                self.ear.speaking = True
+                self.ear.pause()
+                self.ear.open_while = lambda: False
+
+        self.on_read = shut
+        self.run_ear()
+        self.assertFalse(self.ear.speaking)
+
+    def test_a_sentence_cut_by_losing_the_cancelling_is_discarded(self):
+        self.shut_mid_sentence(lambda: True)
+        self.assertEqual(self.discarded, 1)  # the listening face goes
+
+    def test_a_sentence_cut_by_a_turn_is_not(self):  # that turn's own status takes over
+        self.shut_mid_sentence(lambda: False)
+        self.assertEqual(self.discarded, 0)
+
+    def test_the_mic_going_shuts_an_open_turn(self):
+        self.ear.open_while = lambda: self.ear.on_respeaker()
+
+        def talk(proc):
+            if len(proc.reads) == 2:
+                self.ear.pause()
+
+        self.on_read = talk
+        self.run_ear()
+        self.ear.open_while = lambda: True  # plugged back in before the next look
+        self.assertTrue(self.ear.is_deaf())
 
     def test_on_respeaker(self):
         from unittest import mock
