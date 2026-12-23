@@ -534,7 +534,8 @@ class RunTests(unittest.TestCase):
                "prompt": "[presence] He's back; don't be too pushy.\n\n[For your greeting, a real "
                          f"thing you could mention, or not: {thing}]"}
         got = self.run_it([row], "--part", "openers", "--runs", "1")
-        *_, first, second = self.model.requests  # after the idle pass, for the settled lines
+        # streamed: the turn's own, not the idle pass's for the settled lines
+        first, second = [r for r in self.model.requests if r.get("stream")]
         self.assertNotIn("tool_choice", first)
         self.assertIn("get_weather", [t["function"]["name"] for t in first["tools"]])
         self.assertEqual(last(second), NOT_ASKED_RESULT)

@@ -356,6 +356,34 @@ class SettledTests(unittest.TestCase):
             self.assertIn(f"from his Rover spec: {planned}", ideas)
         self.assertIn("from his Rover notes: A second seat would be nice", ideas)
 
+    def spec_ideas(self, spec):
+        client = RoverClient()
+        client.PARTS = {**RoverClient.PARTS, "notes": "", "spec": spec}
+        return texts(tp.idea_topics(RoverDesk(client), TODAY))
+
+    def test_a_spec_line_that_isnt_there_yet_isnt_called_in_place(self):
+        for line in ("Arm: not built yet", "Cover: not printed yet", "Dock: going to be printed",
+                     "Battery: in progress", "Lidar: to be decided", "Mast: maybe carbon", "Next: a trailer",
+                     "Arm: we'll use aluminium", "Arm: we\u2019ll use aluminium", "Arm: plans for aluminium",
+                     "Speaker: would be nice", "Arm: upcoming", "Arm: yet to come", "Arm: eventually steel",
+                     "Arm: might be steel", "Arm: could be steel", "Arm: should be steel", "Idea: a horn",
+                     "Goal: 2 m/s", "Arm: TBD", "Arm: steel?", "Arm: pending", "Arm: waiting for parts",
+                     "Arm: missing", "Arm: broken", "Arm: needs a motor", "Arm: isn't on"):
+            self.assertEqual(self.spec_ideas(f"# Rover\n- {line}"), [f"from his Rover spec: {line}"])
+        for line in ("Wheels: TPU", "Battery: 2S LiPo", "Chassis: printed in PETG"):
+            self.assertEqual(self.spec_ideas(f"# Rover\n- {line}"),
+                             [f"from his Rover spec (how it is today, already in place): {line}"])
+
+    def test_a_planned_heading_covers_its_sub_headings(self):
+        for heading in ("## Next steps", "## Plan", "### Future"):
+            self.assertEqual(self.spec_ideas(f"# Rover\n{heading}\n- Mast: carbon"),
+                             ["from his Rover spec: Mast: carbon"])
+        ideas = self.spec_ideas("# Next rover\n- Wheels: TPU\n## Plan\n- Mast: carbon\n### Arm\n- Grip: foam\n"
+                                "## Body\n- Lid: oak\n### Future\n- Horn: brass\n### Power\n- Cell: LiPo")
+        self.assertEqual([("in place" in i, i.rsplit(": ", 2)[1]) for i in ideas],
+                         [(True, "Wheels"), (False, "Mast"), (False, "Grip"), (True, "Lid"),
+                          (False, "Horn"), (True, "Cell")])
+
     def test_a_refresh_asks_once_and_the_next_one_again(self):
         client = RoverClient([settled("note", "A camera mast would be nice.")], self.THREADS)
         topics = tp.build(None, RoverDesk(client), client, lambda: {"core": "- He likes tea."},

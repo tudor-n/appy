@@ -42,8 +42,12 @@ _CHANGE = re.compile(r"\b(glue[d]?|hot glue|replac\w+|swap\w*|switch\w*|reprint\
                      r"|fix\w*|redesign\w*|rewir\w*|upgrad\w*|install\w*|added|mounted|spacers?"
                      r"|caused by|cold joints?)\b", re.I)
 _NOT_AN_IDEA = re.compile(r"\bjv\d|\bremind", re.I)  # version lines, reminders
-# a spec line, or its heading, about what isn't there yet (beside the seeds' to-do words)
-_PLANNED = re.compile(r"\b(will|planned|later|future|roadmap)\b", re.I)
+# a spec line, or its heading, about what isn't there (yet), beside the seeds' to-do words. Wide:
+# a miss tells the model an unbuilt part is in place, a false hit only leaves that out
+_PLANNED = re.compile(r"\b(will|plan(s|ned|ning)?|later|future|roadmap|not|yet|going to|to be|next|upcoming"
+                      r"|soon|eventually|someday|maybe|perhaps|might|would|could|should|in progress|wip"
+                      r"|unfinished|ideas?|goals?|wish\w*|tb[cd]|pending|waiting|missing|broken|needs?)\b"
+                      r"|['\u2019]ll\b|n['\u2019]t\b|\?", re.I)
 
 
 @dataclass(frozen=True)
@@ -128,13 +132,21 @@ def _notes(desk):
 
 
 def _spec_lines(desk, slug: str):
-    """(line, whether it or its heading says it's still planned) for each spec line."""
-    heading = ""
+    """(line, whether it or a heading it's under says it's still planned) for each spec line."""
+    def planned(text: str) -> bool:
+        return bool(_PLANNED.search(text) or gs._TODO.search(text))
+
+    under = 0  # the level of the planned heading we're under: it covers its sub-headings
     for line in _part(desk, slug, "spec").splitlines():
-        if line.startswith("## "):
-            heading = line
+        heading = re.match(r"(#+)\s+(.*)", line)
+        if heading:
+            level = len(heading[1])
+            if level <= under:
+                under = 0
+            if not under and level > 1 and planned(heading[2]):  # level 1 is the project's title
+                under = level
         for text in _bullets(line):
-            yield text, any(p.search(t) for p in (_PLANNED, gs._TODO) for t in (heading, text))
+            yield text, bool(under) or planned(text)
 
 
 def moment_topics(desk, today: date) -> list[Topic]:
