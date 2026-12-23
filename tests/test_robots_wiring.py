@@ -432,6 +432,67 @@ class SaidBeforeAStopTests(unittest.TestCase):
             self.send("Dummy, wake up", 100.0, 101.0, 107.0)
         wake.assert_not_called()
 
+    # ---------- a stop only Dummy heard: his own ear, or STOP on his page ----------
+    def dummy_stopped(self, now, **ev):
+        self.now = now
+        self.r.on_dummy_event({"kind": "stopped", "by": "dummy", **ev})
+
+    def test_a_stop_dummy_heard_drops_a_waiting_line(self):
+        for ev in ({"ago": 1.5}, {"by": "page", "ago": 0.0}, {}):  # {}: a Dummy that doesn't say how long ago
+            self.setUp()
+            self.dummy_stopped(106.0, **ev)
+            self.assertEqual(self.dummy.stopped, 0)  # he has stopped: nothing goes back
+            self.assertTrue(self.dummy.cancelled.is_set())  # nor does a wake-up go on
+            self.send("fifi, come here", 103.0, 105.5, 106.4)
+            self.assertEqual(self.fifi_said, ["fifi, come here"])  # it was Dummy's stop
+            self.send("Dummy, up", 103.0, 105.5, 106.5)
+            self.assertEqual(self.dummy.said, [], ev)
+
+    def test_a_line_right_after_a_stop_dummy_heard_goes(self):
+        self.dummy_stopped(106.0, ago=1.5)  # said at 104.5
+        self.send("Dummy, up", 105.2, 106.5, 106.6)
+        self.assertEqual(self.dummy.said, [("Dummy, up", True)])
+
+    def test_appys_own_stop_coming_back_is_no_new_one(self):
+        self.stop("Dummy, stop!", 100.0, 101.0)
+        self.dummy_stopped(103.0, by="appy")
+        self.send("Dummy, up", 101.5, 103.0, 103.1)
+        self.assertEqual(self.dummy.said, [("Dummy, up", True)])
+
+    def test_a_stop_dummy_heard_drops_what_the_model_asks(self):
+        self.box["mode"] = "banter"
+        self.now = 101.0
+        self.r.turn_started("tell dummy to go up", "voice", 100.0)
+        self.dummy_stopped(106.0, ago=1.0)
+        self.assertIn("said stop", json.loads(self.r.tool_dummy("up"))["error"])
+        self.r.turn_started("tell dummy to go up", "voice", 105.5)  # asked right after it
+        self.assertTrue(json.loads(self.r.tool_dummy("up"))["ok"])
+        self.assertEqual(self.dummy.said, [("up", False)])
+
+    def test_a_stop_dummy_heard_while_the_request_waits_for_him(self):
+        self.box["mode"] = "banter"
+        self.r.turn_started("tell dummy to go up", "voice", 100.0)
+
+        def wait_idle(seconds=0):
+            self.dummy_stopped(105.0, by="page", ago=0.0)
+            return self.dummy.st
+        self.dummy.wait_idle = wait_idle
+        self.assertIn("said stop", json.loads(self.r.tool_dummy("up"))["error"])
+        self.assertEqual(self.dummy.said, [])
+
+    def test_a_stop_while_he_is_asked_to_wake_wakes_nobody(self):
+        for stopped in (False, True):
+            self.setUp()
+
+            def say(text, **kw):  # his app isn't there: up to 3 s before that's known
+                if stopped:
+                    self.stop("Dummy, stop!", 102.0, 103.0)
+                return {"error": "Dummy isn't answering"}
+            self.dummy.say = say
+            with unittest.mock.patch.object(self.r, "_start_wake") as wake:
+                self.send("Dummy, wake up", 100.0, 101.0, 101.1)
+            self.assertEqual(wake.called, not stopped)
+
     # ---------- banter: what Appy's model asks for in a turn of his ----------
     def test_a_request_from_a_line_said_before_a_stop_is_dropped(self):
         self.box["mode"] = "banter"
@@ -706,6 +767,8 @@ class MainWiringSourceTests(unittest.TestCase):
         self.assertIn("robots.route(user_input, source, heard_at, began)", src)
         self.assertIn("robots.to_robot(route, user_input, heard_at, began)", src)
         self.assertIn("said_at = heard_at if began is None else began", src)
+        self.assertIn('turn_queue.put(("text", text, time.monotonic()))', src)  # typed: when, as Dummy's mic's
+        self.assertIn('if source in ("dummy_ear", "text"):', src)
         self.assertIn("robots.turn_started(user_input, source, said_at)", src)
 
     def test_the_lab_hub_gets_the_robots(self):

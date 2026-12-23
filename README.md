@@ -335,8 +335,8 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
 - **Stop never waits for the model**: a named stop ("Dummy, stop") goes out at once and is
   nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music;
   in focus only right after an exchange with Appy). What you asked a robot for before the stop and is
-  still waiting is dropped, in banter too, and so is a line for a robot that waited over 4 s behind
-  a turn of Appy's; the log says so.
+  still waiting is dropped, in banter too, also when only Dummy heard the stop or it was his page's.
+  So is a line for a robot that waited over 4 s behind a turn of Appy's. The log says so.
 - **Two ears.** While the ReSpeaker is Appy's mic, Dummy's webcam mic (with a RobotArmControl that
   knows it) only acts on a stop and forwards nothing. Otherwise, while Appy is there, it forwards
   what it hears; a line both mics brought counts once, and what it hears while Appy talks is Appy

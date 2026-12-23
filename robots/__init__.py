@@ -545,11 +545,7 @@ class Robots:
     def stop(self, targets: list[str], said_at: float | None = None) -> None:
         """Stop them now. `said_at`: when he began saying it (None: now), so what he said before it
         and is still waiting never moves them after it (_stopped_since)."""
-        said_at = self.clock() if said_at is None else said_at
-        with self._stops_lock:
-            for name in ("dummy", "fifi"):
-                if "all" in targets or name in targets:
-                    self._stops[name] = max(said_at, self._stops.get(name, said_at))
+        self._note_stop(targets, self.clock() if said_at is None else said_at)
         robots = []
         if self.dummy and ("all" in targets or "dummy" in targets):
             robots.append(self.dummy)
@@ -560,6 +556,12 @@ class Robots:
         for robot in robots:
             print(f"[robots] STOP -> {robot.name}")
             self.run(robot.stop)
+
+    def _note_stop(self, targets: list[str], said_at: float) -> None:
+        with self._stops_lock:
+            for name in ("dummy", "fifi"):
+                if "all" in targets or name in targets:
+                    self._stops[name] = max(said_at, self._stops.get(name, said_at))
 
     def _stopped_since(self, robot: str, said_at: float) -> bool:
         """Has a stop for `robot` been said after `said_at`?"""
@@ -592,6 +594,9 @@ class Robots:
         elif (robot is self.dummy and "error" in r  # either form: "can you wake up Dummy" is only
                 # known as it was heard, "Dummy?" then "wake up" only as he's sent it
                 and ("dummy_power", {"on": True}) in (robot_request(text), robot_request(route.line))):
+            if said_at is not None and self._stopped_since(route.robot, said_at):  # while he was asked
+                print(f"[robots] not waking {robot.name}, said before the stop: {text!r}")
+                return
             self._start_wake()  # "Dummy, wake up" with his app not running: only Appy can
 
     # ---------- Dummy's events ----------
@@ -600,6 +605,10 @@ class Robots:
         kind = ev.get("kind")
         if kind == "heard" and self.put_heard and ev.get("text"):
             self.put_heard(ev["text"])
+        elif kind == "stopped" and ev.get("by") != "appy":  # his own ear or his page: he has stopped
+            self._note_stop(["dummy"], self.clock() - max(0.0, _num(ev.get("ago"))))
+            self.dummy.cancelled.set()  # as in stop()
+            print(f"[robots] Dummy was stopped ({ev.get('by')})")
         elif kind == "done":
             with self.lock:
                 job = self.jobs.pop(ev.get("id"), None)
