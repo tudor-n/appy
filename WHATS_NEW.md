@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.23
+- "yeah that's nice. play X" always plays the song now: with small talk in front, you sometimes said it was playing and never started it.
+- When you say you did or will do something without using a tool, it's noted in the session log, so Tudor can see how often it happens. It doesn't correct you yet.
+
 ## jv4.7.22
 - A project opened from a saved file in Bambu Studio shows on the lab board right away, not only once Bambu Studio has written its own copy. Changes not saved yet show when that copy is there.
 

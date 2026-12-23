@@ -1632,6 +1632,15 @@ _MUSIC_PREFIX = re.compile(
     r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)?",
     re.IGNORECASE,
 )
+# Small talk in front of a play request: "yeah that's nice. play chevelle the red" (live 23 Dec:
+# nothing was forced, and he said it was playing with no call). Only these words, the whole lead:
+# "turn on the lamp. play X" is two asks, and a forced round would lose the first
+_CHAT = (r"(?:yeah|yea|yep|yup|yes|nah|nope|no|nice|cool|great|good|perfect|awesome|sweet|lol|haha+|hah|true|"
+         r"fair(?:\s+enough)?|thanks|thank\s+you|thx|love\s+(?:it|that)|sounds\s+(?:good|great|nice)|"
+         r"(?:that|it)(?:'s|\s+is|s)\s+(?:(?:really|pretty|so|very)\s+)?"
+         r"(?:nice|cool|great|good|awesome|perfect|true|fair|fine|sweet|neat|ok(?:ay)?)|"
+         r"ok(?:ay)?|so|well|now|man|bro|dude|bud(?:dy)?|sir|appy|happy|actually|anyway)")
+_CHAT_THEN_PLAY = re.compile(rf"^\s*(?:{_CHAT}[\s,.!]+)+(?=(?:please\s+)?(?:play|put\s+on)\s)", re.IGNORECASE)
 # "you can play some music" (live 20 Dec: nothing was forced) is a request, but "you can play
 # with Dummy" or "you can play dead" isn't: after it, only the music forms count, not a
 # free-text song or artist
@@ -1821,6 +1830,10 @@ def music_call(user_text: str, strict: bool = False,
     the music) also requires a short message, so a sung lyric doesn't skip the song."""
     text = user_text.replace("’", "'").strip()
     head = _MUSIC_PREFIX.sub("", text, count=1)
+    if (chat := _CHAT_THEN_PLAY.match(text)) and not re.match(r"(?:play|put)\s", head, re.IGNORECASE):
+        if strict and len(text.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
+            return None
+        return music_call(text[chat.end():], strict, riff_state, names_artist, names_playlist)
     if you_can := _YOU_CAN.match(head):
         call = music_call(text[:len(text) - len(head)] + head[you_can.end():], strict, riff_state,
                           names_artist, names_playlist)

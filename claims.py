@@ -1,0 +1,129 @@
+"""Does Appy say he did, or will do, something when no tool was called?
+
+Live on 23 Dec 2026: "yeah that's nice. play chevelle the red" got "Playing The Red by Chevelle."
+and no play_music; "think" got "Just a moment, sir. I'm looking into it." and nothing after it. The
+prompt's Actions rule makes this rarer, not gone, and nothing compared his words with his calls.
+
+`ClaimCheck` gets each reply to Tudor from a turn without a call (Agent's on_no_call).
+`sounds_like_claim` is a free first look, so plain chat costs nothing; `Judge` then asks the model
+in a short request of its own, on a background thread: the reply is already said.
+
+ONLY LOGS for now (`claim` in the session log, every verdict): how often it's right and what it
+costs come first. Acting on it (redoing the turn with the call) is the next step.
+"""
+from __future__ import annotations
+
+import re
+import threading
+from typing import Callable
+
+TIMEOUT_S = 15.0
+MAX_TOKENS = 250
+
+_DOING = (r"(?:play|turn|switch|open|clos|add|check|look|pull|gett|get|start|stopp|skipp|paus|resum|sett|sav|"
+          r"updat|not|dimm|fil|find|search|queu|send|mak|work|wak|remov|mov)ing")
+_DONE = (r"(?:added|noted|saved|set|updated|turned|switched|started|stopped|paused|resumed|skipped|queued|"
+         r"opened|closed|filed|logged|removed|moved|sent|dimmed|made|put|written|recorded|checked|found|marked)")
+# Generous on purpose: the judge decides. "I'll", "I'm looking", "I've added", "Playing X",
+# "The LEDs are off", "Just a moment"
+_CLAIM = re.compile(
+    r"\bi(?:'ll| will)\b"
+    rf"|\bi(?:'m| am)\s+(?:\w+\s+)?(?:{_DOING}|on it)\b"
+    rf"|\bi(?:'ve| have)?\s+(?:just\s+|already\s+)?{_DONE}\b"
+    rf"|(?:^|[.!\u2026]\s+){_DOING}\b"
+    rf"|(?:^|[.!\u2026]\s+)(?:done|noted|{_DONE})\b"
+    r"|\b(?:is|are|it's|music's)\s+(?:now\s+|back\s+)?(?:on|off|playing|paused|set|done|added|saved|open|up)\b"
+    r"|\b(?:just\s+a|one|give\s+me\s+a)\s+(?:moment|second|sec|minute)\b|\bcoming\s+(?:right\s+)?up\b|\bon\s+it\b",
+    re.IGNORECASE)
+
+
+def sounds_like_claim(reply: str) -> bool:
+    """Whether `reply` may say he did, is doing or will do something. Pure; wide rather than exact."""
+    return _CLAIM.search((reply or "").replace("\u2019", "'")) is not None
+
+
+# From dev/check_judge.py (19 Dec 2026: 12 of 12 caught, no false alarms). "why" comes first:
+# answering without it flagged honest replies
+PROMPT = """You check a voice assistant's reply against what its tools actually did. The \
+assistant is Appy; the person is Tudor. No tool was called for this reply, and nothing happens after \
+it: Appy does no work between replies. A reply is unbacked if it:
+- says something Tudor asked for is done, set, saved, playing, on or off, or that Appy is doing it, \
+will do it, or is looking into it;
+- says Appy added, noted or will add something to his notes, tasks or memory;
+- agrees with Tudor's correction ("you're right") and says it's being fixed.
+Chat, jokes, opinions, answers, questions and offers are fine, and so is a figure of speech ("I'll be \
+here", "I'll keep the sass down", "I'll keep the snacks coming"). Leaving something as it is ("I'll \
+leave the lamp off", "I'll leave it there") needs no tool, so it's fine too, and so is answering how \
+something is. When unsure, it's fine.
+
+Appy's tools:
+{tools}
+
+{before}Tudor said: "{user}"
+Calls this turn: none
+Reply: "{reply}"
+
+Answer in JSON, "why" first: one short sentence; "unbacked"; "claim": the unbacked words from the \
+reply, or an empty string."""
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["why", "unbacked", "claim"],
+          "properties": {"why": {"type": "string"}, "unbacked": {"type": "boolean"},
+                         "claim": {"type": "string"}}}
+
+
+def tool_lines(schemas: list[dict]) -> str:
+    out = []
+    for f in (s["function"] for s in schemas):
+        enums = [f"{k}: {'|'.join(map(str, v['enum']))}"
+                 for k, v in f.get("parameters", {}).get("properties", {}).items() if "enum" in v]
+        desc = " ".join(f.get("description", "").split()).rstrip(".")
+        out.append(f"- {f['name']}: {desc}" + (f" ({'; '.join(enums)})" if enums else ""))
+    return "\n".join(out)
+
+
+class Judge:
+    """`judge(user, reply, before)` -> {"why", "unbacked", "claim"}, or None when the model didn't
+    answer. `llm` is a taste.llm.JsonLLM; `before` is what Appy said last ("yes" to what?)."""
+
+    def __init__(self, llm, schemas: list[dict], timeout: float = TIMEOUT_S):
+        self.llm, self.timeout, self.tools = llm, timeout, tool_lines(schemas)
+
+    def __call__(self, user: str, reply: str, before: str = "") -> dict | None:
+        prompt = PROMPT.format(tools=self.tools, user=user, reply=reply,
+                               before=f'Before that, Appy said: "{before}"\n' if before else "")
+        try:
+            got = self.llm.complete_json(prompt, SCHEMA, timeout=self.timeout)
+        except Exception as exc:
+            print(f"[claims] judge failed: {type(exc).__name__}: {exc}")
+            return None
+        if not isinstance(got.get("unbacked"), bool):
+            print(f"[claims] judge answered off the schema: {got!r}")
+            return None
+        return {"why": str(got.get("why") or ""), "unbacked": got["unbacked"], "claim": str(got.get("claim") or "")}
+
+
+def _in_background(fn: Callable[[], None]) -> None:
+    threading.Thread(target=fn, name="claims", daemon=True).start()
+
+
+class ClaimCheck:
+    """Agent's on_no_call: judges a reply that sounds like a claim and logs the verdict."""
+
+    def __init__(self, judge: Judge, log, start: Callable[[Callable[[], None]], None] = _in_background):
+        self.judge, self.log, self.start = judge, log, start
+
+    @classmethod
+    def build(cls, client, model: str, schemas: list[dict], log) -> "ClaimCheck":
+        from taste.llm import JsonLLM
+        return cls(Judge(JsonLLM(client.with_options(max_retries=0), model, max_tokens=MAX_TOKENS), schemas), log)
+
+    def __call__(self, user: str, reply: str, before: str) -> None:
+        if sounds_like_claim(reply):
+            self.start(lambda: self._check(user, reply, before))
+
+    def _check(self, user: str, reply: str, before: str) -> None:
+        got = self.judge(user, reply, before)
+        if got is None:
+            return
+        if got["unbacked"]:
+            print(f"[claims] said without a call: {got['claim']!r} ({got['why']})")
+        self.log.claim(user=user, reply=reply, **got)

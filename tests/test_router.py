@@ -126,6 +126,19 @@ class HouseRouterTests(RouterCase):
         for text in ("play some led zeppelin", "play blinding lights", "play video killed the radio star"):
             self.assertEqual(self.name(text)[0], "play_music", text)
 
+    def test_small_talk_before_a_play_request(self):
+        # live 23 Dec: not forced, and Appy said "Playing The Red" with no call
+        for text, query in (("yeah that's nice. play chevelle the red", "chevelle the red"),
+                            ("yeah that\u2019s nice. play chevelle the red", "chevelle the red"),
+                            ("yeah, play the red by chevelle", "the red by chevelle"),
+                            ("haha nice! play blinding lights", "blinding lights"),
+                            ("thanks bud. play drive by incubus", "drive by incubus")):
+            self.assertEqual(self.route(text), ForcedCall("play_music", {"query": query, "kind": "track"}), text)
+        for text in ("turn on the lamp. play the red", "yeah that's nice. play it", "no don't play the red",
+                     "that's nice, you should play chess", "nice. play chess with me", "did you play the red",
+                     "yeah that's nice", "nice. play the red and turn the lights red", "i like how you play the red"):
+            self.assertIsNone(self.route(text), text)
+
     def test_turn_it_up_after_the_leds_isnt_the_music(self):
         self.assertIsNone(self.route("turn it up", {"led_strip_set"}))
         self.assertEqual(self.name("turn it up"), ("music_control", "volume_up"))

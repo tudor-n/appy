@@ -203,6 +203,7 @@ class Agent:
         note_attacher=None,
         pinned_expression=lambda: None,
         keep_latest_tools: frozenset[str] = frozenset(),
+        on_no_call=None,
     ):
         """`on_tool_result(name, result)` is called after each tool runs, e.g. so the
         UI can show a card for it. Its errors are logged, never fatal to the turn.
@@ -213,7 +214,11 @@ class Agent:
 
         Calls to `stale_tools` are removed from the history once the turn is over, so
         the model calls them again next time instead of reusing old data (which also
-        means their UI card shows up again)."""
+        means their UI card shows up again).
+
+        `on_no_call(user_text, reply, before)` is called after a turn of Tudor's that made no
+        call, with what Appy said and his last line before it (claims.py)."""
+        self.on_no_call = on_no_call
         self.client = client
         self.model = model
         self.temperature = temperature
@@ -444,6 +449,7 @@ class Agent:
         with `force.fallback_args` (see tools.forced_call for why)."""
         self._preheated.wait(PREHEAT_WAIT_S)
         checkpoint = len(self.messages)
+        before = self.last_reply() if self.on_no_call else ""
         with self._memory_lock:
             notes, self._memory_notes = self._memory_notes, []
             asides, self._next_notes = self._next_notes, []
@@ -468,6 +474,8 @@ class Agent:
         try:
             self._run_rounds(effort, speak_aloud, force, use_tools=tools, act=act)
             self.last_turn_ok = True
+            if act and tools and self.on_no_call and not user_text.startswith("["):
+                self._tell_no_call(user_text, before, checkpoint)
         except Exception as exc:
             # Roll the whole turn back. Keeping the unanswered user message would put two
             # user messages in a row on the next turn, which strict chat templates
@@ -499,6 +507,15 @@ class Agent:
             drop_stale_tool_exchanges(self.messages, checkpoint, self.stale_tools)
             prune_old_tool_outputs(self.messages, keep_latest=self.keep_latest_tools)
             self.report_context()
+
+    def _tell_no_call(self, user_text: str, before: str, checkpoint: int) -> None:
+        """on_no_call, if this turn made none. Its errors never reach the turn."""
+        if any(m.get("tool_calls") for m in self.messages[checkpoint:]):
+            return
+        try:
+            self.on_no_call(user_text, self.last_reply(), before)
+        except Exception as exc:
+            print(f"[claims] {type(exc).__name__}: {exc}")
 
     def maybe_compact(self, force: bool = False) -> bool:
         """Between turns: if the conversation has grown past `compact_at` tokens, fold the
