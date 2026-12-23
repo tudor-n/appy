@@ -145,7 +145,7 @@
   > SETTLED | <the line, copied exactly, without its date> | <the later line or release line that shows it, copied exactly, without its date>
   > Not settled: a line that itself reports a success or a fix, a plain fact that still holds, and anything only partly done. When unsure, leave it out. Answer NONE if there are none.
 
-  Releases go to the service at start, in the background, when `starts.announced()` or the service's version differs; text over 16,000 characters keeps the newest versions. **Step 4: Run, expect PASS. Step 5: Commit.**
+  Releases go to the service at start, in the background, when `starts.announced()` or the service's version differs; the service keeps all of the text, and the model reads its newest 16,000 characters. **Step 4: Run, expect PASS. Step 5: Commit.**
 - [ ] **Step 6: Live check:** extend `dev/check_threads.py` to print settled lines, run it 3 times on a desk clone, and read every settled line by hand. Any line wrongly settled in 2 of 3 runs: fix the wording before going on.
 
 ### Task 7: Openers and greetings skip what's settled (fix 2)

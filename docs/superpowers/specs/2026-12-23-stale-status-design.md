@@ -84,6 +84,7 @@ first is about, or makes it untrue. The result is saved with the threads and ser
 **Releases as evidence.** At start, if the version changed, the laptop sends `WHATS_NEW.md` to a new
 endpoint on the memory service. The pass adds it to the `appy` and `smart-board` projects only. The
 service keeps the newest version it was sent, so an older laptop checkout can't undo it.
+It keeps the notes whole; the model reads the newest part, and what an older release settled stays settled.
 
 **What each opener does with a settled line:**
 

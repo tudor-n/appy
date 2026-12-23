@@ -921,6 +921,97 @@ class SettledTests(unittest.TestCase):
         self.run_pass(t)
         self.assertEqual([x["line"] for x in t.settled()], [IDEA])
 
+    # -- a release line the model isn't shown any more ------------------------------------------
+
+    MORE = [notes_of(f"jv1.{n}.0", f"Change {n} " + "x" * 400) for n in range(60, 2, -1)]  # past the cap
+
+    def built(self):
+        """IDEA settled by BUILT, which came on 2 March; from now on the model offers nothing."""
+        self.add("note", IDEA, 1, project="appy")
+        self.llm.settled["appy"] = f"SETTLED | {IDEA} | {BUILT}"
+        t = self.threads()
+        with self.on(2):
+            t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT))
+            self.run_pass(t)
+        self.assertEqual(self.lines(t), [IDEA])
+        self.llm.settled["appy"] = "NONE"
+        return t
+
+    def lines(self, t):
+        return [x["line"] for x in t.settled()]
+
+    def push_out(self, t, last=notes_of("jv1.2.0", BUILT)):
+        with self.on(6):
+            self.assertTrue(t.set_releases("jv1.60.0", "".join(self.MORE) + last))
+
+    def last_asked(self):
+        return self.llm.asked("appy", th.SETTLED_PROMPT)[-1]
+
+    def test_a_release_past_the_cap_still_settles_its_line(self):
+        t = self.built()
+        self.push_out(t)
+        self.run_pass(t)
+        self.assertNotIn(BUILT, self.last_asked())
+        self.assertLessEqual(len(self.last_asked()), th.RELEASES_CAP + 500)
+        self.assertEqual(self.lines(t), [IDEA])
+        self.add("journal", WIN, 7, project="appy")                # an unrelated change
+        t = self.threads()
+        self.run_pass(t)
+        self.assertIn(WIN, self.last_asked())
+        self.assertEqual(self.lines(t), [IDEA])
+        self.add("journal", IDEA, 8, project="appy")
+        self.llm.open["appy"] = f"OPEN | {IDEA}"
+        self.run_pass(t)
+        self.assertEqual((self.lines(t), [x["line"] for x in t.threads()]), ([], [IDEA]))
+
+    def test_the_same_when_the_projects_own_lines_leave_it_no_room(self):
+        t = self.built()
+        cap = len(th.project_input("appy", None, self.desk._file("appy", "notes"), "")) + 60
+        with unittest.mock.patch.object(th, "INPUT_CAP", cap):
+            self.run_pass(t)
+        self.assertNotIn(BUILT, self.last_asked())
+        self.assertLessEqual(len(self.last_asked()), cap)
+        self.assertEqual(self.lines(t), [IDEA])
+
+    def test_a_pair_dropped_while_its_release_was_shown_stays_dropped(self):
+        t = self.built()
+        self.add("journal", AGAIN, 3, project="appy")
+        self.run_pass(t)
+        self.assertIn(BUILT, self.last_asked())
+        self.assertEqual(self.lines(t), [])
+        self.push_out(t)
+        self.run_pass(t)
+        self.assertNotIn(BUILT, self.last_asked())
+        self.assertEqual(self.lines(t), [])
+
+    def test_a_release_removed_from_the_notes_settles_nothing(self):
+        t = self.built()
+        self.push_out(t, last="")
+        self.run_pass(t)
+        self.assertEqual(self.lines(t), [])
+
+    def test_a_release_line_keeps_its_day_past_the_cap(self):
+        t = self.built()
+        self.push_out(t)
+        self.add("note", JAMS, 4, project="appy")                  # after BUILT came
+        self.llm.settled["appy"] = f"SETTLED | {IDEA} | {BUILT}\nSETTLED | {JAMS} | {BUILT}"
+        with self.on(7):
+            t.set_releases("jv1.61.0", notes_of("jv1.2.0", BUILT))  # the older notes were cut
+            self.run_pass(t)
+        self.assertIn(BUILT, self.last_asked())
+        self.assertEqual(self.lines(t), [IDEA])
+
+    def test_a_state_file_from_before_this_keeps_its_settled_lines(self):
+        self.built()
+        state = json.loads(self.path.read_text(encoding="utf-8"))
+        for v in state["verdicts"]["appy"].values():
+            v.pop("offered", None)
+        self.path.write_text(json.dumps(state), encoding="utf-8")
+        t = self.threads()
+        self.push_out(t)
+        self.run_pass(t)
+        self.assertEqual(self.lines(t), [IDEA])
+
     # -- results of one text are never taken for another's ----------------------------------------
 
     def test_undoing_a_change_before_its_read_reads_the_project_again(self):

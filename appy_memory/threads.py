@@ -43,7 +43,7 @@ VERDICT_TOKENS = 90
 EVIDENCE_TRIES = 3   # pieces of evidence judged for one line in a pass; the rest in the next
 CALL_TRIES = 3       # failed calls before a pair is given up on
 RELEASES_FOR = ("appy", "smart-board")  # the projects whose features the release notes describe
-RELEASES_CAP = 16000  # characters of release notes kept, the newest
+RELEASES_CAP = 16000  # characters of release notes the model reads, the newest; all are kept
 MAX_VERSION = 40      # characters of a version
 RELEASE_START = 40    # a release line is long to copy whole: its first 40 characters will do
 KEEP_MARKS_S = 90 * 86400  # asked/dismissed/first-seen kept this long after a thread was last seen
@@ -181,7 +181,7 @@ def parse_releases(text: str, up_to: str = "") -> List[Tuple[str, List[str]]]:
                   key=lambda r: parse_version(r[0]), reverse=True)
 
 
-def _fit_releases(releases: List[Tuple[str, List[str]]], room: int) -> str:
+def _fit_releases(releases: List[Tuple[str, List[str]]], room: float = float("inf")) -> str:
     """As WHATS_NEW.md has them, the newest lines that fit in `room` characters. Lines too long
     for it on their own are passed over until one fits."""
     text = ""
@@ -385,7 +385,8 @@ class Threads:
         self._hashes: Dict[str, Optional[str]] = state.get("hashes") or {}
         self._settled: List[dict] = [{k: v for k, v in s.items() if k != "by"}  # an older file's
                                      for s in state.get("settled") or []]
-        # slug -> _verdict_key -> {line, evidence, verdict (None: none yet), failed}
+        # slug -> _verdict_key -> {line, evidence, verdict (None: none yet), failed, offered (by the
+        # last answer that could; an older file has none)}
         self._verdicts: Dict[str, Dict[str, dict]] = state.get("verdicts") or {}
         self._releases: dict = state.get("releases") or {}  # version, text, days (_release_days)
         if self._releases:  # an older file has no days
@@ -529,12 +530,14 @@ class Threads:
                 if _claim(project, v["line"], v["evidence"])
                 and k == _verdict_key((v["line"], v["evidence"]))}
 
-    def _confirmed(self, claims: List[dict], project: Project,
+    def _confirmed(self, claims: List[dict], project: Project, shown: AbstractSet[str],
                    ask: Callable[[str, str, int], str]) -> Tuple[List[dict], bool]:
-        """(the `claims` VERDICT_PROMPT finds the same thing, whether every pair is judged now).
-        Asks about each pair without a verdict: these, and those kept from an earlier answer,
-        which only matter for what's in doubt. A failing call doesn't stop the others, two in a
-        row do; it raises at the end, unless its pair is given up on."""
+        """(the claims VERDICT_PROMPT finds the same thing, whether every pair is judged now).
+        Those are the `claims` of this answer, and the earlier ones by a release line that wasn't
+        among the `shown` (normalized): the answer couldn't offer them. Asks about each pair
+        without a verdict, also those not offered again, which only matter for what's in doubt. A
+        failing call doesn't stop the others, two in a row do; it raises at the end, unless its
+        pair is given up on."""
         # Recorded before they're asked: in doubt until then. After this only values change, so
         # _save can run meanwhile
         with self._lock:
@@ -542,6 +545,10 @@ class Threads:
             for pair in map(_pair, claims):
                 verdicts.setdefault(_verdict_key(pair), {
                     "line": pair[0], "evidence": pair[1], "verdict": None, "failed": 0})
+            offered = {_verdict_key(_pair(c)) for c in claims}
+            for key, v in verdicts.items():
+                if v["evidence"] in shown or v["evidence"] in project.lines:
+                    v["offered"] = key in offered
         tries: Dict[str, int] = {}
         error: Optional[Exception] = None
         failed_last, all_judged = False, True
@@ -568,7 +575,8 @@ class Threads:
                     error = exc
         if error is not None:
             raise error
-        return [c for c in claims if verdicts[_verdict_key(_pair(c))]["verdict"] == "SAME"], all_judged
+        same = [v for v in verdicts.values() if v["verdict"] == "SAME" and v.get("offered", True)]
+        return [_claim(project, v["line"], v["evidence"]) for v in same], all_judged
 
     # -- one project ----------------------------------------------------------------------------
 
@@ -585,7 +593,7 @@ class Threads:
         # The releases get the room that's left
         settled_text, head = project_input(slug, None, notes, journal), "Release notes (newest first):\n"
         releases = _fit_releases(parse_releases(project.releases_text),
-                                 INPUT_CAP - len(settled_text) - len(head))
+                                 min(RELEASES_CAP, INPUT_CAP - len(settled_text) - len(head)))
         if releases:
             settled_text += head + releases
         # the questions too: hashes from before they were asked, or worded so, don't count
@@ -596,10 +604,10 @@ class Threads:
         if self.llm is None or not lines:
             return parse_answer(slug, "", lines, tasks), old_settled, digest
 
-        fit = len(_release_lines(releases))
-        if fit < len(project.releases):
-            print(f"[threads] {slug}: {fit} of {len(project.releases)} release lines fit beside "
-                  "its own lines", flush=True)
+        shown = _release_lines(releases)
+        if len(shown) < len(project.releases):
+            print(f"[threads] {slug}: {len(shown)} of {len(project.releases)} release lines fit",
+                  flush=True)
 
         def ask(prompt: str, about: str, max_tokens: int = MAX_TOKENS) -> str:
             if not self._idle():
@@ -619,13 +627,14 @@ class Threads:
             return parse_answer(slug, "", lines, tasks) + kept, old_settled, None
         try:
             answer = ask(SETTLED_PROMPT, settled_text, SETTLED_TOKENS)
-            claims, offered, unmatched = parse_settled(answer, project)
+            claims, offered, unmatched = parse_settled(answer, project._replace(releases=shown))
             if getattr(answer, "cut", False):
                 print(f"[threads] {slug}: the settled answer ran out of tokens", flush=True)
             if unmatched:
                 print(f"[threads] {slug}: {unmatched} of {offered} settled lines offered match "
                       "nothing", flush=True)
-            confirmed, all_judged = self._confirmed(claims, project, ask)
+            confirmed, all_judged = self._confirmed(
+                claims, project, {_norm(line) for line in shown}, ask)
             settled = self._holding(confirmed, project)
             if not all_judged:
                 digest = None
@@ -669,7 +678,7 @@ class Threads:
             held = parse_version(self._releases.get("version", ""))
             if held is not None and newer <= held:
                 return False
-            kept = _fit_releases(releases, RELEASES_CAP)
+            kept = _fit_releases(releases)  # all: a line may be settled by an old one
             self._releases = {"version": version.strip(), "text": kept,
                               "days": _release_days(kept, self._releases.get("days", {}))}
             self._save()

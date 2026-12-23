@@ -34,7 +34,7 @@ from .llm import LLM
 from .threads import Threads, parse_releases, parse_version
 from .vault import NoteFormatError, Vault, VaultError, check_note
 
-RELEASES_MAX = 200_000  # characters of release notes a request may bring; the pass keeps far fewer
+RELEASES_MAX = 200_000  # characters of release notes a request may bring, all of them kept
 
 
 class RememberBody(BaseModel):
