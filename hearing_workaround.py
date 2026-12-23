@@ -15,25 +15,12 @@ playing:
 Unset, everything behaves exactly as before. Removal: docs/hearing-workaround.md.
 """
 import os
-import re
+
+from names import APPY, addressed
 
 UTTERANCE_CAP_S = 15.0
 FOLLOW_UP_S = 8.0  # after Appy's reply, an answer to it needs no name
 FOLLOW_UP_GRACE_S = 1.0  # speech that began just as he finished still answers him
-
-_LEAD = r"^\W*(?:(?:hey|hi|ok(?:ay)?|yo)[,.!]?\s+)?"  # not "so": "so happy" is a lyric
-# what a request to him starts with
-_COMMANDS = (r"what|what's|whats|play|skip|pause|stop|next|resume|turn|put|can|could|would|"
-             r"will|please|do|does|how|who|why|when|where|tell|make|add|remove|go\s+back|set|"
-             r"repeat|shuffle|louder|quieter|volume|lock|switch|thanks|thank")
-# "Appy" (and how Whisper spells it) anywhere; "Happy" (a common word in songs) and "Abby"
-# only first, before what a request starts with (or "I", as in "I don't like this"), or
-# last, after a comma, at the end of a request ("skip it, Happy")
-_NAMED = re.compile(
-    rf"\b(?:appy|appie|apy)\b|{_LEAD}(?:happy|abby)[\s,.!:?]+(?:{_COMMANDS}|i|i'm)\b|"
-    rf"^\W*(?:{_COMMANDS})\b[^,]*,\s*(?:happy|abby)\W*$",
-    re.IGNORECASE,
-)
 
 
 def enabled() -> bool:
@@ -50,16 +37,20 @@ def utterance_cap(riff) -> float | None:
     return UTTERANCE_CAP_S if enabled() and riff.is_playing() else None
 
 
-def judge(source: str, riff, text: str, after_reply: float | None) -> str:
+def judge(source: str, riff, text: str, after_reply: float | None,
+          robots_too: bool = False) -> str:
     """Is this turn Tudor? "ok": it counts (and Appy's reply to it opens a follow-up
     window); "follow_up": no name, but it started within FOLLOW_UP_S of Appy's last reply
     to an "ok" turn (`after_reply`: seconds from that reply's end to when this speech
     began; None: no such reply), so it counts as an answer, and opens no window of its own
     (a lyric that slips in can't keep the door open); "drop": the music, not Tudor. Only
-    spoken turns while music plays are ever anything but "ok"."""
+    spoken turns while music plays are ever anything but "ok". With `robots_too`, a line
+    addressed to Dummy or fifi counts too."""
     if not enabled() or source != "voice" or os.getenv("APPY_MUSIC_NEEDS_NAME", "").strip() == "0":
         return "ok"
-    if not riff.is_playing() or _NAMED.search(text.replace("\u2019", "'")):
+    if not riff.is_playing() or APPY.search(text.replace("\u2019", "'")):
+        return "ok"
+    if robots_too and (to := addressed(text)) and to.who != "appy":
         return "ok"
     if after_reply is not None and -FOLLOW_UP_GRACE_S < after_reply < FOLLOW_UP_S:
         return "follow_up"

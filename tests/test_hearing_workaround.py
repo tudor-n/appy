@@ -93,3 +93,12 @@ class NameWhileMusicTests(unittest.TestCase):
             self.assertEqual(self.judge("skip"), "ok")
         with self.env(APPY_MIC_HEARS_MUSIC="1", APPY_MUSIC_NEEDS_NAME="0"):
             self.assertEqual(self.judge("skip"), "ok")
+
+    def test_a_robots_name_counts_when_asked_for(self):
+        def judge(text, **more):
+            return hearing_workaround.judge("voice", FakeRiff(True), text, None, **more)
+
+        with self.env(APPY_MIC_HEARS_MUSIC="1"):
+            self.assertEqual(judge("Dummy, wave", robots_too=True), "ok")
+            self.assertEqual(judge("Dummy, wave"), "drop")
+            self.assertEqual(judge("Oh, my God.", robots_too=True), "drop")

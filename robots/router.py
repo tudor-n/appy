@@ -20,7 +20,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from hearing_workaround import _NAMED as _APPY_NAMED  # "Appy" and how Whisper spells it
+from names import APPY as _APPY_NAMED  # "Appy" and how Whisper spells it
+from names import ROBOT as _ROBOT
+from names import without_common_dummy
 from robots.intents import CHEER_WORDS
 
 FOLLOW_UP_S = 8.0  # focus: an answer to Appy's reply needs no name
@@ -29,22 +31,6 @@ SAME_TEXT = 0.6  # how alike two transcripts of one thing said are, at least
 KEEP_S = 120.0  # how long a heard line is kept for the other ear (it may wait behind a turn)
 ECHO_S = 3.0  # after Appy stops talking, Dummy's ear may still be transcribing his voice
 
-_ROBOT_NAMES = {
-    "dummy": r"dummy|dummie|dumm(?:e|y)|dumby|dumbie|domi|dami",
-    "fifi": r"fifi|fi\s?fi|fee\s?fee|phi\s?phi|fifis|fify",
-}
-_ROBOT = {name: re.compile(rf"\b(?:{words})\b", re.IGNORECASE) for name, words in _ROBOT_NAMES.items()}
-_ANY_ROBOT = "|".join(_ROBOT_NAMES.values())
-# "dummy" the common word isn't him (QA 13 Dec: "my regression needs a dummy variable" got the
-# banter framing, and Appy's answer went to Dummy): a dummy variable / data / run..., a crash-test
-# or ventriloquist's dummy, "a dummy" + a noun
-_COMMON_DUMMY = re.compile(
-    r"\b(?:crash[-\s]?test|ventriloquist'?s?|tailor'?s?|shop)\s+dumm(?:y|ie)\b"
-    r"|\bdumm(?:y|ie)\s+(?:variables?|data|run|load|objects?|values?|text|files?|test|accounts?|inputs?|"
-    r"functions?|class(?:es)?|entr(?:y|ies)|content|payloads?|images?)\b"
-    r"|\ban?\s+dumm(?:y|ie)\s+(?!(?:and|or|but|with|who|that|which|is|was|has|had|if|when|at|in|on|to|for|of|"
-    r"like|sometimes|again|too|really|though|now|sir|boss)\b)(?=[a-z])",
-    re.IGNORECASE)
 # A stop is a short line made only of stop words, names and filler ("Dummy, no, stop!", "stop
 # please dummy", "whoa whoa stop", "tell Dummy to stop"), with at least one stop word. Anything
 # else in it ("stop the music", "don't stop", "bus stop") and it isn't one.
@@ -96,11 +82,6 @@ def stop_named(text: str) -> bool:
 
 def names_appy(text: str) -> bool:
     return bool(_APPY_NAMED.search(text.replace("’", "'")))
-
-
-def without_common_dummy(text: str) -> str:
-    """`text` without "dummy" the common word ("a dummy variable", "crash-test dummy")."""
-    return _COMMON_DUMMY.sub(" ", text)
 
 
 def names_robot(text: str) -> str | None:
