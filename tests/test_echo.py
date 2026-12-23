@@ -378,6 +378,15 @@ class OwnVoiceTests(unittest.TestCase):
         for line in ["4.10pm", "4:10 p.m.", "21\u00b0C, sir", "forty-five percent"]:
             self.assertFalse(own_voice(line, "It's 4 10 pm, sir, 21 degrees Celsius, sir, and 45%."), line)
 
+    def test_sentence_by_sentence(self):
+        reply = "Yes, sir. The print is done in ten minutes, and the bed is cooling."
+        self.assertTrue(own_voice("Yes, sir. The print is done in ten minutes.", reply))
+        self.assertTrue(own_voice("The print is done. In ten minutes. Yes, sir.", reply))
+        self.assertFalse(own_voice("Yes, sir.", reply))  # too short on its own
+        for tudor in ["Stop the music.", "Don't stop.", "Yes, please.", "What about the bed tomorrow?"]:
+            self.assertFalse(own_voice(f"The print is done in ten minutes, and the bed is cooling. {tudor}", reply),
+                             tudor)
+
     def test_a_stop_among_his_own_words(self):
         from robots.router import stop_target
         reply = "The print is done in ten minutes, and the bed is cooling. I can make Dummy stop, sir."
@@ -385,7 +394,6 @@ class OwnVoiceTests(unittest.TestCase):
                 ("The print is done in ten minutes, and the bed is cooling. Dummy, stop!", "Dummy, stop!"),
                 ("The print is done. Dummy, stop!", "Dummy, stop!"),
                 ("Stop! The print is done in 10 minutes", "Stop!"),
-                ("the print is done in stop it 10 minutes and the bed", "stop it"),
                 ("Bed is cooling. I can make Dummy stop, sir. Dummy, stop!", "Dummy, stop!"),
                 # Appy's own "stop", not Tudor's
                 ("and the bed is cooling. I can make Dummy stop, sir.", None),
@@ -533,41 +541,91 @@ class ForwarderTests(unittest.TestCase):
                   done + "Shall I stop the arm? Or stop the music?")
         self.assertEqual(len(self.stops), 1)
 
-    def test_a_stop_beside_misheard_or_cut_off_words(self):
-        done = "The print is done in ten minutes, and the bed is cooling. "
+    DONE = "The print is done in ten minutes, and the bed is cooling. "
+
+    def test_tudors_stop_among_his_words_goes_out(self):
+        from robots.router import stop_target
+        done = self.DONE
+        arm, tell, make = "Shall I stop the arm?", "Shall I tell Dummy to stop?", "Shall I make Dummy stop?"
+        like, robot = "I can stop the arm if you like.", "I can stop the robot arm if you like."
+        for_you = "Do you want me to stop the robot arm for you?"
         for heard, reply, stop in [
+                # a sentence of its own after his words
+                (done + like + " Stop the arm.", done + like, "Stop the arm."),
+                (like + " Stop the arm.", like, "Stop the arm."),
+                (done + arm + " Yes, stop the arm!", done + arm, "stop the arm!"),
+                (done + tell + " Tell Dummy to stop.", done + tell, "Tell Dummy to stop."),
+                (done + make + " Make Dummy stop!", done + make, "Make Dummy stop!"),
+                (done + robot + " Stop the robot arm now!", done + robot, "Stop the robot arm now!"),
+                (done + "Dummy, stop!", done, "Dummy, stop!"),
                 # a word of his offer misheard
-                (done + "Shall I stop the farm? Stop the arm.", done + "Shall I stop the arm?", "Stop the arm."),
-                (done + "Shall I stop the farm? Yes, stop the arm!", done + "Shall I stop the arm?", "stop the arm!"),
-                (done + "Do you want me to stop the robot farm for you? Stop the robot arm.",
-                 done + "Do you want me to stop the robot arm for you?", "Stop the robot arm."),
-                ("Shall I tell Tommy to stop? Tell Dummy to stop.", "Shall I tell Dummy to stop?",
-                 "Tell Dummy to stop."),
-                ("Shall I make Tommy stop? Make Dummy stop!", "Shall I make Dummy stop?", "Make Dummy stop!"),
-                ("Shall I stop the farm? Stop the arm.", "Shall I stop the arm?", "Stop the arm."),
-                # only his last words, and a longer stop
-                ("if you like. Stop the robot arm now!", "I can stop the robot arm if you like.",
-                 "Stop the robot arm now!"),
+                (done + "Shall I stop the farm? Stop the arm.", done + arm, "Stop the arm."),
+                ("Shall I stop the farm? Stop the arm.", arm, "Stop the arm."),
+                (done + "Shall I stop the farm? Yes, stop the arm!", done + arm, "stop the arm!"),
+                ("Shall I stop the farm? Yes, stop the arm!", arm, "stop the arm!"),
+                (done + "Do you want me to stop the robot farm for you? Stop the robot arm.", done + for_you,
+                 "Stop the robot arm."),
+                ("Shall I tell Tommy to stop? Tell Dummy to stop.", tell, "Tell Dummy to stop."),
+                ("Shall I make Tommy stop? Make Dummy stop!", make, "Make Dummy stop!"),
+                # only his last words
+                ("if you like. Stop the robot arm now!", robot, "Stop the robot arm now!"),
                 ("if you want. Tell Dummy to stop now!", "I can tell Dummy to stop if you want.",
                  "Tell Dummy to stop now!"),
-                # breaking in: what he was saying of his offer is part of the stop
-                (done + "Shall I tell Dummy Tell Dummy to stop now!", done + "Shall I tell Dummy to stop?",
-                 "tell Dummy Tell Dummy to stop now!"),
-                ("Shall I tell Dummy to Tell Dummy to stop.", "Shall I tell Dummy to stop?",
-                 "tell Dummy to Tell Dummy to stop."),
-                # nothing between the stop and his words
-                ("Dummy, stop the sprint is done in ten minutes, and the bed is cooling.", done, "Dummy, stop"),
+                # breaking in on his offer: nothing between his words and the stop
+                (done + "Shall I tell Dummy Tell Dummy to stop now!", done + tell, "Tell Dummy to stop now!"),
+                ("Shall I tell Dummy to Tell Dummy to stop.", tell, "Tell Dummy to stop."),
+                # the stop first; "the" may be either's
+                ("Dummy, stop the sprint is done in ten minutes, and the bed is cooling.", done, "Dummy, stop the"),
                 ("Stop the arm the sprint is done in ten minutes, and the bed is cooling.", done,
-                 "Stop the arm")]:
+                 "Stop the arm the"),
+                # the robot he names, not the one Appy was talking about
+                ("Shall I tell Dummy Fifi, stop!", tell, "Fifi, stop!"),
+                (done + "I can tell Fifi Dummy, stop!", done + "I can tell Fifi to stop.", "Dummy, stop!"),
+                ("The arm is parked by Dummy Stop everyone!", "The arm is parked by Dummy and the bed is cooling.",
+                 "Stop everyone!"),
+                ("The bed is still warm. Fifi Stop!", "The bed is still warm. Fifi is asleep.", "Stop!")]:
             line = self.sort(heard, reply)
             self.assertEqual(self.stops, [stop], heard)
             self.assertEqual(line, stop)
+        self.assertEqual([stop_target(s) for s in ("Fifi, stop!", "Dummy, stop!", "Stop everyone!")],
+                         ["fifi", "dummy", "all"])
+
+    def test_a_stop_that_only_looks_like_his_next_words(self):
+        for heard, reply, stop in [
+                ("Stop! The print is", self.DONE + "Shall I stop the arm?", "Stop!"),  # not his "stop the"
+                ("Dummy is dancing. Stop.", "Dummy is dancing. Stop him?", "Stop."),
+                (self.DONE + "Shall I tell Dummy to Stop the robot arm now!", self.DONE + "Shall I tell Dummy to stop?",
+                 "Stop the robot arm now!"),
+                ("Shall I Please stop the robot arm right now!", "Shall I stop the arm?",
+                 "Please stop the robot arm right now!"),
+                ("I can stop Yes, stop the arm!", "I can stop the arm if you like.", "stop the arm!")]:
+            self.assertEqual(self.sort(heard, reply), stop)
+            self.assertEqual(self.stops, [stop], heard)
+        self.assertIsNone(self.sort("Dummy is dancing. Stop", "Dummy is dancing. Stop him?"))  # cut off: his
+        self.assertEqual(self.stops, [])
+
+    def test_what_tudor_asks_that_isnt_a_stop_is_kept(self):
+        for offer in ["Shall I stop the arm?", "Shall I tell Dummy to stop?", "I'll make Dummy stop moving."]:
+            for reply in (offer, self.DONE + offer):
+                for his in ["Stop the music.", "Stop the timer.", "Stop the print.", "Can you stop talking?",
+                            "No, stop the music.", "Don't stop.", "Please don't ever stop."]:
+                    heard = f"{reply} {his}"
+                    self.assertEqual(self.sort(heard, reply), heard)  # queued, not taken for his voice
+                    self.assertEqual(self.stops, [], heard)
+        for his in ["Stop the music.", "Don't stop.", "Please don't ever stop."]:
+            self.assertEqual(self.sort(self.DONE + his, self.DONE), self.DONE + his)
+            self.assertEqual(self.stops, [], his)
+        self.assertEqual(self.sort("the bed is cooling don't stop", self.DONE), "the bed is cooling don't stop")
+        self.assertEqual(self.stops, [])
 
     def test_any_part_of_his_words_stops_nothing(self):
         from robots.router import stop_target
         for reply in ["The bed is cooling. I can stop the arm if you like.", "Shall I tell Dummy to stop?",
                       "Do you want me to stop the robot arm for you?",
-                      "It will stop on its own. Say stop if you want it to hold."]:
+                      "It will stop on its own. Say stop if you want it to hold.",
+                      "Okay, I'll stop the arm. Tell me when to go on.",
+                      "You can say stop, and the arm stops. Stop is all it takes.",
+                      "The bus stop is near the shop. Stop the arm, stop the robot: both work."]:
             words = reply.split()
             for i in range(len(words)):
                 for j in range(i + 1, len(words) + 1):

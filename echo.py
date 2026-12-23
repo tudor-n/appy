@@ -13,6 +13,7 @@ import re
 import subprocess
 import threading
 import time
+from itertools import accumulate
 from typing import Callable
 
 from speech_text import speakable
@@ -261,64 +262,91 @@ def _in_order(a: list[str], b: list[str]) -> int:
     return row[-1]
 
 
-def _matched(heard: list[str], spoken: list[str], width: int) -> int:
-    """The most words of `heard` found, in order, in one run of `width` words of `spoken`."""
+def _in_one_run(heard: list[str], spoken: list[str]) -> bool:
+    """Are 80 % of `heard` in one run of `spoken`, in order? Whisper gets a word or two of it
+    differently, and some words of the run may be missing from `heard`."""
+    width = len(heard) + len(heard) // 5
     known = set(heard)
-    return max((_in_order(heard, spoken[i:i + width]) for i, word in enumerate(spoken) if word in known),
-               default=0)
+    seen = list(accumulate((word in known for word in spoken), initial=0))
+    return any(5 * _in_order(heard, spoken[i:i + width]) >= 4 * len(heard) > 0
+               for i, word in enumerate(spoken)  # only a run that has enough of the words at all
+               if word in known and 5 * (seen[min(i + width, len(spoken))] - seen[i]) >= 4 * len(heard))
 
 
-def _width(heard: list[str]) -> int:
-    return len(heard) + len(heard) // 5  # some words of the run may be missing from `heard`
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in _SENTENCE_END.split(text.replace("\u2019", "'")) if any(c.isalnum() for c in s)]
+
+
+def _long_enough(text: str) -> bool:
+    return sum(any(c.isalnum() for c in word) for word in text.split()) >= OWN_VOICE_MIN_WORDS
+
+
+def _said(raw: list[str], his: list[str]) -> bool:
+    """Did Appy say these words, one after the other?"""
+    return f" {' '.join(_words(' '.join(raw)))} " in f" {' '.join(his)} "
+
+
+def _his(heard: str, his: list[str]) -> bool:
+    """Is `heard` (a sentence, or a part of one) from Appy's words `his`? 80 % of it in one run
+    of them; under 3 words ("Yes, sir.") only word for word."""
+    return _in_one_run(_words(heard), his) if _long_enough(heard) else _said(heard.split(), his)
 
 
 def own_voice(heard: str, spoken: str) -> bool:
-    """Is `heard` what Appy just said (`spoken`), and not Tudor? At least 3 words, 80 % of them
-    in one run of it, in order: Whisper gets a word or two of it differently."""
-    if sum(any(c.isalnum() for c in word) for word in heard.split()) < OWN_VOICE_MIN_WORDS:
-        return False
-    words = _words(heard)
-    return 5 * _matched(words, _words(spoken), _width(words)) >= 4 * len(words) > 0
+    """Is `heard` what Appy just said (`spoken`), and not Tudor? Every sentence of it must be
+    his, and one of them at least 3 words long: "Stop the music." after his words is Tudor's."""
+    his = _words(spoken)
+    sentences = _sentences(heard)
+    return any(map(_long_enough, sentences)) and all(_his(s, his) for s in sentences)
 
 
-_NOT = re.compile(r"(?:n't|\bnot|\bnever)$", re.I)
+_YES = re.compile(r"^(?:(?:yes|yeah|yep|no|ok|okay|please|sure|right|well)\W+)+", re.I)
+_NOT = re.compile(r"(?:n't|\bnot|\bnever)\W*$", re.I)
 
 
 def stop_in(heard: str, spoken: str, is_stop: Callable[[str], object]) -> str | None:
-    """Tudor's stop in a line that is otherwise Appy's own voice ("The print is done. Dummy,
-    stop!"), or None. It's Tudor's if leaving it out of the line takes away fewer of the words that
-    match Appy's than it has itself: one stop too many does no harm, a lost one does."""
-    raw = heard.replace("\u2019", "'").split()
-    ends = [k + 1 for k, word in enumerate(raw) if word[-1] in ".!?" or k == len(raw) - 1]
-    runs = []  # (start, end), and those of its sentence: each is within one
-    for i in range(len(raw)):
-        start, end = max([0] + [e for e in ends if e <= i]), next(e for e in ends if e > i)
-        runs += [(i, j, start, end) for j in range(i + 1, min(i + STOP_MAX_WORDS, end) + 1)
-                 if is_stop(" ".join(raw[i:j]))]
-    if not spoken or not runs:
-        return None
-    his, words = _words(spoken), _words(heard)
-    matched = _matched(words, his, len(words))
-    found = []
-    for i, j, start, end in runs:
-        first = min(a for a, b, *_ in runs if b == j)  # with the "Dummy" or "tell" before it
-        if first > start and _NOT.search(raw[first - 1]):
-            continue
-        # what follows in the sentence is Appy's, or it isn't a stop: "stop the" + "music"
-        # (a word or two of his: only if they go on from the one before it)
-        after = " ".join(raw[j:end])
-        if after and not own_voice(after, spoken) and (
-                i == start or f" {' '.join(_words(f'{raw[i - 1]} {after}'))} " not in f" {' '.join(his)} "):
-            continue
-        rest = " ".join(raw[:i] + raw[j:])
-        if not (own_voice(rest, spoken) or first - start <= 2  # "Yes, stop the arm!"
-                and own_voice(" ".join(raw[:start] + raw[j:]), spoken)):
-            continue
-        left = _words(rest)
-        size = len(words) - len(left)
-        if (extra := size - matched + _matched(left, his, len(words))) > 0:
-            found.append((extra, -size, i, " ".join(raw[first:j])))
-    return max(found)[-1] if found else None
+    """Tudor's stop in a line that also holds Appy's own voice ("The print is done. Dummy,
+    stop!"), or None. One stop too many does no harm, a lost one does."""
+    his = _words(spoken)
+    by_sentence = f" | {' | '.join(' '.join(_words(s)) for s in _sentences(spoken))} | "
+    sentences = _sentences(heard) if his else []
+
+    def stop(raw: list[str]) -> str | None:
+        """`raw` as a stop, also after "Yes,"."""
+        text = " ".join(raw)
+        return next((said for said in (text, _YES.sub("", text)) if is_stop(said)), None)
+
+    def as_sentences(*parts: str) -> bool:
+        """Did Appy say these one after the other, each but the last ending a sentence?"""
+        return f" {' | '.join(' '.join(_words(part)) for part in parts).strip()} " in by_sentence
+    # A sentence that is a stop: Tudor's, unless Appy said it as a sentence, between the words on
+    # either side (the line's first may be the end of one of his, its last, cut off, the start).
+    for before, sentence, after in zip([""] + sentences, sentences, sentences[1:] + [""]):
+        around = before.split()[-1:] + [sentence] + (after.split()[:1] or [""] * (sentence[-1] in ".!?"))
+        if (found := stop(sentence.split())) and not as_sentences(*around):
+            name, _, rest = found.partition(" ")  # "Fifi" + "Stop!": a name he began with isn't Tudor's
+            return rest if is_stop(rest) and as_sentences((before.split() or [""])[-1], name) else found
+    # Nothing between the two speakers: the stop words at a sentence's end, less those that go on
+    # from Appy's ("Shall I tell Dummy" + "Fifi, stop!"), when the rest is his.
+    for sentence in sentences:
+        for step in (1, -1):  # -1: read backwards, for a stop at its start
+            raw = sentence.split()[::step]
+            sizes = [k for k in range(1, min(STOP_MAX_WORDS + 1, len(raw))) if stop(raw[-k:][::step])]
+            first = i = len(raw) - max(sizes, default=0)
+            while i < len(raw) and _said(raw[first - 1:i + 1][::step], his):
+                i += 1
+            if i == len(raw):  # no stop there, or all of it goes on from his words: he's saying it
+                continue
+            while not stop(raw[i:][::step]):  # "to" + "Stop the arm!": his "to stop" isn't all of it
+                i -= 1
+            rest = " ".join(raw[:i][::step])
+            # not "don't" + "stop"; and a word or two after "Stop" may be what he wants stopped
+            if (_long_enough(rest) if step < 0 else not _NOT.search(raw[i - 1])) and _his(rest, his):
+                return stop(raw[i:][::step])
+    return None
 
 
 class Said:
