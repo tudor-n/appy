@@ -45,6 +45,7 @@ import whiteboard as whiteboard_pkg
 from whiteboard.frames import Camera as WhiteboardCamera
 from whiteboard.read import MAX_TOKENS as WHITEBOARD_MAX_TOKENS
 from agent import Agent, model_client
+from claims import ClaimCheck
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
 from echo import EchoCancel, Said, own_voice, stop_in
@@ -826,6 +827,9 @@ def main():
         pinned_expression=tools.pinned_expression,
         keep_latest_tools=frozenset({"look"}),  # "what was the error again?" a few turns on
     )
+    # "Playing it." with no call behind it: judged after the turn, and only logged for now
+    if os.getenv("APPY_CLAIM_CHECK", "1") != "0":
+        agent.on_no_call = ClaimCheck.build(client, model, agent.tools, log)
     if printer:
         printer.start()  # its events can queue printer news from now on
     handover: Handover | None = None

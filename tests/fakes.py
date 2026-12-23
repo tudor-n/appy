@@ -87,9 +87,12 @@ class RecordingLogger:
 
     def __getattr__(self, name: str):
         if name in ("start", "user", "assistant", "tool_call", "tool_result", "compaction", "turn_error",
-                    "forced_cut_off", "written_call", "end"):
+                    "forced_cut_off", "written_call", "claim", "end"):
             return lambda **kwargs: self.events.append((name, kwargs))
         raise AttributeError(name)
+
+    def named(self, name: str) -> list[dict]:
+        return [fields for kind, fields in self.events if kind == name]
 
 
 def finish_chunk(reason: str):

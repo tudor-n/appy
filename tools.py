@@ -1632,6 +1632,31 @@ _MUSIC_PREFIX = re.compile(
     r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)?",
     re.IGNORECASE,
 )
+# Small talk in front of a play request: "yeah that's nice. play chevelle the red" (live 23 Dec:
+# nothing was forced, and he said it was playing with no call). The whole lead must be these words
+# ("turn on the lamp. play X" is two asks), with punctuation or a yes/nah right before "play"
+# ("nice play bro" isn't a request)
+_CHAT = (r"(?:yeah|yea|yep|yup|yes|nah|nope|no|nice|cool|great|good|perfect|awesome|sweet|lol|haha+|hah|true|"
+         r"fair(?:\s+enough)?|thanks|thank\s+you|thx|love\s+(?:it|that)|sounds\s+(?:good|great|nice)|"
+         r"(?:that|it)(?:'s|\s+is|s)\s+(?:(?:really|pretty|so|very)\s+)?"
+         r"(?:nice|cool|great|good|awesome|perfect|true|fair|fine|sweet|neat|ok(?:ay)?)|"
+         r"ok(?:ay)?|alright|so|well|now|man|bro|dude|bud(?:dy)?|sir|appy|happy|actually|anyway)")
+_CHAT_THEN_PLAY = re.compile(
+    rf"^\s*(?:{_CHAT}[\s,.!\u2026]+)*"
+    rf"(?:{_CHAT}\s*[,.!\u2026][\s,.!\u2026]*|(?:yeah|yea|yep|yup|yes|nah|nope|ok(?:ay)?|actually)"
+    r"(?:\s+(?:man|bro|dude|bud(?:dy)?))?\s+)"
+    r"(?=(?:(?:can|could)\s+you\s+)?(?:please\s+)?(?:play|put\s+on)\s)", re.IGNORECASE)
+# What stays the model's behind small talk, where "yeah, play ..." is often an answer to Appy: a
+# song only the talk before names, "play" that's no request, a second ask. Wide on purpose: a title
+# caught here ("play time by pink floyd") is only not forced, as before
+_CHAT_NOT_PLAIN = re.compile(
+    r"^(?:(?:can|could)\s+you\s+)?(?:please\s+)?(?:play|put\s+on)\s+(?:me\s+)?(?:"
+    r"(?:it|that|this|them|those|these|both|whatever|anything|one\s+of|"
+    r"the\s+(?:one|first|second|third|last|other|same|next|previous))\b(?!')"
+    r"|(?:is|isn't|was|wasn't|has|works?|buttons?|services?|store|time|testing|wise|stations?|dead|with)\b)"
+    r"|[.!?;\u2026]\s+\S|,\s*(?:what|how|when|where|who|is|can|could|and|then|also)\b"
+    r"|\b(?:and|then)\s+(?:then\s+|also\s+)?(?:turn|switch|set|make|dim|remind|add|open|close|show|tell|send|"
+    r"start|stop|wake|skip|pause|check|what|how)\b", re.IGNORECASE)
 # "you can play some music" (live 20 Dec: nothing was forced) is a request, but "you can play
 # with Dummy" or "you can play dead" isn't: after it, only the music forms count, not a
 # free-text song or artist
@@ -1821,6 +1846,13 @@ def music_call(user_text: str, strict: bool = False,
     the music) also requires a short message, so a sung lyric doesn't skip the song."""
     text = user_text.replace("’", "'").strip()
     head = _MUSIC_PREFIX.sub("", text, count=1)
+    if (chat := _CHAT_THEN_PLAY.match(text)) and not re.match(r"(?:play|put)\s", head, re.IGNORECASE):
+        if strict and len(text.split()) > STRICT_MUSIC_MAX_WORDS:  # HEARING-WORKAROUND(respeaker)
+            return None
+        asked = text[chat.end():]
+        call = None if _CHAT_NOT_PLAIN.search(asked) else music_call(asked, strict, riff_state, names_artist,
+                                                                     names_playlist)
+        return call if call and call.name == "play_music" else None
     if you_can := _YOU_CAN.match(head):
         call = music_call(text[:len(text) - len(head)] + head[you_can.end():], strict, riff_state,
                           names_artist, names_playlist)

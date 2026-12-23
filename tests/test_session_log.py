@@ -80,6 +80,16 @@ class SessionLoggerTests(unittest.TestCase):
         self.assertTrue(line["truncated"])
         self.assertLess(len(line["output"]), 10_000)
 
+    def test_nothing_is_written_after_end(self):
+        # review of #143: a verdict landing after the upload made a stray log of its own
+        log = make_logger(self.dir)
+        log.start(model="m", effort="none")
+        log.end(reason="quit")
+        self.assertEqual([e["type"] for e in read_lines(log)], ["session_start", "session_end"])
+        log.path.unlink()
+        log.claim(user="u", reply="r", unbacked=True, claim="c", why="w")
+        self.assertFalse(log.path.exists())
+
     def test_file_is_valid_without_end(self):
         log = make_logger(self.dir)
         log.start(model="m", effort="none")
