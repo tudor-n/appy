@@ -24,9 +24,21 @@ CASES = [
     ("Hey Appy, quit", ("appy", "quit", False)),
     ("Dummy's not moving", ("dummy", "Dummy's not moving", False)),
     ("why is Dummy's arm stuck", ("dummy", "Dummy, why is Dummy's arm stuck", False)),
+    ("don't move Dummy", ("dummy", "Dummy, don't move", False)),
+    # a number keeps its sign and its point
+    ("Dummy, -30 degrees", ("dummy", "Dummy, -30 degrees", False)),
+    ("Dummy -10", ("dummy", "Dummy, -10", False)),
+    ("Dummy, .5 more", ("dummy", "Dummy, .5 more", False)),
+    ("Dummy, -.5 more", ("dummy", "Dummy, -.5 more", False)),
+    ("Dummy, \u221230 degrees", ("dummy", "Dummy, \u221230 degrees", False)),
+    ("Appy, -30 degrees", ("appy", "-30 degrees", False)),
+    ("Appy, .5 more", ("appy", ".5 more", False)),
+    ("Appy, \u22125", ("appy", "\u22125", False)),
+    ("Dummy - wave", ("dummy", "Dummy, wave", False)),
+    ("Dummy... wave", ("dummy", "Dummy, wave", False)),
 ]
 NOBODY = ["what's the weather", "I told you that Dummy broke it again", "I'm so happy today",
-          "a dummy variable", "yesterday I asked Appy about it", "", "stop"]
+          "a dummy variable", "dummy-proof it", "yesterday I asked Appy about it", "", "stop"]
 
 
 class AddressedTests(unittest.TestCase):

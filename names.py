@@ -49,6 +49,10 @@ _HAPPY_WORD = re.compile(r"\b(?:happy|abby)\b", re.IGNORECASE)
 _HAPPY_ALONE = re.compile(rf"{_LEAD}(?:happy|abby)\W*$", re.IGNORECASE)
 _WORD = re.compile(r"[\w']+")
 _EDGE = " \t\n,.!?;:-\u2026"  # what's left hanging where a name was taken out
+# the same after the name, where a "-" or "." may be a number's ("-30", ".5")
+_LEFT = re.compile(r"(?:[\s,!?;:\u2026]|\.{2,}|(?!-?\.?\d)[-.])*")
+_HYPHEN_BEFORE = re.compile(r"[^\W\d]-$")
+_HYPHEN_AFTER = re.compile(r"-[^\W\d]")
 
 
 class Addressed(NamedTuple):
@@ -58,7 +62,7 @@ class Addressed(NamedTuple):
 
 
 def _name_hits(said: str) -> list[tuple[int, int, str]]:
-    """(start, end, who) of every name in `said`."""
+    """(start, end, who) of every name in `said`; one in a compound ("dummy-proof") isn't one."""
     hits = [(*m.span(), "appy") for m in _APPY_WORD.finditer(said)]
     # "Happy" and "Abby" only where APPY takes them (the last one in its match), or alone
     for found in [*APPY.finditer(said), *_HAPPY_ALONE.finditer(said)]:
@@ -68,7 +72,8 @@ def _name_hits(said: str) -> list[tuple[int, int, str]]:
     for name, rx in ROBOT.items():
         hits += [(*m.span(), name) for m in rx.finditer(said)
                  if not any(a <= m.start() < b for a, b in common)]
-    return hits
+    return [(start, end, who) for start, end, who in hits
+            if not (_HYPHEN_BEFORE.search(said, 0, start) or _HYPHEN_AFTER.match(said, end))]
 
 
 def addressed(text: str) -> Addressed | None:
@@ -90,11 +95,12 @@ def addressed(text: str) -> Addressed | None:
     lead = _GREETINGS if who == "appy" else _RELAY
     if all(w in lead for w in _WORD.findall(said[:start].lower())):
         before = ""
+    following = after[_LEFT.match(after).end():]
     if who == "appy":
-        line = "" if bare else " ".join(part for part in (before, after.lstrip(_EDGE)) if part)
+        line = "" if bare else " ".join(part for part in (before, following) if part)
     else:
         name = _CLEAN[who]
-        rest = " ".join(part for part in (before, after.lstrip(_EDGE)) if part)
+        rest = " ".join(part for part in (before, following) if part)
         if after.startswith(("'", "\u2019")):  # "Dummy's arm": the name can't be taken out of it
             line = f"{name}, {text.strip()}" if before else name + after
         else:
