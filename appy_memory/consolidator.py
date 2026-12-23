@@ -770,11 +770,12 @@ def _correction_summary(before: str, after: str) -> str:
 
 def update(llm: LLM, slug: str, current: str | None, title: str, window: str,
            forgotten: list[str], facts: list[str] | tuple = (), fixes: list[str] | tuple = (),
-           dump: Path | None = None, correct_dump: Path | None = None,
+           dump: Path | None = None, correct_dump: Path | None = None, wait=lambda: None,
            **focus) -> tuple[str, str, int]:
     """The note with this window's facts in (rewrite), then corrected by its journal news
     (correct): (new_text, summary, tokens). An unusable correction leaves what the rewrite
-    made; LLMError (the model is away) propagates from either. Rejected when nothing changes."""
+    made; LLMError (the model is away) propagates from either. Rejected when nothing changes.
+    `wait` runs before the correction: he may have started talking during the rewrite."""
     text, summaries, tokens, rejected = current, [], 0, None
     if facts or not fixes:
         try:
@@ -787,6 +788,7 @@ def update(llm: LLM, slug: str, current: str | None, title: str, window: str,
             rejected = exc
             print(f"[consolidator] rewrite {slug}: {exc.reason}; only correcting", flush=True)
     if fixes:
+        wait()
         try:
             corrected, used = correct(llm, slug, text or "", fixes, dump=correct_dump,
                                       forgotten=forgotten)
@@ -927,7 +929,7 @@ class Consolidator:
                     if not facts:
                         continue
                 text, summary, _ = update(self.llm, slug, text, title, wins[k], forgotten,
-                                          facts=facts, fixes=fixes)
+                                          facts=facts, fixes=fixes, wait=self._wait_quiet)
             except Rejected as exc:
                 print(f"[consolidator] refresh {slug} ({sid} w{k}): {exc.reason}", flush=True)
                 continue
@@ -947,8 +949,8 @@ class Consolidator:
                 return "missing"  # denied (or forgotten) while it was being redone
             if now.get("updated") != item.get("updated"):
                 return "changed"  # a newer version was saved meanwhile; that one stands
-            if self.vault.note_hash(slug) != seen:
-                return "stale"  # the note changed again meanwhile: the worker redoes it
+            if self.vault.note_hash(slug) != seen or self.vault.forgotten_lines() != forgotten:
+                return "stale"  # the note changed again meanwhile, or he forgot something: redone
             if not summaries:
                 self.vault.delete_proposal(slug)
                 print(f"[consolidator] refresh {slug}: nothing new left, proposal dropped",
@@ -1107,8 +1109,8 @@ class Consolidator:
                 text, summary, used = update(
                     self.llm, slug, current, title, window, forgotten, facts=note["facts"],
                     fixes=note["fixes"], dump=self._dump(f"{sid}-w{k}-rewrite-{slug}.txt"),
-                    correct_dump=self._dump(f"{sid}-w{k}-correct-{slug}.txt"), about=about,
-                    others=others, elsewhere=elsewhere)
+                    correct_dump=self._dump(f"{sid}-w{k}-correct-{slug}.txt"),
+                    wait=self._wait_quiet, about=about, others=others, elsewhere=elsewhere)
             except Rejected as exc:
                 stats["rejected"].append(f"{slug}: {exc.reason}")
                 return
@@ -1117,14 +1119,14 @@ class Consolidator:
                 title = text.splitlines()[0][2:].strip()  # may carry a casing fix
             with self.lock:
                 now = (self.vault.note_hash(slug), (self.vault.proposal(slug) or {}).get("updated"))
-                if now == seen:
+                if now == seen and self.vault.forgotten_lines() == forgotten:
                     self.vault.save_proposal(slug, title, text, summary, sid, k,
                                              window_tokens=self.window_tokens,
                                              facts=note["facts"], fixes=note["fixes"])
                     stats["proposals"] += 1
                     self._auto_commit(slug)
                     return
-            # the note or its proposal changed while the model was writing: redo it once
+            # the note, its proposal or what's forgotten changed meanwhile: redo it once
         stats["rejected"].append(f"{slug}: kept changing during the rewrite")
 
 
