@@ -47,7 +47,7 @@ CASES = [
     # live, 23 Dec: "Dummy, move up" heard as "Do me move up."
     ("Do me move up.", ("dummy", "Dummy, move up.", False)),
     ("do me, wave", ("dummy", "Dummy, wave", False)),
-    ("Do me. Go home", ("dummy", "Dummy, Go home", False)),
+    ("Do me. Move home", ("dummy", "Dummy, Move home", False)),
     ("Hey do me turn left", ("dummy", "Dummy, turn left", False)),
     ("Do me stop", ("dummy", "Dummy, stop", False)),
     ("Do me pick up the pliers", ("dummy", "Dummy, pick up the pliers", False)),
@@ -58,7 +58,8 @@ NOBODY = ["what's the weather", "I told you that Dummy broke it again", "I'm so 
           # "do me" is only Dummy first, right before a command word of his
           "Do me a favour", "do me a solid", "do me right", "Do me", "do me good",
           "can you do me a solid", "do me a favor and turn the lights off",
-          "you do me wrong, stop", "I said do me move up"]
+          "you do me wrong, stop", "I said do me move up",
+          "Do me open the window", "Do me find out what time it is", "Do me go on", "Do me, come on"]
 
 
 class AddressedTests(unittest.TestCase):

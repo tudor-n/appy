@@ -17,7 +17,8 @@ Unset, or while the ReSpeaker cancels the music (`cancelling`), none of this app
 import os
 from typing import Callable
 
-from names import APPY, HAPPY_GO_SUNG, addressed
+from names import APPY, DO_ME, DO_ME_FIRST, HAPPY_GO_SUNG, addressed
+from robots.router import stop_target
 
 UTTERANCE_CAP_S = 15.0
 FOLLOW_UP_S = 8.0  # after Appy's reply, an answer to it needs no name
@@ -50,13 +51,18 @@ def judge(source: str, riff, text: str, after_reply: float | None,
     began; None: no such reply), so it counts as an answer, and opens no window of its own
     (a lyric that slips in can't keep the door open); "drop": the music, not Tudor. Only
     spoken turns while music plays are ever anything but "ok". With `robots_too`, a line
-    addressed to Dummy or fifi counts too."""
+    addressed to Dummy or fifi counts too, though not by "Do me" alone unless it's a stop."""
     if not enabled() or source != "voice" or os.getenv("APPY_MUSIC_NEEDS_NAME", "").strip() == "0":
         return "ok"
-    if not riff.is_playing() or APPY.search(HAPPY_GO_SUNG.sub("", text.replace("\u2019", "'"))):
+    said = text.replace("\u2019", "'")
+    if not riff.is_playing() or APPY.search(HAPPY_GO_SUNG.sub("", said)):
         return "ok"
-    if robots_too and (to := addressed(text)) and to.who != "appy":
-        return "ok"
+    if robots_too:
+        # sung, "do me down" is a lyric (live, 23 Dec: "Do me" became Dummy): another name, or a stop
+        if (to := addressed(DO_ME.sub(r"\g<lead>", said))) and to.who != "appy":
+            return "ok"
+        if DO_ME_FIRST.match(said) and stop_target(said):
+            return "ok"
     if after_reply is not None and -FOLLOW_UP_GRACE_S < after_reply < FOLLOW_UP_S:
         return "follow_up"
     return "drop"

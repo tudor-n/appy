@@ -105,6 +105,17 @@ class NameWhileMusicTests(unittest.TestCase):
         with self.env(APPY_MIC_HEARS_MUSIC="1", APPY_MUSIC_NEEDS_NAME="0"):
             self.assertEqual(self.judge("skip"), "ok")
 
+    def test_do_me_alone_does_not_count_unless_it_is_a_stop(self):
+        def judge(text):
+            return hearing_workaround.judge("voice", FakeRiff(True), text, None, robots_too=True)
+
+        with self.env(APPY_MIC_HEARS_MUSIC="1"):
+            for text in ["Do me down", "Do me, come on", "Do me, go on", "Do me move up.", "hey do me dance"]:
+                self.assertEqual(judge(text), "drop", text)
+            for text in ["Do me stop", "Do me, no, stop!", "Do me please stop", "Do me stop, do me stop",
+                         "Do me move up, Dummy", "Do me wave, Appy"]:
+                self.assertEqual(judge(text), "ok", text)
+
     def test_a_robots_name_counts_when_asked_for(self):
         def judge(text, **more):
             return hearing_workaround.judge("voice", FakeRiff(True), text, None, **more)

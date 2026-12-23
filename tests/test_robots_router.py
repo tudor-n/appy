@@ -43,9 +43,14 @@ class StopWordTests(unittest.TestCase):
         for text in ("Do me stop", "do me, stop!", "Do me. Freeze.", "hey do me halt", "do me stop, bad boy"):
             self.assertEqual(stop_target(text), "dummy", text)
             self.assertTrue(stop_named(text), text)
+        for text in ("Do me stop! Do me stop!", "Do me stop, do me stop", "Hey do me stop, do me stop",
+                     "Do me, no, stop", "Do me please stop"):
+            self.assertEqual(stop_target(text), "dummy", text)
+            self.assertTrue(stop_named(text), text)
         self.assertEqual(stop_target("do me stop, fifi stop"), "all")
         self.assertEqual(stop_target("everyone, do me stop"), None)
-        for text in ("do me a favour and stop", "can you do me a stop", "do me right, stop"):
+        for text in ("do me a favour and stop", "can you do me a stop", "do me right, stop",
+                     "do me stop, do me a favour", "stop, do me a favour"):
             self.assertIsNone(stop_target(text), text)
 
     def test_a_stop_naming_two_robots_is_for_all(self):

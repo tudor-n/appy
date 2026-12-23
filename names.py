@@ -33,12 +33,14 @@ ROBOT_NAMES = {
 ROBOT = {name: re.compile(rf"\b(?:{words})\b", re.IGNORECASE) for name, words in ROBOT_NAMES.items()}
 # "Do me" is Whisper's "Dummy" (live, 23 Dec: "Dummy, move up" heard as "Do me move up."), but it's
 # plain English too: only first in a line, right before a command of his (robots/intents.py, his
-# hearing.py). Not "right", "good", "a": "do me right", "do me good", "do me a favour"
-_DO_ME_BEFORE = (r"move|go|come|follow|turn|rotate|swing|tilt|roll|twist|straighten|up|down|left|higher|"
-                 r"lower|raise|lift|open|close|grip|squeeze|clamp|release|pick|grab|bring|find|point|"
+# hearing.py). Not "right", "good", "a": "do me right", "do me good", "do me a favour"; nor "open",
+# "find", "go", "come": "do me open the window", "do me find out what time it is", "do me, go on"
+_DO_ME_BEFORE = (r"move|follow|turn|rotate|swing|tilt|roll|twist|straighten|up|down|left|higher|"
+                 r"lower|raise|lift|close|grip|squeeze|clamp|release|pick|grab|bring|point|"
                  r"wave|nod|bow|shake|dance|stop|stay|freeze|halt|hold\s+it|home|relax|rest|wake|undo")
 DO_ME = re.compile(rf"(?P<lead>{_LEAD})(?P<name>do\s+me)(?=[\s,.!:?]+(?:{_DO_ME_BEFORE})\b)",
                    re.IGNORECASE)
+DO_ME_FIRST = re.compile(rf"{_LEAD}do\s+me\b", re.IGNORECASE)  # for stops, whatever follows
 # "dummy" the common word isn't him (QA 13 Dec: "my regression needs a dummy variable" got the
 # banter framing, and Appy's answer went to Dummy): a dummy variable / data / run..., a crash-test
 # or ventriloquist's dummy, "a dummy" + a noun
