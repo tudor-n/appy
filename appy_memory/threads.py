@@ -39,6 +39,7 @@ INPUT_CAP = 24000    # characters of one project the model reads (~6k tokens; Ge
 SETTLED_TOKENS = 2000  # each answer copies two lines, and a release line can be long
 RELEASES_FOR = ("appy", "smart-board")  # the projects whose features the release notes describe
 RELEASES_CAP = 12000  # characters of release notes kept, the newest
+MAX_VERSION = 40      # characters of a version
 RELEASE_START = 40    # a release line is long to copy whole: its first 40 characters will do
 KEEP_MARKS_S = 90 * 86400  # asked/dismissed/first-seen kept this long after a thread was last seen
 
@@ -131,21 +132,25 @@ def project_input(slug: str, tasks_text: str, notes_text: str, journal_text: str
 
 
 def parse_version(v: str) -> Optional[Tuple[int, ...]]:
-    """"jv1.10.0" -> (1, 10, 0); anything else -> None."""
-    m = _VERSION.match((v or "").strip())
+    """"jv1.10.0" -> (1, 10, 0); anything else -> None, an endless one too."""
+    m = _VERSION.match((v or "").strip()[:MAX_VERSION + 1])
+    if m and len(m.group(0)) > MAX_VERSION:
+        return None
     return tuple(int(part) for part in m.group(1).split(".")) if m else None
 
 
-def parse_releases(text: str) -> List[Tuple[str, List[str]]]:
+def parse_releases(text: str, up_to: str = "") -> List[Tuple[str, List[str]]]:
     """[(version, its lines)] of WHATS_NEW.md, newest version first. A line is one bullet,
-    unwrapped."""
+    unwrapped. `up_to`: without the versions after this one."""
+    last = parse_version(up_to)
     found: Dict[str, List[str]] = {}
     current: Optional[List[str]] = None
     for raw in (text or "").splitlines():
         line = raw.strip()
-        if line.startswith("#"):
-            heading = _HEADING.match(line)
-            known = heading and parse_version(heading.group(1))
+        if raw.startswith("#"):
+            heading = _HEADING.match(raw)
+            version = parse_version(heading.group(1)) if heading else None
+            known = version is not None and (last is None or version <= last)
             current = found.setdefault(heading.group(1), []) if known else None
         elif current is None or not line:
             continue
@@ -160,15 +165,20 @@ def parse_releases(text: str) -> List[Tuple[str, List[str]]]:
 
 
 def _fit_releases(releases: List[Tuple[str, List[str]]], room: int) -> str:
-    """As WHATS_NEW.md has them, the newest lines that fit in `room` characters."""
+    """As WHATS_NEW.md has them, the newest lines that fit in `room` characters. Lines too long
+    for it on their own are passed over until one fits."""
     parts: List[str] = []
     for version, lines in releases:
-        for i, line in enumerate(lines):
-            block = ([f"## {version}"] if i == 0 else []) + [f"- {line}"]
-            room -= sum(len(x) + 1 for x in block)
-            if room < 0:
+        headed = False
+        for line in lines:
+            block = ([] if headed else [f"## {version}"]) + [f"- {line}"]
+            cost = sum(len(x) + 1 for x in block)
+            if cost <= room:
+                parts += block
+                room -= cost
+                headed = True
+            elif parts:
                 return "".join(x + "\n" for x in parts)
-            parts += block
     return "".join(x + "\n" for x in parts)
 
 
@@ -190,24 +200,49 @@ def _lines(notes_text: str, journal_text: str) -> Dict[str, Tuple[str, str, str]
     return found
 
 
-def _last_said(notes_text: str, journal_text: str) -> Dict[str, Tuple[str, str, int]]:
-    """Normalized line -> (day, source, place in that day) of the last time it was written."""
-    said: Dict[str, Tuple[str, str, int]] = {}
-    days = [(n["date"], "note", [n["text"]]) for n in reversed(df.parse_notes(notes_text))]
-    days += [(d["date"], "journal", d["entries"]) for d in reversed(df.parse_journal(journal_text))]
-    for nth, (day, source, entries) in enumerate(days):
-        for place, entry in enumerate(entries):
-            key = _norm(entry)
-            if key not in said or day >= said[key][0]:
-                said[key] = (day, source, place if source == "journal" else nth)
+Said = Tuple[str, str, int]  # day, "note" or "journal", place in that file's day
+
+
+def _all_said(notes_text: str, journal_text: str) -> Dict[str, List[Said]]:
+    """Normalized line -> every time it was written."""
+    said: Dict[str, List[Said]] = {}
+    for nth, n in enumerate(reversed(df.parse_notes(notes_text))):  # oldest first
+        said.setdefault(_norm(n["text"]), []).append((n["date"], "note", nth))
+    for day in df.parse_journal(journal_text):
+        for nth, entry in enumerate(day["entries"]):
+            said.setdefault(_norm(entry), []).append((day["date"], "journal", nth))
     return said
 
 
-def _is_later(a: Tuple[str, str, int], b: Tuple[str, str, int]) -> bool:
-    """`a` was written after `b`. A note and a journal line of one day can't be told apart: yes."""
-    if a[0] != b[0] or a[1] != b[1]:
-        return a[0] >= b[0]
-    return a[2] > b[2]
+def _is_later(evidence: List[Said], line: List[Said]) -> bool:
+    """The evidence was written after the line's last time. On one day a note and a journal
+    entry have no known order: no."""
+    def after(a: Said, b: Said) -> bool:
+        return a[0] > b[0] or (a[:2] == b[:2] and a[2] > b[2])
+    return any(all(after(e, x) for x in line) for e in evidence)
+
+
+def holding(claims: List[dict], lines: Dict[str, Tuple[str, str, str]],
+            said: Dict[str, List[Said]], releases: List[str]) -> List[dict]:
+    """The settled lines among `claims` that hold up, one per line: the line is there, and its
+    evidence is a release line, or a later line that isn't settled itself ("fixed", then "broke
+    again": the fix proves nothing any more)."""
+    good = []
+    for c in claims:
+        line, shows = _norm(c["line"]), _norm(c["evidence"])
+        if line not in lines or line == shows:
+            continue
+        if c["evidence_source"] == "release":
+            if c["evidence"] in releases:
+                good.append(c)
+        elif shows in lines and _is_later(said[shows], said[line]):
+            good.append(c)
+    gone = {_norm(c["line"]) for c in good}
+    kept: Dict[str, dict] = {}
+    for c in good:
+        if c["evidence_source"] == "release" or _norm(c["evidence"]) not in gone:
+            kept.setdefault(_norm(c["line"]), c)
+    return list(kept.values())
 
 
 def _release_line(said: str, releases: List[str]) -> Optional[str]:
@@ -221,10 +256,10 @@ def _release_line(said: str, releases: List[str]) -> Optional[str]:
 
 
 def parse_settled(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]],
-                  said: Dict[str, Tuple[str, str, int]], releases: List[str]) -> List[dict]:
+                  said: Dict[str, List[Said]], releases: List[str]) -> List[dict]:
     """The settled lines in the model's answer to SETTLED_PROMPT that hold up: a real line, and
-    real evidence that's later than it (a release always is)."""
-    settled: Dict[str, dict] = {}
+    real evidence for it (`holding`)."""
+    claims: List[dict] = []
     for raw in (answer or "").splitlines():
         parts = _SETTLED.sub("", raw).rstrip(" |").split("|")
         for i in range(1, len(parts)):  # a line may have a "|" of its own
@@ -232,21 +267,17 @@ def parse_settled(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]]
             if not all(halves):
                 continue
             line, shows = (_norm(half.group(1)) for half in halves)
-            if line not in lines or line == shows:
+            if line not in lines:
                 continue
             if shows in lines:
-                if not _is_later(said[shows], said[line]):
-                    continue
                 evidence, source = lines[shows][:2]
             else:
                 evidence, source = _release_line(halves[1].group(1), releases), "release"
-                if evidence is None:
-                    continue
-            settled.setdefault(line, {
-                "project": slug, "source": lines[line][1], "line": lines[line][0],
-                "evidence": evidence, "evidence_source": source})
-            break
-    return list(settled.values())
+            if evidence is not None:
+                claims.append({"project": slug, "source": lines[line][1], "line": lines[line][0],
+                               "evidence": evidence, "evidence_source": source})
+                break
+    return holding(claims, lines, said, releases)
 
 
 def parse_answer(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]],
@@ -346,15 +377,16 @@ class Threads:
         settled: List[dict] = []
         stopped = False
         for slug in self.desk._project_slugs():
-            old, old_settled = old_by_project.get(slug, []), settled_by_project.get(slug, [])
+            old = old_by_project.get(slug, [])
+            told = releases.get("text", "") if slug in RELEASES_FOR else ""
+            old_settled = self._still_settled(slug, settled_by_project.get(slug, []), told)
             if stopped:
                 found += old
                 settled += old_settled
                 continue
             try:
                 threads, now_settled, hashes[slug] = self._project(
-                    slug, hashes.get(slug), old, old_settled,
-                    releases.get("text", "") if slug in RELEASES_FOR else "")
+                    slug, hashes.get(slug), old, old_settled, told)
                 found += threads
                 settled += now_settled
             except _Busy:
@@ -395,6 +427,15 @@ class Threads:
             tasks[it.id] = it.text
         return tasks
 
+    def _still_settled(self, slug: str, settled: List[dict], releases_text: str) -> List[dict]:
+        """The last pass's settled lines that still hold up on the desk as it is now: they may be
+        kept without asking the model again."""
+        if not settled:
+            return []
+        notes, journal = self.desk._file(slug, "notes"), self.desk._file(slug, "journal")
+        releases = [line for _, some in parse_releases(releases_text) for line in some]
+        return holding(settled, _lines(notes, journal), _all_said(notes, journal), releases)
+
     def _project(self, slug: str, last_hash: Optional[str], old: List[dict],
                  old_settled: List[dict], releases_text: str):
         """(the project's threads, its settled lines, the hash of what was read). Unchanged since
@@ -410,7 +451,6 @@ class Threads:
         digest = hashlib.sha1((SETTLED_PROMPT + everything).encode("utf-8")).hexdigest()
         if digest == last_hash:
             return old, old_settled, digest
-        old_settled = [s for s in old_settled if _norm(s["line"]) in lines]
         if self.llm is None or not lines:
             return parse_answer(slug, "", lines, tasks), old_settled, digest
 
@@ -433,7 +473,7 @@ class Threads:
         try:
             releases = [line for _, some in parse_releases(everything[len(text):]) for line in some]
             settled = parse_settled(slug, ask(SETTLED_PROMPT, everything, SETTLED_TOKENS), lines,
-                                    _last_said(notes, journal), releases)
+                                    _all_said(notes, journal), releases)
         except (LLMError, OSError, ValueError) as exc:
             print(f"[threads] {slug}: {type(exc).__name__}: {exc}; keeping its old settled lines",
                   flush=True)
@@ -459,10 +499,15 @@ class Threads:
         with self._lock:
             return [dict(s) for s in self._settled]
 
+    def releases_version(self) -> str:
+        """The version of the release notes held, "" without any."""
+        with self._lock:
+            return self._releases.get("version", "")
+
     def set_releases(self, version: str, text: str) -> bool:
-        """Keep Appy's release notes (WHATS_NEW.md at `version`), for the next pass to read.
+        """Keep Appy's release notes (WHATS_NEW.md, up to `version`), for the next pass to read.
         False, and nothing changes: not newer than the ones held, or not release notes."""
-        newer, releases = parse_version(version), parse_releases(text)
+        newer, releases = parse_version(version), parse_releases(text, version)
         if newer is None or not releases:
             return False
         with self._lock:

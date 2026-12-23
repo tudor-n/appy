@@ -18,7 +18,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import uvicorn
 from dotenv import load_dotenv
@@ -110,8 +110,8 @@ class ThreadBody(BaseModel):
 
 
 class ReleasesBody(BaseModel):
-    version: str = ""
-    text: str = ""  # WHATS_NEW.md
+    version: Any = ""  # a wrong type is a 400 here, like a bad version
+    text: Any = ""  # WHATS_NEW.md
 
 
 class DeskUndoBody(BaseModel):
@@ -375,19 +375,22 @@ def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = Non
     @app.post("/desk/releases", dependencies=guarded)
     def desk_releases(body: ReleasesBody):
         """Appy's release notes, for the pass to know what was built. Not stored: it has them,
-        or newer ones."""
+        or newer ones (`version`: what it holds now)."""
         found = app.state.threads
         if found is None:
             raise VaultError(404, "no loose-end pass on this service")
+        if not isinstance(body.version, str) or not isinstance(body.text, str):
+            raise VaultError(400, "version and text must be text")
         if len(body.text) > RELEASES_MAX:
             raise VaultError(413, "the release notes are too long")
         if parse_version(body.version) is None:
             raise VaultError(400, "version must be like jv1.2.3")
-        if not parse_releases(body.text):
+        if not parse_releases(body.text, body.version):
             raise VaultError(400, "no release notes in the text")
         stored = found.set_releases(body.version, body.text)
-        _say(f"desk releases {body.version.strip()}: {'new' if stored else 'not newer'}")
-        return {"stored": stored}
+        held = found.releases_version()
+        _say(f"desk releases {body.version.strip()}: {'new' if stored else f'not newer than {held}'}")
+        return {"stored": stored, "version": held}
 
     @app.post("/desk/threads/{thread_id}", dependencies=guarded)
     def desk_thread(thread_id: str, body: ThreadBody):

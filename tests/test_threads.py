@@ -7,6 +7,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from appy_memory import threads as th
@@ -412,6 +413,42 @@ class SettledTests(unittest.TestCase):
         self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {JAMS}"),
                          [(FIXED, JAMS)])
 
+    def test_on_the_same_day_a_note_and_a_journal_line_have_no_order(self):
+        self.add("journal", FIXED, 2)
+        self.add("note", JAMS, 2)                                  # written after the fix
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {JAMS}"), [])
+
+    def test_a_line_said_twice_that_day_has_to_be_older_both_times(self):
+        self.add("journal", JAMS, 2)
+        self.add("journal", FIXED, 2)
+        self.add("note", JAMS, 2)
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}"), [])
+
+    def test_evidence_thats_settled_itself_doesnt_count(self):
+        self.add("journal", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.add("journal", AGAIN, 3)
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {AGAIN}"),
+                         [(FIXED, AGAIN)])
+
+    def test_two_lines_that_settle_each_other_are_both_dropped(self):
+        lines = {th._norm(x): (x, "journal", "2026-03-02") for x in (JAMS, FIXED)}
+        pair = [{"project": "rover", "source": "journal", "line": a, "evidence": b,
+                 "evidence_source": "journal"} for a, b in ((JAMS, FIXED), (FIXED, JAMS))]
+        said = {key: [] for key in lines}
+        with unittest.mock.patch.object(th, "_is_later", return_value=True):  # whatever the order
+            self.assertEqual(th.holding(pair[:1], lines, said, []), pair[:1])
+            self.assertEqual(th.holding(pair, lines, said, []), [])
+
+    def test_another_evidence_is_taken_when_the_first_is_settled(self):
+        better = "New arm mounted, the old one is gone."
+        self.add("journal", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.add("journal", AGAIN, 3)
+        self.add("journal", better, 4)
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {JAMS} | {better}\n"
+                                      f"SETTLED | {FIXED} | {AGAIN}"), [(JAMS, better), (FIXED, AGAIN)])
+
     def test_a_line_said_again_counts_from_its_last_time(self):
         self.add("note", JAMS, 1)
         self.add("journal", FIXED, 2)
@@ -521,6 +558,62 @@ class SettledTests(unittest.TestCase):
         self.run_pass(t)
         self.assertEqual([x["line"] for x in t.threads()], [JAMS])
 
+    def settled_then(self, change, fail):
+        """What's still settled, and open, after `change` and a pass that `fail`s."""
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        self.assertEqual(len(t.settled()), 1)
+        change()
+        self.llm.open["rover"] = f"OPEN | {JAMS}"
+        fail(t)
+        self.run_pass(t)
+        return [x["line"] for x in t.settled()], [x["line"] for x in t.threads()]
+
+    def fail_settled(self, t):
+        self.llm.settled["rover"] = th.LLMError("down")
+
+    def fail_open(self, t):
+        self.llm.open["rover"] = th.LLMError("down")
+
+    def talk(self, t):
+        calls = len(self.llm.calls)
+        t.last_activity = lambda: self.now if len(self.llm.calls) > calls else 0.0
+
+    def test_a_mark_carried_over_a_failure_goes_when_the_line_is_said_again(self):
+        got = self.settled_then(lambda: self.add("journal", JAMS, 3), self.fail_settled)
+        self.assertEqual(got, ([], [JAMS]))
+
+    def test_the_same_when_the_first_question_fails(self):
+        got = self.settled_then(lambda: self.add("journal", JAMS, 3), self.fail_open)
+        self.assertEqual(got[0], [])
+
+    def test_the_same_when_he_talks(self):
+        got = self.settled_then(lambda: self.add("journal", JAMS, 3), self.talk)
+        self.assertEqual(got[0], [])
+
+    def test_a_carried_mark_goes_with_its_evidence(self):
+        def undo():
+            journal = self.desk.root / "projects" / "rover" / "journal.md"
+            journal.write_text(journal.read_text(encoding="utf-8").replace(FIXED, WIN), encoding="utf-8")
+        self.assertEqual(self.settled_then(undo, self.fail_settled), ([], [JAMS]))
+
+    def test_a_carried_mark_stays_while_its_release_is_held(self):
+        self.add("note", IDEA, 1, project="appy")
+        self.llm.settled["appy"] = f"SETTLED | {IDEA} | {BUILT}"
+        t = self.threads()
+        t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT))
+        self.run_pass(t)
+        self.llm.settled["appy"] = th.LLMError("down")
+        t.set_releases("jv1.3.0", notes_of("jv1.3.0", OTHER) + notes_of("jv1.2.0", BUILT))
+        self.run_pass(t)
+        self.assertEqual([x["line"] for x in t.settled()], [IDEA])
+        t.set_releases("jv1.4.0", notes_of("jv1.4.0", OTHER))
+        self.run_pass(t)
+        self.assertEqual(t.settled(), [])
+
     def test_him_talking_keeps_the_old_ones(self):
         self.add("note", JAMS, 1)
         self.add("journal", FIXED, 2)
@@ -578,6 +671,25 @@ class SettledTests(unittest.TestCase):
         for version, text in (("", notes_of("jv1.0.0", BUILT)), ("1.0.0", notes_of("jv1.0.0", BUILT)),
                               ("jv1.0.0", ""), ("jv1.0.0", "# What's new\n\nNothing yet.\n")):
             self.assertFalse(t.set_releases(version, text))
+
+    def test_sections_above_the_version_are_dropped(self):
+        t = self.threads()
+        self.assertFalse(t.set_releases("jv1.1.0", notes_of("jv1.2.0", OTHER)))
+        self.assertTrue(t.set_releases("jv1.1.0", notes_of("jv1.2.0", OTHER) + notes_of("jv1.1.0", BUILT)))
+        self.add("note", IDEA, 1, project="appy")
+        self.run_pass(t)
+        asked = self.llm.asked("appy", th.SETTLED_PROMPT)[0]
+        self.assertIn(BUILT, asked)
+        self.assertNotIn(OTHER, asked)
+
+    def test_a_first_line_too_long_doesnt_cost_the_rest(self):
+        releases = [("jv1.2.0", ["x" * 200, OTHER]), ("jv1.1.0", [BUILT])]
+        self.assertEqual(th._fit_releases(releases, 150), f"## jv1.2.0\n- {OTHER}\n")
+        self.assertEqual(th._fit_releases(releases, 20), "")
+
+    def test_an_endless_version_is_none(self):
+        self.assertIsNone(th.parse_version("jv" + "1" * 5000))
+        self.assertEqual(th.parse_releases(notes_of("jv" + "1" * 5000, BUILT)), [])
 
     def test_release_lines_are_bullets_unwrapped_newest_version_first(self):
         text = ("# What's new\n\nNewest first.\n\n## jv1.2.0\n- One line\n  wrapped here.\n- Two.\n\n"

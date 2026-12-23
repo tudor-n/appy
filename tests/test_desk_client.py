@@ -222,8 +222,8 @@ class ThreadsClientTests(unittest.TestCase):
     def test_settled_and_releases_through_the_service(self):
         self.assertEqual(self.desk.settled(), [])
         notes = "## jv1.2.0\n- The wall screen has a drawing board now.\n"
-        self.assertEqual(self.desk.send_releases("jv1.2.0", notes), {"stored": True})
-        self.assertEqual(self.desk.send_releases("jv1.2.0", notes), {"stored": False})
+        self.assertEqual(self.desk.send_releases("jv1.2.0", notes), {"stored": True, "version": "jv1.2.0"})
+        self.assertEqual(self.desk.send_releases("jv1.2.0", notes), {"stored": False, "version": "jv1.2.0"})
 
     def test_settled_and_releases_with_the_mac_down(self):
         down = DeskClient(httpx.Client(base_url="http://127.0.0.1:9", timeout=0.5), SID)

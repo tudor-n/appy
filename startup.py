@@ -82,6 +82,9 @@ def send_releases(desk, version: str | None, root: Path = ROOT) -> None:
             print("[startup] the Mac didn't take the release notes; again at the next start")
         elif sent.get("stored"):
             print(f"[startup] release notes up to {version} sent to the Mac")
+        elif sent.get("version") not in (None, version):
+            print(f"[startup] the Mac refused the release notes of {version}: it has "
+                  f"{sent['version']}'s")
     except FileNotFoundError:
         pass
     except Exception as exc:

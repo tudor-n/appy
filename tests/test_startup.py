@@ -363,8 +363,24 @@ class SendReleasesTests(unittest.TestCase):
         (self.root / "WHATS_NEW.md").write_text(self.TEXT, encoding="utf-8")
         self.assertIn("jv1.2.0", self.send())
         self.desk.send_releases.assert_called_once_with("jv1.2.0", self.TEXT)
-        self.desk.send_releases.return_value = {"stored": False}
+        self.desk.send_releases.return_value = {"stored": False, "version": "jv1.2.0"}
         self.assertEqual(self.send(), "")  # it had them: nothing to say
+        self.desk.send_releases.return_value = {"stored": False, "version": "jv1.3.0"}
+        said = self.send()                 # a renumbering shows
+        self.assertIn("jv1.3.0", said)
+        self.assertIn("jv1.2.0", said)
+
+    def test_the_mac_reads_versions_and_headings_the_same(self):
+        # appy_memory is deployed without startup.py, so it has its own
+        from appy_memory import threads as th
+        for v in ("jv1.2.3", "jv1.10", " jv1.2.3\n", "jv2", "", None, "1.2.3", "jv", "jv1.", "jv1.x", "JV1.2"):
+            self.assertEqual(th.parse_version(v), startup.parse_version(v), v)
+        text = ("# What's new\n\nIntro.\n\n## jv1.10.0\n- One.\n\n##  jv1.9.0  \n- Two.\n"
+                "## Notes\n- Not a release.\n### jv1.8.0\n- No.\n##jv1.7.0\n- No.\n## jv1.6.0 beta\n- No.\n  ## jv1.5.0\n- No.\n")
+        for sample in (text, (startup.ROOT / "WHATS_NEW.md").read_text(encoding="utf-8")):
+            (self.root / "WHATS_NEW.md").write_text(sample, encoding="utf-8")
+            theirs = {v for v in startup.whats_new(self.root) if startup.parse_version(v)}
+            self.assertEqual({v for v, _ in th.parse_releases(sample)}, theirs)
 
     def test_nothing_to_send(self):
         self.send()          # no file

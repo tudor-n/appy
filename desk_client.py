@@ -118,8 +118,8 @@ class DeskClient:
         return part(name)
 
     def send_releases(self, version: str, text: str) -> Optional[dict]:
-        """Appy's release notes, for the Mac's pass: {"stored": whether they were new to it}.
-        None when it's unreachable, older, or didn't take them."""
+        """Appy's release notes, for the Mac's pass: {"stored": whether they were new to it,
+        "version": the one it holds}. None when it's unreachable, older, or didn't take them."""
         data = self._data("POST", "/desk/releases", body={"version": version, "text": text})
         return None if data is None or "error" in data else data
 

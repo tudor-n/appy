@@ -364,13 +364,17 @@ class ReleasesRouteTests(unittest.TestCase):
         self.assertEqual(r.status_code, 401)
 
     def test_a_newer_version_is_stored_the_same_isnt(self):
-        self.assertEqual(self.post("jv1.2.0", self.NOTES).json(), {"stored": True})
+        self.assertEqual(self.post("jv1.2.0", self.NOTES).json(), {"stored": True, "version": "jv1.2.0"})
         again = self.post("jv1.2.0", self.NOTES)
-        self.assertEqual((again.status_code, again.json()), (200, {"stored": False}))
+        self.assertEqual((again.status_code, again.json()), (200, {"stored": False, "version": "jv1.2.0"}))
+        older = self.post("jv1.1.0", "## jv1.1.0\n- Old.\n")
+        self.assertEqual(older.json(), {"stored": False, "version": "jv1.2.0"})
 
     def test_bad_input_is_a_400(self):
         for version, text in (("", self.NOTES), ("latest", self.NOTES), ("jv1.2.0", ""),
-                              ("jv1.2.0", "   \n"), ("jv1.2.0", "no versions in here")):
+                              ("jv1.2.0", "   \n"), ("jv1.2.0", "no versions in here"),
+                              ("jv1.1.0", self.NOTES), ("jv" + "1" * 5000, self.NOTES),
+                              (12, self.NOTES), ("jv1.2.0", ["x"]), (None, None)):
             r = self.post(version, text)
             self.assertEqual(r.status_code, 400, (version, text))
             self.assertIn("error", r.json())
