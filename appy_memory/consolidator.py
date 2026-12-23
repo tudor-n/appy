@@ -557,13 +557,31 @@ def _bare(line: str) -> str:
 # What isn't a fact but part of the answer's form, or a removal written as a replacement
 # (seen stored: "REMOVE this line", "the line as it is now", "(line removed)")
 _PROTOCOL = re.compile(r"(?:REPLACE|REMOVE|NONE)\b")
-_GONE = (r"(?:(?:the|this|that|existing|old)\s+)*(?:(?:line|fact|it|this|that)\s+)?"
-         r"(?:(?:is|was|has been|should be|to be|now)\s+)*"
-         r"(?:removed?|deleted?|gone|outdated|obsolete|no longer (?:true|valid|correct|the case)"
-         r"|(?:not|isn't|isn\u2019t) true(?: any ?more)?)(?:\s+(?:this|the) line)?")
-_NO_FACT = re.compile(r"the line as it is now|" + _GONE
-                      + r"(?:(?:[\s,;.:()-]+(?:and|as|because|since))?[\s,;.:()-]+" + _GONE + ")*",
-                      re.IGNORECASE)
+_PLACEHOLDER = "the line as it is now"
+# One part of a sentence that only says the line went. No repetition in it: nested, it took
+# seconds on a long repeated answer, and a regex holds up the whole service
+_GONE = re.compile(r"(?:(?:the|this|that) )?(?:(?:old|existing) )?(?:(?:line|fact|it) )?"
+                   r"(?:(?:is|was|has been|should be|to be) )?(?:now )?"
+                   r"(?:removed?|deleted?|gone|outdated|obsolete"
+                   r"|no longer (?:true|valid|correct|relevant|needed|applicable|applies|the case)"
+                   r"|(?:not|isn't) true(?: any ?more)?|(?:does not|doesn't) apply(?: any ?more)?)"
+                   r"(?: (?:this|the) line)?")
+_PART_ENDS = re.compile(r"[,;.:()-]| (?:and|as|because|since|so) ")
+_NO_FACT_WORDS = 10  # a longer line says something
+
+
+def _no_fact(line: str) -> bool:
+    """Whether a new line is the answer's own wording rather than a fact."""
+    text = re.sub(r"^[\W\d_]+", "", line)
+    if _PROTOCOL.match(text.replace("_", " ")):
+        return True
+    text = text.casefold().replace("\u2019", "'")
+    if text.startswith(_PLACEHOLDER):
+        return True
+    if len(text.split()) > _NO_FACT_WORDS:
+        return False
+    parts = [p.strip(_QUOTES + "[]{}*_!") for p in _PART_ENDS.split(text)]
+    return all(_GONE.fullmatch(p) for p in parts if p)
 
 
 def _edits(out: str, news: int) -> tuple[list[tuple[int, str, str | None]], list[str]]:
@@ -649,11 +667,10 @@ def correct(llm: LLM, slug: str, text: str, fixes: list[str] | tuple, dump: Path
         new = re.sub(r"^[->]\s+", "", _one_line(new))
         if len(new) > 1 and new[0] == new[-1] and new[0] in "\"'`" and new.count(new[0]) == 2:
             new = new[1:-1].strip()
-        if (len(new.split()) < 2 or "|" in new or new[0] in "<#>" or _PROTOCOL.match(new.lstrip("([{*"))
-                or _NO_FACT.fullmatch(_bare(new.strip("()[]{}")))):
-            return "the new line isn't a fact"
         if len(new) > (GIST_CHARS if i == about else MAX_FACT_CHARS):
             return "the new line is too long"
+        if len(new.split()) < 2 or "|" in new or new[0] in "<#>" or _no_fact(new):
+            return "the new line isn't a fact"
         same_kind = [about] if i == about else bullets
         if _bare(new) in {before[b] for b in same_kind} | {_bare(lines[b]) for b in same_kind}:
             return "the note has that line already"
@@ -826,7 +843,7 @@ class Consolidator:
         if slug == CORE and current is None:
             current = ""
         title = item.get("title") or slug
-        text, summaries = current, []
+        text, summaries, done = current, [], []
         # Sources are window numbers: cut the logs the way they were cut then
         size = item.get("window_tokens") or LEGACY_WINDOW_TOKENS
         for sid, k in item.get("sources", []):
@@ -855,6 +872,7 @@ class Consolidator:
                       f"{MAX_CRASHES} times; skipped", flush=True)
                 continue
             summaries.append(summary)
+            done.append((slug, sid, k))
             if slug != CORE:
                 title = text.splitlines()[0][2:].strip()
         with self.lock:
@@ -872,6 +890,8 @@ class Consolidator:
                 return "deleted"
             self.vault.replace_proposal(slug, title, text, "; ".join(summaries),
                                         item.get("sessions", []), item.get("sources", []))
+            for key in done:  # old crashes mustn't leave a later redo's correction out
+                self._crashes.pop(key, None)
             self._auto_commit(slug)
         print(f"[consolidator] refresh {slug}: redone against the current note", flush=True)
         return "updated"

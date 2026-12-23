@@ -9,6 +9,7 @@ import io
 import subprocess
 import json
 import threading
+import time
 from contextlib import redirect_stdout
 import tempfile
 import unittest
@@ -1328,18 +1329,32 @@ class CorrectTests(unittest.TestCase):
 
     def test_the_answer_s_own_words_never_become_a_line(self):
         for new in ("REMOVE this line", "REMOVE - news 1", "REPLACE: The pump is broken.",
-                    "REMOVE", "NONE", "NONE needed", "(REMOVE it)", "**NONE** at all", "the line as it is now",
+                    "REMOVE", "NONE", "NONE needed", "(REMOVE it)", "**NONE** at all",
+                    "`REMOVE` it", "_REMOVE_ this", "-- REMOVE it", "1. REMOVE it", "\u201cNONE needed",
+                    "the line as it is now: The pump is broken.", "No longer applies.",
+                    "The line is no longer relevant.", "It doesn't apply any more.", "the line as it is now",
                     "<the line as it is now>", "(the line as it is now)", "[The line as it is now.]",
                     "(line removed)", "Line removed.", "This line was removed.", "no longer true",
                     "This is no longer true.", "(removed, no longer true)", "remove this line",
                     "The line was removed because it is no longer true."):
             with self.subTest(new=new):
                 self.unchanged(f"REPLACE | 1 | The pump is finished. | {new}", "isn't a fact")
-        for new in ("The pump was removed.", "The pump is no longer in use.", "None of it works.",
+        for new in ("The pump was removed.", "The pump is no longer in use.", "The pump is no longer used.",
+                    "The pump is gone, so this is no longer true.", "2 pumps are broken.", "None of it works.",
                     "Removed the pump."):  # these do say something
             with self.subTest(new=new):
                 self.assertEqual(self.correct(f"REPLACE | 1 | The pump is finished. | {new}"),
                                  ROVER.replace("The pump is finished.", new))
+
+    def test_a_long_repeated_answer_is_judged_at_once(self):
+        # a pattern with nested repetition took seconds on these, holding up the whole service
+        started = time.monotonic()
+        for part in ("this line removed ", "this gone ", "the ", "is no longer true, ", "removed. ",
+                     "- ", "(", "gone and ", "REMOVE ", "12 V "):
+            for size in (22, 290 // len(part), 5000):
+                self.correct(f"REPLACE | 1 | The pump is finished. | {part * size}x")
+                self.correct(f"REPLACE | 1 | {part * size}x | The pump is broken.")
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_a_value_the_old_line_had_may_stay(self):
         old = "The pump is a 12 V MG996R and is planned."
@@ -1634,6 +1649,21 @@ class CorrectionRunTests(RunBase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(self.c.refresh("rover"), "updated")
         self.assertEqual(self.vault.proposal("rover")["new_text"], self.with_fact())
+
+    def test_a_redo_that_succeeds_forgets_its_crashes(self):
+        from appy_memory.llm import ModelCrashed
+        self.run_with(f"rover: {BROKEN}", self.BOTH)
+        for _ in range(3):  # one crash each time never adds up to leaving the correction out
+            self.vault.mark_stale("rover")
+            self.llm.responses = [ModelCrashed("OutOfMemory")]
+            with redirect_stdout(io.StringIO()), self.assertRaises(LLMError):
+                self.c.refresh("rover")
+            self.assertEqual(self.c._crashes, {("rover", S1, 0): 1})
+            self.llm.responses = [self.BOTH]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(self.c.refresh("rover"), "updated")
+            self.assertEqual(self.c._crashes, {})
+        self.assertEqual(self.vault.proposal("rover")["new_text"], self.fixed)
 
     def test_a_redo_with_only_a_crashing_correction_ends(self):
         from appy_memory.llm import ModelCrashed
