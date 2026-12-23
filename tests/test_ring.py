@@ -17,7 +17,7 @@ EFFECT, DOA, RING = 12, 18, 19
 
 def angle_of(led: int) -> int:
     """The board's angle that points at LED `led`."""
-    return (30 * led + 15 + 352 - 180) % 360
+    return (352 + 180 - 15 - 30 * led) % 360
 
 
 def colours(spot=None) -> list:
@@ -70,10 +70,19 @@ class LedForTests(unittest.TestCase):
     def test_the_usb_side_is_at_six(self):
         self.assertIn(led_for(352), (5, 6))
 
+    def test_what_was_measured_at_the_desk(self):
+        # live, 23 Dec: the board's degrees run counterclockwise (USB at 12, 3 o'clock read 260 and
+        # 9 o'clock 40 to 80); here with the USB port at 6
+        for angle, leds in ((352, {5, 6}), (260, {8, 9}), (80, {2, 3}), (172, {11, 0})):
+            self.assertIn(led_for(angle), leds, angle)
+
+    def test_no_jump_where_the_degrees_wrap(self):
+        self.assertEqual((led_for(359), led_for(0), led_for(360)), (5, 5, 5))
+
     def test_the_four_sides(self):
         # 12, 3, 6 and 9 o'clock each fall between two LEDs
         for clock_degrees, leds in ((0, {11, 0}), (90, {2, 3}), (180, {5, 6}), (270, {8, 9})):
-            self.assertIn(led_for((352 - 180 + clock_degrees) % 360), leds, clock_degrees)
+            self.assertIn(led_for((352 + 180 - clock_degrees) % 360), leds, clock_degrees)
 
     def test_each_led_from_its_own_angle(self):
         self.assertEqual([led_for(angle_of(led)) for led in range(12)], list(range(12)))

@@ -20,9 +20,10 @@ STOP_S = 1.0  # how long stop() waits for the thread
 
 
 def led_for(angle: int) -> int:
-    """The LED towards the board's direction `angle`: LED i is at 15 + 30*i degrees clockwise from
-    12 o'clock with the USB port at 6, and the USB side reads as 352."""
-    return round((angle - 352 + 180 - 15) / 30) % LEDS
+    """The LED towards the board's direction `angle`. With the USB port at 6 it reads 352 on the
+    USB side, its degrees run counterclockwise (measured live, 23 Dec: the ring was mirrored), and
+    LED i is at 15 + 30*i degrees clockwise from 12 o'clock."""
+    return round((180 - (angle - 352) - 15) / 30) % LEDS
 
 
 class Spot:
