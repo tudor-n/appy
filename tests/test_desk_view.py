@@ -470,6 +470,27 @@ class DeskViewTests(unittest.TestCase):
         self.view.run("read", project="dummy", part="overview")
         self.assertEqual(calls, [("dummy", "spec")])
 
+    def test_a_read_without_a_part_says_it_is_only_the_spec(self):
+        calls = []
+        self.client.read = lambda project, part: calls.append(part) or '{"text": "x"}'
+        only = ("This is only the spec. The journal, notes and tasks are separate parts: read "
+                "them before saying something isn't there.")
+        for args in ({}, {"part": "overview"}):
+            with self.subTest(args):
+                self.assertEqual(json.loads(self.view.run("read", project="dummy", **args)),
+                                 {"text": "x", "only": only})
+        for part in ("spec", "journal", "notes", "tasks"):
+            with self.subTest(part):
+                self.assertEqual(json.loads(self.view.run("read", project="dummy", part=part)),
+                                 {"text": "x"})
+        self.assertEqual(calls, ["spec", "spec", "spec", "journal", "notes", "tasks"])
+
+    def test_a_failed_read_has_no_only_line(self):
+        for answer in ('{"error": "no project \'nope\'", "status": 404}', "not json"):
+            with self.subTest(answer):
+                self.client.read = lambda project, part: answer
+                self.assertEqual(self.view.run("read", project="nope"), answer)
+
     def test_the_back_button_shows_the_projects(self):
         self.view.run("open", project="dummy", part="journal")
         self.view.clicked_projects()

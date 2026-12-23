@@ -34,6 +34,9 @@ MATCHES_LISTED = 8  # candidates named when query words match several items
 OVERVIEW_FACTS = 4
 OVERVIEW_NEXT = 3
 OVERVIEW_LATEST = 2
+# Said with a read that named no part: else what the spec lacks is taken as not on the desk
+SPEC_ONLY = ("This is only the spec. The journal, notes and tasks are separate parts: read them "
+             "before saying something isn't there.")
 # Words in a query that don't pick out an item ("tick off the servo task")
 _QUERY_FILLER = frozenset({"the", "a", "an", "my", "to", "of", "for", "on", "in", "task",
                            "reminder", "item", "todo"})
@@ -216,9 +219,8 @@ class DeskView:
     def _run(self, action: str, args: dict) -> str:
         if action == "search":
             return self.client.search(args.get("query", ""), args.get("project"))
-        if action == "read":  # (the overview is only a card: its text is the spec's)
-            part = args.get("part") or "spec"
-            return self.client.read(args.get("project", ""), "spec" if part == "overview" else part)
+        if action == "read":
+            return self._read(args.get("project", ""), args.get("part"))
         if action == "close":
             with self._lock:
                 self._open, self._payload = False, None
@@ -241,6 +243,20 @@ class DeskView:
         if action == "remove_spec":
             return self._remove_spec(args)
         return _err(f"unknown desk action {action}")
+
+    def _read(self, project: str, part: Optional[str]) -> str:
+        """A part's text. No part, or the overview (only a card: its text is the spec's),
+        reads the spec and says that's all it is."""
+        if part and part != "overview":
+            return self.client.read(project, part)
+        raw = self.client.read(project, "spec")
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return raw
+        if not isinstance(data, dict) or "error" in data:
+            return raw
+        return json.dumps({**data, "only": SPEC_ONLY})
 
     def _rename(self, args: dict) -> str:
         """rename: project + text (the new name). Its pill is a "change" one (Undo works)."""
