@@ -931,10 +931,10 @@ def led_strip_status() -> str:
     return _led_strip.status() if _led_strip else _NO_LED_STRIP
 
 
-def led_strip_set(on=None, white=None, color=None, brightness=None) -> str:
+def led_strip_set(on=None, white=None, color=None, brightness=None, change=None) -> str:
     if not _led_strip:
         return _NO_LED_STRIP
-    return _led_strip.set(on=on, white=white, color=color, brightness=brightness)
+    return _led_strip.set(on=on, white=white, color=color, brightness=brightness, change=change)
 
 
 _printer = None  # a printer.Printer, set by main() when PRINTER_IP etc. are set
@@ -2800,7 +2800,7 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
             return ForcedCall("set_mode", {"mode": target})
     if robot := robot_call(text):
         return robot
-    if strip := strip_call(text):
+    if strip := strip_call(text) or led_call(text, recent_tools):
         return strip
     if _TURN_IT.match(text) and recent_tools & _LED_TOOLS and not recent_tools & _MUSIC_TOOLS:
         return None  # the LEDs he was just on about, not the music's volume
@@ -2847,6 +2847,66 @@ def strip_call(text: str) -> ForcedCall | None:
     if _power_strip is None or "lamp" not in getattr(_power_strip, "names", ()):
         return None
     return ForcedCall("power_strip_switch", {"outlet": "lamp", "on": on}, pinned=("outlet", "on"))
+
+
+# "leds 60%", "make the lights a bit warmer", and right after a light change "60%", "70% warmth",
+# "a bit cooler": the whole message again, one setting and nothing else. "Lights" is the LEDs here,
+# as the lamp only goes on and off
+_LED_ASK = re.compile(
+    r"^\s*(?:(?:ok(?:ay)?|hey|yo|h?appy|please|and|now|(?P<ask>(?:can|could|would|will)\s+you))[,.!]?\s+)*"
+    r"(?:(?P<verb>make|set|put|turn|change|bring|dim|brighten)\s+)?"
+    rf"(?:(?:(?P<leds>{_LEDS}|(?:the\s+|my\s+)?lights)|(?P<it>it|them|that|this))\b\s*)?"
+    r"(?:(?:the\s+)?(?P<kind>(?:colou?r\s+)?temperature|warmth|brightness)\s+)?"
+    r"(?:(?:up|down)\s+(?=to\b))?(?:(?:to|at)\s+)?"
+    r"(?:(?P<percent>\d{1,3})\s*(?:%|percent\b)(?:\s*(?P<of>warm|warmth|cool|cold|brightness))?"
+    r"|(?:(?:just\s+)?(?:an?\s+(?:(?:tiny|little|small)\s+)?(?:bit|touch|tad)|a\s+little|slightly)\s*)?"
+    r"(?P<change>warmer|cooler|colder|dimmer|darker|brighter)"
+    r"|(?P<bit>an?\s+(?:(?:tiny|little|small)\s+)?(?:bit|touch|tad)|a\s+little|slightly)"
+    r"|(?P<look>[a-z]+)(?P<white>\s+white)?)"
+    r"(?:,?\s*(?:please|thanks|appy|now))?\s*(?P<end>[.!?]*)\s*$", re.IGNORECASE)
+_LED_CHANGES = {"colder": "cooler", "darker": "dimmer", "dim": "dimmer", "brighten": "brighter"}
+
+
+def led_call(text: str, recent_tools: frozenset[str]) -> ForcedCall | None:
+    """led_strip_set for a clear light command (_LED_ASK), or for a short follow-up to a light
+    change. A follow-up that could be about anything ("60%", "make it red") counts only when the
+    turn right before changed the LEDs and did nothing else; one in the words of light ("a bit
+    cooler", "50% warm") also after a "thanks", while no other tool was called since."""
+    if _led_strip is None or not (m := _LED_ASK.match(text)) or ("?" in m["end"] and not m["ask"]):
+        return None
+    verb, percent, change = (m["verb"] or "").lower(), m["percent"], (m["change"] or "").lower()
+    dims = verb in ("dim", "brighten")
+    kind = (m["of"] or m["kind"] or "").lower()
+    if percent:
+        value = int(percent)
+        if kind in ("", "brightness"):
+            args = {"brightness": value} if 1 <= value <= 100 else None
+        else:  # the warmth in %, "temperature" too: the more, the warmer
+            tint = getattr(_led_strip, "tint", lambda warmth: None)
+            white = tint(100 - value if kind in ("cool", "cold") else value) if value <= 100 else None
+            args = {"white": white} if white else None
+    elif change:
+        args = None if dims else {"change": _LED_CHANGES.get(change, change)}
+    elif m["bit"]:  # "dim them a bit"
+        args = {"change": _LED_CHANGES[verb]} if dims and (m["leds"] or m["it"]) else None
+    else:  # a tint or a colour of the strip's own; alone, "cool" is just an answer
+        look = m["look"].lower()
+        args = None
+        if not dims and not kind and (m["leds"] or (verb and m["it"])):
+            if look in getattr(_led_strip, "whites", ()):
+                args = {"white": look}
+            elif look in getattr(_led_strip, "colors", ()) and not m["white"]:
+                args = {"color": look}
+    if args is None:
+        return None
+    if m["leds"]:
+        return ForcedCall("led_strip_set", args, pinned=tuple(args))
+    bare = "color" in args or m["look"] or (percent and not kind)
+    before = _turn["tools_before"] if bare else _turn["last_tools"]
+    if not ("led_strip_set" in recent_tools and "led_strip_set" in before and _LED_TOOLS.issuperset(before)):
+        return None
+    # A bare "60%" after "50% warm" may mean the warmth: the model picks what it's of
+    return ForcedCall("led_strip_set", args, pinned=() if percent and not kind else tuple(args))
 
 
 def remember_call(text: str) -> ForcedCall | None:
@@ -3091,9 +3151,10 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 
 # Tudor's words for the current turn, when it began, his message before ("remind me in a
 # minute" ... "yes please"), what desk_add filed this turn with its remind time dropped, and
-# the tools called this turn and the turn before, in order (a look follow-up: look_call)
+# the tools called this turn and the turn before, in order (a look follow-up: look_call), and
+# those of the last turn before this one that called any (a light follow-up: led_call)
 _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
-         "tools": [], "tools_before": (), "tablet_look": None, "look_failed": None}
+         "tools": [], "tools_before": (), "last_tools": (), "tablet_look": None, "look_failed": None}
 
 
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
@@ -3104,6 +3165,7 @@ def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
     _turn["no_time"] = {}
     _turn["tools_before"], _turn["tools"] = tuple(_turn["tools"]), []
+    _turn["last_tools"] = _turn["tools_before"] or _turn["last_tools"]
     _turn["tablet_look"] = None  # the look show_on_tablet took this turn, its result
     _turn["look_failed"] = None  # why this turn's last look kept no new screenshot
     if new := getattr(_dj, "new_turn", None):
