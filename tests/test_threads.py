@@ -973,6 +973,41 @@ class SettledTests(unittest.TestCase):
         self.assertLessEqual(len(self.last_asked()), cap)
         self.assertEqual(self.lines(t), [IDEA])
 
+    def pushed_past_the_input(self, kind, line, shows, project="rover"):
+        """The settled lines once 12 newer lines of `kind` left no room for what's older, and what
+        the model was shown then."""
+        self.llm.settled[project] = f"SETTLED | {line} | {shows}"
+        t = self.threads()
+        with self.on(2):
+            t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT))
+            self.run_pass(t)
+        self.assertEqual(self.lines(t), [line])
+        self.llm.settled[project] = "NONE"
+        for n in range(12):
+            self.add(kind, f"Entry {n} " + "y" * 60, 3 + n, project=project)
+        with unittest.mock.patch.object(th, "INPUT_CAP", 900):
+            self.run_pass(t)
+        return self.lines(t), self.llm.asked(project, th.SETTLED_PROMPT)[-1]
+
+    def test_a_settled_note_pushed_out_by_newer_ones_stays_settled(self):
+        for project, shows in (("rover", FIXED), ("appy", BUILT)):
+            with self.subTest(shows=shows):
+                self.setUp()
+                self.add("note", JAMS, 1, project=project)
+                self.add("journal", FIXED, 2, project=project)
+                got, asked = self.pushed_past_the_input("note", JAMS, shows, project)
+                self.assertNotIn(JAMS, asked)
+                self.assertIn(FIXED, asked)
+                self.assertEqual(got, [JAMS])
+
+    def test_evidence_in_the_journal_pushed_out_still_settles(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        got, asked = self.pushed_past_the_input("journal", JAMS, FIXED)
+        self.assertIn(JAMS, asked)
+        self.assertNotIn(FIXED, asked)
+        self.assertEqual(got, [JAMS])
+
     def test_a_pair_dropped_while_its_release_was_shown_stays_dropped(self):
         t = self.built()
         self.add("journal", AGAIN, 3, project="appy")

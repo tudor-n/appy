@@ -105,6 +105,7 @@ _OPEN = re.compile(r"^\s*(?:OPEN\s*\|\s*)?(?:[-*]\s+)?(?:\d{4}-\d\d-\d\d\s*·\s*
 _DONE = re.compile(r"^\s*(?:DONE\?\s*\|\s*)?([a-z]-[0-9a-f]+)\s*\|\s*(.+?)\s*$", re.I)
 _SETTLED = re.compile(r"^\s*(?:[-*]\s+)?SETTLED\s*\|", re.I)
 _VERSION = re.compile(r"^jv(\d+(?:\.\d+)*)$")  # as in the laptop's startup.py, which isn't deployed here
+_DATED = re.compile(r"^\d{4}-\d\d-\d\d" + re.escape(df.SEP))  # a note, in project_input
 _HEADING = re.compile(r"^##\s+(\S+)\s*$")
 
 
@@ -199,6 +200,12 @@ def _fit_releases(releases: List[Tuple[str, List[str]]], room: float = float("in
 
 def _release_lines(text: str) -> List[str]:
     return [line for _, lines in parse_releases(text) for line in lines]
+
+
+def _shown(text: str) -> AbstractSet[str]:
+    """The normalized lines in a project's input: notes (without their date), journal, releases."""
+    lines = [raw[2:] for raw in text.splitlines() if raw.startswith("- ")]
+    return {_norm(x) for line in lines for x in (line, _DATED.sub("", line))}
 
 
 def _release_days(text: str, known: Dict[str, str]) -> Dict[str, str]:
@@ -533,11 +540,11 @@ class Threads:
     def _confirmed(self, claims: List[dict], project: Project, shown: AbstractSet[str],
                    ask: Callable[[str, str, int], str]) -> Tuple[List[dict], bool]:
         """(the claims VERDICT_PROMPT finds the same thing, whether every pair is judged now).
-        Those are the `claims` of this answer, and the earlier ones by a release line that wasn't
-        among the `shown` (normalized): the answer couldn't offer them. Asks about each pair
-        without a verdict, also those not offered again, which only matter for what's in doubt. A
-        failing call doesn't stop the others, two in a row do; it raises at the end, unless its
-        pair is given up on."""
+        Those are the `claims` of this answer, and the earlier ones it couldn't offer, as their line
+        or evidence wasn't in what the model was `shown` (_shown). Asks about each pair without a
+        verdict, also those not offered again, which only matter for what's in doubt. A failing
+        call doesn't stop the others, two in a row do; it raises at the end, unless its pair is
+        given up on."""
         # Recorded before they're asked: in doubt until then. After this only values change, so
         # _save can run meanwhile
         with self._lock:
@@ -547,7 +554,7 @@ class Threads:
                     "line": pair[0], "evidence": pair[1], "verdict": None, "failed": 0})
             offered = {_verdict_key(_pair(c)) for c in claims}
             for key, v in verdicts.items():
-                if v["evidence"] in shown or v["evidence"] in project.lines:
+                if key in offered or (v["line"] in shown and v["evidence"] in shown):
                     v["offered"] = key in offered
         tries: Dict[str, int] = {}
         error: Optional[Exception] = None
@@ -604,9 +611,9 @@ class Threads:
         if self.llm is None or not lines:
             return parse_answer(slug, "", lines, tasks), old_settled, digest
 
-        shown = _release_lines(releases)
-        if len(shown) < len(project.releases):
-            print(f"[threads] {slug}: {len(shown)} of {len(project.releases)} release lines fit",
+        fit = _release_lines(releases)
+        if len(fit) < len(project.releases):
+            print(f"[threads] {slug}: {len(fit)} of {len(project.releases)} release lines fit",
                   flush=True)
 
         def ask(prompt: str, about: str, max_tokens: int = MAX_TOKENS) -> str:
@@ -627,14 +634,13 @@ class Threads:
             return parse_answer(slug, "", lines, tasks) + kept, old_settled, None
         try:
             answer = ask(SETTLED_PROMPT, settled_text, SETTLED_TOKENS)
-            claims, offered, unmatched = parse_settled(answer, project._replace(releases=shown))
+            claims, offered, unmatched = parse_settled(answer, project._replace(releases=fit))
             if getattr(answer, "cut", False):
                 print(f"[threads] {slug}: the settled answer ran out of tokens", flush=True)
             if unmatched:
                 print(f"[threads] {slug}: {unmatched} of {offered} settled lines offered match "
                       "nothing", flush=True)
-            confirmed, all_judged = self._confirmed(
-                claims, project, {_norm(line) for line in shown}, ask)
+            confirmed, all_judged = self._confirmed(claims, project, _shown(settled_text), ask)
             settled = self._holding(confirmed, project)
             if not all_judged:
                 digest = None
