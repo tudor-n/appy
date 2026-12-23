@@ -315,6 +315,36 @@ class AnsweredTests(unittest.TestCase):
         self.answered.turn_done("voice", ())
         self.assertFalse(self.rests())
 
+    def test_a_line_that_came_in_before_the_opener_was_over_is_no_answer(self):
+        self.answered.said(self.topic)
+        self.answered.turn_done("text", (), at=self.t - 1)
+        self.assertFalse(self.rests())
+        self.answered.turn_done("text", ())  # the next one follows Appy's reply to that
+        self.assertFalse(self.rests())
+
+    def test_an_idea_and_the_loose_end_on_its_line_are_one_thing(self):
+        for line in ("A second seat would be nice.", RoverClient.LONG):  # LONG is cut short when said
+            class Client(RoverClient):
+                PARTS = {"spec": "", "journal": "", "notes": f"- 2026-12-02 · {line}"}
+            loose = [{"id": "l1", "project": "rover", "source": "note", "date": "2026-12-02", "line": line,
+                      "status": "open", "evidence": None, "asked_at": None}]
+            client = LooseEndTopicsTests.Client(loose)
+            for first, other in (("idea", "loose_end"), ("loose_end", "idea")):
+                self.setUp()
+                topics = tp.OpenerTopics(self.seeds, {
+                    "idea": lambda: tp.idea_topics(RoverDesk(Client()), TODAY),
+                    "loose_end": lambda: tp.loose_end_topics(client, TODAY)}, today=lambda: TODAY)
+                topics.refresh()
+                self.assertEqual(sorted(topics.kinds()), ["idea", "loose_end"])
+                topic = topics.pick(first)
+                self.assertNotIn(other, topics.kinds())  # the 3 days
+                self.answered.said(topic)
+                self.answered.turn_done("voice", ())
+                self.wall += 29 * 86400
+                self.assertEqual(topics.kinds(), [])     # the 30
+                self.wall += 2 * 86400
+                self.assertEqual(sorted(topics.kinds()), ["idea", "loose_end"])
+
     def test_nothing_said_nothing_rests(self):
         self.answered.turn_done("voice", ())
         self.assertFalse(self.rests())

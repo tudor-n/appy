@@ -306,7 +306,11 @@ class WiringTests(unittest.TestCase):
         self.assertIn("if agent.last_turn_ok:  # a failed one was rolled back: his next try counts\n"
                       "                    presence.turn_answered(source, agent.last_turn_tools | "
                       "({force.name} if force else set()),\n"
-                      "                                           turn_times[\"user\"])", src)
+                      "                                           "
+                      "turn_times[\"user\"] if came_in is None else came_in)", src)
+        # typed while the opener was being made or said, handled after it: when it was typed
+        self.assertIn('turn_queue.put(("text", text, time.monotonic()))', src)
+        self.assertIn("came_in = heard_at if began is None else began", src)
         # done in code, or for a robot: a command
         self.assertEqual(src.count("presence.not_an_answer()"), 2)
 

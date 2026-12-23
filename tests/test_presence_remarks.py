@@ -269,10 +269,10 @@ class OnResultTests(RemarksBase):
     def test_remarks_on_result(self):
         got = []
         r = Remarks(lambda *due: None, lambda: "banter", Timings(), clock=lambda: self.t,
-                    log=lambda line: None, on_result=got.append)
-        r.result(True)
+                    log=lambda line: None, on_result=lambda *told: got.append(told))
+        r.result(True, "A line.")
         r.result(False)
-        self.assertEqual(got, [True, False])
+        self.assertEqual(got, [(True, "A line."), (False, "")])
 
 
 class RemarksTests(RemarksBase):

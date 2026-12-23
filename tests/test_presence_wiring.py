@@ -447,6 +447,10 @@ class LooseEndWiringTests(OpenersWiringTests):
         self.due(r, "opener", "desk", 0)
         r.result(False)
         self.assertEqual(told, [])
+        r.topics, _ = self.loose_topics()
+        self.assertIsNotNone(self.due(r, "opener", "desk", 0))
+        r.result(True, "")  # ended with nothing said
+        self.assertEqual(told, [])
 
 
 class AnsweredWiringTests(OpenersWiringTests):
@@ -481,6 +485,11 @@ class AnsweredWiringTests(OpenersWiringTests):
         hub, told = self.opener()
         hub.remark_result(False)
         hub.remark_result(True, "Something else.")
+        self.assertEqual(told, [])
+
+    def test_an_opener_with_no_words_isnt_said(self):
+        hub, told = self.opener()
+        hub.remark_result(True, "")
         self.assertEqual(told, [])
 
     def test_without_openers_nothing_happens(self):

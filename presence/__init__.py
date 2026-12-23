@@ -175,14 +175,14 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             print(f"[presence] screen: {type(exc).__name__}: {exc}")
             return None
 
-    def on_result(said: bool) -> None:  # a said corner remark told the printer's news
+    def on_result(said: bool, line: str) -> None:  # a said corner remark told the printer's news
         done, marks[:] = list(marks), []
         threads, asked[:] = list(asked), []
         topics, about[:] = list(about), []
-        if said and remarks.answered is not None:  # his next turn may answer it
+        if said and line and remarks.answered is not None:  # his next turn may answer it
             for topic in topics:
                 remarks.answered.said(topic)
-        if said and remarks.loose is not None:  # a loose-end question was said
+        if said and line and remarks.loose is not None:  # a loose-end question was said
             for thread in threads:
                 try:
                     remarks.loose.said(thread)

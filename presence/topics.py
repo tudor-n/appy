@@ -181,7 +181,9 @@ def idea_topics(desk, today: date, settled: frozenset[str] = frozenset()) -> lis
         # Said to be there: Appy asked about finished parts as if they were still to be built
         lines += [(slug, title, "spec" if planned else "spec (how it is today, already in place)", text)
                   for text, planned in _spec_lines(desk, slug)]
-    return [Topic(f"idea:{slug}:{text.lower()}", "idea", gs._short(f"from his {title} {part}: {text}"))
+    return [Topic(f"idea:{slug}:{text.lower()}", "idea", gs._short(f"from his {title} {part}: {text}"),
+                  # the loose end on the same line is the same thing
+                  aliases=(gs.line_key("note", slug, text),) if part == "notes" else ())
             for slug, title, part, text in lines
             if text and not _CHANGE.search(text) and not _NOT_AN_IDEA.search(text)]
 
@@ -327,14 +329,15 @@ class Answered:
             self._said = (topic, self._clock())
 
     def turn_done(self, source: str, tools_used: Iterable[str], at: float | None = None) -> None:
-        """A turn that ended well, his or Appy's own, which came in `at` (None: now)."""
+        """A turn that ended well, his or Appy's own, which came in `at` (None: now): before the
+        opener was over, it's no answer to it."""
         with self._lock:
             said, self._said = self._said, None
         if said is None or self._seeds is None or source not in HIS_TURNS:
             return
         topic, since = said
         came = self._clock() if at is None else at
-        if came - since > REPLY_S or not DESK_TOOLS.issuperset(tools_used):
+        if not 0 <= came - since <= REPLY_S or not DESK_TOOLS.issuperset(tools_used):
             return
         for key in (topic.key, *topic.aliases):
             self._seeds.rest(key)

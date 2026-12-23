@@ -178,7 +178,7 @@ def main():
         ui.effort(value)  # echo so every connected UI converges on the same value
 
     def on_user_text(text: str):
-        turn_queue.put(("text", text))
+        turn_queue.put(("text", text, time.monotonic()))
         status.queue_turn()
 
     # The workbench tablet (tablet/), once it's made below: its APPY tile shows his state too
@@ -1070,9 +1070,10 @@ def main():
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
             # Before the quit words, so a lyric can't quit Appy either.
             heard_at = getattr(user_input, "queued", None)  # Appy's mic: when it was heard
-            if source == "dummy_ear":  # Dummy's mic: queued as (text, when it came in)
+            if source in ("dummy_ear", "text"):  # queued as (text, when it came in)
                 heard_at, heard_meta = (heard_meta[0] if heard_meta else None), []
             began, count = heard_meta if heard_meta else (None, None)
+            came_in = heard_at if began is None else began
             verdict = hearing_workaround.judge(
                 "voice" if source == "dummy_ear" else source, music, user_input or "",
                 None if replied_at is None or began is None else began - replied_at)
@@ -1157,7 +1158,7 @@ def main():
                 )
                 if agent.last_turn_ok:  # a failed one was rolled back: his next try counts
                     presence.turn_answered(source, agent.last_turn_tools | ({force.name} if force else set()),
-                                           turn_times["user"])
+                                           turn_times["user"] if came_in is None else came_in)
                 speaker.wait()
                 if source == "voice" and verdict == "ok":  # HEARING-WORKAROUND(respeaker)
                     replied_at = time.monotonic()  # an answer to this needs no name

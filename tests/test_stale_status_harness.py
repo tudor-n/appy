@@ -8,8 +8,10 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 from dev.stale_status import compare, state
 from tests.fakes import capture_stdout
@@ -720,6 +722,20 @@ class RunTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in got], ["cost/cold", "cost/warm", "cost/cold"])
         self.assertGreater(got[-1]["first_token_s"], 0)
 
+    def test_an_idea_said_marks_all_its_keys_and_no_other_topic(self):
+        from dev.stale_status.run import replay
+        from presence.topics import Topic
+        topics = [Topic("idea:rover:a horn.", "idea", "from his Rover notes: A horn.", aliases=("note:rover:a horn.",)),
+                  Topic("thread:l1", "loose_end", "from his Rover note: 'A horn.'", aliases=("note:rover:a horn.",))]
+        now = datetime(2026, 3, 4, tzinfo=timezone.utc)
+        for kind, keys in (("idea", ["idea:rover:a horn.", "note:rover:a horn."]),
+                           ("loose_end", ["thread:l1", "note:rover:a horn."])):
+            used, rested = [], []
+            seeds = SimpleNamespace(use=used.append, rest=rested.append)
+            said = [{"id": "s#1", "at": 1.0, "kind": kind, "thing": "from his Rover notes: A horn.", "answered": 2.0}]
+            replay(seeds, {}, topics, said, {"id": "a#1"}, SimpleNamespace(at=now, today=now.date()))
+            self.assertEqual((used, rested), (keys, keys))
+
     def test_a_later_checkout_uses_what_it_has(self):
         later = copy_checkout(self.tmp / "later", LATER)
         horn = opener("x", "holding up", f"from his Rover journal, today: {ARCH}")
@@ -740,6 +756,13 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("handwriting", system)  # not there yet on that day
         before = self.run_it(rows, "--part", "openers", "--runs", "1")
         self.assertEqual({r["id"]: r["picked"] for r in before}, {"a#1": True, "b#1": False})  # rests here too
+        # the same, but he asked for music: no answer, so only the 3 days
+        self.log("s", ("03T15:00:00", "user", horn["prompt"], "presence"),
+                 ("03T15:00:02", "assistant", "How's the arch?", None),
+                 ("03T15:01:00", "user", "play some jazz", "text"), ("03T15:01:01", "tool_call", "play_music", None),
+                 ("03T15:01:02", "assistant", "Jazz it is.", None))
+        asked = self.run_it(rows, "--part", "openers", "--runs", "1", arm="command")
+        self.assertEqual({r["id"]: r["picked"] for r in asked}, {"a#1": True, "b#1": True})
 
 
 if __name__ == "__main__":
