@@ -243,17 +243,17 @@ CASES = {
         turns=[("bad news, the rover's pump broke today, it doesn't pump at all any more",
                 _journal("The pump broke; it doesn't pump at all any more."), "Noted in its journal.")],
         seed=ROVER_SEED,
-        check=lambda p: (_rover_corrected(p), "expected only the finished pump line corrected")),
+        corrects=True, check=lambda p: (_rover_corrected(p), "expected only the finished pump line corrected")),
     "news_contradicts_nothing": dict(
         turns=[("I drove the rover around the balcony for an hour today, went great",
                 _journal("Drove it around the balcony for an hour; it went great."), "Good rover.")],
-        seed=ROVER_SEED,
+        seed=ROVER_SEED, corrects=True,  # or it would pass without testing anything
         check=lambda p: ("rover" not in p, "expected the rover's note left alone")),
     "news_and_a_fact": dict(
         turns=[("the rover's pump broke today, it doesn't pump at all any more",
                 _journal("The pump broke; it doesn't pump at all any more."), "Noted in its journal."),
                ("oh and I'm naming the rover Biscuit, after my grandma's dog", "Biscuit it is.")],
-        seed=ROVER_SEED,
+        seed=ROVER_SEED, corrects=True,
         check=lambda p: (_rover_corrected({k: v for k, v in p.items() if k == "rover"}, "Biscuit"),
                          "expected the pump line corrected and the name Biscuit added")),
 }
@@ -273,6 +273,8 @@ def run_case(name: str, case: dict, llm: LLM, dumps: Path) -> bool:
         data = (case["log_file"].read_bytes() if "log_file" in case
                 else log(case["turns"], crashed=case.get("crashed", False)))
         vault.store_log("2026-11-27_210000", data)
+        for old in (dumps / name).glob("*-correct-*.txt"):  # from the run before
+            old.unlink()
         c = Consolidator(vault, llm, threading.Lock(), idle_seconds=0,
                          window_tokens=case.get("window_tokens", 5000), dump_dir=dumps / name)
         buf = io.StringIO()
@@ -280,6 +282,9 @@ def run_case(name: str, case: dict, llm: LLM, dumps: Path) -> bool:
             stats = c.run_pending()
         proposals = {p["slug"]: p["new_text"] for p in vault.proposals()}
         ok, why = case["check"](proposals)
+        # `corrects`: the journal news must have reached the model as a correction
+        if case.get("corrects") and not list((dumps / name).glob("*-correct-*.txt")):
+            ok, why = False, "no correction call was made"
         done = vault.session_state("2026-11-27_210000")["done"]
         ok = ok and done
         print(f"\n=== {name}: {'PASS' if ok else 'FAIL'}" + ("" if ok else f" ({why})"))

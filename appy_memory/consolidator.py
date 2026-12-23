@@ -210,24 +210,91 @@ _DESK_TEXT = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)')
 _DESK_KIND = re.compile(r'"kind"\s*:\s*"(\w+)"')
 
 
-def desk_adds(window: str) -> list[tuple[str, str]]:
-    """(kind, text) of every desk_add call the live model made in this window; the kind is
-    "" when the call doesn't show one."""
+_DESK_PROJECT = re.compile(r'"project"\s*:\s*"((?:[^"\\]|\\.)*)"')
+_FAILED = re.compile(r'(?<!\\)"error"\s*:')
+
+
+def _unescaped(text: str) -> str:
+    """The inside of a JSON string, also one that was cut short."""
+    try:
+        return json.loads(f'"{text}"', strict=False)
+    except ValueError:
+        return re.sub(r'\\(["\\n])', lambda e: "\n" if e[1] == "n" else e[1], text)
+
+
+def _desk_calls(window: str) -> list[tuple[str, str, str, str]]:
+    """(kind, text, project, result) of every desk_add call the live model made in this
+    window; "" for what isn't shown. The result is the start of its JSON."""
     out = []
-    for line in window.splitlines():
+    lines = window.splitlines()
+    for line, after in zip(lines, lines[1:] + [""]):
         m = _DESK_ADD.search(line)
         t = _DESK_TEXT.search(m.group(1)) if m else None
         if t:
-            text = re.sub(r"…\)?$", "", t.group(1))
-            kind = _DESK_KIND.search(m.group(1))
+            kind, project = _DESK_KIND.search(m.group(1)), _DESK_PROJECT.search(m.group(1))
             out.append((kind.group(1) if kind else "",
-                        re.sub(r'\\(["\\n])', lambda e: "\n" if e[1] == "n" else e[1], text)))
+                        _unescaped(re.sub(r"…\)?$", "", t.group(1))),
+                        _unescaped(project.group(1)) if project else "",
+                        after[len("  -> "):] if after.startswith("  -> ") else ""))
     return out
+
+
+def desk_adds(window: str) -> list[tuple[str, str]]:
+    """(kind, text) of every desk_add call in this window."""
+    return [(kind, text) for kind, text, _, _ in _desk_calls(window)]
 
 
 def desk_texts(window: str) -> list[str]:
     """The text of every desk_add call the live model made in this window."""
     return [text for _, text in desk_adds(window)]
+
+
+def _entries(text: str) -> list[str]:
+    """A journal text's entries, one per line, without its spec changes ("spec: ...")."""
+    lines = (_one_line(l) for l in re.split(r"\n|\\n", text))
+    return [l for l in lines if l and not l.casefold().startswith("spec:")]
+
+
+def _same_news(a: str, b: str, slug: str) -> bool:
+    """Whether two pieces of news about a project say about the same: nearly all the words
+    of the shorter one are in the other, and neither denies what the other says."""
+    wa, wb = _words(a) - _words(slug), _words(b) - _words(slug)
+    denies = {"not", "no", "never", "isnt", "doesnt", "cant", "wont", "wasnt", "didnt"}
+    return (wa & denies == wb & denies
+            and len(wa & wb) > 0.7 * max(1, min(len(wa), len(wb))))
+
+
+def journal_news(window: str, existing: set[str]) -> dict[str, list[str]]:
+    """What was filed in projects' journals in this window, by the slug of the note about
+    that project, if there is one. The project is the one the desk's answer names, else the
+    one in the call. Code reads it because the routing model leaves out what's in the desk."""
+    news: dict[str, list[str]] = {}
+    for kind, text, project, result in _desk_calls(window):
+        filed_as = _DESK_KIND.search(result)
+        if (filed_as.group(1) if filed_as else kind) != "journal" or _FAILED.search(result):
+            continue
+        named = _DESK_PROJECT.search(result)
+        slugs = [re.sub(r"[^a-z0-9]+", "-", p.lower()).strip("-")
+                 for p in (named.group(1) if named else "", project)]
+        slug = next((s for s in slugs if s in existing and s not in (CORE, "general")), None)
+        if slug is None:
+            continue
+        lines = news.setdefault(slug, [])
+        for entry in _entries(text):
+            if all(_words(entry) != _words(l) for l in lines):
+                lines.append(entry)
+    return {slug: lines for slug, lines in news.items() if lines}
+
+
+def _with_news(notes: list[dict], news: dict[str, list[str]]) -> list[dict]:
+    """route's notes with the journal news in their fixes; a note with only news comes last."""
+    out = {n["slug"]: n for n in notes}
+    for slug, lines in news.items():
+        note = out.setdefault(slug, {"slug": slug, "new": False, "facts": [], "fixes": [],
+                                     "title": slug.replace("-", " ").capitalize()})
+        note["fixes"] = lines + [f for f in note["fixes"]
+                                 if not any(_same_news(f, l, slug) for l in lines)]
+    return list(out.values())
 
 
 # A part number (MG996R, KA3005P), a version (v4), a dotted number (4.2, 1.3) or a number
@@ -280,7 +347,8 @@ def route(llm: LLM, index: str, core: str, forgotten: list[str], window: str,
     _dump(dump, prompt, [out])
     notes: dict[str, dict] = {}
     parsed = False
-    filed = [(kind, _words(t)) for kind, t in desk_adds(window)]
+    filed = [("spec" if kind == "journal" and not _entries(t) else kind, _words(t))
+             for kind, t in desk_adds(window)]
     fixes: list[tuple[str, str, str]] = []
     for line in out.splitlines():
         if line.strip().strip(".").upper() == "NONE":
@@ -515,8 +583,9 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
 
 CORRECT_PROMPT = """\
 You keep one note in the long-term memory of Appy, the desktop assistant of a person named \
-Tudor, true. Below are the note and some news from Tudor's project journal. Find the lines of \
-the note that the news shows are no longer true.
+Tudor, true. Below are the note and some news from Tudor's project journal, in order: \
+a later one counts over an earlier one. Find the lines of the note that the news shows are no \
+longer true.
 
 Write one line per edit, exactly like this, and nothing else:
 REPLACE | <news number> | <existing line, copied exactly> | <the line as it is now>
@@ -567,7 +636,6 @@ _GONE = re.compile(r"(?:(?:the|this|that) )?(?:(?:old|existing) )?(?:(?:line|fac
                    r"|(?:not|isn't) true(?: any ?more)?|(?:does not|doesn't) apply(?: any ?more)?)"
                    r"(?: (?:this|the) line)?")
 _PART_ENDS = re.compile(r"[,;.:()-]| (?:and|as|because|since|so) ")
-_NO_FACT_WORDS = 10  # a longer line says something
 
 
 def _no_fact(line: str) -> bool:
@@ -578,8 +646,6 @@ def _no_fact(line: str) -> bool:
     text = text.casefold().replace("\u2019", "'")
     if text.startswith(_PLACEHOLDER):
         return True
-    if len(text.split()) > _NO_FACT_WORDS:
-        return False
     parts = [p.strip(_QUOTES + "[]{}*_!") for p in _PART_ENDS.split(text)]
     return all(_GONE.fullmatch(p) for p in parts if p)
 
@@ -958,8 +1024,9 @@ class Consolidator:
                                 existing, dump=self._dump(f"{sid}-w{k}-route.txt"))
         except Rejected as exc:
             stats["rejected"].append(exc.reason)
-            return
+            notes, used = [], 0  # the journal's news doesn't depend on it
         stats["tokens"] += used
+        notes = _with_news(notes, journal_news(window, existing))
         with self.lock:
             known = self._elsewhere(None)
             kept = []
