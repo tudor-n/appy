@@ -1129,6 +1129,11 @@ def main():
             robots.turn_started(user_input, source)  # Dummy's mic hears Appy now, not Tudor
             status.begin_turn(queued=source == "text")
             try:
+                force = tools.forced_call(
+                    user_input, agent.recent_tools,
+                    # HEARING-WORKAROUND(respeaker): only short music commands count
+                    strict_music=hearing_workaround.strict_music(source, music),
+                    last_reply=agent.last_reply())  # "what's it reading?" after his weather
                 agent.run_turn(
                     user_input,
                     hint=address.join(seeds.first_turn(user_input),  # a seed for his greeting
@@ -1139,13 +1144,11 @@ def main():
                                       # his answer to a loose-end question: what it could close
                                       loose.replied(user_input) if loose else "",
                                       robots.hint(user_input, source),  # about Dummy: the framing
-                                      claude.hint(user_input)),  # old usage numbers: say how old
+                                      claude.hint(user_input),  # old usage numbers: say how old
+                                      tools.song_note(user_input, force)),  # "that's my jam": which
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
                     effort=effort_state["value"],
-                    force=tools.forced_call(
-                        user_input, agent.recent_tools,
-                        # HEARING-WORKAROUND(respeaker): only short music commands count
-                        strict_music=hearing_workaround.strict_music(source, music)),
+                    force=force,
                 )
                 speaker.wait()
                 if source == "voice" and verdict == "ok":  # HEARING-WORKAROUND(respeaker)

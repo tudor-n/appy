@@ -41,6 +41,7 @@ CASES = [
     ("LEDs pure white, full brightness", "led_strip_set", {"white": "pure", "brightness": 100}),
     ("dim the LED strip to 20 percent", "led_strip_set", {"brightness": 20, "color": ABSENT, "white": ABSENT}),
     ("make the LED strip turquoise", "led_strip_set", {"color": ANY, "white": ABSENT}),
+    ("make the LEDs a bit warmer", "led_strip_set", {"change": "warmer", "white": ABSENT}),
     ("what colour are the LEDs right now?", "led_strip_status", {}),
     ("turn on the lamp", "power_strip_switch", {"outlet": "lamp", "on": True}),
     ("I just switched the LEDs on myself", None, {}),

@@ -29,7 +29,7 @@ class World:
         return self.start + timedelta(seconds=self.t - 1000.0)
 
 
-class PlacesTests(unittest.TestCase):
+class PlacesBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.state = Path(self._tmp.name) / "presence_state.json"
@@ -61,6 +61,8 @@ class PlacesTests(unittest.TestCase):
         self.run_for(1, "laptop", IN_DOOR)
         self.run_for(16)
 
+
+class PlacesTests(PlacesBase):
     def test_from_the_corner_out_through_the_door(self):
         # walk test 4, 2026-12-04: lost for a few seconds between the desk and the door, so he
         # was already "corner" when the doorway saw him, and the bye never came
@@ -92,8 +94,9 @@ class PlacesTests(unittest.TestCase):
         self.p.observe("laptop", DESK)
         self.p.observe("laptop", IN_DOOR)                     # 90%: in the doorway
         self.assertNotIn("leave", self.events)
-        self.w.t += 0.2
-        self.p.observe("laptop", THROUGH)                     # 75%: past it, walking away
+        for _ in range(2):                                    # 75%: past it, walking away
+            self.w.t += 0.2
+            self.p.observe("laptop", THROUGH)
         self.assertEqual(self.p.place(), "out")
         self.assertEqual(self.events.count("leave"), 1)
 
@@ -345,6 +348,109 @@ class PlacesTests(unittest.TestCase):
         self.w.t += 60
         p.tick()
         self.assertEqual(p.place(), "corner")
+
+
+def at_door(share, x=0.90, width=0.16):
+    """A box in the doorway, this share of its height, centred on x."""
+    return (x - width / 2, 0.98 - share, x + width / 2, 0.98)
+
+
+class GoodbyeEvidenceTests(PlacesBase):
+    """No goodbye while he's still in the room: the doorway has to show him going out."""
+
+    def frames(self, *boxes, step=0.2):
+        """The laptop's frames (None: nobody seen), 5 a second as on the GPU."""
+        for box in boxes:
+            self.w.t += step
+            self.p.observe("laptop", box)
+            self.p.tick()
+
+    def assert_no_bye(self):
+        self.assertNotIn("leave", self.events)
+        self.assertTrue(self.p.is_present())
+
+    def test_one_short_box_while_he_stands_in_the_doorway_is_no_bye(self):
+        self.frames(DESK, IN_DOOR, IN_DOOR, THROUGH, IN_DOOR, IN_DOOR, DESK)
+        self.assert_no_bye()
+
+    def test_one_odd_box_in_the_doorway_then_unseen_is_no_bye(self):
+        for odd in (THROUGH, IN_DOOR):
+            with self.subTest(odd=odd):
+                self.frames(DESK, DESK, odd)
+                self.run_for(30)
+                self.assert_no_bye()
+                self.assertEqual(self.p.place(), "corner")
+
+    def test_two_odd_boxes_far_apart_in_time_do_not_agree(self):
+        self.frames(DESK, THROUGH, *[None] * 8, THROUGH)
+        self.run_for(30)
+        self.assert_no_bye()
+
+    def test_passing_in_front_of_the_doorway_then_unseen_is_no_bye(self):
+        # nearer the camera than the door, he's taller than it
+        self.frames(DESK, *[(x, -0.05, x + 0.16, 1.05) for x in (0.78, 0.82, 0.83, 0.84)])
+        self.run_for(30)
+        self.assert_no_bye()
+        self.assertEqual(self.p.place(), "corner")
+
+    def test_passing_close_by_the_doorway_then_unseen_is_no_bye(self):
+        # right by the door he's as tall as in it, but moving across it, not into it
+        self.frames(DESK, *[at_door(0.92, x) for x in (0.76, 0.82, 0.88, 0.94)])
+        self.run_for(30)
+        self.assert_no_bye()
+
+    def test_a_flicker_at_the_door_is_no_bye(self):
+        self.frames(DESK, IN_DOOR, *[THROUGH, IN_DOOR, None, IN_DOOR] * 5, DESK)
+        self.assert_no_bye()
+        self.assertEqual(len(self.events), 1)   # the arrival at the start
+
+    def test_a_real_exit_gives_the_bye_at_once(self):
+        # walking off through the door each box is shorter; below 80% the watcher drops them
+        self.frames(DESK, at_door(0.98), at_door(0.92))
+        self.assert_no_bye()
+        self.frames(at_door(0.86))
+        self.assertEqual(self.events.count("leave"), 1)
+
+    def test_a_real_exit_at_2_frames_a_second_gives_the_bye_in_about_2_s(self):
+        # without CUDA only one box is as short as the door: he got shorter all the way to it
+        self.frames(DESK, (0.82, -0.12, 0.98, 1.08), (0.82, -0.03, 0.98, 1.03), at_door(0.92),
+                    step=0.5)
+        self.run_for(2.5)
+        self.assertEqual(self.events.count("leave"), 1)
+
+    def test_back_and_forth_on_the_threshold_is_one_bye_and_no_hello(self):
+        self.frames(DESK, IN_DOOR, THROUGH, THROUGH)
+        self.assertEqual(self.p.place(), "out")
+        self.frames(*[IN_DOOR, IN_DOOR, THROUGH, THROUGH] * 5)
+        self.assertEqual([e for e in self.events if e == "leave"], ["leave"])
+        self.assertEqual(len([e for e in self.events if e[0] == "arrive"]), 1)
+
+    def test_in_the_room_seconds_after_the_bye_he_never_left(self):
+        moves = []
+        self.p.on_place = lambda place, first, away: moves.append((place, first, away))
+        self.frames(DESK, IN_DOOR, THROUGH, THROUGH)
+        before = list(self.events)
+        self.w.t += 3
+        self.p.observe("laptop", DESK)
+        self.assertEqual(self.p.place(), "desk")
+        self.assertEqual(self.events, before)            # no hello
+        self.assertEqual(moves[-1], ("desk", False, None))
+        self.assertAlmostEqual(self.p.here_for(), 3.6)   # since the start, not since now
+
+    def test_his_voice_right_after_the_bye_is_no_welcome_back(self):
+        self.frames(DESK, IN_DOOR, THROUGH, THROUGH)
+        before = list(self.events)
+        self.w.t += 1
+        self.p.heard()
+        self.frames(None, IN_DOOR, DESK)
+        self.assertEqual(self.events, before)
+        self.assertEqual(self.p.place(), "desk")
+
+    def test_a_short_real_trip_still_gets_its_hello(self):
+        self.frames(DESK, IN_DOOR, THROUGH, THROUGH)
+        self.w.t += 20
+        self.p.observe("laptop", DESK)
+        self.assertEqual(self.events[-1][0], "arrive")
 
 
 if __name__ == "__main__":

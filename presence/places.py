@@ -3,8 +3,9 @@
 Places: "desk" (the laptop camera sees him, outside the doorway), "workbench" (the workbench
 camera sees him), "doorway" (just walking in), "corner" (out of view, most likely the
 printer/whiteboard blind spot: deduced, since he's unseen but didn't go out the door), "out"
-(last seen in the doorway, then unseen everywhere for LEAVE_AFTER_S), and "unknown" (Appy just
-started and hasn't seen him).
+(seen going out through the doorway: past the threshold, or in it and then unseen everywhere for
+LEAVE_AFTER_S), and "unknown" (Appy just started and hasn't seen him). One sighting is never
+enough for "out" (_going_out).
 
 Only two things are events: on_arrive(away_s, first_today, place) when he's first seen after
 the start or after being out, and on_leave() when he goes out. Whether Appy *says* anything is
@@ -29,9 +30,18 @@ CORNER_AFTER_S = 5.0   # unseen this long elsewhere: he's in the blind spot
 DOOR_SHARE = 0.5       # a box at least this much inside the doorway box is "in the doorway"
 # Heights against the doorway's (debug run 2026-12-04): standing in it 93%, a few steps into the
 # hallway 80-85%. Shorter than THROUGH_SHARE he's past the threshold walking away: out now, so
-# the bye comes while he can hear it. Out, he's back only at BACK_SHARE or more.
+# the bye comes while he can hear it. Out, he's back only at BACK_SHARE or more. Taller than
+# OPENING_SHARE he's nearer the camera than the door: passing it, inside the room.
 THROUGH_SHARE = 0.88
 BACK_SHARE = 0.9
+OPENING_SHARE = 1.0
+# One short or cut-off box, or walking past the doorway, was a bye with him still in the room. So
+# the sightings have to agree: two in a row in the same spot, or three each shorter than the last
+# (walking away). Not measured live: worked out from the heights above and a walking pace
+AGREE_S = 1.0          # sightings further apart than this aren't in a row (2 a second on the CPU)
+SAME_SPOT = 0.25       # moved sideways less than this share of his width
+SHRINK_SHARE = 0.02    # shorter by this much of the doorway's height (about 5% a frame, walking)
+NEVER_LEFT_S = 5.0     # in the room again this soon after the bye: he never left, so no hello
 LAPTOP_WINS_S = 1.0    # both cameras see him (the bench in the laptop's view): the laptop's place
 
 PLACE_WORDS = {"desk": "at the coding desk", "workbench": "at the workbench",
@@ -56,6 +66,9 @@ class Places:
         self._last_in_door = False
         self._laptop_at: float | None = None
         self._left_at: float | None = None
+        self._out_at: float | None = None  # when the bye came (_left_at: when he was last seen)
+        # the last sightings in a row in the doorway: (when, height share, middle, width)
+        self._door_run: list[tuple[float, float, float, float]] = []
         self._came_in_at = clock()
         # (place, first_today, away_s) on every change of place, and on every arrival with its
         # first_today/away_s (False/None otherwise). Main sends it to Dummy (robots/). Called
@@ -78,11 +91,14 @@ class Places:
                 seen_at = "doorway" if in_door else "desk"
                 height = (tudor_box[3] - tudor_box[1]) / (self._door[3] - self._door[1]) \
                     if in_door else 1.0
-                if in_door and self._place == "out" and height < BACK_SHARE:
-                    return  # still out there, down the hallway
-                if in_door and self._place not in ("out", "unknown") and height < THROUGH_SHARE:
-                    self._leave(now)
-                    return
+                if in_door and self._place == "out" \
+                        and (height < BACK_SHARE or self._just_left(now)):
+                    return  # still out there, down the hallway or on the threshold
+                if in_door:
+                    self._note_door(now, tudor_box, height)
+                    if self._place not in ("out", "unknown") and self._going_out(THROUGH_SHARE):
+                        self._leave(now)
+                        return
             else:
                 # the bench camera looks down at the table and sees no face: a body there is
                 # him only while he's already in the room, never an arrival
@@ -93,6 +109,12 @@ class Places:
                 if self._laptop_at is not None and now - self._laptop_at < LAPTOP_WINS_S:
                     seen_at = None  # the laptop just saw him: its place stands
             self._last_seen, self._last_in_door = now, in_door
+            if not in_door:
+                self._door_run.clear()
+            if self._place == "out" and self._just_left(now):
+                self._left_at = None
+                self._set(seen_at)  # he never left: a move, not an arrival
+                return
             arriving = self._place in ("out", "unknown")
             if seen_at == "doorway" and not arriving:
                 return  # passing the doorway inside the room: still where he was
@@ -122,7 +144,7 @@ class Places:
                     or self._last_seen is None:
                 return
             unseen = self._clock() - self._last_seen
-            if self._last_in_door:
+            if self._last_in_door and self._going_out(OPENING_SHARE):
                 if unseen >= LEAVE_AFTER_S:
                     self._leave(self._last_seen)
             elif unseen >= CORNER_AFTER_S and self._place != "corner":
@@ -136,6 +158,7 @@ class Places:
                 self._set("corner")
                 self._came_in_at, self._left_at = self._clock(), None
                 self._last_in_door = False
+                self._door_run.clear()
                 self._first_today()
 
     def pause(self) -> None:
@@ -156,6 +179,7 @@ class Places:
             if self._place not in ("out", "unknown"):
                 self._set("corner")
             self._last_in_door, self._last_seen = False, None
+            self._door_run.clear()
 
         # what the rest of Appy asks
 
@@ -180,9 +204,31 @@ class Places:
 
     # inside
 
+    def _note_door(self, now: float, box: Box, height: float) -> None:
+        if self._door_run and now - self._door_run[-1][0] > AGREE_S:
+            self._door_run.clear()
+        self._door_run.append((now, height, (box[0] + box[2]) / 2, box[2] - box[0]))
+        del self._door_run[:-3]
+
+    def _going_out(self, share: float) -> bool:
+        """Whether the last sightings in the doorway agree that he's going out: the last one
+        shorter than `share` of it, and either the one before too, in the same spot, or he got
+        shorter over the last three."""
+        run = self._door_run
+        if len(run) < 2 or run[-1][1] >= share:
+            return False
+        (_, was, was_x, _), (_, height, x, width) = run[-2:]
+        if was < share and abs(x - was_x) < SAME_SPOT * width:
+            return True
+        return len(run) == 3 and min(run[0][1] - was, was - height) >= SHRINK_SHARE
+
+    def _just_left(self, now: float) -> bool:
+        return self._out_at is not None and now - self._out_at < NEVER_LEFT_S
+
     def _leave(self, at: float) -> None:
         self._set("out")
-        self._left_at, self._last_in_door = at, False
+        self._left_at, self._out_at, self._last_in_door = at, self._clock(), False
+        self._door_run.clear()
         self._notify(self._on_leave)
 
     def _set(self, place: str, announce: bool = True) -> None:
