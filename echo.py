@@ -281,45 +281,53 @@ def own_voice(heard: str, spoken: str) -> bool:
     return 5 * _matched(words, _words(spoken), _width(words)) >= 4 * len(words) > 0
 
 
+def _left_over(raw: list[str], spoken: list[str]) -> list[bool]:
+    """For each word of a heard line: is it not Appy's? His are matched to `spoken` in order, each
+    at most once, as one run: skipping a word he said costs as much as two matches, so a stop of
+    Tudor's isn't matched to one that Appy says further on."""
+    heard = [(word, k) for k, token in enumerate(raw) for word in _words(token)]
+    best = [[0] * (len(spoken) + 1) for _ in range(len(heard) + 1)]  # of a run up to here
+    came = {}  # (i, j) -> the step before it
+    top, end = 0, (0, 0)
+    for i, (word, _) in enumerate(heard, 1):
+        for j, other in enumerate(spoken, 1):
+            steps = [(best[i - 1][j] - 1, (i - 1, j)), (best[i][j - 1] - 200, (i, j - 1))]
+            if word == other:
+                steps.insert(0, (best[i - 1][j - 1] + 100, (i - 1, j - 1)))
+            score, step = max(steps, key=lambda s: s[0])
+            if score > 0:
+                best[i][j], came[i, j] = score, step
+            if score > top:
+                top, end = score, (i, j)
+    left = [True] * len(raw)
+    while end in came:
+        i, j = end
+        end = came[end]
+        if end == (i - 1, j - 1):
+            left[heard[i - 1][1]] = False
+    # one or two matches on their own after something of Tudor's are chance: his "the" in "stop
+    # the music", taken for the start of Appy's next sentence
+    for k in range(1, len(raw)):
+        size = next((n for n in (1, 2) if k + n == len(raw) or left[k + n:k + n + 1] == [True]), 0)
+        if left[k - 1] and size:
+            left[k:k + size] = [True] * size
+    return left
+
+
 def stop_in(heard: str, spoken: str, is_stop: Callable[[str], object]) -> str | None:
     """Tudor's stop in a line that is otherwise Appy's own voice ("The print is done. Dummy,
-    stop!"), or None. A stop Appy said himself, there in `spoken`, isn't one."""
+    stop!"), or None: one in what's left once Appy's words are taken out."""
     raw = heard.split()
     runs = [(i, j) for i in range(len(raw)) for j in range(i + 1, min(i + STOP_MAX_WORDS, len(raw)) + 1)
             if is_stop(" ".join(raw[i:j]))]
     if not spoken or not runs:
         return None
-    his = _words(spoken)
-    width = _width(_words(heard))
-    his_text = f" {' '.join(his)} "
-
-    def without(run) -> str:
-        return " ".join(raw[:run[0]] + raw[run[1]:])
-
-    def tudors(run) -> bool:  # Appy's has the two words before or after it that he said there
-        i, j = run
-        before, stop, after = (_words(" ".join(part)) for part in (raw[:i], raw[i:j], raw[j:]))
-        return not any(len(side) == 2 and f" {' '.join(said)} " in his_text
-                       for side, said in ((before[-2:], before[-2:] + stop), (after[:2], stop + after[:2])))
-
-    # the stop words themselves: the runs with no shorter one inside
-    cores = [(i, j) for i, j in runs
-             if not any((a, b) != (i, j) and i <= a and b <= j for a, b in runs)]
-    cores = [core for core in cores if tudors(core)]
-    best = None
-    for i, j in runs:
-        if not any(i <= a and b <= j for a, b in cores) or not own_voice(rest := without((i, j)), spoken):
-            continue
-        words = _words(rest)
-        if j < len(raw) and raw[j - 1][-1] not in ".!?":  # "stop the" + "music": he said more
-            shorter = _words(" ".join(raw[:i] + raw[j + 1:]))
-            if _matched(words, his, width) - _matched(shorter, his, width) < len(words) - len(shorter):
-                continue
-        # what's left over is all Appy's, and no more of it than needed goes to the stop
-        score = (len(words) - _matched(words, his, _width(words)), j - i)
-        if best is None or score < best[0]:
-            best = (score, " ".join(raw[i:j]))
-    return best and best[1]
+    left = _left_over(raw, _words(spoken))
+    for i, j in sorted(runs, key=lambda run: run[0] - run[1]):  # the longest first
+        more = j < len(raw) and left[j] and raw[j - 1][-1] not in ".!?"  # "stop the" + "music"
+        if all(left[i:j]) and not more and own_voice(" ".join(raw[:i] + raw[j:]), spoken):
+            return " ".join(raw[i:j])
+    return None
 
 
 class Said:

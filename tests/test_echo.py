@@ -515,6 +515,41 @@ class ForwarderTests(unittest.TestCase):
         self.assertEqual((line, line.began, line.utterance), ("Dummy, stop!", 102.0, 7))
         self.assertEqual(self.stops, ["Dummy, stop!"])
 
+    def test_a_stop_in_the_words_of_his_offer(self):
+        done = "The print is done in ten minutes, and the bed is cooling. "
+        for offer, stop in [("I can stop the arm if you like.", "Stop the arm."),
+                            ("Shall I stop the arm?", "Yes, stop the arm!"),
+                            ("Shall I tell Dummy to stop?", "Tell Dummy to stop."),
+                            ("Shall I make Dummy stop?", "Make Dummy stop!"),
+                            ("I can stop the robot arm if you like.", "Stop the robot arm now!")]:
+            line = self.sort(f"{done}{offer} {stop}", done + offer)
+            self.assertEqual(self.stops, [stop.removeprefix("Yes, ")], offer)
+            self.assertEqual(line, self.stops[0])
+        offer = "I can stop the arm if you like."
+        self.assertEqual(self.sort(offer + " Stop the arm.", offer), "Stop the arm.")
+        self.assertEqual(self.stops, ["Stop the arm."])
+        # he goes on after it: his next "stop the" isn't the one that was heard
+        self.sort(done + "Shall I stop the arm? Yes, stop the arm!",
+                  done + "Shall I stop the arm? Or stop the music?")
+        self.assertEqual(len(self.stops), 1)
+
+    def test_what_he_goes_on_to_say_isnt_taken_from_tudors_words(self):
+        offer = "I can stop the arm if you like. "
+        for more in ["The print is done.", "The arm is parked.", "The music is loud."]:
+            self.sort(offer + "Stop the arm.", offer + more)
+            self.assertEqual(self.stops, ["Stop the arm."], more)
+            line = offer + "Stop the music."
+            self.sort(line, offer + more)
+            self.assertEqual(self.stops, [], more)
+
+    def test_his_offer_alone_stops_nothing(self):
+        done = "The print is done in ten minutes, and the bed is cooling. "
+        for offer in ["I can stop the arm if you like.", "Shall I stop the arm?",
+                      "Shall I tell Dummy to stop?", "Shall I make Dummy stop?"]:
+            for said in (offer, done + offer):
+                self.assertIsNone(self.sort(said, done + offer), said)
+                self.assertEqual(self.stops, [], said)
+
     def test_his_own_words_go_nowhere(self):
         self.assertIsNone(self.sort("It's 4.10pm, sir.", "It's 4 10 pm, sir."))
         self.assertEqual(self.sort("what about tomorrow", "It's 4 10 pm, sir."), "what about tomorrow")
