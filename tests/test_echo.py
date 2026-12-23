@@ -387,6 +387,21 @@ class OwnVoiceTests(unittest.TestCase):
             self.assertFalse(own_voice(f"The print is done in ten minutes, and the bed is cooling. {tudor}", reply),
                              tudor)
 
+    def test_a_sentence_of_his_one_word_off(self):
+        for heard, reply in [
+                ("Okay. The music was off.", "Okay. The music is off."),
+                ("Dummy was awake. He is looking at you, sir.", "Dummy is awake. He is looking at you, sir."),
+                ("It's raining, sir. Takes an umbrella. The bus leaves at nine.",
+                 "It's raining, sir. Take an umbrella. The bus leaves at nine.")]:
+            self.assertTrue(own_voice(heard, reply), heard)
+        reply = "The arm is parked. The lights are off."
+        for tudor in ["Stop the music. The arm is parked. The lights are off.",
+                      "The arm is parked. Stop the music. The lights are off.",
+                      "The arm is parked. The lights are off. Stop the music."]:
+            self.assertFalse(own_voice(tudor, reply), tudor)
+        self.assertFalse(own_voice("Shall I stop the arm? Stop the music.", "Shall I stop the arm?"))
+        self.assertFalse(own_voice("Okay. Stop the music.", "Okay. The music is off."))
+
     def test_a_stop_among_his_own_words(self):
         from robots.router import stop_target
         reply = "The print is done in ten minutes, and the bed is cooling. I can make Dummy stop, sir."

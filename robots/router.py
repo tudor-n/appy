@@ -64,16 +64,13 @@ def _stop_words(text: str) -> list[str] | None:
 
 
 def stop_target(text: str) -> str | None:
-    """Who a stop is for: "dummy", "fifi", "all" (everyone, or no name), or None: not a stop."""
+    """Who a stop is for: "dummy", "fifi", "all" (everyone, no name, or two different names:
+    one stop too many does no harm, the wrong robot does), or None: not a stop."""
     if (words := _stop_words(text)) is None:
         return None
-    for w in words:
-        for name, rx in _ROBOT.items():
-            if rx.fullmatch(w):
-                return name
-        if w in _EVERYONE_WORDS:
-            return "all"
-    return "all"
+    hits = [next((name for name, rx in _ROBOT.items() if rx.fullmatch(w)), "all")
+            for w in words if w in _EVERYONE_WORDS or any(rx.fullmatch(w) for rx in _ROBOT.values())]
+    return hits[0] if hits and len(set(hits) - {"all"}) < 2 else "all"
 
 
 def stop_named(text: str) -> bool:

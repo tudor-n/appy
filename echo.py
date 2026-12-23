@@ -297,10 +297,20 @@ def _his(heard: str, his: list[str]) -> bool:
 
 def own_voice(heard: str, spoken: str) -> bool:
     """Is `heard` what Appy just said (`spoken`), and not Tudor? Every sentence of it must be
-    his, and one of them at least 3 words long: "Stop the music." after his words is Tudor's."""
-    his = _words(spoken)
-    sentences = _sentences(heard)
-    return any(map(_long_enough, sentences)) and all(_his(s, his) for s in sentences)
+    his, and one of them at least 3 words long: "Stop the music." after his words is Tudor's.
+    Or the line as a whole is, and what isn't is one word off a whole sentence of his that the
+    line doesn't hold as he said it ("The music was off.")."""
+    his, sentences = _words(spoken), _sentences(heard)
+    if all(_his(s, his) for s in sentences):
+        return any(map(_long_enough, sentences))
+    lines = [_words(s) for s in sentences]
+    others = [words for words in map(_words, _sentences(spoken)) if words not in lines]
+
+    def one_off(words: list[str]) -> bool:
+        return len(words) >= OWN_VOICE_MIN_WORDS and any(
+            max(len(words), len(other)) - _in_order(words, other) <= 1 for other in others)
+    return _in_one_run(_words(heard), his) and all(
+        _his(sentence, his) or one_off(words) for sentence, words in zip(sentences, lines))
 
 
 _YES = re.compile(r"^(?:(?:yes|yeah|yep|no|ok|okay|please|sure|right|well)\W+)+", re.I)

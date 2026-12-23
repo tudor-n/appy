@@ -38,6 +38,11 @@ class StopWordTests(unittest.TestCase):
                           ("stop, great job dummy", "dummy")]:
             self.assertEqual(stop_target(text), who, text)
 
+    def test_a_stop_naming_two_robots_is_for_all(self):
+        for text, who in [("tell Dummy to stop? Fifi, stop!", "all"), ("Dummy and fifi, stop", "all"),
+                          ("Dummy, stop! Dummy, stop!", "dummy"), ("fifi stop, stop fifi", "fifi")]:
+            self.assertEqual(stop_target(text), who, text)
+
     def test_not_stops(self):
         for text in ["stop the music", "don't stop", "Dummy, pick up the pliers", "bus stop",
                      "can you stop playing this song", "stop reminding me", "unstoppable",
