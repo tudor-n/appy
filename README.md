@@ -262,13 +262,18 @@ Appy next starts with `copy`, or `pactl unload-module <id>` (the id: `pactl list
 line with `appy-echo`).
 
 **The ring.** The ReSpeaker's 12 LEDs stay dim white while Appy runs, and the 3 towards whoever is
-talking are bright. He leaves the ring dim when he quits; nothing is saved on the board.
+talking are bright. He leaves the ring dim when he quits. Appy saves nothing on the board; the solid
+dim white was saved on this board by hand with Seeed's `xvf_host.py` (`LED_EFFECT --values 5`,
+`LED_RING_COLOR --values` with 0x606060 twelve times, `SAVE_CONFIGURATION --values 1`), so it's
+there with Appy closed too.
 `APPY_RING=off` leaves it alone. It needs USB access to the board (`pyusb`, in `requirements.txt`),
 given by a udev rule in `/etc/udev/rules.d/99-respeaker.rules`:
 
 ```
 SUBSYSTEM=="usb", ATTR{idVendor}=="2886", ATTR{idProduct}=="001a", MODE="0660", GROUP="plugdev"
 ```
+
+Apply it with `sudo udevadm control --reload`, then replug the board.
 
 ## Lab power strip
 

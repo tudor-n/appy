@@ -62,7 +62,11 @@ talks, the raw mic is good enough.
    - tests that use these: `ear.utterance_cap` in `tests/test_hearing.py`, the
      `cancelling` assert in `tests/test_echo.py`, and the source checks that look for
      the tag in `tests/test_screen_wiring.py` and `tests/test_startup.py`
-4. Drop the pointer to this doc from `CLAUDE.md` and the README's Music section.
+   - also: `strict` in `tests/test_router.py`
+     (`test_small_talk_counts_as_words_while_the_mic_hears_the_music`), the `strict_music=`
+     helpers and the `strict` loops in `tests/test_screenshots_voice.py`, `'verdict == "ok"'` in
+     `tests/test_farewell.py`, and `"robots_too=focus"` in `tests/test_robots_wiring.py`
+4. Drop the pointer to this doc from `CLAUDE.md` and the README's Music and Hearing sections.
 5. Run the tests.
 
 **Keep:** `names.py` (the router uses its name patterns); `Heard`, `Ear._starts`, `Ear.utterance`
