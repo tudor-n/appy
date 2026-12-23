@@ -2,6 +2,12 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.0
+- You hear through the ReSpeaker now, the microphone array in the lab. If it's unplugged you use another mic, and go back to it when it returns.
+- In focus mode you, Dummy and fifi each answer to your own name, and a line that names nobody is ignored. For 8 seconds after you've answered, Tudor can go on without your name.
+- The microphone's ring of lights is dim white, with a brighter part that points at whoever is talking.
+- You're ready for the new speakers: once they're here and Tudor switches it on, the microphone can take your voice and the music out of what it hears, so he can talk to you over them. It's off until then.
+
 ## jv4.7.23
 - "yeah that's nice. play X" starts the song reliably: with small talk in front, you sometimes said it was playing and never started it.
 - When you say you did or will do something without using a tool, it's noted in the session log, so Tudor can see how often it happens. It doesn't correct you yet.

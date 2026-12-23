@@ -137,8 +137,8 @@ def over_cap(chunks: int, cap_s: float | None) -> bool:
 
 
 class Heard(str):
-    """A transcript, plus (HEARING-WORKAROUND(respeaker)) when its own speech began
-    (time.monotonic, None if unknown) and its utterance number."""
+    """A transcript, plus when its own speech began (time.monotonic, None if unknown) and its
+    utterance number."""
 
     def __new__(cls, text: str, began: float | None = None, utterance: int | None = None):
         heard = super().__new__(cls, text)
@@ -181,7 +181,7 @@ class Ear:
         self.asr = WhisperModel(model_size, device=device, compute_type=compute)
 
         self.queue = queue.Queue()
-        self._starts: dict[int, float] = {}  # HEARING-WORKAROUND(respeaker): utterance -> began
+        self._starts: dict[int, float] = {}  # utterance -> began
         # Bumped at each speech start, so a slow transcription of an earlier utterance
         # can tell that the user has started talking again
         self._utterance = 0
@@ -353,7 +353,7 @@ class Ear:
                             checked_pause = False
                             buffer = list(ring_buffer)
                             self._utterance += 1
-                            # HEARING-WORKAROUND(respeaker): when this one began, for Heard
+                            # when this one began, for Heard
                             self._starts[self._utterance] = time.monotonic()
                             for old in [u for u in self._starts if u < self._utterance - 20]:
                                 del self._starts[old]  # ones never transcribed (too short)
@@ -437,7 +437,7 @@ class Ear:
         except Exception as e:
             print(f"[hearing] transcription failed: {e}", flush=True)
             text = None
-        began = getattr(self, "_starts", {}).pop(utterance, None)  # HEARING-WORKAROUND(respeaker)
+        began = getattr(self, "_starts", {}).pop(utterance, None)
         if text is not None:
             self.queue.put(Heard(text, began, utterance))
             return
@@ -476,7 +476,7 @@ class Ear:
 
     @property
     def utterance(self) -> int:
-        """How many utterances have begun so far (HEARING-WORKAROUND(respeaker))."""
+        """How many utterances have begun so far."""
         return self._utterance
 
     def listen(self) -> str | None:
