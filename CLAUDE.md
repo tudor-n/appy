@@ -25,6 +25,9 @@ tagged `HEARING-WORKAROUND(respeaker)`.
 `playlists.py` and `radio.py` (playlists, Appy Radio), `autodj.py` (keeps songs lined up),
 `note.py` (the `music` memory note, Dislike lines), `discovery.py` (new songs), `history.py`.
 `dj.py` wires them into the music tools.
+The auto-DJ's songs never reach the conversation: `tools.song_note` looks the song up for a turn
+that talks about the one playing without naming it, as that turn's `hint` (`main.py` and `lite.py`).
+It only looks. A remark it missed goes in `tests/test_song_note.py`'s `ABOUT_IT` first.
 
 ## Claims without a call
 

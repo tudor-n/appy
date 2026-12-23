@@ -256,6 +256,17 @@ class ActiveTests(LiteCase):
                 self.run_for(1)
             self.assertEqual(self.client.calls[before].get("tool_choice") == "required", forced, reply)
 
+    def test_a_remark_about_the_song_playing_gets_the_song(self):
+        self.role()
+        now = {"state": "playing", "title": "Paper Comets", "artist": "Mira Vale"}
+        tools.set_dj(SimpleNamespace(music_control=lambda action: json.dumps(now), riff_state=lambda: "playing"))
+        for text, told in (("that's my jam", True), ("how tall is a giraffe", False)):
+            self.type(text)
+            self.run_for(1)
+            sent = self.client.calls[-1]
+            self.assertEqual("Paper Comets by Mira Vale" in sent["messages"][-1]["content"], told, text)
+            self.assertNotEqual(sent.get("tool_choice"), "required")
+
     def test_he_never_pretends_to_play_music(self):
         self.role()
         for text in ("play my liked songs", "play some music", "play Creep by Radiohead"):

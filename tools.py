@@ -2883,6 +2883,50 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     return desk_spec_call(text)
 
 
+# A remark about the song playing that doesn't name it ("that's my jam", "this slaps", "love this
+# song"). The auto-DJ's songs never reach the conversation, so without song_note the model names an
+# older one or makes one up. "Track" and a bare "jam" only in praise: a PCB has tracks, a printer
+# jams. "That song by ..." / "that song you ..." is another song
+_PRAISE_END = r"(?=\s*(?:[,.!?\u2026]|$|(?:h?appy|man|bro|dude|though|right|lol)\b))"
+_SONG_REMARK = re.compile(
+    r"\b(?:this|the)\s+(?:song|tune)\b(?!\s+(?:by|from|called|named|you|i|we)\b)"
+    r"|\bthat\s+(?:song|tune)\b(?!\s+(?:by|from|called|named|you|i|we)\b)"
+    r"|\bthis\s+(?:band|singer|artist|album|solo|chorus|riff)\b|\bthat\s+(?:solo|chorus|riff)\b"
+    r"|\b(?:this|that|it)(?:'?s|\s+is)\s+(?:(?:such|really|totally|absolutely|still)\s+)*"
+    r"(?:my\s+(?:(?:absolute|favou?rite)\s+)?(?:jam|song|tune|track|anthem)"
+    r"|an?\s+(?:(?:absolute|total|real|certified|great|good|nice)\s+)*(?:banger|bop|tune|song|anthem))" + _PRAISE_END +
+    r"|\bthis\s+(?:one\s+)?(?:(?:really|always|absolutely|still)\s+)?"
+    r"(?:slaps|bangs|goes\s+(?:so\s+)?hard)" + _PRAISE_END +
+    r"|\b(?:what\s+an?\s+(?:\w+\s+)?|(?:great|good|nice|awesome|sick|love\s+this|like\s+this)\s+)"
+    r"(?:song|tune|track|banger)" + _PRAISE_END +
+    r"|\bwho(?:'?s|\s+is)\s+(?:this|that)\s+by\b|\bwho\s+sings\s+(?:this|that|it)\b",
+    re.IGNORECASE)
+# Forced, these act on the song playing or name it in their result
+MUSIC_CALLS = frozenset({"play_music", "music_control", "music_dislike", "music_playlist"})
+
+
+def song_note(user_text: str, force: ForcedCall | None = None) -> str:
+    """The hint for a turn that talks about the song playing without naming it: its title and
+    artist, looked up now. "" for any other turn, with nothing playing, and when `force` is a
+    music tool. Given along rather than a forced music_control: it can only look, never change
+    the music. Agent.run_turn takes a hint out of the history again: the song goes stale."""
+    if _dj is None or (force and force.name in MUSIC_CALLS):
+        return ""
+    if not _SONG_REMARK.search(user_text.replace("\u2019", "'")):
+        return ""
+    try:
+        now = json.loads(_dj.music_control("now_playing"))
+    except Exception as exc:  # never lets the music break a turn
+        print(f"[music] couldn't look at the song playing: {type(exc).__name__}: {exc}", flush=True)
+        return ""
+    if now.get("state") != "playing" or not now.get("title"):
+        return ""
+    song = f"{now['title']} by {now['artist']}" if now.get("artist") else now["title"]
+    return (f"[Playing right now, looked up for you (Tudor didn't say it): {song}. If he means the song "
+            "that's on, it's this one, not an earlier one. A remark about it is no request: leave the "
+            "music as it is unless he asks.]")
+
+
 # "leds off", "can you turn the lamp on?": the whole message, on or off and nothing else. With the
 # wrong history Gemma says it's done and calls nothing (live 22 Dec 2026). Anything more ("in 10
 # minutes", "red", "and the lamp"), "lights off" (which ones?) and other outlets are the model's

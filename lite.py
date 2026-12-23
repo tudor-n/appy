@@ -588,6 +588,8 @@ class Lite:
                 return
             if music or ABOUT_MUSIC.search(text):
                 hint = "\n".join(part for part in (hint, NO_MUSIC_HINT) if part)
+        if song := tools.song_note(text, force):  # "that's my jam": which one is on
+            hint = "\n".join(part for part in (hint, song) if part)
         self.agent.run_turn(text, hint=hint, stamp=self._stamp(), effort=self.effort, force=force)
         self._goodbye(text)  # before the compaction: that can take a while
         self._compact()
