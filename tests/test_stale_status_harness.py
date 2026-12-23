@@ -598,7 +598,7 @@ class RunTests(unittest.TestCase):
         self.run_it(rows, *part)
         self.assertEqual(self.header["commit"], git(self.now, "rev-parse", "HEAD"))
         self.assertEqual((self.header["arm"], self.header["model"], self.header["temperature"],
-                          self.header["features"]), ("base", "fake", 0.1, []))
+                          self.header["features"]), ("base", "fake", 0.1, ["news"]))
         self.run_it(rows, *part, MODEL="other", refused="another model")
         self.run_it(rows, *part, TEMPERATURE="0.9", refused="another temperature")
         self.run_it([reply("a#1", "hello")], *part, refused="another dataset")
