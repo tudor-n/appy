@@ -69,6 +69,7 @@ from robots import Robots
 from robots.router import FOLLOW_UP_S, stop_target
 from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
+from ring import Ring
 from spotify import Spotify
 from spotify_auth import TokenStore
 from session_log import SessionLogger, default_logs_dir
@@ -587,6 +588,9 @@ def main():
     hearing_workaround.cancelling = echo_cancel.active  # HEARING-WORKAROUND(respeaker)
     atexit.register(echo_cancel.stop)  # also when he ends before the main loop's finally
     echo_cancel.start()
+    led_ring = Ring()  # the ReSpeaker's LEDs follow the voice (APPY_RING, ring.py)
+    atexit.register(led_ring.stop)
+    led_ring.start()
 
     def load_music_names():
         """Teach Whisper the names in Tudor's library ("Kiss" was heard as "give me a
@@ -1284,6 +1288,7 @@ def main():
                 print(f"[activity] couldn't stop: {type(exc).__name__}: {exc}")
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
         echo_cancel.stop()
+        led_ring.stop()
         if alarms:
             alarms.stop()
         devices_stop.set()
