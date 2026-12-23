@@ -15,6 +15,8 @@ import threading
 import time
 from typing import Callable
 
+from speech_text import speakable
+
 MODES = ("off", "copy", "board")
 CHECK_S = 2.0  # how often to look whether it's still in place
 PACTL_TIMEOUT_S = 2.0
@@ -22,7 +24,9 @@ LATENCY_MS = 20
 MARKER = "appy-echo"  # the copy's stream name: how a crashed Appy's is told from anybody else's
 
 OWN_VOICE_MIN_WORDS = 3  # shorter ("stop", "Dummy, wave") is never taken for his own voice
-OWN_VOICE_AFTER_S = 3.0  # a line begun this soon after his turn may still be him
+OWN_VOICE_AFTER_S = 0.5  # a line begun this soon after his last sound may still be him; one begun
+# later is Tudor, answering an offer in its own words ("Stop the music.")
+STOP_MAX_WORDS = 10  # a stop said among Appy's words is at most this long
 
 
 def _sinks(sinks: str) -> dict[str, str]:
@@ -213,8 +217,37 @@ class EchoCancel:
 
 
 # ---------- his own voice ----------
+_AMPM = re.compile(r"(?<![a-z])([ap])\.\s?m\b\.?", re.I)  # p.m. -> pm
+_DOT_TIME = re.compile(r"\b(\d{1,2})\.([0-5]\d)(?=\s?[ap]m\b)", re.I)  # 4.10pm -> 4:10pm
+_POINT = re.compile(r"(\d) point((?: \d)+)\b")  # speakable's "2 point 2 5" -> 2 25
+_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+         "fifteen sixteen seventeen eighteen nineteen").split()
+_NUMBERS = {word: n for n, word in enumerate(_ONES)}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50}
+
+
 def _words(text: str) -> list[str]:
-    return re.findall(r"[\w']+", text.replace("\u2019", "'").lower())
+    """The words to compare, the same for what the speaker was given (speech_text.speakable) and
+    for how Whisper writes it: "4.10 p.m." and "four ten pm" are both 4, 10, pm."""
+    text = _AMPM.sub(r"\1m", text.replace("\u2019", "'"))
+    text = speakable(_DOT_TIME.sub(r"\1:\2", text)).lower()
+    text = _POINT.sub(lambda m: f"{m[1]} {m[2].replace(' ', '')}", text)
+    text = text.replace("%", " percent ").replace("per cent", "percent").replace("\u00b0", " degrees ")
+    words: list[str] = []
+    after_tens = False  # "twenty one" is one number
+    for word in re.findall(r"\d+|[^\W\d](?:[^\W\d]|')*", text):
+        number = int(word) if word.isdecimal() else _NUMBERS.get(word, _TENS.get(word))
+        if number is None:
+            words.append(word)
+        elif after_tens and word in _ONES[1:10]:
+            words[-1] = str(int(words[-1]) + number)
+        else:
+            words.append(str(number))
+        after_tens = word in _TENS
+    # "4 oh 5" is how speakable has 4:05 said; "2 point 5" when Whisper spells it out
+    return [w for i, w in enumerate(words)
+            if not (w in ("oh", "point") and 0 < i < len(words) - 1
+                    and words[i - 1].isdecimal() and words[i + 1].isdecimal())]
 
 
 def _in_order(a: list[str], b: list[str]) -> int:
@@ -228,38 +261,99 @@ def _in_order(a: list[str], b: list[str]) -> int:
     return row[-1]
 
 
+def _matched(heard: list[str], spoken: list[str], width: int) -> int:
+    """The most words of `heard` found, in order, in one run of `width` words of `spoken`."""
+    known = set(heard)
+    return max((_in_order(heard, spoken[i:i + width]) for i, word in enumerate(spoken) if word in known),
+               default=0)
+
+
+def _width(heard: list[str]) -> int:
+    return len(heard) + len(heard) // 5  # some words of the run may be missing from `heard`
+
+
 def own_voice(heard: str, spoken: str) -> bool:
     """Is `heard` what Appy just said (`spoken`), and not Tudor? At least 3 words, 80 % of them
     in one run of it, in order: Whisper gets a word or two of it differently."""
-    heard, spoken = _words(heard), _words(spoken)
-    if len(heard) < OWN_VOICE_MIN_WORDS:
+    if sum(any(c.isalnum() for c in word) for word in heard.split()) < OWN_VOICE_MIN_WORDS:
         return False
-    slack = len(heard) // 5  # words that may be missing from either
-    firsts = set(heard[:slack + 1])  # a run starts with one of these
-    return any(5 * _in_order(heard, spoken[i:i + len(heard) + slack]) >= 4 * len(heard)
-               for i, word in enumerate(spoken) if word in firsts)
+    words = _words(heard)
+    return 5 * _matched(words, _words(spoken), _width(words)) >= 4 * len(words) > 0
+
+
+def stop_in(heard: str, spoken: str, is_stop: Callable[[str], object]) -> str | None:
+    """Tudor's stop in a line that is otherwise Appy's own voice ("The print is done. Dummy,
+    stop!"), or None. A stop Appy said himself, there in `spoken`, isn't one."""
+    raw = heard.split()
+    runs = [(i, j) for i in range(len(raw)) for j in range(i + 1, min(i + STOP_MAX_WORDS, len(raw)) + 1)
+            if is_stop(" ".join(raw[i:j]))]
+    if not spoken or not runs:
+        return None
+    his = _words(spoken)
+    width = _width(_words(heard))
+    his_text = f" {' '.join(his)} "
+
+    def without(run) -> str:
+        return " ".join(raw[:run[0]] + raw[run[1]:])
+
+    def tudors(run) -> bool:  # Appy's has the two words before or after it that he said there
+        i, j = run
+        before, stop, after = (_words(" ".join(part)) for part in (raw[:i], raw[i:j], raw[j:]))
+        return not any(len(side) == 2 and f" {' '.join(said)} " in his_text
+                       for side, said in ((before[-2:], before[-2:] + stop), (after[:2], stop + after[:2])))
+
+    # the stop words themselves: the runs with no shorter one inside
+    cores = [(i, j) for i, j in runs
+             if not any((a, b) != (i, j) and i <= a and b <= j for a, b in runs)]
+    cores = [core for core in cores if tudors(core)]
+    best = None
+    for i, j in runs:
+        if not any(i <= a and b <= j for a, b in cores) or not own_voice(rest := without((i, j)), spoken):
+            continue
+        words = _words(rest)
+        if j < len(raw) and raw[j - 1][-1] not in ".!?":  # "stop the" + "music": he said more
+            shorter = _words(" ".join(raw[:i] + raw[j + 1:]))
+            if _matched(words, his, width) - _matched(shorter, his, width) < len(words) - len(shorter):
+                continue
+        # what's left over is all Appy's, and no more of it than needed goes to the stop
+        score = (len(words) - _matched(words, his, _width(words)), j - i)
+        if best is None or score < best[0]:
+            best = (score, " ".join(raw[i:j]))
+    return best and best[1]
 
 
 class Said:
-    """What Appy was given to say lately, for own_voice."""
+    """What Appy says while his own mic is open, for own_voice."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, hearing: Callable[[], bool], clock: Callable[[], float] = time.monotonic):
+        """`hearing()`: is the ear open right now, as he talks?"""
+        self._hearing = hearing
         self._clock = clock
         self._lock = threading.Lock()
         self._lines: list[tuple[str, float]] = []  # (text, until when it may be heard)
+        self._spans: list[tuple[float, float]] = []  # when he was talking with the ear open
 
     def add(self, text: str) -> None:
+        """He's been given `text` to say (Speaker's on_text)."""
         with self._lock:
-            self._lines.append((text, math.inf))  # while his turn runs
+            self._lines.append((text, math.inf))
 
-    def turn_done(self) -> None:
-        now = self._clock()
+    def audio(self, state: str) -> None:
+        """The speaker's state (Speaker's on_audio)."""
+        now, hearing = self._clock(), self._hearing()
         with self._lock:
-            self._lines = [(text, min(until, now + OWN_VOICE_AFTER_S)) for text, until in self._lines
-                           if until > now - 60]
+            if state == "playing" and hearing:
+                self._spans.append((now, math.inf))
+            elif state == "silent":
+                end = now + (OWN_VOICE_AFTER_S if hearing else 0)
+                self._spans = [(a, min(b, end)) for a, b in self._spans if b > now - 60]
+                self._lines = [(text, min(until, end)) for text, until in self._lines if until > now - 60]
 
-    def near(self, at: float | None) -> str:
-        """All that a line begun at `at` (None: just now) may be repeating."""
-        at = self._clock() if at is None else at
+    def near(self, began: float | None) -> str:
+        """All that a line begun at `began` (None: just now) may be repeating: "" if he wasn't
+        talking then, or the ear was shut."""
+        began = self._clock() if began is None else began
         with self._lock:
-            return " ".join(text for text, until in self._lines if until >= at)
+            if not any(a <= began <= b for a, b in self._spans):
+                return ""
+            return " ".join(text for text, until in self._lines if until >= began)

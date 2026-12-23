@@ -155,6 +155,7 @@ class Ear:
     # Whether the mic hears Tudor and not Appy himself (main sets it: EchoCancel.active)
     open_while = staticmethod(lambda: False)
     left_open = False  # this turn of Appy's began with the ear open
+    stayed_open = False  # the same, kept until the next turn
     _gate = threading.Lock()  # pause, resume and an open turn's shutting
 
     def __init__(self, on_speech_start=None, on_speech_discarded=None, utterance_cap=None):
@@ -231,7 +232,7 @@ class Ear:
     def pause(self):
         """A turn of Appy's starts: shut until resume(), or stay open while open_while()."""
         with self._gate:
-            self.left_open = self.open_while()
+            self.left_open = self.stayed_open = self.open_while()
             if not self.left_open:
                 self._deaf_until = math.inf
 
@@ -242,6 +243,11 @@ class Ear:
             if not self.left_open or self._deaf_until == math.inf:
                 self._deaf_until = (time.monotonic() if now is None else now) + grace
             self.left_open = False
+
+    @property
+    def hears_appy(self) -> bool:
+        """In a turn of Appy's (or just after): is the ear open, and was it throughout?"""
+        return self.stayed_open and time.monotonic() >= self._deaf_until
 
     def is_deaf(self, now: float | None = None) -> bool:
         if self.left_open:
@@ -322,7 +328,7 @@ class Ear:
                 self._heard_at = time.monotonic()
                 if self.is_deaf():
                     ring_buffer.clear()  # no pre-roll from before the pause
-                    if self.speaking and self.left_open and self.on_speech_discarded:
+                    if self.speaking and self.stayed_open and self.on_speech_discarded:
                         self.on_speech_discarded()  # cut off mid-turn: no new turn resets the UI
                     self.speaking = False
                     speech_chunks = 0

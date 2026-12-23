@@ -132,11 +132,17 @@ class SelfHearingTests(unittest.TestCase):
         ear.resume(grace=0.3, now=100.0)
         self.assertFalse(ear.is_deaf(now=100.1))  # he was never shut: no grace either
         self.assertFalse(ear.left_open)
+        self.assertTrue(ear.stayed_open)  # until the next turn says otherwise
+        ear.open_while = lambda: False
+        ear.pause()
+        self.assertFalse(ear.stayed_open)
 
     def test_cancelling_lost_mid_turn_shuts_it_until_the_end(self):
         ear = self.open_turn()
+        self.assertTrue(ear.hears_appy)
         self.cancelled = False
         self.assertTrue(ear.is_deaf(now=50.0))
+        self.assertFalse(ear.hears_appy)
         self.cancelled = True
         self.assertTrue(ear.is_deaf(now=60.0))
         self.assertTrue(ear.left_open)

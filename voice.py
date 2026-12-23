@@ -101,17 +101,17 @@ class Speaker:
 
     def play(self, samples, text: str = "") -> None:
         """Audio from render() (of `text`), straight to the speakers."""
+        self._activity.add()
         if text and self.on_text:
             self.on_text(text)
-        self._activity.add()
         self.audio_queue.put(samples)
 
     def speak(self, text: str):
         clean = speakable(text.strip())
         if clean:
+            self._activity.add()
             if self.on_text:
                 self.on_text(clean)
-            self._activity.add()
             self.speech_queue.put(clean)
 
     def wait(self):

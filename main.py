@@ -47,7 +47,7 @@ from whiteboard.read import MAX_TOKENS as WHITEBOARD_MAX_TOKENS
 from agent import Agent, model_client
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
-from echo import EchoCancel, Said, own_voice
+from echo import EchoCancel, Said, own_voice, stop_in
 from player import BackgroundPlayer
 from hearing import Ear, Heard
 from memory_client import MemoryClient, system_prompt
@@ -66,7 +66,7 @@ from printer import Printer
 from printer_news import PrinterNews
 import robots as robots_pkg
 from robots import Robots
-from robots.router import FOLLOW_UP_S
+from robots.router import FOLLOW_UP_S, stop_target
 from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
 from spotify import Spotify
@@ -176,6 +176,49 @@ def listen_for_him(show, end, begun, seconds: float) -> threading.Timer:
     timer.daemon = True
     timer.start()
     return timer
+
+
+def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
+    """A line from Appy's mic, the moment it's heard: what to queue, or None if it was only his
+    own voice. A stop for the robots goes out here (`heard_now`, Robots.heard_now), and is never
+    taken for his voice; one said among his words is all that's queued of the line."""
+    if heard_now(spoken, "voice"):
+        return spoken
+    began = getattr(spoken, "began", None)
+    said = own_words.near(began)
+    if stop := stop_in(spoken, said, stop_target):
+        heard_now(stop, "voice")
+        return Heard(stop, began, getattr(spoken, "utterance", None))
+    if own_voice(spoken, said):
+        print("[hearing] that was me", flush=True)
+        return None
+    return spoken
+
+
+class OverHim:
+    """What Tudor says over Appy's turn, the ear being open: until it's taken off the queue or
+    thrown away, that turn's end neither brings the music up nor tells anybody he's quiet."""
+
+    def __init__(self, ear, release, quiet):
+        """`release()` lets the music back up from Tudor's hold; `quiet()`: the turn is over."""
+        self.ear, self.release, self.quiet = ear, release, quiet
+        self.done = 0  # the newest utterance taken or thrown away
+
+    def settled(self, count: int | None) -> None:
+        self.done = max(self.done, count or 0)
+
+    def talking(self) -> bool:
+        return self.ear.stayed_open and self.ear.utterance > self.done
+
+    def release_user(self) -> None:
+        if not self.talking():
+            self.release()
+
+    def turn_over(self) -> None:
+        if not self.ear.stayed_open:  # the turn cut off whatever he was saying
+            self.settled(self.ear.utterance)
+        if not self.talking():
+            self.quiet()
 
 
 def his_next_waits(turn_queue: queue.Queue, *also: str) -> bool:
@@ -373,10 +416,7 @@ def main():
         if claude_box["news"]:
             claude_box["news"].turn_started()
 
-    own_words = Said()  # what Appy says, to tell what the mic hears of it from Tudor
-
     def turn_done():
-        own_words.turn_done()
         presence.turn_done()
         if news:
             news.turn_done()
@@ -419,13 +459,17 @@ def main():
     print(f"[music] Riff + background player via MPRIS; Spotify "
           f"{'on' if spotify else 'off (SPOTIFY_CLIENT_ID not set)'}")
 
+    # what Appy says, to tell what the mic hears of it from Tudor
+    own_words = Said(lambda: ear.hears_appy)
+
     def on_audio(state: str):
+        own_words.audio(state)
         status.set_audio(state)
         if state == "silent":
             ducker.release("appy")
         else:
             ducker.hold("appy")
-            ducker.release("user")  # Tudor's done: his music comes back up to "softer"
+            over_him.release_user()  # Tudor's done: his music comes back up to "softer"
 
     speaker = Speaker(on_audio=on_audio, on_text=own_words.add)
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
@@ -442,6 +486,7 @@ def main():
 
     def on_speech_discarded():
         talking["since"] = None
+        over_him.settled(ear.utterance)
         if not ear.left_open:  # else it was during a turn of Appy's, which isn't done yet
             turn_done()
         status.speech_discarded()
@@ -532,6 +577,7 @@ def main():
     ear = Ear(on_speech_start=on_speech_start, on_speech_discarded=on_speech_discarded,
               # HEARING-WORKAROUND(respeaker): cap turns while the mic hears music
               utterance_cap=lambda: hearing_workaround.utterance_cap(music))
+    over_him = OverHim(ear, release=lambda: ducker.release("user"), quiet=turn_done)
     robots.one_ear = ear.on_respeaker  # while it hears the room, Dummy's own mic can rest
     ear.start()
     # The ReSpeaker gets what the speakers play, to cancel it (APPY_ECHO_CANCEL, echo.py): while
@@ -856,18 +902,17 @@ def main():
             if spoken is None:
                 turn_queue.put(("quit", ""))
                 break
-            if echo_cancel.on and own_voice(spoken, own_words.near(getattr(spoken, "began", None))):
-                print("[hearing] that was me", flush=True)
-                if getattr(spoken, "utterance", None) == ear.utterance:  # nobody's talking since
-                    on_speech_discarded()
-                continue
             if spoken:  # HEARING-WORKAROUND(respeaker): with when that speech began
                 # a stop for the robots goes out now, not behind a turn or the music filter
-                robots.heard_now(spoken, "voice")
+                count = getattr(spoken, "utterance", None)
+                if (spoken := sort_heard(spoken, own_words, robots.heard_now)) is None:
+                    if count == ear.utterance:  # nobody has started talking since
+                        on_speech_discarded()
+                    continue
                 if isinstance(spoken, Heard):  # when it was heard, for the two-ear dedupe
                     spoken.queued = time.monotonic()
                 turn_queue.put(("voice", spoken, getattr(spoken, "began", None),
-                                getattr(spoken, "utterance", None)))
+                                count))
 
     def say_ready(user_text: str, line: str, expression: str, source: str):
         """Say a line made in code (no model round), and keep it in the history."""
@@ -893,8 +938,8 @@ def main():
             status.set_phase("idle")
             ear.resume(grace=ECHO_GRACE_S)
             robots.turn_done()
-            ducker.release("user")
-            turn_done()
+            over_him.release_user()
+            over_him.turn_over()
 
     threading.Thread(target=_voice_forwarder, daemon=True).start()
     # Pre-heat the LLM server's KV cache in the background; the first turn waits for it
@@ -1005,7 +1050,7 @@ def main():
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
                     robots.turn_done()
-                    turn_done()
+                    over_him.turn_over()
                 if not his_next_waits(turn_queue, "presence"):  # a hello waiting: he's back already
                     farewell.tell_board(lab_hub, "left")
                 continue
@@ -1090,7 +1135,7 @@ def main():
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
                     robots.turn_done(agent.last_reply() if said else "")
-                    turn_done()  # the remark rules keep quiet for a minute after any turn
+                    over_him.turn_over()  # the remark rules keep quiet for a minute after any turn
                     if source in REMARK_LIKE:  # with his line: a yes to it does what it offered
                         presence.remark_result(said, agent.last_reply() if said else "")
                     elif source == "printer" and news:
@@ -1116,6 +1161,7 @@ def main():
             if source == "dummy_ear":  # Dummy's mic: queued as (text, when it came in)
                 heard_at, heard_meta = (heard_meta[0] if heard_meta else None), []
             began, count = heard_meta if heard_meta else (None, None)
+            over_him.settled(count)
             focus = tools.current_mode() == "focus"
             verdict = hearing_workaround.judge(
                 "voice" if source == "dummy_ear" else source, music, user_input or "",
@@ -1212,8 +1258,8 @@ def main():
             finally:
                 ear.resume(grace=ECHO_GRACE_S)
                 robots.turn_done(agent.last_reply())  # a dig at Dummy goes to him (robots/banter.py)
-                ducker.release("user")  # Tudor's turn is over; Appy's voice holds its own
-                turn_done()
+                over_him.release_user()  # Tudor's turn is over; Appy's voice holds its own
+                over_him.turn_over()
             # A goodbye answered: the board goes to sleep. Not a line that may be the music's
             # (verdict), nor when he already said more
             if (not dummys_ear and verdict == "ok" and agent.last_turn_ok and agent.last_reply()

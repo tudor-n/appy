@@ -358,25 +358,89 @@ class OwnVoiceTests(unittest.TestCase):
         self.assertFalse(own_voice("play some jazz", ""))
         self.assertFalse(own_voice("", reply))
 
-    def test_said_this_turn_or_just_before(self):
-        now = [100.0]
-        said = Said(lambda: now[0])
-        self.assertEqual(said.near(None), "")
-        said.add("It's ten past four.")
-        said.add("Anything else, sir?")
-        now[0] = 150.0  # a long turn: all of it counts
-        self.assertEqual(said.near(None), "It's ten past four. Anything else, sir?")
-        said.turn_done()
-        now[0] = 160.0  # transcribed late: it counts from when it was begun
-        self.assertIn("ten past four", said.near(152.9))
-        self.assertEqual(said.near(153.1), "")
+    def test_times_and_numbers_however_whisper_writes_them(self):
+        from speech_text import speakable
+        for reply, heard in [
+                ("It's 4:10 PM, sir.", ["It's 4.10pm, sir.", "It's 4:10 p.m., sir.", "It's 4:10 PM sir",
+                                        "It's 4.10 p.m. sir.", "It's four ten pm, sir."]),
+                ("It's ten past four, sir.", ["It's 10 past 4, sir.", "It's ten past four sir"]),
+                ("It's 16:05, sir.", ["It's 16:05, sir.", "It's 16.05, sir."]),
+                ("It's 21\u00b0C outside.", ["It's 21 degrees Celsius outside.", "It's 21\u00b0C outside",
+                                         "It's twenty-one degrees Celsius outside"]),
+                ("The print is at 45%.", ["The print is at 45 percent.", "The print is at forty-five per cent",
+                                          "Print is at 45%"]),
+                ("It's 2.5 cm.", ["It's 2.5 centimeters.", "It's two point five centimeters"]),
+                ("Fifi is asleep, Tudor.", ["Fifi is asleep, Tudor."])]:
+            for line in heard:
+                self.assertTrue(own_voice(line, speakable(reply)), line)
+
+    def test_short_is_by_the_words_as_heard(self):
+        for line in ["4.10pm", "4:10 p.m.", "21\u00b0C, sir", "forty-five percent"]:
+            self.assertFalse(own_voice(line, "It's 4 10 pm, sir, 21 degrees Celsius, sir, and 45%."), line)
+
+    def test_a_stop_among_his_own_words(self):
+        from robots.router import stop_target
+        reply = "The print is done in ten minutes, and the bed is cooling. I can make Dummy stop, sir."
+        for heard, stop in [
+                ("The print is done in ten minutes, and the bed is cooling. Dummy, stop!", "Dummy, stop!"),
+                ("The print is done. Dummy, stop!", "Dummy, stop!"),
+                ("Stop! The print is done in 10 minutes", "Stop!"),
+                ("the print is done in stop it 10 minutes and the bed", "stop it"),
+                ("Bed is cooling. I can make Dummy stop, sir. Dummy, stop!", "Dummy, stop!"),
+                # Appy's own "stop", not Tudor's
+                ("and the bed is cooling. I can make Dummy stop, sir.", None),
+                ("The bed is cooling. I can make Dummy stop it, sir.", None),
+                ("The print is done in ten minutes", None),
+                ("The print is done. Stop the music.", None),  # not a stop for the robots
+                ("what about the bus stop tomorrow", None)]:
+            self.assertEqual(echo.stop_in(heard, reply, stop_target), stop, heard)
+        self.assertIsNone(echo.stop_in("the print is done dummy stop", "", stop_target))
+        # he goes on to say it himself, but hasn't yet
+        self.assertEqual(echo.stop_in("the arm is parked by the window dummy stop now please",
+                                      "The arm is parked by the window. I can make Dummy stop.", stop_target),
+                         "dummy stop now please")
+
+    def test_only_a_line_begun_while_he_was_heard(self):
+        now, open_ear = [100.0], [True]
+        said = Said(lambda: open_ear[0], lambda: now[0])
+        said.add("Shall I stop the music?")
+        said.audio("queued")
+        self.assertEqual(said.near(100.0), "")  # nothing out of the speakers yet
+        now[0] = 101.0
+        said.audio("playing")
+        now[0] = 103.0
+        said.add("Or just skip it?")
+        self.assertEqual(said.near(102.0), "Shall I stop the music? Or just skip it?")
+        self.assertEqual(said.near(None), "Shall I stop the music? Or just skip it?")
+        said.audio("silent")
+        now[0] = 110.0  # transcribed late: it counts from when it was begun
+        self.assertIn("skip it", said.near(103.4))
+        self.assertEqual(said.near(104.0), "")
+        self.assertEqual(said.near(100.5), "")
         self.assertEqual(said.near(None), "")
         said.add("Next one.")
-        self.assertEqual(said.near(160.0), "Next one.")
-        self.assertEqual(said.near(152.0), "It's ten past four. Anything else, sir? Next one.")
+        said.audio("playing")
+        self.assertEqual(said.near(110.0), "Next one.")
         now[0] = 1000.0
-        said.turn_done()
-        self.assertEqual(said.near(152.0), "Next one.")  # the old ones are forgotten
+        said.audio("silent")
+        self.assertEqual(said.near(103.0), "")  # forgotten
+
+    def test_with_the_ear_shut_nothing_is_his(self):
+        now, open_ear = [100.0], [False]
+        said = Said(lambda: open_ear[0], lambda: now[0])
+        said.add("Shall I stop the music?")
+        said.audio("playing")
+        now[0] = 102.0
+        said.audio("silent")
+        self.assertEqual((said.near(101.0), said.near(102.4)), ("", ""))
+        open_ear[0] = True  # shut halfway: what was heard before that counts, and no tail
+        said.add("Or skip the music?")
+        said.audio("playing")
+        now[0] = 104.0
+        open_ear[0] = False
+        said.audio("silent")
+        self.assertIn("music", said.near(103.0))
+        self.assertEqual(said.near(104.2), "")
 
     def test_the_speaker_says_what_its_given(self):
         import queue
@@ -407,10 +471,101 @@ class WiringTests(unittest.TestCase):
         final = src[src.rindex("    finally:\n"):]
         self.assertLess(final.index("echo_cancel.stop()"), final.index("log.end("))
 
-    def test_his_own_voice_goes_nowhere(self):
-        body = self.src[self.src.index("def _voice_forwarder"):self.src.index("def say_ready")]
-        self.assertLess(body.index("own_voice("), body.index("robots.heard_now("))
-        self.assertIn("echo_cancel.on and", body)
+    def test_every_turn_ending_and_his_voice_starting_mind_tudor(self):
+        src = self.src
+        self.assertEqual(src.count("over_him.turn_over()"), 4)
+        self.assertEqual(src.count("ear.resume(grace="), 4)
+        self.assertEqual(src.count("over_him.release_user()"), 3)  # on_audio, say_ready, his turn
+        self.assertEqual(src.count("over_him.settled(count)"), 1)
+
+
+class ForwarderTests(unittest.TestCase):
+    """main.sort_heard: what the ear's line becomes before it's queued."""
+
+    def sort(self, text, reply, began=102.0, spoke=(100.0, 105.0), open_ear=True):
+        import main
+        from hearing import Heard
+        from robots.router import stop_target
+        now = [spoke[0]]
+        said = Said(lambda: open_ear, lambda: now[0])
+        said.add(reply)
+        said.audio("playing")
+        now[0] = spoke[1]
+        said.audio("silent")
+        now[0] = began + 2
+        self.stops = []
+
+        def heard_now(line, source):
+            self.assertEqual(source, "voice")
+            if stop_target(line):
+                self.stops.append(line)
+            return bool(stop_target(line))
+        with contextlib.redirect_stdout(io.StringIO()):
+            return main.sort_heard(Heard(text, began, 7), said, heard_now)
+
+    def test_a_stop_is_never_his_own_voice(self):
+        for text, reply in [("Dummy, stop moving.", "Shall I make Dummy stop moving?"),
+                            ("Stop the arm.", "I can stop the arm if you like.")]:
+            self.assertEqual(self.sort(text, reply), text)
+            self.assertEqual(self.stops, [text])
+
+    def test_a_stop_after_his_words_goes_out_and_on_alone(self):
+        line = self.sort("The print is done in ten minutes, and the bed is cooling. Dummy, stop!",
+                         "The print is done in ten minutes, and the bed is cooling.")
+        self.assertEqual((line, line.began, line.utterance), ("Dummy, stop!", 102.0, 7))
+        self.assertEqual(self.stops, ["Dummy, stop!"])
+
+    def test_his_own_words_go_nowhere(self):
+        self.assertIsNone(self.sort("It's 4.10pm, sir.", "It's 4 10 pm, sir."))
+        self.assertEqual(self.sort("what about tomorrow", "It's 4 10 pm, sir."), "what about tomorrow")
+
+    def test_answering_with_his_words_gets_through(self):
+        offer = "Shall I stop the music?"
+        self.assertIsNone(self.sort("Stop the music.", offer))  # begun as he said it
+        for open_ear in (True, False):  # False: the board is missing
+            self.assertEqual(self.sort("Stop the music.", offer, began=106.0, open_ear=open_ear),
+                             "Stop the music.")
+
+
+class OverHimTests(unittest.TestCase):
+    """main.OverHim: a turn of Appy's ends while Tudor is mid-sentence."""
+
+    def setUp(self):
+        import main
+        self.calls = []
+        self.ear = SimpleNamespace(stayed_open=True, utterance=3)
+        self.over = main.OverHim(self.ear, lambda: self.calls.append("music"),
+                                 lambda: self.calls.append("quiet"))
+        self.over.settled(3)
+
+    def test_nobody_talking(self):
+        self.over.release_user()
+        self.over.turn_over()
+        self.assertEqual(self.calls, ["music", "quiet"])
+
+    def test_held_until_what_he_says_is_taken(self):
+        self.ear.utterance = 4
+        self.over.release_user()
+        self.over.turn_over()
+        self.assertEqual(self.calls, [])
+        self.over.settled(3)  # an older line taken: he's still on the newer one
+        self.over.release_user()
+        self.assertEqual(self.calls, [])
+        self.over.settled(4)
+        self.over.settled(2)
+        self.over.settled(None)
+        self.over.release_user()
+        self.over.turn_over()
+        self.assertEqual(self.calls, ["music", "quiet"])
+
+    def test_with_the_ear_shut_as_always(self):
+        self.ear.stayed_open, self.ear.utterance = False, 4  # the turn cut him off
+        self.over.release_user()
+        self.over.turn_over()
+        self.assertEqual(self.calls, ["music", "quiet"])
+        self.ear.stayed_open = True  # the next turn: that cut sentence never comes
+        self.over.turn_over()
+        self.assertEqual(self.calls, ["music", "quiet", "quiet"])
 
 
 if __name__ == "__main__":
