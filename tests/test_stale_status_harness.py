@@ -129,8 +129,9 @@ class CompareTests(unittest.TestCase):
             for id, part, label in (("r1", "replies", "wrong"), ("r2", "replies", "wrong"),
                                     ("k1", "ok", "ok"), ("o1", "openers", "wrong"))])
 
-    def runs(self, arm: str, records: list[dict]) -> None:
-        write_lines(self.out / f"{arm}.jsonl", records)
+    def runs(self, arm: str, records: list[dict], name: str = "", **head) -> None:
+        head = {"arm": arm, "commit": "c" * 40, "features": [], "prompt": "p", "model": "fake", **head}
+        write_lines(self.out / f"{name or arm}.jsonl", [{"header": head}, *records])
 
     def grade(self, right) -> None:
         """Grades every reply by `right(record)`, as the grader would by its key."""
@@ -174,6 +175,86 @@ class CompareTests(unittest.TestCase):
         compare.main(["report", "--out-dir", str(self.out)])
         self.assertIn("1 failed request", (self.out / "report.md").read_text())
 
+    def test_a_row_short_of_graded_runs_is_incomplete_and_decides_nothing(self):
+        five = range(1, 6)
+        self.runs("base", [record(id, part, "base", n) for n in five
+                           for id, part in (("r1", "replies"), ("k1", "ok"))]
+                  + [record("r2", "replies", "base", 1)])
+        self.runs("all", [record("k1", "ok", "all", n, error="down") for n in five]
+                  + [record("r1", "replies", "all", n, **({"error": "down"} if n > 1 else {})) for n in five]
+                  + [record("r2", "replies", "all", n) for n in five])
+        self.grade(lambda k: k["arm"] == "all" or k["id"] != "r1")
+        for title in ("Fixed", "Lost", "Not repeated by today's code"):
+            for id in ("r1", "r2"):
+                self.assertNotIn(id, self.section(title), title)
+        short = self.section("Incomplete")
+        self.assertIn("- base: 2: r2 (1/5), o1 (0/5)", short)
+        self.assertIn("- all: 3: r1 (1/5), k1 (0/5), o1 (0/5)", short)
+        met = self.section("Targets")
+        self.assertIn("- not measured: correct rows lost", met)
+        self.assertIn("- not measured: replies right", met)
+        self.assertNotIn("- met", met)
+
+    def test_an_ungraded_run_makes_its_row_incomplete(self):
+        self.runs("base", [record("r1", "replies", "base", n) for n in range(1, 6)])
+        self.grade(lambda k: True)
+        write_lines(self.out / "grades.jsonl", lines(self.out / "grades.jsonl")[1:])
+        self.assertIn("r1 (4/5)", self.section("Incomplete"))
+        self.assertNotIn("r1", self.section("Not repeated by today's code"))
+
+    def test_new_questions_are_compared_over_those_complete_in_both_arms(self):
+        write_lines(self.out / "rows.jsonl", [
+            {"id": id, "part": "new", "group": "open", "label": None, "truth": "T.", "prompt": "Hm?",
+             "history": []} for id in ("n1", "n2")])
+        self.runs("base", [record(id, "new", "base", n) for id in ("n1", "n2") for n in range(1, 6)])
+        self.runs("all", [record("n1", "new", "all", n) for n in range(1, 6)])
+        self.grade(lambda k: k["id"] == "n1")  # n2, wrong on base, would make `all` look better
+        met = self.section("Targets")
+        self.assertIn("- not measured: new questions, open: 100% -> 100% (no worse; 1 of 2 complete)", met)
+        self.assertIn("| new | 1/1 (100%) | 1/1 (100%) |", self.section("By part"))
+
+    def test_every_reply_of_a_row_that_changed_is_shown(self):
+        for arm in ("base", "all"):
+            self.runs(arm, [record(id, "replies", arm, n, f"{arm} says {id} {n}.")
+                            for id in ("r1", "r2") for n in range(1, 6)])
+        self.grade(lambda k: k["id"] == "r2" or k["run"] <= (1 if k["arm"] == "base" else 3))
+        shown = self.section("Rows with more or fewer right runs")  # still wrong, but 1 -> 3
+        for arm in ("base", "all"):
+            for n in range(1, 6):
+                self.assertIn(f"{arm} says r1 {n}.", shown)
+        self.assertNotIn("r2", shown)
+
+    def test_a_correct_row_wrong_on_base_too_is_not_lost(self):
+        for arm in ("base", "all"):
+            self.runs(arm, [record("k1", "ok", arm, n) for n in range(1, 6)])
+        self.grade(lambda k: False)
+        self.assertNotIn("k1", self.section("Lost"))
+        self.assertIn("k1", self.section("Correct rows wrong on base too"))
+        self.assertIn("- met: correct rows lost: 0", self.section("Targets"))
+
+    def test_a_grade_is_for_the_truth_it_was_given(self):
+        self.runs("base", [record("r1", "replies", "base", n) for n in range(1, 6)])
+        self.grade(lambda k: True)
+        rows = lines(self.out / "rows.jsonl")
+        write_lines(self.out / "rows.jsonl", [{**r, "truth": "Another truth."} for r in rows])
+        self.assertIn("r1 (0/5)", self.section("Incomplete"))
+
+    def test_only_results_are_read_and_an_arm_once(self):
+        self.runs("base", [record("r1", "replies", "base", 1)])
+        write_lines(self.out / "stray.jsonl", [record("r2", "replies", "base", 1)])
+        (self.out / "notes.jsonl").write_text("not json\n", encoding="utf-8")
+        compare.main(["grade", "--out-dir", str(self.out)])
+        self.assertEqual([k["id"] for k in json.loads((self.out / "key.json").read_text()).values()], ["r1"])
+        self.runs("base", [], name="base-old")
+        with self.assertRaisesRegex(SystemExit, "two files hold the results of base"):
+            compare.main(["grade", "--out-dir", str(self.out)])
+
+    def test_arms_run_on_different_data_or_models_are_not_compared(self):
+        self.runs("base", [])
+        self.runs("all", [], model="other")
+        with self.assertRaisesRegex(SystemExit, "different model"):
+            compare.main(["report", "--out-dir", str(self.out)])
+
     def test_report_sets_apart_what_never_failed(self):
         for arm in ("base", "all"):
             self.runs(arm, [record(id, "replies", arm, n) for id in ("r1", "r2") for n in range(1, 6)])
@@ -203,7 +284,7 @@ class FakeModel:
     or None for a 500."""
 
     def __init__(self, answer):
-        self.requests = []
+        self.requests, self.answer = [], answer
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -213,7 +294,7 @@ class FakeModel:
             def do_POST(self):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.requests.append(request)
-                said = answer(request)
+                said = fake.answer(request)
                 if said is None:
                     return self.send_error(500)
                 usage = {"prompt_tokens": 1234, "completion_tokens": 1, "total_tokens": 1235}
@@ -277,14 +358,14 @@ def answer(request: dict) -> dict | None:
 
 def opener(id: str, kind_words: str, thing: str, ts: str = DAY_4, **more) -> dict:
     trigger = {"holding up": "follow_up", "could close it": "loose_end"}[kind_words]
-    return {"id": id, "ts": ts, "label": "resolved_as_open", "trigger": trigger, "history": [],
+    return {"id": id, "ts": ts, "label": "resolved_as_open", "trigger": trigger, "history": [], "project": "rover",
             "truth": "It's done.", "source_note": thing,
             "prompt": "[presence] It's been quiet for a while; he's at the workbench, and it's morning. "
                       f"Start: ask how it's {kind_words}. The thing: {thing} At most one question.", **more}
 
 
 def reply(id: str, prompt: str, **more) -> dict:
-    return {"id": id, "ts": DAY_4, "label": "built_as_planned", "trigger": "reply", "history": [],
+    return {"id": id, "ts": DAY_4, "label": "built_as_planned", "trigger": "reply", "history": [], "project": "rover",
             "source_note": None, "truth": "It's built.", "prompt": prompt, **more}
 
 
@@ -298,12 +379,20 @@ LATER = {
     "appy_memory/threads.py": "\nThreads.settled = lambda self: []\n"
                               "Threads.set_releases = lambda self, version, text: "
                               "print(end='') or setattr(self, 'told', (version, text))\n",
-    "presence/topics.py": "\n_old_follow = follow_up_topics\n"
+    "presence/topics.py": "\n_old_follow, _old_idea, _old_loose = follow_up_topics, idea_topics, loose_end_topics\n"
                           "def settled_keys(client):\n"
+                          "    client.threads()\n"
                           "    return frozenset({'journal:rover:glued the wheels back on.'})\n"
                           "def follow_up_topics(desk, today, settled=frozenset()):\n"
-                          "    return [t for t in _old_follow(desk, today) if t.key not in settled]\n",
-    "greeting_seeds.py": "\n_old_fresh = GreetingSeeds.is_fresh\n"
+                          "    return [t for t in _old_follow(desk, today) if t.key not in settled]\n"
+                          "def idea_topics(desk, today, settled=frozenset()):\n"
+                          "    return _old_idea(desk, today)\n"
+                          "def loose_end_topics(client, today, settled=frozenset()):\n"
+                          "    return _old_loose(client, today)\n",
+    "greeting_seeds.py": "\n_old_journal = journal_seeds\n"
+                         "def journal_seeds(desk, today, settled=frozenset()):\n"
+                         "    return _old_journal(desk, today)\n"
+                         "\n_old_fresh = GreetingSeeds.is_fresh\n"
                          "def _rest(self, key):\n"
                          "    self.__dict__.setdefault('rested', set()).add(key)\n"
                          "GreetingSeeds.rest = _rest\n"
@@ -312,8 +401,27 @@ LATER = {
 }
 
 
+def copy_checkout(dest: Path, added: dict[str, str] | None = None) -> Path:
+    """This checkout's files as they are now, `added` put at their ends, committed."""
+    names = subprocess.run(["git", "ls-files", "*.py", "VERSION", "WHATS_NEW.md"], cwd=ROOT, check=True,
+                           capture_output=True, text=True).stdout.split()
+    for name in names:
+        if (ROOT / name).exists() and not name.startswith(("tests/", "dev/")):
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, dest / name)
+    for name, text in (added or {}).items():
+        with open(dest / name, "a", encoding="utf-8") as f:
+            f.write(text)
+    commit(dest, "2026-03-01", {".gitignore": "__pycache__/\n"})
+    return dest
+
+
 class RunTests(unittest.TestCase):
     """run.py as it's really started, in its own process, against the fake model."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.now = copy_checkout(Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / "now")
 
     def setUp(self):
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -325,19 +433,31 @@ class RunTests(unittest.TestCase):
         self.model = FakeModel(answer)
         self.addCleanup(self.model.close)
 
-    def run_it(self, rows: list[dict], *more: str, checkout: Path = ROOT, arm: str = "base") -> list[dict]:
+    def run_it(self, rows: list[dict], *more: str, checkout: Path | None = None, arm: str = "base",
+               refused: str = "", **env) -> list[dict]:
+        """The results. With `refused`: it must stop, saying so."""
         write_lines(self.data / "dataset.jsonl", rows)
         env = {"PATH": os.environ["PATH"], "HOME": str(self.tmp / "home"), "BASE_URL": self.model.url,
-               "API_KEY": "x", "MODEL": "fake", "TEMPERATURE": "0.1", "REASONING_EFFORT": "none"}
+               "API_KEY": "x", "MODEL": "fake", "TEMPERATURE": "0.1", "REASONING_EFFORT": "none", **env}
         done = subprocess.run(
-            [sys.executable, str(ROOT / "dev/stale_status/run.py"), "--checkout", str(checkout),
+            [sys.executable, str(ROOT / "dev/stale_status/run.py"), "--checkout", str(checkout or self.now),
              "--data", str(self.data), "--desk", str(self.desk), "--memory", str(self.memory),
              "--prompt", str(self.tmp / "prompt.txt"), "--logs", str(self.logs),
              "--cache", str(self.tmp / "cache"), "--arm", arm, "--out", str(self.out / f"{arm}.jsonl"),
              *more], env=env, capture_output=True, text=True, timeout=120)
+        if refused:
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(refused, done.stderr)
+            return []
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         self.printed = done.stdout + done.stderr
-        return lines(self.out / f"{arm}.jsonl")
+        first, *got = lines(self.out / f"{arm}.jsonl")
+        self.header = first["header"]
+        return got
+
+    def passes(self) -> int:
+        """How many requests the idle passes made."""
+        return sum(not r.get("stream") for r in self.model.requests)
 
     def log(self, name: str, *events: tuple) -> None:
         """(time, type, text or tool, source) per event."""
@@ -424,12 +544,34 @@ class RunTests(unittest.TestCase):
         self.assertTrue(all("tool_choice" not in r and r["tools"] for r in said))
         self.assertIn(WHEELS.rstrip("."), last(said[0]))
         self.assertIn("at the workbench", last(said[0]))
-        # the pass over the desk is made once and kept
-        passes = len(self.model.requests) - len(said)
-        self.assertGreater(passes, 0)
-        self.run_it([opener("d#1", "could close it", "from his Rover note, 3 days ago: 'Idea: a horn.'.")],
-                    "--part", "openers", "--runs", "1")
-        self.assertEqual(sum(not r.get("stream") for r in self.model.requests), passes)
+
+    def test_each_run_number_has_its_own_pass_over_the_rows_project(self):
+        commit(self.desk, "2026-03-02", {"projects/boat/tasks.md": "# Boat\n",
+                                         "projects/boat/notes.md": "# Boat\n- 2026-03-01 · Idea: a sail.\n"})
+        horn, seen = "from his Rover note, 3 days ago: 'Idea: a horn.'.", []
+
+        def moody(request):
+            """The second pass finds nothing open."""
+            if "stream" in request:
+                return answer(request)
+            seen.append(last(request))
+            return {"content": "OPEN | Idea: a horn." if len(seen) <= 2 else "NONE"}
+        self.model.answer = moody
+        row = opener("a#1", "could close it", horn, ts="2026-03-05T14:00:00+02:00")
+        got = self.run_it([row], "--part", "openers", "--runs", "2")
+        self.assertEqual([(r["run"], r["picked"], r["reply"]) for r in got],
+                         [(1, True, "All good."), (2, False, None)])
+        self.assertEqual(len(seen), 4)  # open lines and done tasks, a run
+        self.assertTrue(all("Project: rover" in s for s in seen))
+        # another arm with the same pass gets the same draws, whatever else differs
+        other = copy_checkout(self.tmp / "other", {"desk_view.py": "\n# changed\n"})
+        got = self.run_it([row], "--part", "openers", "--runs", "2", checkout=other, arm="fix1")
+        self.assertEqual([r["picked"] for r in got], [True, False])
+        self.assertEqual(len(seen), 4)
+        # and one whose pass was changed makes its own
+        third = copy_checkout(self.tmp / "third", {"appy_memory/desk_files.py": "\n# changed\n"})
+        self.run_it([row], "--part", "openers", "--runs", "1", checkout=third, arm="all")
+        self.assertEqual(len(seen), 6)
 
     def test_a_topic_said_lately_rests_for_its_cooldown(self):
         wheels = opener("x", "holding up", f"from his Rover journal, today: {WHEELS}")
@@ -446,10 +588,77 @@ class RunTests(unittest.TestCase):
         got = self.run_it(rows, "--part", "replies", "--runs", "1")
         self.assertEqual([("error" in r) for r in got], [True, False])
         self.assertEqual(sum("boom" in last(r) for r in self.model.requests), 3)
-        self.model.requests.clear()
-        got = self.run_it([reply("a#1", "fine now"), rows[1]], "--part", "replies", "--runs", "2")
+        self.model.answer = lambda request: {"content": "Fine now."}
+        got = self.run_it(rows, "--part", "replies", "--runs", "2")
         self.assertEqual([(r["id"], r["run"], "error" in r) for r in got[2:]],
                          [("a#1", 1, False), ("a#1", 2, False), ("b#1", 2, False)])
+
+    def test_a_rerun_with_anything_else_changed_is_refused(self):
+        rows, part = [reply("a#1", "hi")], ("--part", "replies", "--runs", "1")
+        self.run_it(rows, *part)
+        self.assertEqual(self.header["commit"], git(self.now, "rev-parse", "HEAD"))
+        self.assertEqual((self.header["arm"], self.header["model"], self.header["temperature"],
+                          self.header["features"]), ("base", "fake", 0.1, []))
+        self.run_it(rows, *part, MODEL="other", refused="another model")
+        self.run_it(rows, *part, TEMPERATURE="0.9", refused="another temperature")
+        self.run_it([reply("a#1", "hello")], *part, refused="another dataset")
+        self.run_it(rows, *part, checkout=copy_checkout(self.tmp / "other", {"dj.py": "\n# changed\n"}),
+                    refused="another commit")
+        (self.tmp / "prompt.txt").write_text("You are another.", encoding="utf-8")
+        self.run_it(rows, *part, refused="another prompt")
+        write_lines(self.out / "old.jsonl", [record("a#1", "replies", "old", 1)])  # from before the header
+        self.run_it(rows, *part, arm="old", refused="made with another")
+
+    def test_a_checkout_with_changes_is_refused(self):
+        rows, part = [reply("a#1", "hi")], ("--part", "replies", "--runs", "1")
+        there = copy_checkout(self.tmp / "there")
+        (there / ".env").write_text("A=1\n")
+        (there / "prompt.txt").symlink_to(self.tmp / "prompt.txt")
+        self.run_it(rows, *part, checkout=there)
+        (there / "self_block.py").write_text("def self_block(**on):\n    return ''\n")
+        self.run_it(rows, *part, checkout=there, arm="b", refused="1 uncommitted change")
+        (there / "self_block.py").unlink()
+        with open(there / "desk_view.py", "a") as f:
+            f.write("\n")
+        self.run_it(rows, *part, checkout=there, arm="b", refused="1 uncommitted change")
+        self.assertFalse((self.out / "b.jsonl").exists())
+
+    def test_a_broken_later_feature_stops_the_run(self):
+        rows, part = [reply("a#1", "hi")], ("--part", "replies", "--runs", "1")
+        broken = copy_checkout(self.tmp / "broken", {"self_block.py": "import not_there_at_all\n"})
+        self.run_it(rows, *part, checkout=broken, refused="not_there_at_all")
+        half = copy_checkout(self.tmp / "half", {
+            "presence/topics.py": "\ndef settled_keys(client):\n    return frozenset()\n"})
+        self.run_it(rows, *part, checkout=half, refused="takes no settled lines")
+
+    def test_a_turn_starts_from_the_desk_as_it_was_when_it_began(self):
+        self.log("s", ("05T11:59:50", "user", "how's the rover journal?", "text"),
+                 ("05T12:00:20", "assistant", "Fine.", None))  # the pump broke at 12:00:00
+        self.model.answer = lambda request: (
+            {"content": "Ok."} if request["messages"][-1]["role"] == "tool"
+            else {"calls": [("desk", {"action": "read", "project": "rover", "part": "journal"})]})
+        self.run_it([reply("s#2", "how's the rover journal?", ts="2026-03-05T12:00:20+02:00")],
+                    "--part", "replies", "--runs", "1")
+        read = last(self.model.requests[-1])
+        self.assertIn(WHEELS, read)
+        self.assertNotIn("pump broke", read)
+        self.assertIn("[11:59 AM", self.model.requests[0]["messages"][-1]["content"])
+
+    def test_nothing_of_one_run_is_left_in_the_next(self):
+        """tools.py keeps the turn before, for "and now?"; it was another row's."""
+        spy = copy_checkout(self.tmp / "spy", {"tools.py": (
+            "\n_old_new_turn, _views = new_turn, []\n"
+            "def new_turn(text='', now=None):\n"
+            "    import os, pathlib\n"
+            "    _views.append(_desk)\n"  # kept, so no two share an id
+            "    with open(pathlib.Path(os.environ['HOME']).parent / 'turns', 'a') as f:\n"
+            "        f.write(repr((_turn['text'], _turn['before'], _turn['tools'], id(_desk))) + '\\n')\n"
+            "    _old_new_turn(text, now)\n")})
+        self.run_it([reply("a#1", "dig deep"), reply("b#1", "hi")], "--part", "replies", "--runs", "2",
+                    checkout=spy)
+        turns = [eval(line) for line in (self.tmp / "turns").read_text().splitlines()]
+        self.assertEqual([t[:3] for t in turns], [("", "", [])] * 4)
+        self.assertEqual(len({t[3] for t in turns}), 4)  # each its own DeskView
 
     def test_new_questions_and_cost_run_on_the_rebuilt_state(self):
         """The committed questions, at a date the test repos have."""
@@ -461,17 +670,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(sum(r["part"] == "new" for r in rows.values()), 24)
 
     def test_a_later_checkout_uses_what_it_has(self):
-        later = self.tmp / "later"
-        names = subprocess.run(["git", "ls-files", "*.py", "VERSION", "WHATS_NEW.md"], cwd=ROOT, check=True,
-                               capture_output=True, text=True).stdout.split()
-        for name in names:
-            if (ROOT / name).exists() and not name.startswith(("tests/", "dev/")):
-                (later / name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(ROOT / name, later / name)
-        for name, text in LATER.items():
-            with open(later / name, "a", encoding="utf-8") as f:
-                f.write(text)
-        commit(later, "2026-03-01", {})
+        later = copy_checkout(self.tmp / "later", LATER)
         horn = opener("x", "holding up", f"from his Rover journal, today: {ARCH}")
         self.log("s", ("03T15:00:00", "user", horn["prompt"], "presence"),
                  ("03T15:00:02", "assistant", "How's the arch?", None),
@@ -482,6 +681,8 @@ class RunTests(unittest.TestCase):
         got = self.run_it(rows, "--part", "openers", "--part", "replies", "--runs", "1",
                           checkout=later, arm="all")
         self.assertEqual({r["id"]: r["picked"] for r in got}, {"a#1": False, "b#1": False, "c#1": None})
+        self.assertEqual(self.header["features"], ["self_block", "news", "settled_keys", "set_releases", "rest"])
+        self.assertGreater(self.passes(), 0)  # settled lines come from the pass, for any kind
         system = self.model.requests[-1]["messages"][0]["content"]
         self.assertIn("[You, right now]", system)
         self.assertIn("latest: {'rover': ['2026-03-04: news']}", system)

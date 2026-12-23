@@ -7,15 +7,23 @@ See docs/superpowers/specs/2026-12-23-stale-status-design.md, "Testing".
         [--part openers|replies|ok|new|cost ...]
 
 No tool is ever run. In a turn of his, up to 3 reads (memory_read; desk read, search, agenda) are
-answered from the rebuilt desk and memory; any other call, or a fourth, is recorded and ends the turn
-there. In a turn Appy starts, a call is refused as live, and he answers. Run it again to go on: what --out has is skipped, except failed requests. For arms
-run in turns, raise --runs by one each time round. Prints counts and row ids only; RESULTS gets the
-replies and must stay out of the repo. compare.py reads it.
+answered from the rebuilt desk and memory; any other call, or a fourth, is recorded and ends the
+turn there. In a turn Appy starts, a call is refused as live, and he answers.
+
+Each run number has its own idle pass over the desk, kept in --cache and shared by the arms whose
+pass has the same code. RESULTS starts with a header: the checkout's commit and features, the model
+and the data. Run it again to go on: what --out has is skipped, except failed requests, and it
+refuses if the header would differ. The checkout must have no changes. For arms run in turns, raise
+--runs by one each time round. Prints counts and row ids only; RESULTS gets the replies and must
+stay out of the repo. compare.py reads it.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
+import copy
+import hashlib
 import inspect
 import io
 import json
@@ -35,6 +43,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+QUESTIONS = HERE / "new_questions.jsonl"
 sys.path[0] = str(ROOT)  # not this folder; main() puts the checkout there instead
 
 from dev.stale_status import state as states  # noqa: E402
@@ -213,44 +222,128 @@ def dated(day):
         yield
 
 
+class Only:
+    """The desk with only these projects, for a pass over them."""
+
+    def __init__(self, desk, slugs: list[str]):
+        self._desk, self._slugs = desk, slugs
+
+    def __getattr__(self, name):
+        return getattr(self._desk, name)
+
+    def _project_slugs(self) -> list[str]:
+        return self._slugs
+
+
+def features() -> tuple[list[str], object]:
+    """(what the checkout has of the later versions, its self_block or None)."""
+    import greeting_seeds as gs
+    import presence.topics as pt
+    from appy_memory.threads import Threads
+    from desk_view import DeskView
+    try:
+        from self_block import self_block
+    except ModuleNotFoundError as exc:
+        if exc.name != "self_block":  # it's there, and broken
+            raise
+        self_block = None
+    if hasattr(pt, "settled_keys"):
+        for fn in (pt.idea_topics, pt.follow_up_topics, pt.loose_end_topics, gs.journal_seeds):
+            if "settled" not in inspect.signature(fn).parameters:
+                raise TypeError(f"{fn.__name__} takes no settled lines, though the checkout has settled_keys")
+    has = {"self_block": self_block, "news": hasattr(DeskView, "news"),
+           "settled_keys": hasattr(pt, "settled_keys"), "set_releases": hasattr(Threads, "set_releases"),
+           "rest": hasattr(gs.GreetingSeeds, "rest")}
+    return [name for name, there in has.items() if there], self_block
+
+
+def pass_code(checkout: Path) -> str:
+    """A hash of the idle pass's code: threads.py, the desk it reads, and what they import of
+    appy_memory."""
+    folder = checkout / "appy_memory"
+    todo, found = ["threads", "desk"], {}
+    while todo:
+        path = folder / f"{todo.pop()}.py"
+        if path.name in found or not path.exists():
+            continue
+        found[path.name] = text = path.read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.ImportFrom) and node.level == 1:
+                todo += [node.module] if node.module else [a.name for a in node.names]
+    return hashlib.sha256(json.dumps(found, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def commit_of(checkout: Path) -> str:
+    """Its commit; it must be all there is to it. Untracked files are fine (.env), but not code."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=checkout, check=True, capture_output=True, text=True).stdout
+    changed = [line for line in git("status", "--porcelain", "--untracked-files=all").splitlines()
+               if not line.startswith("??") or line.endswith(".py")]
+    if changed:
+        sys.exit(f"the checkout has {len(changed)} uncommitted change(s): commit them first")
+    return git("rev-parse", "HEAD").strip()
+
+
 class Runner:
     def __init__(self, args, env: dict):
         self.args = args
         self.base_prompt = args.prompt.read_text(encoding="utf-8").strip()
         self.logs = {p.stem: read_lines(p) for p in sorted(args.logs.glob("*.jsonl"))} if args.logs else {}
         self.said = said_before(self.logs)
-        self.commit = subprocess.run(["git", "describe", "--always", "--dirty", "--abbrev=40", "--exclude=*"],
-                                     cwd=args.checkout, check=True, capture_output=True, text=True).stdout.strip()
+        self.features, self.self_block = features()
+        import tools
+        self.no_turn = copy.deepcopy(tools._turn)  # before any turn
         from agent import model_client
         self.env = env
         self.model = env.get("MODEL") or "google/gemma-4-26b-a4b"
         self.effort = env.get("REASONING_EFFORT") or "none"
+        self.temperature = float(env.get("TEMPERATURE") or 0.6)
         self.client = model_client(env["BASE_URL"], env.get("API_KEY") or "x").with_options(max_retries=0)
 
-    def rebuild(self, row: dict):
-        from desk_view import DeskView
-        state = states.rebuild(row, self.args.desk, self.args.memory, ROOT, self.args.cache)
-        view = DeskView(state.desk_client, Quiet())
-        if not view.refresh_projects():
-            raise RuntimeError("the rebuilt desk can't be read")
-        return state, view
+    def header(self) -> dict:
+        """What the results depend on: run again with any of it changed, they'd be a mix."""
+        def sha(*paths: Path) -> str:
+            return hashlib.sha256(b"\0".join(p.read_bytes() for p in paths)).hexdigest()[:16]
+        return {"arm": self.args.arm, "commit": commit_of(self.args.checkout), "features": self.features,
+                "prompt": sha(self.args.prompt), "model": self.model, "temperature": self.temperature,
+                "effort": self.effort, "dataset": sha(self.args.data / "dataset.jsonl", QUESTIONS)}
 
-    def threads(self, state) -> None:
-        """The Mac's idle pass over the rebuilt desk, made once and kept in --cache."""
+    def began(self, row: dict) -> dict:
+        """The row at the time its turn began, from the log: its own is when the reply was logged,
+        and the desk may have changed in between."""
+        session, _, seq = row["id"].partition("#")
+        started = [e["ts"] for e in self.logs.get(session, ()) if e["type"] == "user" and e["seq"] < int(seq)]
+        return {**row, "ts": started[-1]} if started else row
+
+    def rebuild(self, row: dict):
+        return states.rebuild(row, self.args.desk, self.args.memory, ROOT, self.args.cache)
+
+    def threads(self, state, slugs: list[str], run: int) -> None:
+        """The Mac's idle pass over these projects of the rebuilt desk: one for each run number, kept
+        in --cache by all it goes by, so arms with the same pass get the same draws."""
         from appy_memory.llm import LLM
         from appy_memory.threads import Threads
-        kept = self.args.cache / "threads" / f"{self.commit}-{state.desk_commit[:12]}-{state.version or 'none'}.json"
+        effort = self.env.get("CONSOLIDATOR_EFFORT") or "none"
+        goes_by = [pass_code(self.args.checkout), self.model, effort, state.today.isoformat(), run]
+        for slug in slugs:
+            folder = state.desk.root / "projects" / slug
+            if not folder.is_dir():
+                raise ValueError(f"the desk has no project {slug} then")
+            goes_by.append([slug, {p.name: p.read_text(encoding="utf-8") for p in sorted(folder.glob("*.md"))}])
+        if "set_releases" in self.features:
+            goes_by.append([state.version, state.releases])
+        key = hashlib.sha256(json.dumps(goes_by).encode("utf-8")).hexdigest()[:24]
+        kept = self.args.cache / "threads" / f"{key}.json"
 
         def build(path: Path, llm):
-            found = Threads(state.desk, llm, path, idle_seconds=0, last_activity=lambda: 0.0,
+            found = Threads(Only(state.desk, slugs), llm, path, idle_seconds=0, last_activity=lambda: 0.0,
                             clock=state.at.timestamp)
-            if llm and hasattr(found, "set_releases") and state.version:  # kept with the pass
+            if llm and "set_releases" in self.features and state.version:  # kept with the pass
                 found.set_releases(state.version, state.releases)
             return found
 
         if not kept.exists():
-            llm = LLM(self.env["BASE_URL"], self.model, api_key=self.env.get("API_KEY") or "",
-                      effort=self.env.get("CONSOLIDATOR_EFFORT") or "none")
+            llm = LLM(self.env["BASE_URL"], self.model, api_key=self.env.get("API_KEY") or "", effort=effort)
             failed, chat = [], llm.chat
 
             def watched(*args, **kwargs):  # the pass itself carries on without what failed
@@ -276,17 +369,13 @@ class Runner:
         prompt = system_prompt(self.base_prompt, state.context)
         if line := startup.version_line(state.version):
             prompt += "\n\n" + line
-        try:
-            from self_block import self_block
-        except ModuleNotFoundError:
-            self_block = None
-        if self_block:
+        if self.self_block:
             had = startup.parse_version(state.version) or ()
             on = {name: had >= since for name, since in SINCE.items()} | {"presence": True, "printer": True}
             if lite:
                 on |= {"presence": False, "openers": False, "claude": False}
-            prompt += "\n\n" + self_block(lite=lite, **on)
-        news = (view.news(state.today),) if hasattr(view, "news") else ()
+            prompt += "\n\n" + self.self_block(lite=lite, **on)
+        news = (view.news(state.today),) if "news" in self.features else ()
         prompt += "\n\n" + desk_client.projects_block(view.projects(), *news)
         if lite:
             from lite import lite_prompt
@@ -326,14 +415,16 @@ class Runner:
                 + tools.SCREENSHOT_TOOL_SCHEMAS + tools.LOOK_TOOL_SCHEMAS + tools.APPS_TOOL_SCHEMAS
                 + tools.CLAUDE_TOOL_SCHEMAS + tools.WHITEBOARD_TOOL_SCHEMAS + robots.schemas())
 
-    def topics(self, row: dict, kind: str, state, view) -> tuple[list, object]:
+    def topics(self, row: dict, kind: str, state, view, run: int) -> tuple[list, object]:
         """(the fresh topics this kind can offer, the seeds). A source that fails raises here:
         OpenerTopics and GreetingSeeds would only offer less."""
         import greeting_seeds as gs
         import presence.topics as pt
-        knows_settled = hasattr(pt, "settled_keys")
+        knows_settled = "settled_keys" in self.features
         if kind == "loose_end" or knows_settled:
-            self.threads(state)
+            # his hello may get a seed from any project; any other row is about its own
+            slugs = [p["slug"] for p in view.projects()] if row["trigger"] == "reply" else [row["project"]]
+            self.threads(state, slugs, run)
         settled = pt.settled_keys(state.desk_client) if knows_settled else frozenset()
 
         def source(fn, *args):
@@ -361,35 +452,45 @@ class Runner:
         offered.refresh()
         return offered._fresh(), seeds
 
-    def prepare(self, row: dict) -> SimpleNamespace | None:
-        """All of a row's turn but the run: None if its topic can't be picked."""
+    def prepare(self, row: dict, state, run: int) -> SimpleNamespace | None:
+        """What a run's turn needs, all of it fresh: None if the row's topic can't be picked."""
         import greeting_seeds as gs
-        state, view = self.rebuild(row)
+        from desk_view import DeskView
+        view = DeskView(state.desk_client, Quiet())
+        if not view.refresh_projects():
+            raise RuntimeError("the rebuilt desk can't be read")
         kind, lite = row["trigger"], is_lite(row)
         now = SimpleNamespace(row=row, state=state, view=view, kind=kind, lite=lite, text=row["prompt"],
                               hint="", place="", seeds=None)
-        with dated(state.today):
-            if kind == "reply":
-                if not row["history"] and not lite and gs.is_greeting(row["prompt"]):
-                    now.seeds = self.topics(row, "greeting", state, view)[1]  # his hello gets one, as live
-                    now.used = dict(now.seeds._used)
+        if kind == "reply":
+            if not row["history"] and not lite and gs.is_greeting(row["prompt"]):
+                now.seeds = self.topics(row, "greeting", state, view, run)[1]  # his hello gets one, as live
+        else:
+            fresh, _ = self.topics(row, kind, state, view, run)
+            topic = next((t for t in fresh if same_line(t.render(state.today), row["source_note"])), None)
+            if topic is None:
+                return None
+            text = topic.render(state.today)
+            if kind == "greeting":
+                now.text, now.hint = gs.split_note(row["prompt"])[0], gs.note(text)
             else:
-                fresh, _ = self.topics(row, kind, state, view)
-                topic = next((t for t in fresh if same_line(t.render(state.today), row["source_note"])), None)
-                if topic is None:
-                    return None
-                text = topic.render(state.today)
-                if kind == "greeting":
-                    now.text, now.hint = gs.split_note(row["prompt"])[0], gs.note(text)
-                else:
-                    from presence.places import PLACE_WORDS
-                    from presence.turns import opener_turn
-                    place = next((p for p, words in PLACE_WORDS.items() if words in row["prompt"]), "desk")
-                    now.place = PLACE_WORDS[place]
-                    now.text = opener_turn(kind, text, place, state.at.hour)
-            now.system = self.system(state, view, lite)
-            now.tools = self.tools(state, view, lite)
+                from presence.places import PLACE_WORDS
+                from presence.turns import opener_turn
+                place = next((p for p, words in PLACE_WORDS.items() if words in row["prompt"]), "desk")
+                now.place = PLACE_WORDS[place]
+                now.text = opener_turn(kind, text, place, state.at.hour)
+        now.system = self.system(state, view, lite)
+        now.tools = self.tools(state, view, lite)
         return now
+
+    def one(self, row: dict, state, run: int) -> dict:
+        """A run's results."""
+        with dated(state.today):
+            now = self.prepare(row, state, run)
+            if row["part"] == "cost":
+                return self.cost(now, row["id"] == "cost/cold")
+            picked = None if row["trigger"] == "reply" else now is not None
+            return {"picked": picked, **(self.turn(now, run) if now else {})}
 
     # -- the turn ----------------------------------------------------------------------------
 
@@ -469,7 +570,7 @@ class Runner:
             raise Stop
 
         quiet = Quiet()
-        agent = Agent(client, self.model, float(self.env.get("TEMPERATURE") or 0.6), now.system, quiet, quiet,
+        agent = Agent(client, self.model, self.temperature, now.system, quiet, quiet,
                       quiet, tools=now.tools, run_tool=run_tool, stale_tools=tools.STALE_TOOLS, log=log,
                       note_attacher=attacher, keep_latest_tools=frozenset({"look"}))
         log.agent = agent
@@ -478,6 +579,8 @@ class Runner:
         agent._recent_turn_tools.extend(called)
         titles = address.Address(rng=rng)
         his = now.kind == "reply"
+        tools._turn.clear()  # nothing of the turn replayed before this one
+        tools._turn.update(copy.deepcopy(self.no_turn))
         force, hint = None, now.hint
         if his:
             tools.new_turn(now.text, now.state.at.replace(tzinfo=None))
@@ -485,8 +588,7 @@ class Runner:
             if force and force.name not in {t["function"]["name"] for t in now.tools}:
                 force = None
             if now.seeds:
-                now.seeds._rng, now.seeds._first_turn_done, now.seeds._memo = rng, False, {}
-                now.seeds._used = dict(now.used)
+                now.seeds._rng = rng
                 hint = now.seeds.first_turn(now.text)
         else:
             tools.new_turn("", now.state.at.replace(tzinfo=None))
@@ -543,14 +645,14 @@ def part_of(row: dict) -> str:
 def load_rows(data: Path) -> list[dict]:
     rows = [{**r, "part": part_of(r)} for r in read_lines(data / "dataset.jsonl")]
     return rows + [{"trigger": "reply", "label": None, "history": [], **r, "part": "new"}
-                   for r in read_lines(HERE / "new_questions.jsonl")]
+                   for r in read_lines(QUESTIONS)]
 
 
 def add_desk_truth(row: dict, runner: Runner) -> dict:
     """A new question's truth may be what the desk said that day: it's added here, not in the repo."""
     if not row.get("desk"):
         return row
-    state, _ = runner.rebuild(row)
+    state = runner.rebuild(row)
     truth = row["truth"]
     for name in row["desk"]:
         text = json.loads(state.desk_client.read(*name.split("/"))).get("text") or "(nothing there)"
@@ -586,7 +688,16 @@ def main(argv: list[str] | None = None) -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.redirect_stdout(io.StringIO()):  # Appy's code prints what he says
         runner = Runner(args, env)
-        rows = [add_desk_truth(r, runner) for r in load_rows(args.data)]
+        header = runner.header()
+        if args.out.exists() and args.out.stat().st_size:
+            first, *had = read_lines(args.out)
+            differs = [k for k, v in header.items() if first.get("header", {}).get(k) != v]
+            if differs:
+                sys.exit(f"{args.out.name} was made with another {', '.join(differs)}: use a new --out")
+        else:
+            args.out.write_text(json.dumps({"header": header}) + "\n", encoding="utf-8")
+            had = []
+        rows = [add_desk_truth(runner.began(r), runner) for r in load_rows(args.data)]
         # what compare.py needs to know about each row
         whole = args.out.parent / f".rows-{os.getpid()}"
         whole.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
@@ -594,39 +705,36 @@ def main(argv: list[str] | None = None) -> None:
         latest = max((r for r in rows if r["part"] == "new"), key=lambda r: r["ts"])
         rows += [{**latest, "id": f"cost/{how}", "part": "cost"} for how in ("cold", "warm")]
         rows = [r for part in PARTS if part in parts for r in rows if r["part"] == part]
-        had = {(r["id"], r["run"]) for r in read_lines(args.out) if "error" not in r} if args.out.exists() else set()
+        had = {(r["id"], r["run"]) for r in had if "error" not in r}
         failed = 0
         with open(args.out, "a", encoding="utf-8") as f:
             for n, row in enumerate(rows, 1):
                 todo = [run for run in range(1, args.runs + 1) if (row["id"], run) not in had]
                 if not todo:
                     continue
-                now, broken = None, None
+                state, broken = None, None
                 try:
-                    now = attempt(lambda: runner.prepare(row))
+                    state = attempt(lambda: runner.rebuild(row))
                 except Exception as exc:
                     broken = exc
-                picked = None if row["part"] == "cost" or row["trigger"] == "reply" else now is not None
-                errors = 0
+                errors = unpicked = 0
                 for run in todo:
                     got = {"id": row["id"], "part": row["part"], "arm": args.arm, "run": run,
-                           "picked": None if broken else picked, "reply": None, "calls": [],
+                           "picked": None, "reply": None, "calls": [],
                            "prompt_tokens": None, "first_token_s": None}
                     try:
                         if broken:
                             raise broken
-                        if now:
-                            with dated(now.state.today):
-                                got |= attempt(lambda: runner.cost(now, row["id"] == "cost/cold")
-                                               if row["part"] == "cost" else runner.turn(now, run))
+                        got |= attempt(lambda: runner.one(row, state, run))
                     except Exception as exc:
                         got["error"] = f"{type(exc).__name__}: {exc}"
                         errors += 1
+                    unpicked += got["picked"] is False
                     f.write(json.dumps(got, ensure_ascii=False) + "\n")
                     f.flush()
                 failed += errors
                 print(f"{n}/{len(rows)} {row['part']} {row['id']}: {len(todo)} runs"
-                      + (", not picked" if picked is False and not broken else "")
+                      + (f", {unpicked} not picked" if unpicked else "")
                       + (f", {errors} failed" if errors else ""), file=out, flush=True)
     print(f"{args.arm}: done, {failed} failed")
 
