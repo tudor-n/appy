@@ -38,6 +38,7 @@ import tablet as tablet_pkg
 from tablet.clipboard import Copyable, Klipper
 from tablet.mermaid import Diagrams, llm_fixer
 from tablet.voice import note_line, request_turn, route as tablet_route
+import names
 import tools
 import whiteboard as whiteboard_pkg
 from whiteboard.frames import Camera as WhiteboardCamera
@@ -63,6 +64,7 @@ from printer import Printer
 from printer_news import PrinterNews
 import robots as robots_pkg
 from robots import Robots
+from robots.router import FOLLOW_UP_S
 from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
 from spotify import Spotify
@@ -144,6 +146,34 @@ def self_started_waits(pending: list[str], talking_since: float | None, now: flo
     if queued_at is not None and now - queued_at > TALKING_WAIT_MAX_S:
         return False
     return talking_since is not None and now - talking_since < TALKING_S
+
+
+def says_quit(text: str, source: str, needs_name: bool = False) -> bool:
+    """Whether a line is only "quit" (spoken: "Appy, quit" too). `needs_name`: spoken, it counts only
+    with his name. Never from Dummy's mic, which may be hearing Appy say it."""
+    if source == "dummy_ear":
+        return False
+    if source == "voice":
+        if (to := names.addressed(text)) and to.who == "appy":
+            text = to.line
+        elif needs_name:
+            return False
+    return text.lower().strip(".!?") in QUIT_WORDS
+
+
+def listen_for_him(show, end, begun, seconds: float) -> threading.Timer:
+    """`show` his listening face, and `end` it after `seconds` unless speech or a turn began
+    meanwhile. `begun()` counts those; `show` itself counts as one."""
+    mine = begun() + 1
+    show()
+
+    def over():
+        if begun() == mine:
+            end()
+    timer = threading.Timer(seconds, over)
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 def his_next_waits(turn_queue: queue.Queue, *also: str) -> bool:
@@ -331,7 +361,10 @@ def main():
     # Claude Code sessions and usage (claude_watch.py), made once the tablet and activity are
     claude_box: dict = {"news": None}
 
+    turns = {"begun": 0}  # turns, and speech of his, so far (listen_for_him)
+
     def turn_started():  # no remark, no printer news and no Claude news over a turn
+        turns["begun"] += 1
         presence.turn_started()
         if news:
             news.turn_started()
@@ -493,6 +526,7 @@ def main():
     ear = Ear(on_speech_start=on_speech_start, on_speech_discarded=on_speech_discarded,
               # HEARING-WORKAROUND(respeaker): cap turns while the mic hears music
               utterance_cap=lambda: hearing_workaround.utterance_cap(music))
+    robots.one_ear = ear.on_respeaker  # while it hears the room, Dummy's own mic can rest
     ear.start()
 
     def load_music_names():
@@ -1066,22 +1100,30 @@ def main():
             began, count = heard_meta if heard_meta else (None, None)
             verdict = hearing_workaround.judge(
                 "voice" if source == "dummy_ear" else source, music, user_input or "",
-                None if replied_at is None or began is None else began - replied_at)
+                None if replied_at is None or began is None else began - replied_at,
+                robots_too=tools.current_mode() == "focus")
             if user_input and verdict == "drop":
                 print(f"[hearing] not for me (music playing, no \"Appy\"): {user_input!r}", flush=True)
                 talking["since"] = None
                 if count is not None and count == ear.utterance:  # nobody has started talking since
                     on_speech_discarded()
                 continue
-            if source == "quit" or (source != "dummy_ear"  # Dummy's mic may be hearing Appy say it
-                                    and user_input.lower().strip(".!?") in QUIT_WORDS):
+            # in focus a "quit" without his name waits for the routing: it may not be for him
+            if source == "quit" or says_quit(user_input, source,
+                                             needs_name=tools.current_mode() == "focus"):
                 print("\nExiting...")
                 break
             if not user_input:
                 continue
             # the robots: a stop goes out now; in focus, a line for Dummy or fifi goes to them, and
             # one for nobody here is dropped; a line both mics heard counts once (robots/router.py)
-            route = robots.route(user_input, source, heard_at)
+            route = robots.route(user_input, source, heard_at, began)
+            if route.action == "listen":  # just "Appy": what he says next needs no name
+                replied_at = time.monotonic()
+                if source == "dummy_ear" or count == ear.utterance:  # else he's already saying it
+                    listen_for_him(on_speech_start, on_speech_discarded,
+                                   lambda: ear.utterance + turns["begun"], FOLLOW_UP_S)
+                continue
             if route.action != "turn":
                 if route.action == "robot":
                     robots.to_robot(route, user_input)
@@ -1090,6 +1132,9 @@ def main():
                 if source == "voice" and count is not None and count == ear.utterance:
                     on_speech_discarded()
                 continue
+            if says_quit(user_input, source):
+                print("\nExiting...")
+                break
             dummys_ear = source == "dummy_ear"  # it may be hearing anybody: never a goodbye
             if dummys_ear:
                 source = "voice"  # from here on, a spoken line like his own ear's

@@ -40,7 +40,7 @@ def without_common_dummy(text: str) -> str:
     return _COMMON_DUMMY.sub(" ", text)
 
 
-_CLEAN = {"dummy": "Dummy", "fifi": "fifi"}
+CLEAN = {"dummy": "Dummy", "fifi": "fifi"}
 _GREETINGS = {"hey", "hi", "ok", "okay", "yo"}
 # before a robot's name, these only pass the line on to him ("tell Dummy to", "can you")
 _RELAY = _GREETINGS | {"so", "please", "tell", "ask", "make", "get", "let", "can", "could", "you"}
@@ -99,7 +99,7 @@ def addressed(text: str) -> Addressed | None:
     if who == "appy":
         line = "" if bare else " ".join(part for part in (before, following) if part)
     else:
-        name = _CLEAN[who]
+        name = CLEAN[who]
         rest = " ".join(part for part in (before, following) if part)
         if after.startswith(("'", "\u2019")):  # "Dummy's arm": the name can't be taken out of it
             line = f"{name}, {text.strip()}" if before else name + after

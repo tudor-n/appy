@@ -275,10 +275,12 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
   `dummy` tool (forced in code for clear ones: `robots/intents.py`), and says how it went when
   Dummy's job finishes (a talk-only "robot" turn). Picks he asks for need no "yes".
 - **Focus: the robots answer to their own names.** "Dummy, ..." goes straight to Dummy's own
-  matcher, "fifi, ..." to fifi; everything else is Appy's, as without the robots, except a line
-  naming nobody within 8 s of one to a robot ("a bit more"); typed text is always his.
+  matcher, "fifi, ..." to fifi, "Appy, ..." to Appy, and a line naming nobody is ignored. Within 8 s
+  of the last exchange no name is needed ("yes please" after Appy's reply, "a bit more" after a line
+  to Dummy). Just "Appy" and he listens for the rest; typed text is always his.
 - **Stop never waits for the model**: a named stop ("Dummy, stop") goes out at once and is
-  nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music).
+  nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music;
+  in focus only right after Appy's reply).
 - **Two ears.** While Appy is there, Dummy's webcam mic forwards what it hears; a line both mics
   brought counts once, and what it hears while Appy talks is Appy (`robots/router.py`).
 - **A fresh Appy never acts on what was heard before it started.** Dummy keeps his recent events

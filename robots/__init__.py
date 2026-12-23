@@ -187,7 +187,10 @@ class Robots:
         self.last_report = -REPORT_GAP_S
         self.last_live_lost = -LIVE_LOST_GAP_S
         self.lock = threading.Lock()
-        self.pump = (EventPump(dummy.link, mode, self.on_dummy_event, on_restart=self.dummy_restarted)
+        # whether Appy's ReSpeaker is working (main sets it): Dummy's own ear rests then
+        self.one_ear: Callable[[], bool] = lambda: False
+        self.pump = (EventPump(dummy.link, mode, self.on_dummy_event, on_restart=self.dummy_restarted,
+                               ear=lambda: self.one_ear())
                      if dummy else None)
         if dummy is not None:
             dummy.on_bedtime = self._bedtime
@@ -462,9 +465,10 @@ class Robots:
         self.run(send)
 
     # ---------- what's heard ----------
-    def route(self, text: str, source: str, at: float | None = None) -> Route:
+    def route(self, text: str, source: str, at: float | None = None,
+              began: float | None = None) -> Route:
         """Route a line (see router.py); stops go out at once, before anything else."""
-        r = self.router.route(text, source, at)
+        r = self.router.route(text, source, at, began)
         if r.stop:
             self.stop(r.stop)
         return r
@@ -542,15 +546,23 @@ class Robots:
             self.run(robot.stop)
 
     def to_robot(self, route: Route, text: str) -> None:
-        """Focus mode: a line naming a robot goes to that robot, which answers it itself."""
-        if route.robot == "dummy" and self.dummy:
-            r = self.dummy.say(text, need_wake=True)
-            print(f"[robots] Dummy <- {text!r}: {r.get('result') or r.get('error')}")
-            if "error" in r and robot_request(text) == ("dummy_power", {"on": True}):
-                self._start_wake()  # "Dummy, wake up" with his app not running: only Appy can
-        elif route.robot == "fifi":
-            r = self.fifi.say(text, need_wake=True)
-            print(f"[robots] fifi <- {text!r}: {r.get('result') or r.get('error')}")
+        """Focus mode: a line for a robot goes to that robot, which answers it itself. `text` is what
+        was heard, `route.line` what he's sent."""
+        robot = self.dummy if route.robot == "dummy" else self.fifi
+        if robot is None:
+            return
+        # a Dummy that doesn't know follow-ups would take it as an order: his own ear has it, as ever
+        if route.follow_up and robot is self.dummy and not self.dummy.link.takes_follow_up:
+            print(f"[robots] not sent, this Dummy takes no follow-ups from me: {text!r}")
+            return
+        r = robot.say(route.line, need_wake=not route.follow_up, follow_up=route.follow_up)
+        print(f"[robots] {robot.name} <- {route.line!r}: {r.get('result') or r.get('error')}")
+        if route.follow_up:
+            if r.get("ok"):
+                self.router.exchanged(route.robot)
+        elif (robot is self.dummy and "error" in r
+                and robot_request(route.line) == ("dummy_power", {"on": True})):
+            self._start_wake()  # "Dummy, wake up" with his app not running: only Appy can
 
     # ---------- Dummy's events ----------
     def on_dummy_event(self, ev: dict) -> None:

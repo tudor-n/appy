@@ -2,12 +2,13 @@
 
 1. Stop: "stop", "Dummy stop", "everyone freeze"... goes to the robots at once, never behind a
    model reply. A named stop is only that (no turn); a bare "stop" stops the robots and still goes
-   on as a normal line (it may be for the music).
+   on as a normal line (it may be for the music), though never to a robot: he was just stopped.
 2. Typed text is always for Appy.
-3. Focus mode: a line naming Dummy goes to Dummy's own matcher (he decides, as his own ear does);
-   fifi's go to fifi; Appy takes what names him first. A line naming nobody is Appy's, as it is
-   without the robots ("copy that", "put it away", "pause the music"), except within FOLLOW_UP_S
-   of a line to a robot (and before Appy's answered anything since): "a bit more" is for Dummy.
+3. Focus mode: Appy, Dummy and fifi each answer to their own name (names.py), and a line naming
+   nobody is dropped. Appy's is his turn; a robot's goes to that robot's own matcher (he decides,
+   as his own ear does). Within FOLLOW_UP_S of the last exchange no name is needed: the line is for
+   whoever that was with ("yes please", "a bit more"). Just "Appy" and he listens; just "Dummy" and
+   the line right after it gets his name.
 4. Banter mode: Appy routes everything: every line is his turn.
 
 Two ears: Dummy's webcam mic forwards what it hears (source "dummy_ear"). A line the other ear
@@ -21,11 +22,12 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from names import APPY as _APPY_NAMED  # "Appy" and how Whisper spells it
+from names import CLEAN, addressed, without_common_dummy
 from names import ROBOT as _ROBOT
-from names import without_common_dummy
 from robots.intents import CHEER_WORDS
 
-FOLLOW_UP_S = 8.0  # focus: an answer to Appy's reply needs no name
+FOLLOW_UP_S = 8.0  # focus: a line begun this soon after an exchange needs no name
+FOLLOW_UP_GRACE_S = 1.0  # one begun just before the exchange was over still follows it
 DEDUPE_S = 4.0
 SAME_TEXT = 0.6  # how alike two transcripts of one thing said are, at least
 KEEP_S = 120.0  # how long a heard line is kept for the other ear (it may wait behind a turn)
@@ -97,10 +99,14 @@ def _norm(text: str) -> str:
 
 @dataclass
 class Route:
-    action: str  # "turn": Appy's turn; "robot": hand to `robot`; "drop": not for anyone here
+    # "turn": Appy's turn; "robot": hand `line` to `robot`; "listen": just "Appy", he waits for
+    # the rest; "drop": not for anyone here
+    action: str
     robot: str | None = None
     stop: list[str] = field(default_factory=list)  # robots to stop at once ("dummy", "fifi", "all")
     note: str = ""
+    line: str = ""  # what the robot is sent
+    follow_up: bool = False  # `line` has no name: the robot takes only a few commands from it
 
 
 class Router:
@@ -108,8 +114,8 @@ class Router:
         self.mode = mode
         self.clock = clock
         self.recent: list[tuple[str, str, float]] = []  # (normalized text, source, when)
-        self.replied_at: float | None = None  # focus: when Appy last finished a reply
-        self.robot_at: float | None = None  # focus: when Tudor last spoke to a robot by name
+        # focus: (when, "appy" or a robot, only his name was said)
+        self.exchanges: list[tuple[float, str, bool]] = []
         # Appy's last turn: from talk_from to quiet_from (its end + ECHO_S), Dummy's ear may be
         # hearing Appy himself
         self.talk_from = float("inf")
@@ -124,13 +130,28 @@ class Router:
         now = self.clock()
         self.quiet_from = now + ECHO_S
         if replied:
-            self.replied_at = now
+            self.exchanged("appy", now)
+
+    def exchanged(self, who: str, at: float | None = None, bare: bool = False) -> None:
+        """Tudor and `who` just had to do with each other: he named him (`bare`: and said nothing
+        else), Appy finished a reply, or a robot took a follow-up."""
+        now = self.clock()
+        self.exchanges = [e for e in self.exchanges if now - e[0] <= KEEP_S]
+        self.exchanges.append((now if at is None else at, who, bare))
 
     def echo(self, at: float) -> bool:
         """Appy was talking (or had just stopped) at `at`: Dummy's mic was hearing him."""
         return self.talk_from <= at < self.quiet_from
 
     # ---------- the decision ----------
+    def _last_exchange(self, began: float) -> tuple[str, bool] | None:
+        """(who, bare) of the exchange a line begun at `began` follows, or None."""
+        before = [e for e in self.exchanges if e[0] <= began + FOLLOW_UP_GRACE_S]
+        if not before:
+            return None
+        when, who, bare = max(reversed(before), key=lambda e: e[0])  # the later one of a tie
+        return (who, bare) if began - when <= FOLLOW_UP_S else None
+
     def _duplicate(self, text: str, source: str, at: float, now: float) -> bool:
         """The other ear brought the same line within DEDUPE_S of this one, by when each was
         heard (one may have waited in the queue behind a long turn)."""
@@ -144,41 +165,44 @@ class Router:
         self.recent.append((norm, source, at))
         return False
 
-    def route(self, text: str, source: str, at: float | None = None) -> Route:
+    def route(self, text: str, source: str, at: float | None = None,
+              began: float | None = None) -> Route:
         """source: "voice" (Appy's mic), "text" (typed), "dummy_ear" (Dummy's mic, forwarded).
-        `at`: when the line came in (on the router's clock), if it waited in a queue."""
+        `at`: when the line came in (on the router's clock), if it waited in a queue. `began`: when
+        he began saying it, if known."""
         now = self.clock()
         at = now if at is None else at
         if source == "dummy_ear" and self.echo(at):
             return Route("drop", note="Dummy's mic heard Appy talking")
         if source in ("voice", "dummy_ear") and self._duplicate(text, source, at, now):
             return Route("drop", note="the other mic already brought this")
-        stop = stop_target(text) if source != "text" else None
+        if source == "text":
+            return Route("turn")
+        last = self._last_exchange(at if began is None else began)
+        # only the line right after just a robot's name gets it put in front
+        self.exchanges = [(when, who, False) for when, who, _ in self.exchanges]
+        stop = stop_target(text)
         if stop and stop_named(text):
             return Route("drop", stop=[stop], note="a stop: straight to the robots")
         stops = [stop] if stop else []
-        if source == "text":
-            return Route("turn")
         if self.mode() != "focus":
             return Route("turn", stop=stops)
         # focus: everyone answers to his own name
-        robot = names_robot(text)
-        said = without_common_dummy(text.replace("\u2019", "'"))
-        appy_at = m.start() if (m := _APPY_NAMED.search(said)) else None
-        robot_at = min(rx.search(said).start() for rx in _ROBOT.values() if rx.search(said)) if robot else None
-        appy = appy_at is not None and (robot_at is None or appy_at <= robot_at)  # the first one named
-        if appy:
+        if to := addressed(text):
+            self.exchanged(to.who, at, to.bare)
+            if to.who == "appy":
+                return Route("listen" if to.bare else "turn", stop=stops)
+            if to.who == "dummy" and source == "dummy_ear":
+                return Route("drop", note="focus: Dummy's own ear acts on his name")
+            return Route("robot", robot=to.who, line=to.line)
+        # nobody named: for whoever the last exchange was with, if that was just now
+        who, bare = last or (None, False)
+        if who == "appy":
             return Route("turn", stop=stops)
-        if robot:
-            self.robot_at = now
-            if robot == "dummy" and source == "voice":
-                return Route("robot", robot="dummy", stop=stops)
-            if robot == "fifi":
-                return Route("robot", robot="fifi", stop=stops)
-            return Route("drop", stop=stops, note="focus: Dummy's own ear acts on his name")
-        # nobody named: Appy's, as without the robots (QA 12 Dec: "copy that", "put it away", "show
-        # my usage" were dropped in focus), unless it follows a line to a robot ("a bit more")
-        if (self.robot_at is not None and now - self.robot_at <= FOLLOW_UP_S
-                and (self.replied_at is None or self.replied_at < self.robot_at)):
-            return Route("drop", stop=stops, note="focus: a follow-up to the robot he just spoke to")
-        return Route("turn", stop=stops)
+        if stop:  # it went out already: never sent on to a robot as well
+            return Route("drop", stop=stops, note="a stop: straight to the robots")
+        if who is None:
+            return Route("drop", note="focus: nobody named")
+        if bare:
+            return Route("robot", robot=who, line=f"{CLEAN[who]}, {text}")
+        return Route("robot", robot=who, line=text, follow_up=True)

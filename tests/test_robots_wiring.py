@@ -19,7 +19,8 @@ class FakeDummy:
         self.stopped = 0
         self.events: list[dict] = []
         self.on_bedtime = None
-        self.link = type("L", (), {"url": "http://x"})()
+        self.link = type("L", (), {"url": "http://x", "takes_follow_up": False})()
+        self.follow_ups: list[str] = []  # the ones of `said` sent as a follow-up
         self.cancelled = threading.Event()
         self.forgot = 0
 
@@ -35,8 +36,10 @@ class FakeDummy:
             return "Dummy's app isn't running"
         return None if st.get("live") else "Live is off on Dummy"
 
-    def say(self, text, need_wake=False):
+    def say(self, text, need_wake=False, follow_up=False):
         self.said.append((text, need_wake))
+        if follow_up:
+            self.follow_ups.append(text)
         return self.say_answer
 
     def stop(self):
@@ -512,8 +515,43 @@ class MainWiringSourceTests(unittest.TestCase):
         src = inspect.getsource(main.main)
         self.assertIn('robots.heard_now(spoken, "voice")', src)
         self.assertIn('robots.heard_now(text, "dummy_ear")', src)
-        self.assertIn('source != "dummy_ear"', src)
+        self.assertFalse(main.says_quit("quit", "dummy_ear"))
         self.assertLess(src.index('robots.heard_now(spoken, "voice")'), src.index('turn_queue.put(("voice"'))
+
+    def test_a_spoken_quit(self):
+        from main import says_quit
+        for text in ("quit", "Exit.", "Appy, quit", "quit, Appy", "Hey Appy, shutdown!"):
+            self.assertTrue(says_quit(text, "voice"), text)
+        for text in ("quit it", "Dummy, quit", "Appy, quit the music", "Appy"):
+            self.assertFalse(says_quit(text, "voice"), text)
+        self.assertTrue(says_quit("Quit!", "text"))
+        self.assertFalse(says_quit("Appy, quit", "text"))  # typed: as it was
+        # focus, before the router has said whose it is: only with his name
+        self.assertFalse(says_quit("quit", "voice", needs_name=True))
+        self.assertTrue(says_quit("Appy, quit", "voice", needs_name=True))
+        self.assertTrue(says_quit("quit", "text", needs_name=True))
+
+    def test_listening_ends_unless_something_began(self):
+        import time
+        from main import listen_for_him
+        for later, ends in ((0, 1), (1, 0)):  # speech or a turn began meanwhile
+            begun, ended = [5], []
+
+            def show():
+                begun[0] += 1  # on_speech_start counts too
+            timer = listen_for_him(show, lambda: ended.append(1), lambda: begun[0], 0.05)
+            self.assertTrue(timer.daemon)
+            begun[0] += later
+            timer.join(2)
+            self.assertEqual(len(ended), ends)
+
+    def test_focus_wiring(self):
+        import inspect
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("robots.one_ear = ear.on_respeaker", src)
+        self.assertIn('robots_too=tools.current_mode() == "focus"', src)
+        self.assertIn("robots.route(user_input, source, heard_at, began)", src)
 
     def test_the_lab_hub_gets_the_robots(self):
         import inspect
@@ -603,6 +641,47 @@ class EventTests(unittest.TestCase):
         route = r.route("Dummy, up a bit", "voice")
         r.to_robot(route, "Dummy, up a bit")
         self.assertEqual(dummy.said, [("Dummy, up a bit", True)])
+
+    def test_the_clean_line_goes_to_dummy(self):
+        r, dummy, _, _, _ = make("focus")
+        r.to_robot(r.route("wave, Dumby", "voice"), "wave, Dumby")
+        self.assertEqual((dummy.said, dummy.follow_ups), ([("Dummy, wave", True)], []))
+
+    def test_a_follow_up_needs_a_dummy_that_takes_them(self):
+        r, dummy, _, _, _ = make("focus")
+        r.route("Dummy, up", "voice")
+        with unittest.mock.patch("builtins.print") as said:
+            r.to_robot(r.route("a bit more", "voice"), "a bit more")
+        self.assertEqual(dummy.said, [])  # his own ear has it
+        said.assert_called_once()
+        dummy.link.takes_follow_up = True
+        r.to_robot(r.route("a bit more", "voice"), "a bit more")
+        self.assertEqual((dummy.said, dummy.follow_ups), ([("a bit more", False)], ["a bit more"]))
+
+    def test_an_accepted_follow_up_opens_the_window_again(self):
+        for ok in (True, False):
+            r, dummy, _, _, _ = make("focus")
+            dummy.link.takes_follow_up = True
+            dummy.say_answer = {"ok": ok}
+            r.route("Dummy, up", "voice")
+            route = r.route("a bit more", "voice")
+            with unittest.mock.patch.object(r.router, "exchanged") as exchanged:
+                r.to_robot(route, "a bit more")
+            self.assertEqual(exchanged.call_args_list, [unittest.mock.call("dummy")] if ok else [])
+
+    def test_fifi_always_gets_follow_ups(self):
+        r, _, _, _, _ = make("focus")
+        said = []
+        r.fifi.link = type("L", (), {"say": lambda self, text, **kw: said.append((text, kw)) or {"ok": True}})()
+        r.route("fifi, come here", "voice")
+        r.to_robot(r.route("closer", "voice"), "closer")
+        self.assertEqual(said, [("closer", {"need_wake": False, "follow_up": True})])
+
+    def test_the_pump_asks_whether_there_is_an_ear(self):
+        r, _, _, _, _ = make()
+        self.assertFalse(r.pump.ear())
+        r.one_ear = lambda: True  # main sets it once the ear is made
+        self.assertTrue(r.pump.ear())
 
     def test_focus_wake_with_no_app_starts_the_wake_up(self):
         r, dummy, turns, _, _ = make("focus")
