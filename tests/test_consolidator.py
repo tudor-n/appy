@@ -1719,6 +1719,29 @@ class CorrectionRunTests(RunBase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(self.c.refresh("rover"), "stale")
 
+    def test_a_forget_in_another_note_while_the_correction_waits_counts(self):
+        secret = "The rover belongs to Ana."
+        first, again = (n + f"- {self.FACT}\nSUMMARY: s" for n in (self.note + f"- {secret}\n", self.note))
+        done = []
+
+        def forget():
+            if not done:
+                done.append(self.vault.forget("mark-i-suit", secret, "live"))
+        self.vault.remember(secret, "mark-i-suit", "s0")
+        self.talks_during_the_rewrite(forget)
+        _, item = self.run_with(f"rover: {self.FACT}\nrover: {BROKEN}",
+                                first, self.BOTH, again, self.BOTH)
+        self.assertNotIn(secret, item["new_text"])
+        self.assertIn(self.FACT, item["new_text"])
+        self.assertIn(secret, self.llm.prompt(3))                  # on the redo's forgotten list
+        self.vault.remember(secret, "mark-i-suit", "s0")           # and the same for a redo
+        done.clear()
+        self.vault.mark_stale("rover")
+        self.llm.responses = [first, self.BOTH]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.c.refresh("rover"), "stale")
+        self.assertNotIn(secret, self.vault.proposal("rover")["new_text"])
+
     def test_a_correction_that_changes_nothing_is_no_proposal(self):
         stats, item = self.run_with(f"rover: {BROKEN}", "NONE")
         self.assertIsNone(item)
