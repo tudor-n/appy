@@ -383,8 +383,11 @@ asks the model which lines are still open (a bug, "need to look into…", an ide
 with nothing later saying it was sorted), and, as a second question, which open tasks a later
 line says are done. It keeps only lines that really are on the desk, plus every open task, in
 `MEMORY_DIR/threads.json` (not in the desk repo, so Undo never meets a commit Tudor didn't make).
-A pass runs when the desk changed, or every 3 hours, only while the laptop is idle.
-`GET /desk/threads` lists them; `POST /desk/threads/{id}` with `{"action": "asked"}` or
+A pass runs when the desk changed, or every 3 hours, only while the laptop is idle. A third
+question finds the settled lines: notes and journal lines that a later line shows as built, fixed
+or replaced. For the projects `appy` and `smart-board`, `WHATS_NEW.md` counts too: the launcher's
+Appy sends it at start (`POST /desk/releases`), and the Mac keeps the newest version.
+`GET /desk/threads` lists both (`threads`, `settled`); `POST /desk/threads/{id}` with `{"action": "asked"}` or
 `"dismiss"` marks one. `APPY_THREADS=0` in the Mac's `.env` turns it off.
 
 On the laptop they're one more opener kind ("loose_end", with the openers: `APPY_OPENERS=0` turns

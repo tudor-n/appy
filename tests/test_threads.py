@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import tempfile
 import unittest
@@ -104,8 +105,8 @@ class ThreadsTests(unittest.TestCase):
         prompts = [(m[0]["content"], m[-1]["content"]) for m in self.llm.calls]
         dummy = [p for p, u in prompts if "Project: dummy\n" in u]
         fifi = [p for p, u in prompts if "Project: fifi\n" in u]
-        self.assertEqual(sorted(dummy), sorted([th.PROMPT, th.DONE_PROMPT]))
-        self.assertEqual(fifi, [th.PROMPT])  # no open tasks: no done question
+        self.assertEqual(dummy, [th.PROMPT, th.DONE_PROMPT, th.SETTLED_PROMPT])
+        self.assertEqual(fifi, [th.PROMPT, th.SETTLED_PROMPT])  # no open tasks: no done question
 
     def test_bare_lines_open_only_from_the_open_answer(self):
         lines = {th._norm(TABLET): (TABLET, "note", "2026-12-04")}
@@ -305,6 +306,327 @@ class ThreadsTests(unittest.TestCase):
             "fifi", "", "", "# Fifi\n## 2026-12-08\n- " + FELL + "\n## 2026-12-06\n- " + DRIFT + "\n")
         self.assertLess(text.index("2026-12-06"), text.index("2026-12-08"))
         self.assertTrue(text.startswith("Project: fifi\n"))
+
+
+JAMS = "The rover's arm jams when it lifts."
+FIXED = "Arm greased and tested: it lifts fine now."
+AGAIN = "The arm jams again after ten lifts."
+IDEA = "Idea: a drawing board on the wall screen, with handwriting."
+BUILT = ("The wall screen has a drawing board now, and he reads what is written on it. "
+         "It comes to him like anything typed, and the text can be checked before it is sent.")
+OTHER = "The wall screen has a drawing board now, and it can be cleared with one tap."
+
+
+def notes_of(version, *lines):
+    return f"## {version}\n" + "".join(f"- {line}\n" for line in lines)
+
+
+class AskedLLM:
+    """Answers by question and project; keeps what it was asked."""
+
+    def __init__(self):
+        self.open, self.settled, self.calls = {}, {}, []
+
+    def chat(self, messages, *, temperature, max_tokens, schema=None):
+        prompt, user = messages[0]["content"], messages[-1]["content"]
+        slug = user.splitlines()[0][len("Project: "):]
+        self.calls.append((slug, prompt, user))
+        answer = {th.PROMPT: self.open, th.SETTLED_PROMPT: self.settled}.get(prompt, {}).get(slug, "NONE")
+        if isinstance(answer, Exception):
+            raise answer
+        return answer, 100
+
+    def asked(self, slug, prompt=None):
+        return [user for s, p, user in self.calls if s == slug and prompt in (None, p)]
+
+
+class SettledTests(unittest.TestCase):
+    """Lines a later one, or a release note, shows as built, fixed or replaced."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.desk = Desk(self.root / "desk").open()
+        self.path = self.root / "threads.json"
+        self.now = 1_000_000.0
+        self.llm = AskedLLM()
+
+    def add(self, kind, line, day, project="rover"):
+        self.desk.add(kind, line, project=project, now=datetime.datetime(2026, 3, day, 12, 0))
+
+    def threads(self):
+        return th.Threads(self.desk, self.llm, self.path, idle_seconds=120,
+                          last_activity=lambda: 0.0, clock=lambda: self.now)
+
+    def run_pass(self, t):
+        self.now += 4 * 3600
+        self.assertTrue(t.run_once())
+
+    def settled(self, answer, project="rover", releases=None):
+        self.llm.settled[project] = answer
+        t = self.threads()
+        if releases:
+            self.assertTrue(t.set_releases("jv1.2.0", releases))
+        self.run_pass(t)
+        return [(x["line"], x["evidence"]) for x in t.settled()]
+
+    def test_a_copied_line_with_copied_evidence_is_settled(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}\n"
+        t = self.threads()
+        self.run_pass(t)
+        want = [{"project": "rover", "source": "note", "line": JAMS,
+                 "evidence": FIXED, "evidence_source": "journal"}]
+        self.assertEqual(t.settled(), want)
+        self.assertEqual(self.threads().settled(), want)           # and after a restart
+
+    def test_bullets_dates_and_a_missing_prefix_are_fine(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.assertEqual(self.settled(f"- 2026-03-01 · {JAMS} | - {FIXED.upper()} |"), [(JAMS, FIXED)])
+
+    def test_a_line_with_a_bar_in_it(self):
+        line = "Wheels: rubber | foam, still to choose."
+        self.add("note", line, 1)
+        self.add("journal", FIXED, 2)
+        self.assertEqual(self.settled(f"SETTLED | {line} | {FIXED}"), [(line, FIXED)])
+
+    def test_made_up_lines_and_its_own_evidence_are_ignored(self):
+        self.add("journal", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.assertEqual(self.settled(f"SETTLED | The rover needs a new arm. | {FIXED}\n"
+                                      f"SETTLED | {JAMS} | It was fixed last week.\n"
+                                      f"SETTLED | {JAMS} | {JAMS}\n"
+                                      f"SETTLED | {JAMS}\nNONE\n"), [])
+
+    def test_older_evidence_is_ignored(self):
+        self.add("note", FIXED, 1)
+        self.add("journal", JAMS, 2)
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}"), [])
+
+    def test_on_the_same_day_the_journals_order_counts(self):
+        self.add("journal", FIXED, 2)
+        self.add("journal", JAMS, 2)
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {FIXED} | {JAMS}"),
+                         [(FIXED, JAMS)])
+
+    def test_a_line_said_again_counts_from_its_last_time(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.add("journal", JAMS, 3)
+        self.assertEqual(self.settled(f"SETTLED | {JAMS} | {FIXED}"), [])
+
+    def test_a_release_is_evidence_whatever_the_day(self):
+        self.add("note", IDEA, 20, project="appy")
+        self.llm.settled["appy"] = f"SETTLED | {IDEA} | {BUILT}"
+        t = self.threads()
+        t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT))
+        self.run_pass(t)
+        self.assertEqual(t.settled(), [{"project": "appy", "source": "note", "line": IDEA,
+                                        "evidence": BUILT, "evidence_source": "release"}])
+
+    def test_the_start_of_one_long_release_line_is_enough(self):
+        self.add("note", IDEA, 1, project="appy")
+        releases = notes_of("jv1.2.0", BUILT, OTHER)
+        start = BUILT.split(". ")[0]
+        self.assertEqual(self.settled(f"SETTLED | {IDEA} | {start}.", "appy", releases), [(IDEA, BUILT)])
+
+    def test_a_short_or_shared_start_of_a_release_isnt(self):
+        self.add("note", IDEA, 1, project="appy")
+        shared = "The wall screen has a drawing board now, and"
+        self.assertGreaterEqual(len(shared), th.RELEASE_START)
+        self.assertEqual(self.settled(f"SETTLED | {IDEA} | {BUILT[:30]}\nSETTLED | {IDEA} | {shared}",
+                                      "appy", notes_of("jv1.2.0", BUILT, OTHER)), [])
+
+    def test_the_start_of_a_project_line_isnt_enough(self):
+        self.add("note", IDEA, 1)
+        self.add("journal", BUILT, 2)
+        self.assertEqual(self.settled(f"SETTLED | {IDEA} | {BUILT[:60]}"), [])
+
+    def test_only_appys_own_projects_get_the_releases(self):
+        for project in ("rover", "appy", "smart-board"):
+            self.add("note", IDEA, 1, project=project)
+            self.add("journal", JAMS, 1, project=project)
+            self.llm.settled[project] = f"SETTLED | {IDEA} | {BUILT}"
+        t = self.threads()
+        t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT))
+        self.run_pass(t)
+        self.assertEqual([x["project"] for x in t.settled()], ["appy", "smart-board"])
+        self.assertIn(BUILT, self.llm.asked("appy", th.SETTLED_PROMPT)[0])
+        self.assertFalse(any(BUILT in user for user in self.llm.asked("rover")))
+        self.assertFalse(any(BUILT in user for user in self.llm.asked("appy", th.PROMPT)))
+
+    def test_broke_again_is_open_again(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        self.assertEqual(len(t.settled()), 1)
+        self.add("journal", AGAIN, 3)
+        self.llm.settled["rover"] = "NONE"
+        self.llm.open["rover"] = f"OPEN | {JAMS}"
+        self.run_pass(t)
+        self.assertEqual(t.settled(), [])
+        self.assertEqual([x["line"] for x in t.threads()], [JAMS])
+
+    def test_settled_wins_over_open(self):
+        self.add("note", JAMS, 1)
+        self.add("note", IDEA, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.open["rover"] = f"OPEN | {JAMS}\nOPEN | {IDEA}"
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        self.assertEqual([x["line"] for x in t.settled()], [JAMS])
+        self.assertEqual([x["line"] for x in t.threads()], [IDEA])
+
+    def test_an_unchanged_project_keeps_its_settled_lines(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        calls = len(self.llm.calls)
+        self.run_pass(t)
+        self.assertEqual((len(self.llm.calls), len(t.settled())), (calls, 1))
+
+    def test_a_failing_model_keeps_the_old_ones_but_not_a_line_thats_gone(self):
+        self.add("note", JAMS, 1)
+        self.add("note", IDEA, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}\nSETTLED | {IDEA} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        self.assertEqual(len(t.settled()), 2)
+        notes = self.desk.root / "projects" / "rover" / "notes.md"
+        notes.write_text(notes.read_text(encoding="utf-8").replace(IDEA, "Another idea."), encoding="utf-8")
+        for question in (self.llm.open, self.llm.settled):         # the first call, then only the last
+            self.llm.open["rover"], self.llm.settled["rover"] = "NONE", "NONE"
+            question["rover"] = th.LLMError("LM Studio down")
+            self.run_pass(t)
+            self.assertEqual([x["line"] for x in t.settled()], [JAMS])
+        self.llm.settled["rover"] = "NONE"
+        self.run_pass(t)                                           # not taken as read: asked again
+        self.assertEqual(t.settled(), [])
+
+    def test_only_the_settled_question_failing_keeps_the_new_threads(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", WIN, 1)
+        self.llm.open["rover"] = f"OPEN | {JAMS}"
+        self.llm.settled["rover"] = th.LLMError("too long")
+        t = self.threads()
+        self.run_pass(t)
+        self.assertEqual([x["line"] for x in t.threads()], [JAMS])
+
+    def test_him_talking_keeps_the_old_ones(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        t = self.threads()
+        self.run_pass(t)
+        self.add("journal", AGAIN, 3)
+        t.last_activity = lambda: self.now if len(self.llm.calls) > calls else 0.0
+        calls = len(self.llm.calls)
+        self.run_pass(t)
+        self.assertEqual(len(self.llm.calls), calls + 1)
+        self.assertEqual(len(t.settled()), 1)
+
+    # -- the release notes ------------------------------------------------------------------
+
+    def test_new_releases_are_read_at_the_next_pass_by_appys_projects_only(self):
+        self.add("note", IDEA, 1, project="appy")
+        self.add("note", JAMS, 1)
+        self.add("journal", WIN, 1)
+        t = self.threads()
+        self.run_pass(t)
+        self.assertFalse(t.run_once())
+        self.llm.calls.clear()
+        self.assertTrue(t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT)))
+        self.assertEqual(self.llm.calls, [])                       # not at once
+        t = self.threads()                                         # not forgotten by a restart
+        self.assertTrue(t.run_once())                              # due, 3 hours or not
+        self.assertTrue(self.llm.asked("appy"))
+        self.assertEqual(self.llm.asked("rover"), [])
+        self.assertFalse(t.run_once())
+
+    def test_releases_that_come_during_a_pass_get_another(self):
+        self.add("note", IDEA, 1, project="appy")
+        t = self.threads()
+        chat = self.llm.chat
+
+        def meanwhile(*args, **kwargs):
+            t.set_releases("jv1.2.0", notes_of("jv1.2.0", BUILT))
+            return chat(*args, **kwargs)
+        self.llm.chat = meanwhile
+        self.run_pass(t)
+        self.assertTrue(t.run_once())
+        self.assertFalse(t.run_once())
+
+    def test_only_a_newer_version_is_taken(self):
+        t = self.threads()
+        self.assertTrue(t.set_releases("jv1.10.0", notes_of("jv1.10.0", BUILT)))
+        self.assertFalse(t.set_releases("jv1.2.0", notes_of("jv1.2.0", OTHER)))
+        self.assertFalse(t.set_releases("jv1.10.0", notes_of("jv1.10.0", OTHER)))
+        self.assertFalse(self.threads().set_releases("jv1.9.0", notes_of("jv1.9.0", OTHER)))
+        self.assertTrue(t.set_releases("jv1.11.0", notes_of("jv1.11.0", OTHER)))
+
+    def test_bad_releases_are_not_taken(self):
+        t = self.threads()
+        for version, text in (("", notes_of("jv1.0.0", BUILT)), ("1.0.0", notes_of("jv1.0.0", BUILT)),
+                              ("jv1.0.0", ""), ("jv1.0.0", "# What's new\n\nNothing yet.\n")):
+            self.assertFalse(t.set_releases(version, text))
+
+    def test_release_lines_are_bullets_unwrapped_newest_version_first(self):
+        text = ("# What's new\n\nNewest first.\n\n## jv1.2.0\n- One line\n  wrapped here.\n- Two.\n\n"
+                "## jv1.10.0\n- Newest.\n\n## Notes\n- not a release\n")
+        self.assertEqual(th.parse_releases(text),
+                         [("jv1.10.0", ["Newest."]), ("jv1.2.0", ["One line wrapped here.", "Two."])])
+
+    def test_long_releases_keep_the_newest(self):
+        text = "".join(notes_of(f"jv1.{n}.0", f"Change {n} " + "x" * 400) for n in range(60, 0, -1))
+        t = self.threads()
+        t.set_releases("jv1.60.0", text)
+        self.add("note", IDEA, 1, project="appy")
+        self.run_pass(t)
+        asked = self.llm.asked("appy", th.SETTLED_PROMPT)[0]
+        self.assertIn("Change 60 ", asked)
+        self.assertNotIn("Change 1 ", asked)
+        self.assertLessEqual(len(asked), th.RELEASES_CAP + 500)
+        self.assertGreater(len(asked), th.RELEASES_CAP - 500)
+
+    def test_the_projects_own_lines_come_before_the_releases(self):
+        for n in range(1, 24):
+            for part in "ab":  # 23 days, about 22,000 characters
+                self.add("journal", f"Entry {n}{part} " + "y" * 465, n, project="appy")
+        t = self.threads()
+        t.set_releases("jv1.9.0", "".join(notes_of(f"jv1.{n}.0", f"Change {n} " + "x" * 400)
+                                          for n in range(9, 0, -1)))
+        self.run_pass(t)
+        asked = self.llm.asked("appy", th.SETTLED_PROMPT)[0]
+        self.assertLessEqual(len(asked), th.INPUT_CAP)
+        self.assertIn("Entry 1a ", asked)
+        self.assertIn("Change 9 ", asked)
+        self.assertNotIn("Change 1 ", asked)
+
+    def test_an_older_state_file_loads_and_its_projects_are_asked(self):
+        self.add("note", JAMS, 1)
+        self.add("journal", FIXED, 2)
+        t = self.threads()
+        self.run_pass(t)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        text = th.project_input("rover", "", self.desk._file("rover", "notes"),
+                                self.desk._file("rover", "journal"))
+        old = {k: saved[k] for k in ("threads", "marks", "head", "ran_at")}
+        old["hashes"] = {"rover": hashlib.sha1(text.encode("utf-8")).hexdigest()}  # as it was made then
+        self.path.write_text(json.dumps(old), encoding="utf-8")
+        self.llm.settled["rover"] = f"SETTLED | {JAMS} | {FIXED}"
+        t = self.threads()
+        self.assertEqual(t.settled(), [])
+        self.run_pass(t)
+        self.assertEqual(len(t.settled()), 1)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ card) return a dict, or None when the service can't be reached.
 from __future__ import annotations
 
 import json
+import time
 from typing import Optional
 
 import httpx
@@ -13,6 +14,7 @@ import httpx
 from memory_client import MemoryClient
 
 UNREACHABLE = json.dumps({"error": "the desk is unreachable right now"})
+PAIR_S = 5.0  # threads() and settled() this close together share one answer
 _LOCAL_BUG = "desk call failed: "
 DESK_RULES = (
     "The desk holds Tudor's tasks, reminders and project notes (spec, journal, notes); it is "
@@ -53,6 +55,8 @@ class DeskClient:
     def __init__(self, http: httpx.Client, session_id: str):
         self.http = http
         self.session_id = session_id
+        # The half of the last /desk/threads answer nobody took yet: (name, list, when)
+        self._half: Optional[tuple[str, Optional[list], float]] = None
 
     @classmethod
     def from_memory(cls, memory: Optional[MemoryClient]) -> Optional["DeskClient"]:
@@ -90,13 +94,38 @@ class DeskClient:
     def threads(self) -> Optional[list]:
         """The desk's loose ends (4.4 PR 4): [] when the Mac has none (or no pass yet, or an
         older service without the route), None when it's unreachable."""
+        return self._pass("threads", other="settled")
+
+    def settled(self) -> Optional[list]:
+        """The note and journal lines a later line or a release shows as done ({project, source,
+        line, evidence, evidence_source}): [] when there are none or the service is older, None
+        when it's unreachable."""
+        return self._pass("settled", other="threads")
+
+    def _pass(self, name: str, other: str) -> Optional[list]:
+        """One half of GET /desk/threads. The other is kept for whoever asks for it next, once
+        and only for PAIR_S: openers want both."""
+        half, self._half = self._half, None
+        if half is not None and half[0] == name and time.monotonic() - half[2] < PAIR_S:
+            return half[1]
         data = self._data("GET", "/desk/threads")
-        if data is None:
-            return None
-        return [] if "error" in data else list(data.get("threads") or [])
+
+        def part(key: str) -> Optional[list]:
+            if data is None:
+                return None
+            return [] if "error" in data else list(data.get(key) or [])
+        self._half = (other, part(other), time.monotonic())
+        return part(name)
+
+    def send_releases(self, version: str, text: str) -> Optional[dict]:
+        """Appy's release notes, for the Mac's pass: {"stored": whether they were new to it}.
+        None when it's unreachable, older, or didn't take them."""
+        data = self._data("POST", "/desk/releases", body={"version": version, "text": text})
+        return None if data is None or "error" in data else data
 
     def thread(self, id: str, action: str) -> Optional[dict]:
         """Mark a loose end `asked` or `dismiss`."""
+        self._half = None  # from before this
         return self._data("POST", f"/desk/threads/{id}", body={"action": action})
 
     def rename(self, project: str, to: str) -> Optional[dict]:

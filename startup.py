@@ -69,6 +69,25 @@ def whats_new(root: Path = ROOT) -> dict[str, str]:
     return {v: "\n".join(lines).strip() for v, lines in sections.items()}
 
 
+def send_releases(desk, version: str | None, root: Path = ROOT) -> None:
+    """The release notes to the Mac (DeskClient.send_releases), so its idle pass knows what was
+    built. It answers at once when it has them, so they're sent at every start. For a background
+    thread: never raises, and never prints what's in them."""
+    try:
+        text = (root / "WHATS_NEW.md").read_text(encoding="utf-8")
+        if not version:
+            return
+        sent = desk.send_releases(version, text)
+        if sent is None:
+            print("[startup] the Mac didn't take the release notes; again at the next start")
+        elif sent.get("stored"):
+            print(f"[startup] release notes up to {version} sent to the Mac")
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        print(f"[startup] release notes not sent: {type(exc).__name__}")
+
+
 def news_since(announced: str | None, current: str | None,
                sections: dict[str, str]) -> str | None:
     """What's new for Appy to tell: every version after `announced` up to `current`, oldest

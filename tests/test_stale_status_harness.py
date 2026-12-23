@@ -577,23 +577,23 @@ class RunTests(unittest.TestCase):
             if "stream" in request:
                 return answer(request)
             seen.append(last(request))
-            return {"content": "OPEN | Idea: a horn." if len(seen) <= 2 else "NONE"}
+            return {"content": "OPEN | Idea: a horn." if len(seen) <= 3 else "NONE"}
         self.model.answer = moody
         row = opener("a#1", "could close it", horn, ts="2026-03-05T14:00:00+02:00")
         got = self.run_it([row], "--part", "openers", "--runs", "2")
         self.assertEqual([(r["run"], r["picked"], r["reply"]) for r in got],
                          [(1, True, "All good."), (2, False, None)])
-        self.assertEqual(len(seen), 4)  # open lines and done tasks, a run
+        self.assertEqual(len(seen), 6)  # open lines, done tasks and settled lines, a run
         self.assertTrue(all("Project: rover" in s for s in seen))
         # another arm with the same pass gets the same draws, whatever else differs
         other = copy_checkout(self.tmp / "other", {"desk_view.py": "\n# changed\n"})
         got = self.run_it([row], "--part", "openers", "--runs", "2", checkout=other, arm="fix1")
         self.assertEqual([r["picked"] for r in got], [True, False])
-        self.assertEqual(len(seen), 4)
+        self.assertEqual(len(seen), 6)
         # and one whose pass was changed makes its own
         third = copy_checkout(self.tmp / "third", {"appy_memory/desk_files.py": "\n# changed\n"})
         self.run_it([row], "--part", "openers", "--runs", "1", checkout=third, arm="all")
-        self.assertEqual(len(seen), 6)
+        self.assertEqual(len(seen), 9)
 
     def test_a_topic_said_lately_rests_for_its_cooldown(self):
         wheels = opener("x", "holding up", f"from his Rover journal, today: {WHEELS}")
@@ -620,7 +620,7 @@ class RunTests(unittest.TestCase):
         self.run_it(rows, *part)
         self.assertEqual(self.header["commit"], git(self.now, "rev-parse", "HEAD"))
         self.assertEqual((self.header["arm"], self.header["model"], self.header["temperature"],
-                          self.header["features"]), ("base", "fake", 0.1, ["self_block", "news"]))
+                          self.header["features"]), ("base", "fake", 0.1, ["self_block", "news", "set_releases"]))
         self.run_it(rows, *part, MODEL="other", refused="another model")
         self.run_it(rows, *part, TEMPERATURE="0.9", refused="another temperature")
         self.run_it([reply("a#1", "hello")], *part, refused="another dataset")

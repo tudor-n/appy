@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -288,6 +290,15 @@ class WiringTests(unittest.TestCase):
         self.assertIn("presence.set_topics(topics, loose)", src)
         self.assertIn("loose.replied(user_input) if loose else", src)
 
+    def test_main_sends_the_release_notes_in_the_background(self):
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("if starts and desk_client:", src)  # a dev run's notes aren't released yet
+        self.assertIn("threading.Thread(target=startup.send_releases, args=(desk_client, version),\n"
+                      "                         daemon=True).start()", src)
+
     def test_main_reports_an_alarm_said_only_with_a_reply(self):
         import inspect
 
@@ -327,6 +338,46 @@ class WiringTests(unittest.TestCase):
         # a proactive line is reported back like a remark, with what Appy said
         self.assertIn('if source in REMARK_LIKE:', source)
         self.assertEqual(main.REMARK_LIKE, ("remark", "proactive"))
+
+
+class SendReleasesTests(unittest.TestCase):
+    """The release notes go to the Mac at start; nothing about it may show or fail."""
+
+    TEXT = "# What's new\n\n## jv1.2.0\n- A secret-looking line.\n"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.desk = mock.Mock()
+        self.desk.send_releases.return_value = {"stored": True}
+
+    def send(self, version="jv1.2.0"):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            startup.send_releases(self.desk, version, self.root)
+        self.assertNotIn("secret-looking", out.getvalue())
+        return out.getvalue()
+
+    def test_sends_the_file_and_its_version(self):
+        (self.root / "WHATS_NEW.md").write_text(self.TEXT, encoding="utf-8")
+        self.assertIn("jv1.2.0", self.send())
+        self.desk.send_releases.assert_called_once_with("jv1.2.0", self.TEXT)
+        self.desk.send_releases.return_value = {"stored": False}
+        self.assertEqual(self.send(), "")  # it had them: nothing to say
+
+    def test_nothing_to_send(self):
+        self.send()          # no file
+        (self.root / "WHATS_NEW.md").write_text(self.TEXT, encoding="utf-8")
+        self.send(None)      # no version
+        self.desk.send_releases.assert_not_called()
+
+    def test_the_mac_away_or_a_crash_never_raises(self):
+        (self.root / "WHATS_NEW.md").write_text(self.TEXT, encoding="utf-8")
+        self.desk.send_releases.return_value = None
+        self.assertIn("next start", self.send())
+        self.desk.send_releases.side_effect = RuntimeError(self.TEXT)
+        self.assertIn("RuntimeError", self.send())
 
 
 if __name__ == "__main__":

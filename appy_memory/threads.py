@@ -7,6 +7,10 @@ line says are done. Everything it answers is checked against the real lines: a l
 or made up is dropped. Open tasks are always threads. The laptop asks about them in quiet
 moments (presence/topics.py, loose_ends.py), one at a time, as a question that can close them.
 
+A third question finds the settled lines: notes and journal lines that a later line shows as
+built, fixed or replaced. For Appy's own projects (RELEASES_FOR) his release notes count too; the
+laptop sends them (set_releases). A settled line is no loose end.
+
 Kept in MEMORY_DIR/threads.json, not in the desk's git repo: the desk's Undo works by commit,
 and a background writer would put commits there Tudor never made. A pass runs when the desk
 changed (its git HEAD) or every EVERY_S, only while the laptop is idle (it yields to live chat,
@@ -32,6 +36,10 @@ EVERY_S = 3 * 3600   # a pass at least this often, desk changes or not
 WAKE_S = 600         # how often the background thread looks
 MAX_TOKENS = 800
 INPUT_CAP = 24000    # characters of one project the model reads (~6k tokens; Gemma has 24k)
+SETTLED_TOKENS = 2000  # each answer copies two lines, and a release line can be long
+RELEASES_FOR = ("appy", "smart-board")  # the projects whose features the release notes describe
+RELEASES_CAP = 12000  # characters of release notes kept, the newest
+RELEASE_START = 40    # a release line is long to copy whole: its first 40 characters will do
 KEEP_MARKS_S = 90 * 86400  # asked/dismissed/first-seen kept this long after a thread was last seen
 
 PROMPT = """\
@@ -64,9 +72,24 @@ Answer NONE if no line says any task is done. Only lines that clearly report pro
 very task count; a line on another topic doesn't.
 """
 
+SETTLED_PROMPT = """\
+Below are a maker's notes and journal for one project (oldest day first), and maybe release \
+notes. List the note and journal lines that are no longer true or no longer to do, because a \
+LATER line or a release note says the thing was built, fixed, finished or replaced. One per \
+line, exactly:
+SETTLED | <the line, copied exactly, without its date> | <the later line or release line that \
+shows it, copied exactly, without its date>
+Not settled: a line that itself reports a success or a fix, a plain fact that still holds, and \
+anything only partly done. When unsure, leave it out. Answer NONE if there are none.
+"""
+
 # "OPEN | line"; live 12 Dec, Gemma sometimes answered the bare line, or with its bullet and date
 _OPEN = re.compile(r"^\s*(?:OPEN\s*\|\s*)?(?:[-*]\s+)?(?:\d{4}-\d\d-\d\d\s*·\s*)?(.+?)\s*$", re.I)
 _DONE = re.compile(r"^\s*(?:DONE\?\s*\|\s*)?([a-z]-[0-9a-f]+)\s*\|\s*(.+?)\s*$", re.I)
+
+_SETTLED = re.compile(r"^\s*(?:[-*]\s+)?SETTLED\s*\|", re.I)
+_VERSION = re.compile(r"^jv(\d+(?:\.\d+)*)$")  # as in the laptop's startup.py, which isn't deployed here
+_HEADING = re.compile(r"^##\s+(\S+)\s*$")
 
 
 def _norm(line: str) -> str:
@@ -107,6 +130,55 @@ def project_input(slug: str, tasks_text: str, notes_text: str, journal_text: str
     return "\n".join(parts) + "\n"
 
 
+def parse_version(v: str) -> Optional[Tuple[int, ...]]:
+    """"jv1.10.0" -> (1, 10, 0); anything else -> None."""
+    m = _VERSION.match((v or "").strip())
+    return tuple(int(part) for part in m.group(1).split(".")) if m else None
+
+
+def parse_releases(text: str) -> List[Tuple[str, List[str]]]:
+    """[(version, its lines)] of WHATS_NEW.md, newest version first. A line is one bullet,
+    unwrapped."""
+    found: Dict[str, List[str]] = {}
+    current: Optional[List[str]] = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if line.startswith("#"):
+            heading = _HEADING.match(line)
+            known = heading and parse_version(heading.group(1))
+            current = found.setdefault(heading.group(1), []) if known else None
+        elif current is None or not line:
+            continue
+        elif line.startswith("- "):
+            current.append(line[2:].strip())
+        elif current:
+            current[-1] += " " + line
+        else:
+            current.append(line)
+    return sorted(((v, lines) for v, lines in found.items() if lines),
+                  key=lambda r: parse_version(r[0]), reverse=True)
+
+
+def _fit_releases(releases: List[Tuple[str, List[str]]], room: int) -> str:
+    """As WHATS_NEW.md has them, the newest lines that fit in `room` characters."""
+    parts: List[str] = []
+    for version, lines in releases:
+        for i, line in enumerate(lines):
+            block = ([f"## {version}"] if i == 0 else []) + [f"- {line}"]
+            room -= sum(len(x) + 1 for x in block)
+            if room < 0:
+                return "".join(x + "\n" for x in parts)
+            parts += block
+    return "".join(x + "\n" for x in parts)
+
+
+def _with_releases(text: str, releases_text: str) -> str:
+    """The settled question's input: the project's, then the releases that still fit."""
+    head = "Release notes (newest first):\n"
+    fitting = _fit_releases(parse_releases(releases_text), INPUT_CAP - len(text) - len(head))
+    return text + head + fitting if fitting else text
+
+
 def _lines(notes_text: str, journal_text: str) -> Dict[str, Tuple[str, str, str]]:
     """Normalized line -> (the line, source, date) for the project's notes and journal."""
     found: Dict[str, Tuple[str, str, str]] = {}
@@ -116,6 +188,65 @@ def _lines(notes_text: str, journal_text: str) -> Dict[str, Tuple[str, str, str]
         for entry in day["entries"]:
             found.setdefault(_norm(entry), (entry, "journal", day["date"]))
     return found
+
+
+def _last_said(notes_text: str, journal_text: str) -> Dict[str, Tuple[str, str, int]]:
+    """Normalized line -> (day, source, place in that day) of the last time it was written."""
+    said: Dict[str, Tuple[str, str, int]] = {}
+    days = [(n["date"], "note", [n["text"]]) for n in reversed(df.parse_notes(notes_text))]
+    days += [(d["date"], "journal", d["entries"]) for d in reversed(df.parse_journal(journal_text))]
+    for nth, (day, source, entries) in enumerate(days):
+        for place, entry in enumerate(entries):
+            key = _norm(entry)
+            if key not in said or day >= said[key][0]:
+                said[key] = (day, source, place if source == "journal" else nth)
+    return said
+
+
+def _is_later(a: Tuple[str, str, int], b: Tuple[str, str, int]) -> bool:
+    """`a` was written after `b`. A note and a journal line of one day can't be told apart: yes."""
+    if a[0] != b[0] or a[1] != b[1]:
+        return a[0] >= b[0]
+    return a[2] > b[2]
+
+
+def _release_line(said: str, releases: List[str]) -> Optional[str]:
+    """The release line `said` copies: all of it, or a start that only one line has."""
+    said = _norm(said.rstrip(" .\u2026"))
+    for line in releases:
+        if _norm(line) == said:
+            return line
+    starts = [line for line in releases if _norm(line).startswith(said)]
+    return starts[0] if len(said) >= RELEASE_START and len(starts) == 1 else None
+
+
+def parse_settled(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]],
+                  said: Dict[str, Tuple[str, str, int]], releases: List[str]) -> List[dict]:
+    """The settled lines in the model's answer to SETTLED_PROMPT that hold up: a real line, and
+    real evidence that's later than it (a release always is)."""
+    settled: Dict[str, dict] = {}
+    for raw in (answer or "").splitlines():
+        parts = _SETTLED.sub("", raw).rstrip(" |").split("|")
+        for i in range(1, len(parts)):  # a line may have a "|" of its own
+            halves = [_OPEN.match("|".join(half)) for half in (parts[:i], parts[i:])]
+            if not all(halves):
+                continue
+            line, shows = (_norm(half.group(1)) for half in halves)
+            if line not in lines or line == shows:
+                continue
+            if shows in lines:
+                if not _is_later(said[shows], said[line]):
+                    continue
+                evidence, source = lines[shows][:2]
+            else:
+                evidence, source = _release_line(halves[1].group(1), releases), "release"
+                if evidence is None:
+                    continue
+            settled.setdefault(line, {
+                "project": slug, "source": lines[line][1], "line": lines[line][0],
+                "evidence": evidence, "evidence_source": source})
+            break
+    return list(settled.values())
 
 
 def parse_answer(slug: str, answer: str, lines: Dict[str, Tuple[str, str, str]],
@@ -155,7 +286,8 @@ class Threads:
     """The pass and its state. Per thread id the Mac keeps `marks` (asked_at, dismissed,
     first_seen, seen_at) whether or not the latest pass found it (4.4 PR 4 review: a dismissed
     thread came back when one pass left it out); per project a hash of what the model read, so
-    an unchanged project isn't asked again."""
+    an unchanged project isn't asked again. Beside them the settled lines, and the newest release
+    notes it was sent."""
 
     def __init__(self, desk, llm, path: Path, idle_seconds: float,
                  last_activity: Callable[[], float], clock: Callable[[], float] = time.time,
@@ -171,6 +303,9 @@ class Threads:
         self._threads: List[dict] = state.get("threads") or []
         self._marks: Dict[str, dict] = state.get("marks") or {}
         self._hashes: Dict[str, str] = state.get("hashes") or {}
+        self._settled: List[dict] = state.get("settled") or []
+        self._releases: Dict[str, str] = state.get("releases") or {}  # version, text
+        self._releases_read: Optional[str] = state.get("releases_read")  # the last pass's version
         self._head: Optional[str] = state.get("head")
         self._ran_at: Optional[float] = state.get("ran_at")
 
@@ -180,13 +315,14 @@ class Threads:
         return self.clock() - self.last_activity() >= self.idle_seconds
 
     def run_once(self) -> bool:
-        """A pass if one is due (the desk changed, or EVERY_S passed) and the laptop is idle.
-        True if it ran (or started and stopped for him)."""
+        """A pass if one is due (the desk changed, new releases came, or EVERY_S passed) and the
+        laptop is idle. True if it ran (or started and stopped for him)."""
         now = self.clock()
         if not self._idle():
             return False
         head = self.desk.git.head()
-        if head == self._head and self._ran_at is not None and now - self._ran_at < self.every_s:
+        if head == self._head and self._releases.get("version") == self._releases_read \
+                and self._ran_at is not None and now - self._ran_at < self.every_s:
             return False
         if not self._running.acquire(blocking=False):
             return False
@@ -201,20 +337,30 @@ class Threads:
             old_by_project: Dict[str, List[dict]] = {}
             for t in self._threads:
                 old_by_project.setdefault(t["project"], []).append(t)
+            settled_by_project: Dict[str, List[dict]] = {}
+            for s in self._settled:
+                settled_by_project.setdefault(s["project"], []).append(s)
             hashes = dict(self._hashes)
+            releases = dict(self._releases)
         found: List[dict] = []
+        settled: List[dict] = []
         stopped = False
         for slug in self.desk._project_slugs():
-            old = old_by_project.get(slug, [])
+            old, old_settled = old_by_project.get(slug, []), settled_by_project.get(slug, [])
             if stopped:
                 found += old
+                settled += old_settled
                 continue
             try:
-                threads, hashes[slug] = self._project(slug, hashes.get(slug), old)
+                threads, now_settled, hashes[slug] = self._project(
+                    slug, hashes.get(slug), old, old_settled,
+                    releases.get("text", "") if slug in RELEASES_FOR else "")
                 found += threads
+                settled += now_settled
             except _Busy:
                 stopped = True
                 found += old
+                settled += old_settled
                 print("[threads] he's talking: the pass stops here", flush=True)
         with self._lock:
             for t in found:
@@ -225,12 +371,13 @@ class Threads:
                 t["first_seen"] = mark["first_seen"]
             self._marks = {k: m for k, m in self._marks.items()
                            if now - float(m.get("seen_at") or now) < KEEP_MARKS_S}
-            self._threads, self._hashes = found, hashes
+            self._threads, self._settled, self._hashes = found, settled, hashes
             if not stopped:  # stopped: the next idle moment finishes it
                 self._head, self._ran_at, self._first = head, now, False
+                self._releases_read = releases.get("version")
             self._save()
         open_count = sum(1 for t in found if not t["dismissed"])
-        print(f"[threads] pass: {open_count} open across the desk", flush=True)
+        print(f"[threads] pass: {open_count} open, {len(settled)} settled across the desk", flush=True)
 
     def _tasks(self, slug: str) -> Dict[str, str]:
         """Open tasks due by now: no reminders (the alarms say those) and nothing due later
@@ -248,33 +395,51 @@ class Threads:
             tasks[it.id] = it.text
         return tasks
 
-    def _project(self, slug: str, last_hash: Optional[str], old: List[dict]):
-        """(the project's threads, the hash of what was read). Unchanged since the last pass:
-        its old threads. The model failing: its tasks, and its old note/journal threads."""
+    def _project(self, slug: str, last_hash: Optional[str], old: List[dict],
+                 old_settled: List[dict], releases_text: str):
+        """(the project's threads, its settled lines, the hash of what was read). Unchanged since
+        the last pass: its old ones. The model failing: its tasks, and its old note/journal
+        threads and settled lines."""
         tasks = self._tasks(slug)
         notes, journal = self.desk._file(slug, "notes"), self.desk._file(slug, "journal")
         lines = _lines(notes, journal)
         text = project_input(slug, "\n".join(f"- {i}: {t}" for i, t in tasks.items()),
                              notes, journal)
-        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()
+        everything = _with_releases(text, releases_text)
+        # the question too: hashes from before it was asked, or worded so, don't count
+        digest = hashlib.sha1((SETTLED_PROMPT + everything).encode("utf-8")).hexdigest()
         if digest == last_hash:
-            return old, digest
+            return old, old_settled, digest
+        old_settled = [s for s in old_settled if _norm(s["line"]) in lines]
         if self.llm is None or not lines:
-            return parse_answer(slug, "", lines, tasks), digest
-        answers = ["", ""]
+            return parse_answer(slug, "", lines, tasks), old_settled, digest
+
+        def ask(prompt: str, about: str, max_tokens: int = MAX_TOKENS) -> str:
+            if not self._idle():
+                raise _Busy()
+            return self.llm.chat(
+                [{"role": "system", "content": prompt}, {"role": "user", "content": about}],
+                temperature=0.2, max_tokens=max_tokens)[0]
+
         try:
-            for i, prompt in enumerate((PROMPT, DONE_PROMPT) if tasks else (PROMPT,)):
-                if not self._idle():
-                    raise _Busy()
-                answers[i], _ = self.llm.chat(
-                    [{"role": "system", "content": prompt}, {"role": "user", "content": text}],
-                    temperature=0.2, max_tokens=MAX_TOKENS)
+            opened = ask(PROMPT, text)
+            done = ask(DONE_PROMPT, text) if tasks else ""
+            threads = parse_answer(slug, opened, lines, tasks, done=done)
         except (LLMError, OSError, ValueError) as exc:
             print(f"[threads] {slug}: {type(exc).__name__}: {exc}; keeping its old ones",
                   flush=True)
             kept = [t for t in old if not str(t.get("source")).startswith("task:")]
-            return parse_answer(slug, "", lines, tasks) + kept, last_hash
-        return parse_answer(slug, answers[0], lines, tasks, done=answers[1]), digest
+            return parse_answer(slug, "", lines, tasks) + kept, old_settled, last_hash
+        try:
+            releases = [line for _, some in parse_releases(everything[len(text):]) for line in some]
+            settled = parse_settled(slug, ask(SETTLED_PROMPT, everything, SETTLED_TOKENS), lines,
+                                    _last_said(notes, journal), releases)
+        except (LLMError, OSError, ValueError) as exc:
+            print(f"[threads] {slug}: {type(exc).__name__}: {exc}; keeping its old settled lines",
+                  flush=True)
+            settled, digest = old_settled, last_hash
+        gone = {(s["source"], _norm(s["line"])) for s in settled}
+        return [t for t in threads if (t["source"], _norm(t["line"])) not in gone], settled, digest
 
     # -- what the laptop asks ---------------------------------------------------------------
 
@@ -288,6 +453,26 @@ class Threads:
             return [dict(t) for t in self._threads if not t.get("dismissed")
                     and (still is None or not str(t.get("source")).startswith("task:")
                          or t["source"] in still)]
+
+    def settled(self) -> List[dict]:
+        """The note and journal lines a later line or a release shows as done, each with it."""
+        with self._lock:
+            return [dict(s) for s in self._settled]
+
+    def set_releases(self, version: str, text: str) -> bool:
+        """Keep Appy's release notes (WHATS_NEW.md at `version`), for the next pass to read.
+        False, and nothing changes: not newer than the ones held, or not release notes."""
+        newer, releases = parse_version(version), parse_releases(text)
+        if newer is None or not releases:
+            return False
+        with self._lock:
+            held = parse_version(self._releases.get("version", ""))
+            if held is not None and newer <= held:
+                return False
+            self._releases = {"version": version.strip(),
+                              "text": _fit_releases(releases, RELEASES_CAP)}
+            self._save()
+        return True
 
     def mark(self, thread_id: str, action: str) -> dict:
         if action not in ("asked", "dismiss"):
@@ -334,6 +519,8 @@ class Threads:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(json.dumps({"threads": self._threads, "marks": self._marks,
+                                       "settled": self._settled, "releases": self._releases,
+                                       "releases_read": self._releases_read,
                                        "hashes": self._hashes, "head": self._head,
                                        "ran_at": self._ran_at}, indent=1), encoding="utf-8")
             os.replace(tmp, self.path)

@@ -869,6 +869,9 @@ def main():
     print(f"[startup] start {start_count} today" if starts else "[startup] dev run: not counted")
     if start_news:
         print(f"[startup] announcing {version}")
+    if starts and desk_client:  # what was built, for the Mac's idle pass (not from a dev run)
+        threading.Thread(target=startup.send_releases, args=(desk_client, version),
+                         daemon=True).start()
     queue_self_started("startup", startup.startup_turn(
         datetime.now().hour, start_count, startup.mention_count(start_count, random.Random()),
         start_news, version))
