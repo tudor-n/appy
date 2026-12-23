@@ -236,6 +236,22 @@ def his_next_waits(turn_queue: queue.Queue, *also: str) -> bool:
         return any(item[0] in ("voice", "text", *also) for item in turn_queue.queue)
 
 
+def tell_robot(robots, route, text: str, heard_at: float | None, began: float | None,
+               count: int | None, utterance, settle, say) -> None:
+    """Focus: hand a line to its robot, and `say` why he can't, if he can't (Robots.to_robot).
+    Never over what Tudor has started saying (the ear's pause would cut it off, and it may be a
+    stop): not since he was asked (`utterance()`, the ear's count), nor since the line itself
+    (`count`, None from Dummy's mic). `settle()` ends the listening face first; a stop that has
+    landed by then drops the reason too."""
+    before = utterance()
+    refused = robots.to_robot(route, text, heard_at, began)
+    settle()
+    if (refused and utterance() == before and count in (None, before)
+            and not robots.stopped_since(route.robot, heard_at if began is None else began)):
+        robots.refusal_said(refused)
+        say(refused)
+
+
 def load_system_prompt() -> str:
     prompt_path = Path(os.getenv("PROMPT_FILE", "prompt.txt"))
     return prompt_path.read_text(encoding="utf-8").strip()
@@ -1206,19 +1222,18 @@ def main():
                                    lambda: ear.utterance + turns["begun"], FOLLOW_UP_S)
                 continue
             if route.action != "turn":
-                refused = None
+                def settle():
+                    if source == "voice" and count is not None and count == ear.utterance:
+                        on_speech_discarded()
                 if route.action == "robot":
-                    refused = robots.to_robot(route, user_input, heard_at, began)
+                    tell_robot(robots, route, user_input, heard_at, began, count,
+                               lambda: ear.utterance, settle,
+                               lambda line: say_ready(
+                                   user_input, line, tools.pinned_expression() or "neutral",
+                                   source="voice", follow=False))
                 else:
                     print(f"[robots] {route.note}: {user_input!r}", flush=True)
-                if source == "voice" and count is not None and count == ear.utterance:
-                    on_speech_discarded()
-                # why he can't, said aloud; never over what Tudor has started saying since (the
-                # pause would cut it off, and it may be a stop)
-                if refused and (count is None or count == ear.utterance):
-                    robots.refusal_said(refused)
-                    say_ready(user_input, refused, tools.pinned_expression() or "neutral",
-                              source="voice", follow=False)
+                    settle()
                 continue
             if says_quit(user_input, source, focus, his_turn=True):
                 print("\nExiting...")

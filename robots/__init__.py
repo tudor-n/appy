@@ -22,6 +22,7 @@ import time
 from collections import Counter, deque
 from typing import Callable
 
+from names import ROBOT
 from robots.dummy import BUSY as DUMMY_BUSY, Dummy
 from robots.fifi import Fifi
 from robots.intents import is_cheer, robot_request, said_to_dummy, says_parked
@@ -574,6 +575,10 @@ class Robots:
         """Has a stop for `robot` been said after `said_at`?"""
         return said_at < self._stops.get(robot, float("-inf"))
 
+    def stopped_since(self, robot: str, said_at: float | None) -> bool:
+        """Whether a stop for `robot` was said after `said_at` (main, just before it speaks)."""
+        return said_at is not None and self._stopped_since(robot, said_at)
+
     def to_robot(self, route: Route, text: str, heard_at: float | None = None,
                  began: float | None = None) -> str | None:
         """Focus mode: a line for a robot goes to that robot, which answers it itself. Returns what
@@ -608,6 +613,9 @@ class Robots:
                 # known as it was heard, "Dummy?" then "wake up" only as he's sent it
                 and ("dummy_power", {"on": True}) in (robot_request(text), robot_request(route.line))):
             self._start_wake()  # "Dummy, wake up" with his app not running: only Appy can
+            return
+        # just his name: nothing, the sentence would shut the ear on the "wake up" that comes next
+        if all(ROBOT[route.robot].fullmatch(w) for w in re.findall(r"\w+", route.line)):
             return
         line = refusal(robot.name, r)
         if line and self.clock() - self.refusals.get(line, -REFUSAL_GAP_S) >= REFUSAL_GAP_S:

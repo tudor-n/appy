@@ -767,7 +767,7 @@ class MainWiringSourceTests(unittest.TestCase):
         self.assertIn('focus = tools.current_mode() == "focus"', src)
         self.assertIn("robots_too=focus", src)
         self.assertIn("robots.route(user_input, source, heard_at, began)", src)
-        self.assertIn("robots.to_robot(route, user_input, heard_at, began)", src)
+        self.assertIn("tell_robot(robots, route, user_input, heard_at, began, count,", src)
         self.assertIn("said_at = heard_at if began is None else began", src)
         self.assertIn('turn_queue.put(("text", text, time.monotonic()))', src)  # typed: when, as Dummy's mic's
         self.assertIn('if source in ("dummy_ear", "text"):', src)
@@ -962,15 +962,87 @@ class RefusalTests(unittest.TestCase):
         route = self.r.route("a bit more", "voice")
         self.assertEqual((route.action, route.robot), ("robot", "dummy"))
 
-    def test_main_says_it_as_a_ready_line(self):
+    def test_just_his_name_says_nothing_whatever_the_answer(self):
+        # the sentence shuts the ear, and the "wake up" said right after the name would be lost
+        for line in ("Dummy?", "hey Dummy", "Dummy, Dummy", "fifi"):
+            for answer in ({"error": "Dummy isn't answering"}, REFUSED_LIVE):
+                with self.subTest(line, answer=answer):
+                    self.setUp()
+                    self.dummy.say_answer = answer
+                    self.assertIsNone(self.send(line))
+
+    def test_his_voice_module_not_loaded_is_said(self):
+        self.assertEqual(self.answer("DUMMY's voice module didn't load", "error"),
+                         "Dummy's voice module didn't load.")
+
+    def test_main_tells_the_robot_through_tell_robot(self):
         import main
         src = inspect.getsource(main.main)
-        self.assertIn("refused = robots.to_robot(route, user_input, heard_at, began)", src)
-        # never over what he has started saying since (the pause would cut off a stop)
-        self.assertIn("if refused and (count is None or count == ear.utterance):", src)
-        self.assertIn("robots.refusal_said(refused)", src)
-        self.assertIn("say_ready(user_input, refused,", src)
-        self.assertIn("follow=False", src)
+        self.assertIn("tell_robot(robots, route, user_input, heard_at, began, count,", src)
+        self.assertIn('source="voice", follow=False', src)
+
+
+class TellRobotTests(unittest.TestCase):
+    """main.tell_robot: whether the reason a robot couldn't is said at all."""
+
+    def setUp(self):
+        self.r, self.dummy, _, _, _ = make("focus")
+        self.now = 100.0
+        self.r.clock = self.r.router.clock = lambda: self.now
+        self.dummy.say_answer = REFUSED_LIVE
+        self.utterance = 7
+        self.said = []
+
+    def tell(self, count=7, asked=lambda: None, settled=lambda: None, text="Dummy, wave"):
+        """`asked`: what happens while he is asked; `settled`: between that and speaking."""
+        import main
+
+        def say(line, **kw):
+            asked()
+            return REFUSED_LIVE
+        self.dummy.say = say
+        with unittest.mock.patch("sys.stdout", io.StringIO()):
+            main.tell_robot(self.r, self.r.route(text, "voice", self.now), text, self.now, None, count,
+                            lambda: self.utterance, settled, self.said.append)
+        return self.said
+
+    def talk(self):
+        self.utterance += 1
+
+    def stop(self):
+        self.r._note_stop(["dummy"], self.now + 1)
+
+    def test_it_is_said_and_not_again(self):
+        for count in (7, None):  # Appy's mic, Dummy's
+            self.setUp()
+            self.assertEqual(self.tell(count), ["Dummy's Live is off."])
+            self.now += 5.0
+            self.assertEqual(self.tell(count), ["Dummy's Live is off."])
+
+    def test_not_over_what_tudor_started_saying_while_he_was_asked(self):
+        for count in (7, None):
+            self.setUp()
+            self.assertEqual(self.tell(count, asked=self.talk), [], count)
+
+    def test_not_over_what_he_started_saying_before_he_was_asked(self):
+        self.utterance = 8
+        self.assertEqual(self.tell(count=7), [])
+
+    def test_one_not_said_may_be_said_next_time(self):
+        self.tell(asked=self.talk)
+        self.now += 5.0
+        self.assertEqual(self.tell(count=8), ["Dummy's Live is off."])
+
+    def test_a_stop_that_lands_just_before_speaking_drops_it(self):
+        for count in (7, None):
+            self.setUp()
+            self.assertEqual(self.tell(count, settled=self.stop), [], count)
+
+    def test_the_listening_face_is_settled_before_speaking(self):
+        order = []
+        self.said = type("S", (list,), {"append": lambda _, line: order.append("said")})()
+        self.tell(settled=lambda: order.append("settled"))
+        self.assertEqual(order, ["settled", "said"])
 
 
 class EventTests(unittest.TestCase):

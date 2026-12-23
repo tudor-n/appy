@@ -30,6 +30,7 @@ _SENTENCES = [(re.compile(pattern), line) for pattern, line in (
     (r"^no room to ", "{name} has no room for that here."),
     (r"^nothing to (undo|repeat|put back)", r"{name} has nothing to \1."),
     (r"voice is in dry run", "{name}'s voice is in dry run."),
+    (r"voice module didn't load", "{name}'s voice module didn't load."),
     (r"isn't answering", "{name} isn't answering."),
     (r"isn't online yet", "{name} isn't online yet."),
     (r" answered \d+$", "{name}'s app ran into an error."),
@@ -39,7 +40,7 @@ _SENTENCES = [(re.compile(pattern), line) for pattern, line in (
 def sentence(name: str, answer: dict) -> str | None:
     """What Appy says about `answer`, `name`'s reply to a line that named him, or None: he did it,
     it was only his name or nothing he knows, or he was only busy with a gesture."""
-    if answer.get("ok") or answer.get("kind") not in (None, "command"):
+    if answer.get("ok") or answer.get("kind") not in (None, "command", "error"):
         return None
     result = str(answer.get("error") or answer.get("result") or "").strip()
     reason = _LEAD.sub("", result)
