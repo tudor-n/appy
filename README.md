@@ -92,6 +92,23 @@ running a dev copy doesn't use up the news. `APPY_OWN_STARTS=1` / `0` overrides 
 `APPY_STARTS_FILE` moves the state file (test runs). `dev/check_startup.py` checks the greeting
 against the real model.
 
+## What he knows about himself
+
+`self_block.py` adds a short `[You, right now]` block to the system prompt, after the version: the
+places he runs, what he does without being asked, and that all of it is finished. It's built once
+at start from what's switched on, so a part that's off isn't mentioned (`APPY_LAB_HUB`,
+`APPY_TABLET`, the cameras running, `APPY_OPENERS`, `APPY_ALARMS`, the printer,
+`APPY_CLAUDE_WATCH`; "a lite you takes over" once a board that hands over has asked for him, so
+not on the very first run). The lite Appy builds his own from his own parts.
+
+One line of `prompt.txt` has to be changed by hand, as it's gitignored: the one saying he has no
+body or senses (it denies that he ever saw anything, though he has cameras and can look at the
+screen). Replace that whole line with:
+
+```
+- You have no body: never claim a song is stuck in your head, that you're tired, cold or hungry, or that you smelled something. You do see through the lab's cameras and his screen, but only say you saw something when a tool or a note this turn told you.
+```
+
 ## Spoken reminders
 
 `alarms.py`: every 30 s Appy reads the desk's agenda and says the items whose `remind` time has
@@ -935,7 +952,10 @@ You don't have to say "remember". After a session's log reaches the Mac, the mem
 reads it in the background: it cuts the transcript into ~2.5k-token windows, asks the model which
 notes each window adds durable facts to (project details, decisions, preferences; never small
 talk), and rewrites those notes with the new facts folded in. Code checks every rewrite (title and
-gist kept, bullets only, under the size cap, actually changed). The result waits as a proposal in
+gist kept, bullets only, under the size cap, actually changed). What Appy filed in the desk stays
+there, but journal news can correct a note: a separate, small model call names the lines the news
+shows are no longer true ("the pump is finished" once it broke), and code replaces or removes just
+those, never adding one. The result waits as a proposal in
 `~/appy-data/pending/<note>.json`, one per note, for you to approve in the overlay; nothing reaches
 memory without that (unless auto-approve is on, below). While you're talking to Appy the consolidator waits (the laptop pings
 `/activity` at each turn), so it never competes with live chat for the model.
