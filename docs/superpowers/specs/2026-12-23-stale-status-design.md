@@ -68,8 +68,8 @@ entry is kept as a correction instead. New facts go through the rewrite as today
 small model call gets the note and the news and names the lines that are no longer true, each with
 its new wording or to be removed. Code makes those edits: only on a line copied exactly, at most two
 per piece of news, never adding a line and never touching another one. An edit it can't use is
-skipped, and a failed correction never costs the new facts. So memory doesn't become a second
-journal. Specs, tasks, reminders and notes are dropped as today. Tudor still reviews every change.
+skipped, and a correction that keeps failing is left out, so it never costs the new facts. So memory
+doesn't become a second journal. Specs, tasks, reminders and notes are dropped as today. Tudor still reviews every change.
 
 ## Fix 2: openers check first
 

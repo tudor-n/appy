@@ -247,7 +247,9 @@ class Vault:
         for key, new in (("facts", facts), ("fixes", fixes)):
             known = dict(old.get(key) or {})
             if new:
-                known[f"{session}/{window}"] = list(new)
+                # a window done twice (retried after a later note failed) keeps what it had
+                had = list(known.get(f"{session}/{window}") or [])
+                known[f"{session}/{window}"] = had + [f for f in new if f not in had]
             if known:
                 item[key] = known
         _write_atomic(self.root / "pending" / f"{slug}.json",
