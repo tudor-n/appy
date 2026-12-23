@@ -63,13 +63,15 @@ message that doesn't name the project ("her Pico"): notes and specs attach only 
 a corrected memory note alone would not have helped. It's built at start, as the block is now, so
 the prompt cache holds. Lite gets it from the same function.
 
-**Memory correction.** In `consolidator.route`, a fact dropped because it was filed as a *journal*
-entry is kept as a correction instead. New facts go through the rewrite as today; then a separate,
+**Memory correction.** What was filed in a project's *journal* corrects the memory note with that
+project's slug. Code takes it from the conversation, since the routing model leaves out what's already
+in the desk; a journal fact it does name for another note counts too. New facts go through the rewrite as today; then a separate,
 small model call gets the note and the news and names the lines that are no longer true, each with
 its new wording or to be removed. Code makes those edits: only on a line copied exactly, at most two
 per piece of news, never adding a line and never touching another one. An edit it can't use is
 skipped, and a correction that keeps failing is left out, so it never costs the new facts. So memory
-doesn't become a second journal. Specs, tasks, reminders and notes are dropped as today. Tudor still reviews every change.
+doesn't become a second journal. Specs, tasks, reminders and notes are dropped as today. Tudor still
+reviews every change.
 
 ## Fix 2: openers check first
 
