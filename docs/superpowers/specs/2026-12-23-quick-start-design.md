@@ -1,6 +1,7 @@
 # Quick start: Appy's first word without the 20-second read
 
-Status: draft, waiting for Tudor's approval. Nothing is built.
+Status: approved by Tudor 24 Dec 2026. The bigger cache turned out not to be possible (part 2), so the
+warm-up carries that case, as the design foresaw. Nothing is built yet.
 
 ## Why
 
@@ -47,12 +48,16 @@ Not goals: normal replies (about 0.8 s to the first word), speech to text, the v
 - The lite Appy uses the same order.
 - `APPY_FACTS_LAST=0` brings today's order back.
 
-### 2. Bigger cache on the Mac
+### 2. Bigger cache on the Mac: not possible
 
-- LM Studio's `omlxPromptCacheMaxSizeGiB` from `auto` to 30. 368 GB is free. The model has to be
-  loaded again once, with the same settings as now.
-- Not proven yet: that this version honours a number. The log prints the limit in use, so that's
-  checked first. If it doesn't, the warm-up carries this case alone.
+Checked 24 Dec: `omlxPromptCacheMaxSizeGiB` belongs to another engine. The one that runs Gemma sets
+its own limit after the first request: room for one full context (24,576 tokens, 5.16 GB), whatever
+the settings say. A longer context length would raise it, but also lets requests use more GPU memory,
+which has crashed the model before; and the engine's own files aren't ours to edit. So the setting
+stays as it is and the model isn't reloaded.
+
+What this means for the warm-up: the fixed part takes about 1.4 GB of the 5.16. Each turn of Appy's
+keeps it fresh, so only other work pushes it out, and that's when the warm-up puts it back.
 
 ### 3. Warm-up on the Mac
 
@@ -88,8 +93,7 @@ hasn't seen the new text yet. Also a launch within about 20 s of the model loadi
 
 ## Order
 
-1. Check the cache setting (needs Tudor's go: it reloads the model).
-2. Reorder, then the comparison. If he answers worse, stop and tell Tudor.
-3. Warm-up, then the launch tests.
+1. Reorder, then the comparison. If he answers worse, stop and tell Tudor.
+2. Warm-up, then the launch tests.
 
 Built on top of the three stale-status branches, since they change the same prompt.
