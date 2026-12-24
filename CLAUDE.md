@@ -13,10 +13,15 @@ cd appy-ui && cargo test
 
 ## Temporary hearing workaround
 
-There's a temporary workaround in place until the ReSpeaker mic array arrives, for the
-laptop mic hearing the music. Read docs/hearing-workaround.md before touching
-`hearing.py`, the music forced calls in `tools.py`, or `MIC_DEVICE`. Every piece of it is
-tagged `HEARING-WORKAROUND(respeaker)`.
+There's a temporary workaround for the mic hearing the music (`hearing_workaround.py`,
+`APPY_MIC_HEARS_MUSIC=1`). The ReSpeaker is here, but it stays until echo cancelling
+(`APPY_ECHO_CANCEL`) has held up with the Pebble V3s; while that cancels, it switches itself off.
+Read docs/hearing-workaround.md before touching `hearing.py` or the music forced calls in
+`tools.py`. Every piece of it is tagged `HEARING-WORKAROUND(respeaker)`.
+
+## Hearing
+
+One ear for Appy, Dummy and fifi; `hearing.py` knows nothing of robots or routing. `mic.py` picks the mic (`MIC_DEVICE` if listed, else the ReSpeaker XVF3800, else Bluetooth, else the default) and takes one of the ReSpeaker's two channels (`MIC_CHANNEL`); `Ear` moves to another mic when its own goes (also one plugged in again: the source's index changed) and back when the ReSpeaker or `MIC_DEVICE` returns, and reopens a stuck one; `on_respeaker()` is also False while Whisper keeps failing. `names.py` says who a line is addressed to (`addressed`, the `APPY` and `ROBOT` patterns; used by the router and the workaround). `echo.py` (`EchoCancel`, `APPY_ECHO_CANCEL=off|copy|board`) gives the board what the speakers play; while `active()`, the ear stays open as Appy talks (`Ear.open_while`), and `Said`, `own_voice` and `stop_in` tell his own voice from Tudor's (`main.sort_heard`). Not tried on real audio yet; the board plays 16 kHz only. `ring.py` (`Ring`, `APPY_RING`) lights the board's LEDs towards the voice over USB, on its own thread; it saves nothing on the board. Only `main.py` wires these, not `lite.py`. Tests never open a mic, run `pactl` or touch USB.
 
 ## Music taste (`taste/`)
 
@@ -100,4 +105,4 @@ the real `~/.claude`; `dev/claude_settings.py` only prints the proposed settings
 
 ## Robots
 
-Dummy (the arm, RobotArmControl's `/appy` API) and fifi (`robots/`): `link.py` (HTTP + event pump), `dummy.py` (wake-up, bedtime), `fifi.py` (offline until `FIFI_URL`), `router.py` (each heard line before the model: stop, focus names (a line naming nobody stays Appy's), two-ear dedupe, echo), `intents.py` (forced calls), `__init__.py` (`Robots`: tools, reports). Tests never reach a real robot, strip or app.
+Dummy (the arm, RobotArmControl's `/appy` API) and fifi (`robots/`): `link.py` (HTTP + event pump), `dummy.py` (wake-up, bedtime), `fifi.py` (offline until `FIFI_URL`), `router.py` (each heard line before the model: stop, focus names (by `names.py`; a line naming nobody is dropped, unless within 8 s of an exchange: then it's for whoever that was with), two-ear dedupe, echo; Dummy's own ear rests while the ReSpeaker works, `ear=1` in the event poll), `intents.py` (forced calls), `__init__.py` (`Robots`: tools, reports, and dropping what Tudor asked before a stop, `_stopped_since`, or a line that waited over `LATE_S`). Tests never reach a real robot, strip or app.

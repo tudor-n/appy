@@ -76,11 +76,19 @@ class RobotLink:
             self.last_state = (st, self.monotonic())
         return st
 
+    @property
+    def takes_follow_up(self) -> bool:
+        """Whether the robot knows `follow_up` (its /appy/state says so). Not known: no."""
+        last = self.last_state
+        return last is not None and last[0].get("follow_up") is True
+
     def say(self, text: str, need_wake: bool = False, intent: str = "tudor_asked",
-            reply_to: int | None = None) -> dict:
+            reply_to: int | None = None, follow_up: bool = False) -> dict:
         body = {"text": text, "need_wake": need_wake, "intent": intent}
         if reply_to is not None:  # a rally: Appy's answer to his report with this seq
             body["reply_to"] = reply_to
+        if follow_up:  # a line without his name, right after one to him: only a few commands count
+            body["follow_up"] = True
         return self._call("POST", "/appy/say", body)
 
     def stop(self) -> dict:
@@ -98,21 +106,26 @@ class RobotLink:
     def sleep(self) -> dict:
         return self._call("POST", "/appy/sleep")
 
-    def events(self, since: int, mode: str, wait: float = POLL_WAIT_S) -> dict:
-        query = urllib.parse.urlencode({"since": since, "mode": mode, "wait": wait})
+    def events(self, since: int, mode: str, wait: float = POLL_WAIT_S,
+               ear: bool = False) -> dict:
+        """`ear`: Appy's ReSpeaker is hearing the room, so the robot's own ear needn't."""
+        asked = {"since": since, "mode": mode, "wait": wait, **({"ear": 1} if ear else {})}
+        query = urllib.parse.urlencode(asked)
         return self._call("GET", f"/appy/events?{query}", timeout=wait + self.timeout)
 
 
 class EventPump:
     """Reads a robot's event feed in the background and hands each event to `on_event`. The
-    poll itself tells the robot that Appy is there, and in which mode (`mode()`). The feed from
+    poll itself tells the robot that Appy is there, in which mode (`mode()`), and whether his
+    ReSpeaker is working (`ear()`). The feed from
     before this Appy's first contact is skipped (FIRST_CONTACT_KEEP apart); `on_restart` is
     called when the robot's app has restarted (its seq and job ids start over)."""
 
     def __init__(self, link: RobotLink, mode: Callable[[], str],
                  on_event: Callable[[dict], None], wait: float = POLL_WAIT_S,
-                 retry: float = RETRY_S, on_restart: Callable[[], None] | None = None):
-        self.link, self.mode, self.on_event = link, mode, on_event
+                 retry: float = RETRY_S, on_restart: Callable[[], None] | None = None,
+                 ear: Callable[[], bool] = lambda: False):
+        self.link, self.mode, self.on_event, self.ear = link, mode, on_event, ear
         self.wait, self.retry = wait, retry
         self.on_restart = on_restart
         self.since = 0
@@ -135,7 +148,8 @@ class EventPump:
     def poll_once(self) -> bool:
         # the first contact doesn't wait: a line said during a long wait would be skipped with
         # the backlog
-        got = self.link.events(self.since, self.mode(), self.wait if self.synced else 0)
+        got = self.link.events(self.since, self.mode(), self.wait if self.synced else 0,
+                               ear=self.ear())
         if not isinstance(got, dict) or "error" in got:
             self.breaks += self.up
             self.up = False

@@ -140,6 +140,33 @@ class RobotLinkTests(unittest.TestCase):
         self.assertIn("since=7", path)
         self.assertIn("mode=focus", path)
 
+    def test_the_poll_says_there_is_an_ear(self):
+        self.robot.answers["/appy/events"] = {"seq": 0, "events": []}
+        for ear in (True, False):
+            self.link.events(7, "focus", wait=0, ear=ear)
+            self.assertEqual("ear=1" in self.robot.requests[-1][1], ear)
+        self.assertNotIn("ear", self.robot.requests[-1][1])
+        ear = [False]
+        pump = EventPump(self.link, lambda: "focus", lambda ev: None, wait=0, ear=lambda: ear[0])
+        for ear[0] in (True, False):  # asked at each poll
+            pump.poll_once()
+            polls = [r[1] for r in self.robot.requests if r[1].startswith("/appy/events")]
+            self.assertEqual("ear=1" in polls[-1], ear[0])
+
+    def test_say_leaves_follow_up_out_when_unset(self):
+        self.link.say("Dummy, up", need_wake=True)  # an old Dummy sees the same body as before
+        self.assertEqual(self.robot.requests[-1][2],
+                         {"text": "Dummy, up", "need_wake": True, "intent": "tudor_asked"})
+        self.link.say("a bit more", follow_up=True)
+        self.assertIs(self.robot.requests[-1][2]["follow_up"], True)
+
+    def test_takes_follow_up_is_what_his_state_says(self):
+        self.assertFalse(self.link.takes_follow_up)  # not known yet
+        for state, takes in [({"follow_up": True}, True), ({"live": True}, False), ({"follow_up": "no"}, False)]:
+            self.robot.answers["/appy/state"] = state
+            self.link.state()
+            self.assertIs(self.link.takes_follow_up, takes, state)
+
 
 class EventPumpTests(unittest.TestCase):
     def setUp(self):
