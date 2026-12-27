@@ -312,7 +312,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn('turn_queue.put(("text", text, time.monotonic()))', src)
         self.assertIn("said_at = heard_at if began is None else began", src)
         # done in code, or for a robot: a command
-        self.assertEqual(src.count("presence.not_an_answer()"), 2)
+        self.assertEqual(src.count("presence.not_an_answer()"), 3)  # "that was a bug" too
 
     def test_main_sends_the_release_notes_in_the_background(self):
         import inspect
