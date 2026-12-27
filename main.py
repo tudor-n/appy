@@ -15,6 +15,7 @@ load_dotenv()  # Must run before importing voice/kokoro so ONNX_PROVIDER is set
 
 import activity as activity_pkg
 import address
+import backdrop
 import bambu_model
 import claude_watch
 import farewell
@@ -1040,6 +1041,13 @@ def main():
     try:
         if activity is not None and activity.start():  # the KWin script; stopped in finally
             print("[activity] watching the active window")
+        if behind := backdrop.build(  # dark on a light desktop, light on a dark one
+                ui.backdrop, activity.active_output if activity is not None else lambda: None):
+            ui.on_placed = behind.placed
+            if activity is not None:
+                activity.subscribe(behind.window_changed)
+            behind.start()
+            ui.emit({"type": "backdrop", "light": None})  # connected already: where is he?
         while True:
             source, user_input, *heard_meta = turn_queue.get()
             if source == "compact":  # the UI's compact button; runs between turns

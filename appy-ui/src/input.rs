@@ -449,13 +449,15 @@ fn draw_ring(cr: &Context, w: f64, h: f64, m: &RingModel) {
         (true, false) => 0.2,
         (true, true) => 0.4,
     };
-    cr.set_source_rgba(1.0, 1.0, 1.0, track);
+    let (white, _, _) = crate::theme::grey((1.0, 1.0, 1.0));
+    cr.set_source_rgba(white, white, white, track);
     cr.arc(cx, cy, r, 0.0, TAU);
     let _ = cr.stroke();
 
     let fill = m.shown.get();
     if fill > 0.0 {
         let (red, green, blue, alpha) = mascot::BODY;
+        let (red, green, blue) = crate::theme::grey((red, green, blue));
         cr.set_source_rgba(red, green, blue, if lit { 1.0 } else { alpha });
         // Cairo's angles start at 3 o'clock; ours at 12, going clockwise
         cr.arc(cx, cy, r, -FRAC_PI_2, -FRAC_PI_2 + TAU * fill);

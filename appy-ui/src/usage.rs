@@ -132,13 +132,14 @@ fn draw_bar(cr: &Context, w: f64, h: f64, pct: f64) {
         cr.arc((width - r).max(r), r, r, PI * 1.5, PI * 0.5);
         cr.close_path();
     };
-    cr.set_source_rgb(TRACK.0, TRACK.1, TRACK.2);
+    let (r, g, b) = crate::theme::grey(TRACK);
+    cr.set_source_rgb(r, g, b);
     pill(cr, w);
     let _ = cr.fill();
     if pct <= 0.0 {
         return;
     }
-    let (red, green, blue) = if pct >= HOT_PCT { WARM } else { INK };
+    let (red, green, blue) = if pct >= HOT_PCT { WARM } else { crate::theme::grey(INK) };
     cr.set_source_rgb(red, green, blue);
     pill(cr, (w * pct / 100.0).max(h));
     let _ = cr.fill();

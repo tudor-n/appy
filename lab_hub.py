@@ -64,7 +64,7 @@ UI_ACTIONS = ("user_text", "set_effort", "compact", "memory_decision", "memory_u
               "memory_auto_approve", "desk_done", "desk_undone", "desk_open", "desk_projects",
               "desk_undo", "usage_card_closed")
 # The overlay's screenshots panel: for the overlay only (its paths are the workstation's files)
-OVERLAY_ONLY = ("screenshots", "screenshots_close", "screenshot_sent")
+OVERLAY_ONLY = ("screenshots", "screenshots_close", "screenshot_sent", "backdrop")
 SWITCH_S = 120.0        # a switch still "switching" after this is given up on
 WAKE_S = 240.0          # a wake-up still "waking" after this is given up on (it allows ~2 min)
 # Where a drop came from, by the ShownStore kind that made it: a "look" is a screenshot of the

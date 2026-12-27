@@ -77,6 +77,10 @@ class UiBridge:
         self.on_screenshot_send: Optional[Callable[[str, str], None]] = None
         self.on_screenshots_closed: Optional[Callable[[], None]] = None
 
+        # Where the overlay settled, and whether it's light behind it (backdrop.py)
+        self.on_placed: Optional[Callable[[dict], None]] = None
+        self.light_behind: Optional[bool] = None
+
         @self.app.websocket("/ws")
         async def ws_endpoint(ws: WebSocket):
             await ws.accept()
@@ -116,6 +120,10 @@ class UiBridge:
         if self.last_context:
             out.append(self.last_context)
         out.append(self.last_screenshots or {"type": "screenshots_close"})
+        if self.on_placed:
+            if self.light_behind is not None:
+                out.append({"type": "backdrop", "light": self.light_behind})
+            out.append({"type": "backdrop", "light": None})  # asks where it is
         return out
 
     def handle(self, data, source: str = "overlay") -> None:
@@ -195,6 +203,9 @@ class UiBridge:
             self.last_screenshots = None
             if self.on_screenshots_closed:
                 self.on_screenshots_closed()
+        elif kind == "placed":
+            if self.on_placed and source == "overlay":  # the board's page has no place on his desktop
+                self.on_placed(data)
         elif kind == "set_effort" and self.on_set_effort:
             value = data.get("effort")
             if value in VALID_EFFORTS:
@@ -239,6 +250,10 @@ class UiBridge:
                 self.clients.discard(ws)
 
         asyncio.run_coroutine_threadsafe(_send_all(), self.loop)
+
+    def backdrop(self, light: bool):
+        self.light_behind = light
+        self.emit({"type": "backdrop", "light": light})
 
     def wake(self):
         self.emit({"type": "wake"})

@@ -62,6 +62,34 @@ pub struct SharedState {
     /// Just arrived on another monitor: the next full layout puts everything in place
     /// and fades the overlay back in.
     pub landing: bool,
+    pub spot: Spot,
+}
+
+/// Where Appy was last seen and since when, and whether the brain was told (`Placed`).
+#[derive(Debug, Default)]
+pub struct Spot {
+    at: Option<([i32; 4], Instant)>,
+    told: bool,
+}
+
+/// Still for this long is settled.
+const SETTLED: Duration = Duration::from_millis(400);
+
+impl Spot {
+    /// True once each time he has settled somewhere new.
+    pub fn settled(&mut self, body: [i32; 4], moving: bool, now: Instant) -> bool {
+        match self.at {
+            Some((at, since)) if at == body && !moving => {
+                let tell = !self.told && now.duration_since(since) >= SETTLED;
+                self.told |= tell;
+                tell
+            }
+            _ => {
+                *self = Spot { at: Some((body, now)), told: false };
+                false
+            }
+        }
+    }
 }
 
 /// See `SharedState::monitor_move`.
@@ -154,6 +182,7 @@ impl SharedState {
             memory_pos: None,
             monitor_move: None,
             landing: false,
+            spot: Spot::default(),
         }
     }
 
@@ -508,6 +537,20 @@ impl Blink {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_spot_is_told_once_he_has_settled() {
+        let (mut spot, start) = (Spot::default(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(!spot.settled([0, 0, 96, 96], false, at(0)));
+        assert!(!spot.settled([0, 0, 96, 96], false, at(300)));
+        assert!(spot.settled([0, 0, 96, 96], false, at(450)));
+        assert!(!spot.settled([0, 0, 96, 96], false, at(900)), "once");
+        assert!(!spot.settled([50, 0, 96, 96], false, at(1000)));
+        assert!(!spot.settled([50, 0, 96, 96], true, at(1500)), "held still in a drag");
+        assert!(!spot.settled([50, 0, 96, 96], false, at(1600)));
+        assert!(spot.settled([50, 0, 96, 96], false, at(1950)));
+    }
 
     #[test]
     fn a_status_pill_under_a_second_is_dropped() {
