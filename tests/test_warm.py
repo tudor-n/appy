@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.server
 import io
 import json
 import socket
@@ -172,6 +173,33 @@ class HangUpTests(unittest.TestCase):
         with socket.create_server(("127.0.0.1", 0)) as s:
             port = s.getsockname()[1]
         self.assertFalse(LMStudio(f"http://127.0.0.1:{port}/v1", "m").loaded())
+
+
+class AnswerTests(unittest.TestCase):
+    def serve(self, status, body):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.server.got = (self.path, self.headers["Authorization"],
+                                   json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args): pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        return server, f"http://127.0.0.1:{server.server_port}/v1"
+
+    def test_the_request_gets_there(self):
+        server, url = self.serve(200, b"{}")
+        LMStudio(url, "m", api_key="k").send(dict(BODY), threading.Event())
+        self.assertEqual(server.got, ("/v1/chat/completions", "Bearer k", BODY))
+
+    def test_a_refusal_is_an_error(self):
+        _, url = self.serve(400, b"no")
+        with self.assertRaisesRegex(RuntimeError, "HTTP 400"):
+            LMStudio(url, "m").send(dict(BODY), threading.Event())
 
 
 class ServiceTests(unittest.TestCase):

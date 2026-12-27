@@ -10,6 +10,7 @@ from datetime import datetime
 import openai
 
 import quick_say
+from appy_memory.hangup import Cancelled
 from compaction import (
     COMPACT_AT, CONTEXT_TOKENS, PRUNED_TOOL_OUTPUT, SUMMARY_MAX, TAIL_BUDGET, TURN_RESERVE,
     compact, estimate_tokens, split,
@@ -23,6 +24,10 @@ KEEP_RECENT_TOOL_OUTPUTS = 6
 # Around the facts (Agent.set_facts): a user message, as the template wants, and its answer
 FACTS_HEAD = "[Background for you, not something Tudor said]\n"
 FACTS_ACK = "Noted."
+# Shortening the talk in the background: after this much quiet, and from this many tokens before
+# compact_at, so there's time for a pause before it has to be done while he waits
+QUIET_S = 20.0
+QUIET_EARLY = 2000
 # A model that keeps calling tools would otherwise loop forever. After this many tool
 # rounds the next request disables tools so the model has to answer.
 MAX_TOOL_ROUNDS = 4
@@ -288,6 +293,11 @@ class Agent:
         # preheat runs on its own thread: the count's fields change, and the count is
         # reported, under this lock, so a late report can't overwrite a newer one
         self._count_lock = threading.RLock()
+        # Shortening the talk while he's quiet (shorten_when_quiet). `quiet_model`
+        # (quiet_model.QuietModel) makes its requests; None: it's only ever done between turns
+        self.quiet_model = None
+        self._quiet_lock = threading.Lock()  # the history is only changed under it
+        self._quiet_cancel: threading.Event | None = None
         self._preheated = threading.Event()  # cleared while preheat_async's preheat runs
         self._preheated.set()
         # Memory changes since the last turn (approved, edited, undone, auto-saved). The
@@ -313,6 +323,7 @@ class Agent:
     def record_said(self, user_text: str, reply: str, expression: str, stamp: str = "") -> None:
         """A line Appy said without asking the model (presence's ready-made bye): into the
         history, the overlay and the log, so Appy knows it said it. The caller plays it."""
+        self._not_quiet()
         content = f"{stamp} {user_text}" if stamp else user_text
         self.messages.append({"role": "user", "content": content})
         self.messages.append({"role": "assistant", "content": reply})
@@ -335,6 +346,7 @@ class Agent:
             return
         if entries[-1]["who"] == "you":
             lines.append(NEVER_ANSWERED)
+        self._not_quiet()
         head = f"[Earlier, {where}: {RECORD_NOTE}]"
         last = self.messages[-2]["content"] if len(self.messages) > 2 else None
         if (isinstance(last, str) and last.startswith(head) and self.messages[-1].get("content") == RECORD_REPLY
@@ -501,6 +513,7 @@ class Agent:
         `force` (a tools.ForcedCall) makes the first round call that tool: the model
         picks the arguments, and if it skips the call anyway the agent makes it itself
         with `force.fallback_args` (see tools.forced_call for why)."""
+        self._not_quiet()
         self._turn_began = time.monotonic()  # waiting for the preheat is part of his wait
         self._preheated.wait(PREHEAT_WAIT_S)
         checkpoint = len(self.messages)
@@ -581,7 +594,12 @@ class Agent:
 
         Old tool results are already pruned at the end of every turn, so this goes
         straight to summarising."""
+        self._not_quiet()
         tokens = self.context_tokens()
+        if self.quiet_model and not force and tokens < self.context_limit - TURN_RESERVE:
+            if tokens >= self.compact_at - QUIET_EARLY:
+                self.shorten_when_quiet()
+            return False
         if tokens < self.compact_at and not force:
             return False
         tail_budget = 0 if force else self.tail_budget  # 0: keep just the last turn
@@ -605,6 +623,54 @@ class Agent:
             self.report_context()
             self.status.set_phase("idle")
         return True
+
+    def _not_quiet(self) -> None:
+        """Something is about to change the history or needs the model: drop the quiet work. Once
+        this returns, it changes nothing any more."""
+        with self._quiet_lock:
+            if self._quiet_cancel:
+                self._quiet_cancel.set()
+                self._quiet_cancel = None
+
+    def shorten_when_quiet(self) -> threading.Thread:
+        """maybe_compact's work in the background, once he's been quiet for QUIET_S: he used to wait
+        20 to 30 s for it (Dec 2026). If he speaks first it's dropped, and tried again after that turn;
+        only a talk close to the model's limit is still shortened while he waits."""
+        cancelled = threading.Event()
+        with self._quiet_lock:
+            self._quiet_cancel = cancelled
+
+        def run():
+            if cancelled.wait(QUIET_S):
+                return
+            try:
+                self._shorten(cancelled)
+            except Cancelled:
+                print("[compacting] dropped: a turn came first")
+            except Exception as exc:  # never costs a turn: tried again after the next one
+                print(f"[compacting] failed: {type(exc).__name__}: {exc}")
+        thread = threading.Thread(target=run, name="shorten", daemon=True)
+        thread.start()
+        return thread
+
+    def _shorten(self, cancelled: threading.Event) -> None:
+        shorter = list(self.messages)
+        self._compactions += 1
+        dump = Path(f"{self.compaction_dump}.compaction-{self._compactions}.txt") if self.compaction_dump else None
+        print("[compacting] while it's quiet")
+        summary = compact(None, self.model, shorter, self.tail_budget, self.summary_max, dump_path=dump,
+                          ask=lambda body: self.quiet_model(body, cancelled))
+        if not summary:
+            return
+        with self._quiet_lock:
+            if cancelled.is_set():
+                raise Cancelled()
+            self.messages[:] = shorter
+        self.log.compaction(summary=summary)
+        self.report_context()
+        # the model reads the shorter talk now, not when he next speaks
+        self.quiet_model({"messages": self.request_messages() + [{"role": "user", "content": "."}],
+                          "tools": self.tools, "max_tokens": 1, "reasoning_effort": "none"}, cancelled)
 
     def _run_rounds(self, effort: str, speak_aloud: bool, force=None, use_tools: bool = True,
                     act: bool = True):

@@ -11,6 +11,8 @@ import math
 import re
 from pathlib import Path
 
+from appy_memory.hangup import Cancelled
+
 COMPACT_AT = 16000
 # Must match the context length the model is loaded with (the Mac's ~/start-mind.sh)
 CONTEXT_TOKENS = 24576
@@ -190,6 +192,7 @@ def compact(
     summary_max: int = SUMMARY_MAX,
     drop_on_failure: bool = False,
     dump_path: Path | None = None,
+    ask=None,
 ) -> str | None:
     """Fold older turns into the session summary, rebuilding `messages` in place.
 
@@ -199,7 +202,8 @@ def compact(
     summary), so the conversation still shrinks and stays valid.
 
     `dump_path`, if given, gets the exact prompt sent and what came back, for checking
-    what the summariser actually sees.
+    what the summariser actually sees. `ask(body)`, if given, makes the request instead of
+    `client` (quiet_model.py); what it raises to give up (Cancelled) passes through.
     """
     parts = split(messages, tail_budget)
     if parts is None:
@@ -207,15 +211,16 @@ def compact(
     previous, middle, tail = parts
 
     prompt = SUMMARY_TEMPLATE.format(previous=previous or "none", conversation=render(middle))
+    body = {"messages": [{"role": "user", "content": prompt}], "temperature": 0.2,
+            "reasoning_effort": "none", "max_tokens": summary_max + 100}
     try:
-        response = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.2,
-            reasoning_effort="none",
-            max_tokens=summary_max + 100,
-        )
-        summary = (response.choices[0].message.content or "").strip()
+        if ask:
+            summary = ask(body)
+        else:
+            response = client.chat.completions.create(model=model, **body)
+            summary = (response.choices[0].message.content or "").strip()
+    except Cancelled:
+        raise
     except Exception as exc:
         print(f"[compaction failed] {type(exc).__name__}: {exc}")
         summary = ""

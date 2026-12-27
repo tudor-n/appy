@@ -55,6 +55,7 @@ from player import BackgroundPlayer
 from hearing import Ear, Heard
 from memory_client import MemoryClient
 from memory_review import MemoryReview
+from quiet_model import QuietModel
 from desk_attach import SpecAttacher
 from desk_client import DeskClient, projects_block
 from desk_view import DeskView
@@ -859,6 +860,8 @@ def main():
         pinned_expression=tools.pinned_expression,
         keep_latest_tools=frozenset({"look"}),  # "what was the error again?" a few turns on
     )
+    if os.getenv("APPY_QUIET_COMPACT", "1") != "0":  # a long talk is shortened while he's quiet
+        agent.quiet_model = QuietModel(os.getenv("BASE_URL") or "http://127.0.0.1:1234/v1", model, os.getenv("API_KEY") or "")
     # "Lamp on" and the questions a tool asks: said in code, with no second trip to the model
     if os.getenv("APPY_QUICK_SAY", "1") != "0":
         agent.quick_say = lambda name, args, result: quick_say.line(

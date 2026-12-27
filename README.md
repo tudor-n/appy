@@ -149,6 +149,11 @@ older turns are folded into a summary between turns and the UI shows "compacting
 LM Studio: the Mac's `~/start-mind.sh`, and the model's saved default in
 `~/.lmstudio/.internal/user-concrete-model-default-config/` (used when LM Studio loads it on
 demand, e.g. after a crash; without it that load gets 8192).
+The older part is folded into a summary while you're quiet (`Agent.shorten_when_quiet`: after 20 s,
+from about 14k tokens), in a request that's dropped the moment a turn starts, so you don't wait for it.
+Only a talk close to the model's limit (about 18k) is still shortened while you wait.
+`APPY_QUIET_COMPACT=0` always does it between turns, as the lite Appy does.
+
 Set `APPY_DUMP_COMPACTION=1` to also write each compaction's exact prompt and the summary that
 came back to `<session>.compaction-N.txt` next to the log; `COMPACT_AT=7000` makes it happen
 sooner when testing (keep it above the ~5k-token system prompt + tools, or every turn compacts).

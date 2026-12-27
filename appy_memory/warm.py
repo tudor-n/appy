@@ -7,28 +7,22 @@ once, and dropped the moment he says he's starting.
 """
 from __future__ import annotations
 
-import contextlib
-import http.client
 import json
 import os
-import socket
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import urlsplit
 
 import httpx
+
+from .hangup import Cancelled, post
 
 EVERY_S = 1800.0
 CHECK_S = 60.0
 RETRY_S = 300.0
 TIMEOUT_S = 180.0
 MAX_BYTES = 256 * 1024
-
-
-class Cancelled(Exception):
-    """He started talking: the request was dropped."""
 
 
 class Warmer:
@@ -156,6 +150,7 @@ class LMStudio:
     def __init__(self, base_url: str, model: str, api_key: str = ""):
         self.model = model
         self.base = base_url.rstrip("/")
+        self.api_key = api_key
         self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
     def loaded(self) -> bool:
@@ -169,34 +164,4 @@ class LMStudio:
             return False
 
     def send(self, body: dict, cancelled: threading.Event) -> None:
-        """Dropped by shutting the socket, so that it works before the server's first byte too: it
-        sends nothing until it has read the whole prompt. It stops reading when he hangs up."""
-        url = urlsplit(self.base)
-        kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-        conn = kind(url.hostname, url.port, timeout=TIMEOUT_S)
-        done = threading.Event()
-
-        def watch():
-            while not done.wait(0.05):
-                if cancelled.is_set():
-                    with contextlib.suppress(OSError, AttributeError):
-                        conn.sock.shutdown(socket.SHUT_RDWR)
-                    return
-        try:
-            conn.connect()
-            threading.Thread(target=watch, name="warm-watch", daemon=True).start()
-            conn.request("POST", f"{url.path}/chat/completions", json.dumps({**body, "stream": True}).encode("utf-8"),
-                         {"Content-Type": "application/json", **self.headers})
-            r = conn.getresponse()
-            said = r.read()
-        except (OSError, http.client.HTTPException):
-            if cancelled.is_set():
-                raise Cancelled() from None
-            raise
-        finally:
-            done.set()
-            conn.close()
-        if cancelled.is_set():
-            raise Cancelled()
-        if r.status >= 400:
-            raise RuntimeError(f"HTTP {r.status}: {said[:160]!r}")
+        post(f"{self.base}/chat/completions", body, cancelled, self.api_key, TIMEOUT_S)
