@@ -20,7 +20,6 @@ BYES = [
     ("See you in a bit.", "happy"),
     ("Bye, boss.", "neutral"),
     ("I'll be here. Obviously.", "skeptical"),
-    ("I'll keep an eye on things.", "happy"),
     ("Hurry back, sir.", "happy"),
     ("I'll guard the desk.", "happy"),
     ("Don't forget to come back.", "skeptical"),

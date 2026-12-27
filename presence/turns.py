@@ -1,15 +1,43 @@
 """What Appy is told to say when Tudor walks into or out of the room (Appy 4.2, PR 2a)."""
 from __future__ import annotations
 
+import os
 import random
 import re
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable
 
 # Back in under this: "a quick trip" rather than "after 0 min". Every return gets a hello
 # (Tudor, 2026-12-04: the 10-minute rule went; "we can tune it later on if it gets annoying")
 QUICK_TRIP_S = 90
+
+
+# A bye, or a hello after a short trip, at most this often (Tudor, 23 Dec 2026: "put a time limit on
+# hellos/goodbyes"). In December he got 177 byes and 156 hellos, most of them for a minute away
+LIMIT_MIN = 30.0
+SHORT_TRIP_S = 600.0  # away longer than this, he's always greeted
+
+
+class TimeLimit:
+    """Something said at most once in a while. APPY_GREET_EVERY_MIN=0: every time, as before."""
+
+    def __init__(self, env=os.environ, clock: Callable[[], float] = time.monotonic):
+        try:
+            minutes = float(env.get("APPY_GREET_EVERY_MIN", ""))
+        except ValueError:
+            minutes = LIMIT_MIN
+        self._every_s, self._clock = max(0.0, minutes) * 60, clock
+        self._last: float | None = None
+
+    def take(self, anyway: bool = False) -> bool:
+        """Whether to say it now; if so, it counts."""
+        now = self._clock()
+        if not anyway and self._last is not None and now - self._last < self._every_s:
+            return False
+        self._last = now
+        return True
 
 
 def _duration(seconds: float) -> str:
@@ -64,9 +92,13 @@ def hello_turn(away_s: float | None, place: str, mode: str,
 
 
 def hello_with_news(away_s: float | None, place: str, mode: str, hour: int,
-                    kept_news: Callable[[], str | None] | None) -> str | None:
+                    kept_news: Callable[[], str | None] | None,
+                    limit: TimeLimit | None = None) -> str | None:
     """The hello, also telling him the printer news kept while he was out. The news is taken
     only when there is a hello: otherwise it stays kept, and printer_news says it on its own."""
+    if limit is not None and mode == "banter" and away_s is not None \
+            and not limit.take(anyway=away_s >= SHORT_TRIP_S):
+        return None  # greeted lately, and only briefly gone
     if kept_news is None or hello_turn(away_s, place, mode, hour) is None:
         return hello_turn(away_s, place, mode, hour)
     return hello_turn(away_s, place, mode, hour, printer=kept_news())

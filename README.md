@@ -515,10 +515,12 @@ whether one is Tudor, and a tracker keeps that name while his back is turned. St
 ignored.
 
 **Hello and bye:** in banter mode Appy says hello every time he comes back into the room (the
-first sighting after a start says nothing: the start greets him, see "Version and startup"). It says a short bye every time he
+first sighting after a start says nothing: the start greets him, see "Version and startup"). It says a short bye when he
 walks out: a ready-made line (`presence/byes.py`) whose audio is made at startup, so it plays the
 moment he steps through the door. Focus mode tracks but says nothing. Every turn's stamp
-says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).
+says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`). At most one bye per half hour, and
+one hello after a trip of under 10 minutes; away longer, he's always greeted
+(`APPY_GREET_EVERY_MIN`, 0 for every time).
 
 **Remarks and the break nudge** (`presence/remarks.py`, banter only): when he settles at a new
 place in the room (3 s), Appy says one line about it with offers that fit the spot, only of
@@ -534,6 +536,10 @@ tool) resets the hour, and nothing is said while he's on a break. These quick ti
 the live test and stayed (Tudor, v4.3.1: "it makes it feel quite alive"); `APPY_PRESENCE_CALM=1`
 switches to the calmer ones from the design (settle a minute, the corner two, quiet a minute,
 back at the desk after 10 min).
+
+**When he doesn't answer:** each remark or "back" line in a row he says nothing to makes the next one
+wait longer (10, 30, then 60 minutes), until he speaks. "Leave me alone", "not now", "I'm busy" and
+the like: an hour with nothing but the break nudge and real news (printer, reminders, Claude).
 
 **Openers** (`presence/openers.py`, `presence/topics.py`, 4.4; design in
 `docs/superpowers/specs/2026-12-12-proactivity-design.md`): in banter mode, while the cameras

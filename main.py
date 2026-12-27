@@ -32,7 +32,7 @@ from presence.byes import Byes
 from presence.state import led_on, outlet_on, project_names, today_tasks
 from loose_ends import LooseEnds
 from presence import topics as opener_topics
-from presence.turns import READS, printer_busy, set_usb_things, usb_things
+from presence.turns import READS, TimeLimit, printer_busy, set_usb_things, usb_things
 import lab_hub as lab_hub_pkg
 import self_block
 import lab_hosts
@@ -931,6 +931,7 @@ def main():
     # Presence's bye: ready-made lines, their audio made now, so it plays the moment Tudor
     # steps through the door (the model was 1-11 s late, he was out of earshot)
     byes = Byes(speaker.render)
+    bye_limit = TimeLimit()  # presence/turns.py: not at every trip to the door
     threading.Thread(target=byes.warm, daemon=True).start()
 
     def on_memory_change(line: str):
@@ -1092,29 +1093,30 @@ def main():
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
                 if self_started_is_stale(source, queued_at, turn_times["user"], time.monotonic()):
                     continue
-                turn_started()
-                line, expression = byes.next()
-                samples = byes.audio(line)
-                log.user(text=user_input, source="presence")
-                ear.pause()
-                robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
-                try:
-                    print(f"Appy [{expression}]: {line}\n", flush=True)
-                    if samples is not None:
-                        speaker.play(samples, line)
-                    else:  # its audio isn't made yet (just started): make it now
-                        speaker.speak(line)
-                    now = datetime.now()
-                    agent.record_said(user_input, line, expression,
-                                      stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
-                                                             now.strftime("%a %-d %b %Y"),
-                                                             presence.place_words()))
-                    presence.turn_answered("bye", ())  # he left: an opener before it wasn't answered
-                    speaker.wait()
-                finally:
-                    ear.resume(grace=ECHO_GRACE_S)
-                    robots.turn_done()
-                    over_him.turn_over()
+                if bye_limit.take():  # one lately: he goes quietly, only the board is told
+                    turn_started()
+                    line, expression = byes.next()
+                    samples = byes.audio(line)
+                    log.user(text=user_input, source="presence")
+                    ear.pause()
+                    robots.turn_started()  # Dummy's mic hears Appy now, not Tudor
+                    try:
+                        print(f"Appy [{expression}]: {line}\n", flush=True)
+                        if samples is not None:
+                            speaker.play(samples, line)
+                        else:  # its audio isn't made yet (just started): make it now
+                            speaker.speak(line)
+                        now = datetime.now()
+                        agent.record_said(user_input, line, expression,
+                                          stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
+                                                                 now.strftime("%a %-d %b %Y"),
+                                                                 presence.place_words()))
+                        speaker.wait()
+                    finally:
+                        ear.resume(grace=ECHO_GRACE_S)
+                        robots.turn_done()
+                        over_him.turn_over()
+                presence.turn_answered("bye", ())  # he left: an opener before it wasn't answered
                 if not his_next_waits(turn_queue, "presence"):  # a hello waiting: he's back already
                     farewell.tell_board(lab_hub, "left")
                 continue

@@ -1,6 +1,41 @@
 import unittest
 
-from presence.turns import _duration, _part_of_day
+from presence.turns import TimeLimit, _duration, _part_of_day, hello_with_news
+
+
+class TimeLimitTests(unittest.TestCase):
+    """Tudor, 23 Dec 2026: "put a time limit on hellos/goodbyes"."""
+
+    def setUp(self):
+        self.t = 0.0
+        self.limit = TimeLimit({}, clock=lambda: self.t)
+
+    def hello(self, away):
+        return hello_with_news(away, "desk", "banter", 15, None, self.limit)
+
+    def test_once_in_half_an_hour(self):
+        self.assertTrue(self.limit.take())
+        self.t = 1799
+        self.assertFalse(self.limit.take())
+        self.t = 1800
+        self.assertTrue(self.limit.take())
+
+    def test_a_long_time_away_is_always_greeted(self):
+        self.assertIsNotNone(self.hello(60))
+        self.assertIsNone(self.hello(60))
+        self.assertIsNotNone(self.hello(601))
+        self.assertIsNone(self.hello(60))
+
+    def test_a_hello_that_isnt_said_leaves_the_news_and_the_limit(self):
+        taken = []
+        self.assertIsNone(hello_with_news(60, "desk", "focus", 15, lambda: taken.append(1), self.limit))
+        self.assertIsNotNone(self.hello(60))
+        self.assertIsNone(hello_with_news(60, "desk", "banter", 15, lambda: taken.append(1), self.limit))
+        self.assertEqual(taken, [])  # the printer's news then says it on its own
+
+    def test_the_switch(self):
+        always = TimeLimit({"APPY_GREET_EVERY_MIN": "0"}, clock=lambda: 0.0)
+        self.assertEqual([always.take(), always.take()], [True, True])
 
 
 class TurnTextTests(unittest.TestCase):

@@ -20,7 +20,7 @@ from presence.models import FILES, MODELS_DIR
 from presence.openers import Kinds, OpenerClock
 from presence.remarks import CHATTY_IDLE_S, LIVELY, Remarks, Timings
 from presence.state import read_state
-from presence.turns import (READS, _room_facts, backoff_turn, break_turn, bye_turn, event_turn,
+from presence.turns import (READS, TimeLimit, _room_facts, backoff_turn, break_turn, bye_turn, event_turn,
                             hello_turn, hello_with_news, offer_keys, opener_turn, printer_busy,
                             printer_now, remark_turn, room_turn, screen_turn)
 
@@ -226,9 +226,11 @@ def _start(queue, mode, state, env, data, models_dir, sysfs, without, kept_news=
     door = config.load_door(data / "presence.json")
     remarks = remarks_for(queue, mode, state, env, on_printer_said)
 
+    hellos = TimeLimit(env)
+
     def on_arrive(away, first, place):  # `first` (of the day): the start greets him now (4.4)
         remarks.arrived()  # no remark where he arrives: the hello is the line (Tudor)
-        queue("presence", hello_with_news(away, place, mode(), datetime.now().hour, kept_news))
+        queue("presence", hello_with_news(away, place, mode(), datetime.now().hour, kept_news, hellos))
 
     places = Places(
         door,

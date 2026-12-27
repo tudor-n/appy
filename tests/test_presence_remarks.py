@@ -1,7 +1,7 @@
 import random
 import unittest
 
-from presence.remarks import LIVELY, Offers, Remarks, Timings
+from presence.remarks import LIVELY, Offers, Remarks, Timings, wants_quiet
 
 
 class RemarksBase(unittest.TestCase):
@@ -107,6 +107,7 @@ class BackAtTheDeskTests(RemarksBase):
         self.stay("workbench", 90)
         self.stay("desk", 120)
         self.assertEqual(self.backs(), [])
+        self.r.replied("hm")  # else the remarks before it, unanswered, keep this one quiet
         self.stay("workbench", 240)
         self.stay("desk", 120)
         self.assertEqual(len(self.backs()), 1)
@@ -273,6 +274,50 @@ class OnResultTests(RemarksBase):
         r.result(True, "A line.")
         r.result(False)
         self.assertEqual(got, [(True, "A line."), (False, "")])
+
+
+class PatienceTests(RemarksBase):
+    """Ignored, he says less; told to be quiet, he is."""
+
+    def setUp(self):
+        super().setUp()
+        self.r = self.make(Timings(repeat_s=60.0, break_s=1e9, patience_s=(0.0, 600.0, 1800.0, 3600.0)))
+        self.stay("desk", 61)  # where he arrived
+
+    def test_each_unanswered_line_makes_the_next_wait_longer(self):
+        said = []
+        for _ in range(4):
+            before = len(self.due)
+            began = self.t
+            while len(self.due) == before:
+                self.stay("workbench", 30)
+            said.append(self.t - began)
+        self.assertLess(said[0], 200)
+        for waited, least in zip(said[1:], (600, 1800, 3600)):
+            self.assertAlmostEqual(waited, least, delta=61)
+
+    def test_a_turn_of_his_starts_it_over(self):
+        self.stay("workbench", 200)
+        self.assertEqual(len(self.due), 1)
+        self.r.replied("nice")
+        self.stay("workbench", 200)
+        self.assertEqual(len(self.due), 2)
+
+    def test_asked_for_quiet_he_gets_an_hour_and_talking_doesnt_end_it(self):
+        self.r.replied("can you just shut up")
+        self.stay("workbench", 1800)
+        self.r.replied("play some music")
+        self.stay("workbench", 1700)
+        self.assertEqual(self.due, [])
+        self.stay("workbench", 200)
+        self.assertEqual(len(self.due), 1)
+
+    def test_what_asks_for_quiet(self):
+        for text in ("shut up", "Leave me alone, Appy.", "not now", "I\u2019m busy", "let me focus"):
+            self.assertTrue(wants_quiet(text), text)
+        for text in ("no thanks", "play shut up and dance",
+                     "what's the time now", "are you busy"):
+            self.assertFalse(wants_quiet(text), text)
 
 
 class RemarksTests(RemarksBase):
