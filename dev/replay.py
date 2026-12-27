@@ -94,8 +94,8 @@ class World:
         if action == "projects":
             return json.dumps({"shown": "projects", "projects": [p["slug"] for p in PROJECTS], "card": "open"})
         if action == "agenda":
-            return json.dumps({"shown": "agenda", "items": ["Buy a USB hub extender #t-46f6",
-                                                            "Better zoning #t-6864"], "card": "open"})
+            return json.dumps({"shown": "agenda", "items": ["Order more filament #t-1111",
+                                                            "Label the drawers #t-2222"], "card": "open"})
         if action == "delete_project":
             return json.dumps({"deleted": a.get("project"), "undo": "the pill's Undo brings it back"})
         if action == "rename":

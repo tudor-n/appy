@@ -124,16 +124,18 @@ def is_accept(text: str) -> bool:
 
 # He's had enough: nothing unasked but a break or a real event for HUSH_S
 HUSH_S = 3600.0
+BACK_FRESH_S = 120.0  # at the desk longer than this, "back at the desk" is old news
 _HUSH = re.compile(r"\b(shut up|be quiet|stop (talking|bothering me|bugging me|nagging)|leave me alone"
                    r"|quit (talking|nagging|bugging me)|you'?re (being )?annoying|you talk too much"
-                   r"|i'?m busy|not now|don'?t (bother|disturb) me|let me (work|focus|concentrate))\b")
+                   r"|i'?m busy(?!\s+(tomorrow|tonight|later|next|this|at|on|from|until|with))|not now|don'?t (bother|disturb) me"
+                   r"|let me (work|focus|concentrate)(?!\s+(out|on|with|through|it)))\b")
+_NOT_HIM = re.compile(r"\b(dummy|fifi|tell|told|remind(er)?|play|queue|put on)\b|\?\s*$")  # said about or to others
 
 
 def wants_quiet(text: str) -> bool:
     """He asked to be left alone, in so many words (a short line: not a story about somebody else)."""
     text = text.lower().replace("\u2019", "'")
-    song = re.search(r"\b(play|queue|put on)\b", text)  # "play Shut Up and Dance"
-    return len(text.split()) <= 10 and not song and bool(_HUSH.search(text))
+    return len(text.split()) <= 10 and not _NOT_HIM.search(text) and bool(_HUSH.search(text))
 
 
 class Offers:
@@ -170,6 +172,11 @@ class Offers:
                 self._made[key] = now
             self._last_offered = bool(offered)
             self._said_at = now
+
+    def kept_quiet(self) -> None:
+        """A remark was due and nothing was said, for want of anything to offer: the next may again."""
+        with self._lock:
+            self._last_offered = False
 
     def superseded(self) -> None:
         """Appy said something else since the last remark: a yes isn't to its offer any more."""
@@ -331,6 +338,9 @@ class Remarks:
         # the nudge doesn't wait for a place to settle (it can come anywhere in the room)
         if self._room_since is not None and now - self._room_since >= self._t.break_s:
             return ("break", place, int((now - self._room_since) // 60))
+        if self._back_after is not None and settled and place == "desk" and (
+                now < max(self._hushed_until, self._alone_until) or now - self._since > settle + BACK_FRESH_S):
+            self._forget_trip()  # he's been back a while by the time it could be said
         if self._arriving or now < self._hushed_until:
             return None
         if now < self._alone_until:  # the openers and events have a back-off of their own
@@ -464,6 +474,7 @@ class Remarks:
         with self._lock:
             if self._pending is not None and self._pending[0] in ("remark", "back"):
                 self._mark(self._pending[0], self._pending[1], self._clock())
+        self.offers.kept_quiet()
         self.result(False)
 
     def skip_opener(self) -> None:

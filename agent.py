@@ -681,6 +681,7 @@ class Agent:
         said = ""  # what Appy already said this turn, before tool calls: never said again
         made: set[tuple[str, str]] = set()  # calls written as text and made this turn
         failed = False  # every call so far this turn failed: the reply mustn't say it worked
+        failures: list[str] = []  # what those calls answered
         for round_no in range(MAX_TOOL_ROUNDS + 1):
             allow_tools = use_tools and round_no < MAX_TOOL_ROUNDS
             forced = force if round_no == 0 else None
@@ -691,8 +692,16 @@ class Agent:
                 effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced) or failed,
                 said=said,
             )
-            if failed and not forced and not tool_calls and not self.last_written_call:
-                if quick_say.hides_failure(reply):
+            if failed and not forced and (tool_calls or self.last_written_call):
+                # held back, and another call comes: what he says before it is said now
+                before_it = self.last_written_prose if self.last_written_call else reply
+                if quick_say.hides_failure(before_it, failures):
+                    before_it = self.last_written_prose = ""
+                    reply = "" if tool_calls else reply
+                if before_it:
+                    self._deliver(before_it, expression, speak_aloud)
+            elif failed and not forced:
+                if quick_say.hides_failure(reply, failures):
                     print(f"[said it worked, but it failed: {reply!r}] ", end="", flush=True)
                     reply, expression = quick_say.FAILED, "skeptical"
                 if reply:
@@ -825,6 +834,7 @@ class Agent:
                         self._notify_tool_result(name, result)
                 results = [m["content"] for m in self.messages[-len(tool_calls):]]
                 failed = act and all(_is_error(r) for r in results) and (round_no == 0 or failed)
+                failures += results
                 if act and len(tool_calls) == 1 and round_no == 0 and not shown and (
                         line := self._quick_line(tool_calls[0]["function"], results[0])):
                     expression = self.pinned_expression() or "neutral"
@@ -1022,7 +1032,9 @@ class Agent:
         self.last_written_call = None
         self.last_written_prose = ""  # what was said before a written call, after a line of talk
         # the start of a line of an unheld reply, until it's clear it isn't a call
-        probe, started = "", hold
+        # (a forced round's is the caller's to judge; one held after a failed call is looked at too)
+        unread = hold and bool(force_tool)
+        probe, started = "", unread
         talked = False  # a sentence of this reply was said
 
         def gate(text: str):
@@ -1037,7 +1049,7 @@ class Agent:
                     reply += text
                     return
                 if started:
-                    end = -1 if hold else text.find("\n")
+                    end = -1 if unread else text.find("\n")
                     if end < 0:
                         return on_text(text)
                     on_text(text[:end + 1])

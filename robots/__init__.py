@@ -88,7 +88,7 @@ def chatty_level(env) -> str:
     """APPY_ROBOTS_CHATTY: 1 is "test", max is "max", anything else "off"."""
     value = env.get(CHATTY_ENV, "").strip().lower()
     return "test" if value == "1" else "max" if value == "max" else "off"
-_TWO_ORDERS = re.compile(r"\bthen\b|\band\s+(?:put|bring|let|drop|open|close|move|turn|go|wave|pick)\b|,", re.I)
+_TWO_ORDERS = re.compile(r"\bthen\b|(?:\band\s+|,\s*)(?:put|bring|let|drop|open|close|move|turn|go|wave|pick)\b", re.I)
 FOCUS_ERROR = "Focus mode: Tudor talks to Dummy himself (\"Dummy, ...\"); don't drive him now."
 TUDOR_SOURCES = ("voice", "text")  # a turn of Tudor's own words (main maps Dummy's mic to "voice")
 

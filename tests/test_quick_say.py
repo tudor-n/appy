@@ -52,6 +52,11 @@ class HidesFailureTests(unittest.TestCase):
                       "It's not on the smartboard yet.", "The strip isn't answering."):
             self.assertFalse(quick_say.hides_failure(reply), reply)
 
+    def test_the_reason_it_failed_is_no_claim(self):
+        why = ['{"error": "the printer is off or unreachable"}']
+        self.assertFalse(quick_say.hides_failure("The printer's off, sir.", why))
+        self.assertTrue(quick_say.hides_failure("Done, sir.", why))
+
 
 class AgentTests(unittest.TestCase):
     def test_the_line_ends_the_turn_with_one_request(self):
@@ -81,6 +86,32 @@ class AgentTests(unittest.TestCase):
     def test_an_honest_reply_is_said_once(self):
         self.assertEqual(self.failed("I couldn't send it."), ("I couldn't send it.",) * 2)
 
+    def after_a_failure(self, second, *, results, tool="x"):
+        schema = [{"type": "function", "function": {"name": tool, "parameters": {
+            "type": "object", "properties": {"query": {"type": "string"}}}}}]
+        answers, ran = iter(results), []
+
+        def run(name, args):
+            ran.append((name, args))
+            return next(answers)
+        agent, _, speaker, _ = make_agent([[tool_chunk(0, "c1", tool, "{}")], second, [text_chunk("It works now.")]],
+                                          run_tool=run, tools=schema)
+        run_quietly(agent, "play something")
+        return ran, " ".join(speaker.spoken)
+
+    def test_a_call_written_out_after_a_failure_is_made_not_read_aloud(self):
+        ran, spoken = self.after_a_failure([text_chunk('play_music(query="chill")')], tool="play_music",
+                                           results=('{"error":"x"}', '{"ok":true}'))
+        self.assertEqual([n for n, _ in ran], ["play_music", "play_music"])
+        self.assertNotIn("play_music", spoken)
+
+    def test_what_he_says_before_trying_again_is_said(self):
+        ran, spoken = self.after_a_failure([text_chunk("That didn't work. Trying again."), tool_chunk(0, "c2", "x", "{}")],
+                                           results=('{"error":"x"}', '{"ok":true}'))
+        self.assertEqual(len(ran), 2)
+        self.assertIn("Trying again.", spoken)
+        self.assertEqual(spoken.count("Trying again."), 1)
+
     def test_a_retry_that_works_is_left_alone(self):
         results = iter(('{"error":"x"}', '{"ok":true}'))
         agent, *_ = make_agent([[tool_chunk(0, "c1", "x", "{}")], [tool_chunk(0, "c2", "x", "{}")],
@@ -102,5 +133,6 @@ class PromiseTests(unittest.TestCase):
 
     def test_the_rest_stays(self):
         for line in ("I'll keep an eye on things. See you later.", "Sure. Should I keep an eye on the timer?",
-                     "The eye mechanism works. Keep the eye on the left."):
+                     "The eye mechanism works. Keep the eye on the left.",
+                     "It's printing. Keep an eye on the first layer."):
             self.assertEqual(self.reply(line), line)

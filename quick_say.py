@@ -112,6 +112,10 @@ _ADMITS = re.compile(
 FAILED = "That didn't go through. Nothing was changed."
 
 
-def hides_failure(reply: str) -> bool:
+def hides_failure(reply: str, errors: list[str] | tuple = ()) -> bool:
+    """`errors`: what the calls answered. "The printer's off, sir." is no claim when that's the reason."""
     text = reply.replace("\u2019", "'")
-    return bool(_WORKED.search(text)) and not _ADMITS.search(text)
+    if _ADMITS.search(text):
+        return False
+    why = set(re.findall(r"[a-z]+", " ".join(errors).lower()))
+    return any(m.group().split()[-1].lower() not in why for m in _WORKED.finditer(text))

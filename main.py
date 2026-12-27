@@ -875,8 +875,12 @@ def main():
     if os.getenv("APPY_CLAIM_CHECK", "1") != "0":
         agent.on_no_call = ClaimCheck.build(client, model, agent.tools, log)
         if os.getenv("APPY_CLAIM_REDO", "1") != "0":
-            agent.on_no_call.redo = lambda user, claim, tool: turn_queue.put(
-                ("redo", REDO.format(claim=claim, user=user), time.monotonic(), user, tool))
+            def redo(user: str, claim: str, tool: str) -> None:
+                if tools.worked_lately(tool):  # "yeah, I added it", and he did, a turn ago
+                    print(f"[redo] left alone: {tool} went through lately")
+                    return
+                turn_queue.put(("redo", REDO.format(claim=claim, user=user), time.monotonic(), user, tool))
+            agent.on_no_call.redo = redo
     if printer:
         printer.start()  # its events can queue printer news from now on
     handover: Handover | None = None
@@ -1098,6 +1102,7 @@ def main():
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
                 if self_started_is_stale(source, queued_at, turn_times["user"], time.monotonic()):
                     continue
+                tools.forget_question()  # whatever he was asked, he left
                 if bye_limit.take():  # one lately: he goes quietly, only the board is told
                     turn_started()
                     line, expression = byes.next()
@@ -1137,6 +1142,12 @@ def main():
                         later.daemon = True
                         later.start()
                         continue
+                if source == "redo":  # he's saying something, maybe the same thing again: his turn does it
+                    with turn_queue.mutex:
+                        pending = [item[0] for item in turn_queue.queue]
+                    if self_started_waits(pending, talking["since"], time.monotonic()):
+                        print("[redo] dropped: he's talking")
+                        continue
                 if source not in NEVER_STALE and self_started_is_stale(
                         source, queued_at, turn_times["user"], time.monotonic()):
                     print(f"[{source}] dropped: Tudor spoke meanwhile, or it waited too long")
@@ -1151,9 +1162,11 @@ def main():
                     elif source == "presence" and claude_news:
                         claude_news.hello_result(False)
                     continue
-                if source == "printer" and news and not news.waiting():
-                    print("[printer] dropped: told meanwhile (by the board's lite Appy)")
-                    continue
+                if source == "printer" and news:
+                    user_input = news.recheck()
+                    if not user_input:
+                        print("[printer] dropped: told meanwhile (by the board's lite Appy)")
+                        continue
                 if source == "alarm" and alarms and not presence.is_present():
                     print("[alarm] held: he left the room; it comes again when he's back")
                     alarms.result(False)

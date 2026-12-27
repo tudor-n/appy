@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest import mock
 
 import desk_names
 import tools
@@ -174,14 +175,61 @@ class YesTests(unittest.TestCase):
                      "Of course I did, I'm not a panda", "Appy, what the fuck do you think I meant?",
                      "obviously", "go ahead", "yes, open it", "open it", "Happy, yeah"):
             with self.subTest(text):
-                self.assertTrue(tools.says_yes(text))
+                self.assertTrue(tools.says_yes(text, "open"))
 
     def test_not_a_yes(self):
         for text in ("no", "nah", "yes but not now", "yeah play some music", "wait", "of course not",
                      "what do you think of the helmet?", "yes or no?", "", "sure, turn the lamp on",
                      "yeah no", "ok so I was thinking about the arm"):
             with self.subTest(text):
-                self.assertFalse(tools.says_yes(text))
+                self.assertFalse(tools.says_yes(text, "open"))
+
+    def test_only_a_plain_yes_deletes(self):
+        for text in ("yes", "yeah, delete it", "go ahead", "of course", "remove it"):
+            self.assertTrue(tools.says_yes(text, "delete_project"), text)
+        for text in ("close it", "open it", "add it", "ok close that", "right now?", "of course I want to keep it",
+                     "of course I did, I'm not a panda", "yeah?"):
+            self.assertFalse(tools.says_yes(text, "delete_project"), text)
+
+    def test_a_question_doesnt_wait_around(self):
+        def ask():
+            tools._ask_first("desk", {"action": "delete_project", "project": "nimbus"}, "Delete it?")
+
+        def call(said):
+            tools.new_turn(said)
+            return tools.yes_call(said)
+        ask()
+        self.assertEqual(call("yeah").name, "desk")
+        ask()
+        tools.new_turn("")  # Appy said something of his own since: "want some music?"
+        self.assertIsNone(call("yeah"))
+        ask()
+        tools.forget_question()  # he left
+        self.assertIsNone(call("yeah"))
+        ask()
+        tools._asked["at"] -= tools.ASKED_S + 1
+        self.assertIsNone(call("yeah"))
+        ask()
+        tools.new_turn("yeah", redo=True)  # his old words again, not an answer
+        self.assertIsNone(tools._yes_to)
+
+
+class WorkedLatelyTests(unittest.TestCase):
+    def setUp(self):
+        tools._worked.clear()
+        self.addCleanup(tools._worked.clear)
+
+    def run_as(self, answer):
+        with mock.patch.dict(tools.TOOL_MAP, {"x": lambda: answer}):
+            tools.run_tool("x", "{}")
+        return tools.worked_lately("x")
+
+    def test_only_what_went_through_counts(self):
+        self.assertFalse(self.run_as('{"error":"no answer"}'))
+        self.assertFalse(self.run_as(json.dumps({"say": "Delete it?", "note": tools.NOTHING_DONE})))
+        self.assertTrue(self.run_as('{"ok":true}'))
+        tools._worked[-1] = ("x", tools._worked[-1][1] - tools.WORKED_S - 1)
+        self.assertFalse(tools.worked_lately("x"))
 
 
 if __name__ == "__main__":

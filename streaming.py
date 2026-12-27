@@ -49,9 +49,11 @@ def drop_repeats(text: str, said: str) -> str:
     return " ".join(s for s in kept if s.strip())
 
 
+# (not "Keep an eye on the first layer.": that's for him to do)
 # "Task added. I'll keep an eye on those bugs.": nothing does (49 of December's 3,895 lines)
 _WATCHING = re.compile(
-    r"^\W*(?:(?:and|but|so|for\s+now|meanwhile|don't\s+worry)\W+)*(?:i(?:'ll|\s+will|'m)\s+)?(?:just\s+)?(?:be\s+)?"
+    r"^\W*(?:(?:and|but|so|for\s+now|meanwhile|don't\s+worry)\W+)*(?=i'|i\s+will|will\b|just\s+(?:keep|monitor)ing|keeping|monitoring)"
+    r"(?:(?:i(?:'ll|\s+will|'m)|will)\s+)?(?:just\s+)?(?:be\s+)?"
     r"(?:(?:make\s+sure\s+to\s+)?keep(?:ing)?\s+(?:an|my)\s+(?:close\s+)?eyes?\s+on"
     r"|keep(?:ing)?\s+(?:tabs|watch)\s+on|monitor(?:ing)?)\b[^?]*$", re.IGNORECASE)
 

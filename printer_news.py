@@ -64,6 +64,7 @@ class PrinterNews:
         self._kept: dict[str, object] = {}      # job -> the latest event while he was out
         self._in_flight: tuple | None = None    # (event, queued at, asked)
         self._also: list = []                   # other finishes in the queued line
+        self._line_projects: list[str] | None = None  # what that line may offer to note it in
         self._quiet_from = clock()
         self._busy_since: float | None = None
         self._here_since: float | None = None
@@ -115,7 +116,7 @@ class PrinterNews:
             return
         with self._lock:
             if job in self._pending or job in self._kept or any(e.job == job for e in self._hello) or (
-                    self._in_flight and self._in_flight[0].job == job):
+                    self._in_flight and self._in_flight[0].job == job) or any(e.job == job for e in self._also):
                 return
             self._pending[job] = event
             self._seen[job], self._seen_at[job] = self._clock(), at
@@ -179,6 +180,7 @@ class PrinterNews:
             projects = self._projects()
         except Exception:
             projects = None
+        self._line_projects = projects
         self._queue("printer", printer_turn(event, datetime.now().hour, projects, asked, also))
 
     def _outdated(self, event) -> bool:
@@ -293,6 +295,15 @@ class PrinterNews:
                     self._pending.setdefault(e.job, e)
                 self._in_flight, self._also = None, []
             self._hello = [e for e in self._hello if not same(e)]
+
+    def recheck(self) -> str | None:
+        """Just before main says the queued line: its prompt again, without what was told elsewhere
+        meanwhile, or None when it's all told (main drops it)."""
+        with self._lock:
+            if self._in_flight is None:
+                return None
+            (event, _, asked), also = self._in_flight, [e.file for e in self._also]
+        return printer_turn(event, datetime.now().hour, self._line_projects, asked, also)
 
     def waiting(self) -> bool:
         """Whether the last queued printer line is still to be said: not once it was told

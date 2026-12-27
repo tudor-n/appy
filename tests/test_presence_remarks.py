@@ -88,6 +88,13 @@ class BackAtTheDeskTests(RemarksBase):
         self.stay("desk", 600)
         self.assertEqual([d[3] for d in self.backs()], ["workbench", "corner"])
 
+    def test_back_isnt_said_long_after(self):
+        self.stay("desk", 120)
+        self.stay("workbench", 700)
+        self.r.replied("not now")                       # an hour of quiet, and he sits down meanwhile
+        self.stay("desk", 3700)
+        self.assertEqual(self.backs(), [])
+
     def test_a_dropped_back_line_comes_again(self):
         self.answer = False
         self.stay("desk", 120)
@@ -315,9 +322,21 @@ class PatienceTests(RemarksBase):
     def test_what_asks_for_quiet(self):
         for text in ("shut up", "Leave me alone, Appy.", "not now", "I\u2019m busy", "let me focus"):
             self.assertTrue(wants_quiet(text), text)
+        for text in ("let me work out the numbers", "I'm busy tomorrow, remind me at 9", "tell dummy to shut up",
+                     "did he tell you to shut up?", "let me work on the arm with you"):
+            self.assertFalse(wants_quiet(text), text)
         for text in ("no thanks", "play shut up and dance",
                      "what's the time now", "are you busy"):
             self.assertFalse(wants_quiet(text), text)
+
+
+class KeptQuietTests(RemarksBase):
+    def test_a_silent_remark_lets_the_next_one_offer(self):
+        offers = Offers(Timings(), lambda: self.t, random.Random(1))
+        offers.said(["music"], "Want some music?")
+        self.assertFalse(any(offers.plan()[0] for _ in range(50)))
+        offers.kept_quiet()
+        self.assertTrue(any(offers.plan()[0] for _ in range(50)))
 
 
 class RemarksTests(RemarksBase):

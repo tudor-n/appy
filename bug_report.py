@@ -23,14 +23,18 @@ _REPORT = re.compile(
     r"|(?:log|save|report|file) (?:an?|the|that|this) bug|bug report"
     r")\b(?P<rest>.*)$", re.I | re.S)
 # "that's a bug in fifi's code", "is that a bug in the firmware": about his own work
-_ELSEWHERE = re.compile(r"^\s*(?:in|on|with|from|inside|of)\b(?! (?:you|your|appy)\b)", re.I)
+_ELSEWHERE = re.compile(
+    r"^\s*(?:(?:in|on|with|from|inside|of)\b(?! (?:you|your|appy)\b(?!'s (?:tasks?|list|project|journal|notes?|desk)))"
+    r"|(?:for|to|i|we|that(?! you))\b)"
+    # and another request in the same breath: "that's a bug, add it to his tasks"
+    r"|(?:\band|\bthen|,)\s*(?:please\s+)?(?:add|put|file|journal|note|remind|make|create)\b", re.I)
 
 
 def reported(text: str | None) -> str | None:
     """What he said about it ("" for nothing more), or None: it's no bug report."""
     text = " ".join((text or "").replace("\u2019", "'").split())
     found = _REPORT.match(text)
-    if not found or text.endswith("?") or _ELSEWHERE.match(found["rest"]):
+    if not found or text.endswith("?") or _ELSEWHERE.search(found["rest"]):
         return None
     return found["rest"].strip(" .,!:;-\u2014")
 

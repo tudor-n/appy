@@ -101,7 +101,9 @@ class ToolTests(unittest.TestCase):
         r, dummy, _, _, _ = make()
         dummy.say = lambda text, **kw: {"ok": False, "kind": "unknown", "result": "DUMMY doesn't know that command"}
         self.assertIn("one order at a time", json.loads(r.tool_dummy("pick up the pen and then put it down"))["error"])
-        self.assertIn("doesn't know", json.loads(r.tool_dummy("juggle"))["error"])
+        self.assertIn("one order at a time", json.loads(r.tool_dummy("wave, drop it"))["error"])
+        for one in ("juggle", "juggle, please", "juggle, Dummy"):
+            self.assertIn("doesn't know", json.loads(r.tool_dummy(one))["error"], one)
 
     def test_a_refusal_is_an_error(self):
         r, dummy, _, _, _ = make()

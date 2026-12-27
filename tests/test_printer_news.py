@@ -127,6 +127,21 @@ class NewsTests(unittest.TestCase):
         self.run_for(300)
         self.assertEqual(len(self.queued), 2)
 
+    def test_a_finish_in_the_queued_line_is_told_once(self):
+        for n in range(3):
+            self.news.event(Event("finished", f"J{n}", f"part_{n}", 0, None))
+        self.run_for(10)
+        self.news.take_over({"kind": "finished", "job": "J2", "file": "part_2", "reason": None, "at": 5.0})
+        self.assertEqual(self.news.untold(), [])  # it's in the line that's about to be said
+        self.news.told("J2", "finished")          # the board's Appy said that one meanwhile
+        line = self.news.recheck()
+        self.assertIn("part_1", line)
+        self.assertNotIn("part_2", line)
+        self.news.result(True)
+        self.assertIsNone(self.news.recheck())
+        self.run_for(300)
+        self.assertEqual(len(self.queued), 1)
+
     def test_a_malformed_one_is_ignored(self):
         for raw in ({}, {"kind": "started", "job": "J", "file": "f", "at": 1}, {"kind": "failed", "job": 3, "file": "f", "at": 1},
                     {"kind": "failed", "job": "J", "file": "f", "at": True}):

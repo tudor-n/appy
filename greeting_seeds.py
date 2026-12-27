@@ -65,12 +65,15 @@ _TODO = re.compile(r"\b(needs? to|must|should|todo|to do|planned|plan to|investi
 _WIN = re.compile(r"\b(success\w*|passed|works?|worked|fixed|finished|complete[d]?|done|solved|"
                   r"great|improved|printed|built)\b", re.I)
 _ABOUT_APPY = re.compile(r"\b(appy|jv\d|remind)", re.I)
-# Never brought up unasked, as talk or in a hello: he asked "Is everything okay with ...?" about
-# Tudor's girlfriend out of nowhere (20 Dec 2026). Asked about them, Appy still knows
-_LOVE = r"girlfriend|boyfriend|wife|husband|fianc[e\u00e9]e?|partner|spouse|dating|relationship|break-?up|broke up"
+# Never brought up unasked, as talk or in a hello. Asked about them, Appy still knows
+_LOVE = r"girlfriend|boyfriend|wife|husband|fianc[e\u00e9]e?|partner|spouse|dating|relationship|break-?up|broke up|in love"
 _PRIVATE = re.compile(rf"\b({_LOVE}|divorc\w*|health|illness|diagnos\w*|therap\w*|depress\w*|anxi\w*"
-                      r"|medication|surgery|died|funeral|debts?|salary)\b", re.I)
-_NAMED = re.compile(rf"\b(?:{_LOVE})\b[,:]?\s+(?:is\s+(?:called\s+|named\s+)?|named\s+|called\s+)?([A-Z][\w-]+)")
+                      r"|medication|surgery|hospital|died|passed away|funeral|debts?|salary)\b", re.I)
+_LOVED = re.compile(rf"\b(?:{_LOVE})\b", re.I)
+_NAME = re.compile(r"\b[A-Z][\w-]{2,}")
+_NO_NAME = frozenset("tudor appy dummy fifi his her the she and they january february march april may june july august "
+                     "september october november december monday tuesday wednesday thursday friday saturday "
+                     "sunday".split())
 # A whole message of these is a greeting ("hey bud", "Morning, Appy! How's it going?"); one
 # other word ("hey, what's the weather?") and it's a request that gets no seed
 _HELLO_WORDS = {"hi", "hey", "heya", "hello", "hiya", "howdy", "yo", "sup", "morning", "afternoon",
@@ -193,7 +196,9 @@ def memory_seeds(context: dict | None) -> list[Seed]:
         return []
     seeds = []
     both = f"{context.get('core') or ''}\n{context.get('index') or ''}"
-    names = {n.lower() for n in _NAMED.findall(both)}
+    # whoever is named on a line about love is private on every other line too
+    names = {n.lower() for line in both.splitlines() if _LOVED.search(line)
+             for n in _NAME.findall(line) if n.lower() not in _NO_NAME and not _LOVED.fullmatch(n)}
 
     def private(text: str) -> bool:
         return bool(_PRIVATE.search(text)) or any(re.search(rf"\b{re.escape(n)}\b", text, re.I) for n in names)

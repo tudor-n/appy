@@ -9,6 +9,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable
 import time
+from collections import deque
 import httpx
 
 import desk_names
@@ -3418,6 +3419,7 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 # message, if it's a yes, makes the call in code: the model answered "Opening it now" and called
 # nothing (live 24 and 26 Dec). {"tool", "args"}
 _asked: dict | None = None
+ASKED_S = 90.0  # after that a "yeah" is about something else
 _yes_to: dict | None = None  # what he said yes to this turn: that call goes through
 NOTHING_DONE = "Nothing was done yet: he was asked this first."
 
@@ -3433,19 +3435,36 @@ _YES_FILLER = re.compile(r"^(?:(?:please|pls|thanks|thank\s+you|bud|buddy|bro|ma
                          r"|yes|yeah|yep|sure)\b\W*)*$", re.I)
 
 
-def says_yes(text: str) -> bool:
+_YES_I_DID = re.compile(r"^(?:i\s+(?:did|do|meant?)|it\s+(?:is|was)|that's\s+it)\b(?!\s+not\b)", re.I)
+_YES_VERB = re.compile(r"\b(open|close|delete|remove|make|create|add)\b", re.I)
+# The verbs a yes may repeat, by the first word of the action he was asked about
+_VERBS_FOR = {"open": ("open",), "close": ("close",), "delete": ("delete", "remove"), "remove": ("delete", "remove"),
+              "rename": ("make",), "": ("make", "create", "add")}  # "": filing something, maybe in a new project
+
+
+def says_yes(text: str, action: str | None = None) -> bool:
     """Whether his whole message is a yes to what he was just asked ("yeah", "of course I did",
-    "what do you think I meant?"), and asks for nothing else."""
+    "what do you think I meant?"), and asks for nothing else. `action`: what he was asked about ("open",
+    "delete_project"...): "close it" is no yes to deleting something."""
     said = text.replace("\u2019", "'").strip()
     bare = _YES_LEAD.sub("", said) or said  # "ok" alone is the yes itself
-    if _YES_SURELY.match(bare):
-        return not re.search(r"\b(?:but|wait|stop|don't)\b", bare, re.I)
+    if m := _YES_SURELY.match(bare):
+        rest = bare[m.end():].lstrip(" ,.!")
+        if not rest or (_YES_FILLER.match(rest) and not rest.endswith("?")):
+            return True
+        # "of course I did, I'm not a panda"; never enough to delete something
+        return not (action or "").startswith("delete") and bool(_YES_I_DID.match(rest)) \
+            and not re.search(r"\b(?:but|wait|stop|don't)\b", rest, re.I)
+    if said.endswith("?"):  # "right now?", "yeah?"
+        return False
+    if any(verb.lower() not in _VERBS_FOR.get((action or "").split("_")[0], ()) for verb in _YES_VERB.findall(said)):
+        return False
     m = _YES_WORD.match(bare) or _YES_BARE_ACT.match(bare)
     if m is None and bare != said:  # "ok do it", "please"
         plain = re.sub(r"^\W+", "", said)
         m = _YES_WORD.match(plain)
         bare = plain if m else bare
-    return bool(m) and not said.endswith("or no?") and bool(_YES_FILLER.match(bare[m.end():]))
+    return bool(m) and bool(_YES_FILLER.match(bare[m.end():]))
 
 
 def _same_call(a: dict | None, tool: str, args: dict) -> bool:
@@ -3462,17 +3481,25 @@ def _said_yes_to(tool: str, args: dict) -> bool:
 def _ask_first(tool: str, args: dict, question: str) -> str:
     """The tool's answer when Tudor must say yes first; his next message can (yes_call)."""
     global _asked
-    _asked = {"tool": tool, "args": dict(args)}
+    _asked = {"tool": tool, "args": dict(args), "at": time.monotonic()}
     return json.dumps({"say": question, "note": NOTHING_DONE})
+
+
+def forget_question() -> None:
+    """Whatever he was asked isn't answered any more."""
+    global _asked
+    _asked = None
 
 
 def yes_call(text: str) -> "ForcedCall | None":
     """The call his yes to the last question makes, else None."""
-    if _yes_to is None or not says_yes(text):
+    if _yes_to is None or not says_yes(text, _yes_to["args"].get("action")):
         return None
     return ForcedCall(_yes_to["tool"], dict(_yes_to["args"]), pinned=tuple(_yes_to["args"]))
 
 
+_worked: deque[tuple[str, float]] = deque(maxlen=8)  # the last calls that went through, and when
+WORKED_S = 180.0  # "yeah, I added it" is about one this recent
 _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
          "tools": [], "tools_before": (), "last_tools": (), "tablet_look": None, "look_failed": None}
 
@@ -3481,9 +3508,11 @@ def new_turn(user_text: str = "", now: datetime.datetime | None = None, redo: bo
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
     just before it stamps the message with the time (`now`: that time, for tests)."""
     global _asked, _yes_to
-    if user_text:  # only his very next message answers a question
-        _yes_to = _asked if _asked and says_yes(user_text) else None
-        _asked = None
+    # only his very next message answers a question, soon, and with nothing said by Appy in between:
+    # "yeah" to a later "want some music?" must never delete the project he was asked about before
+    lately = _asked is not None and time.monotonic() - _asked["at"] <= ASKED_S
+    _yes_to = _asked if user_text and lately and not redo and says_yes(user_text, _asked["args"].get("action")) else None
+    _asked = None
     if _turn["text"]:  # a presence turn has no words: his last message stays the one before
         _turn["before"], _turn["before_at"] = _turn["text"], _turn["at"]
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
@@ -3494,6 +3523,11 @@ def new_turn(user_text: str = "", now: datetime.datetime | None = None, redo: bo
     _turn["look_failed"] = None  # why this turn's last look kept no new screenshot
     if new := getattr(_dj, "new_turn", None):
         new()
+
+
+def worked_lately(tool: str) -> bool:
+    """Whether `tool` did its work in the last minutes: "yeah, I added it" is about that."""
+    return any(name == tool and time.monotonic() - at <= WORKED_S for name, at in _worked)
 
 
 def turn_text() -> str:
@@ -3521,7 +3555,10 @@ def run_tool(name: str, arguments: str) -> str:
     if name != "music_playlist" and (clear := getattr(_dj, "clear_pending", None)):
         clear()  # a remove question is only answered by the very next playlist call
     try:
-        return fn(**args)
+        result = fn(**args)
+        if not str(result).lstrip().startswith('{"error"') and NOTHING_DONE not in str(result):
+            _worked.append((name, time.monotonic()))
+        return result
     except Exception as e:
         return json.dumps({"error": f"{name} failed: {type(e).__name__}: {e}"})
 

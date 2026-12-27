@@ -20,6 +20,10 @@ class ReportedTests(unittest.TestCase):
             self.assertEqual(reported(text), about, text)
 
     def test_what_isnt_one(self):
+        for text in ("file a bug for fifi: the left motor stalls", "report a bug to the dummy project",
+                     "log this as a bug in appy's tasks", "that's a bug I need to fix, add it to his tasks",
+                     "that was a bug, add it to the list"):
+            self.assertIsNone(reported(text), text)
         for text in ("that's a bug in fifi's code", "is that a bug?", "that was a bug?", "i'm looking at this bug",
                      "add task: fix the weather bug", "that's a bugatti", "log that", "", None):
             self.assertIsNone(reported(text), text)
