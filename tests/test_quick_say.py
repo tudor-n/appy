@@ -87,3 +87,20 @@ class AgentTests(unittest.TestCase):
                                 [text_chunk("Done.")]], run_tool=lambda n, a: next(results))
         run_quietly(agent, "send it")
         self.assertEqual(agent.last_reply(), "Done.")
+
+
+class PromiseTests(unittest.TestCase):
+    def reply(self, *pieces):
+        agent, _, speaker, _ = make_agent([[text_chunk(p) for p in pieces]])
+        run_quietly(agent, "hey")
+        self.assertEqual(" ".join(speaker.spoken), agent.last_reply())  # said and kept are the same
+        return agent.last_reply()
+
+    def test_a_promise_to_watch_is_cut_off_the_end(self):
+        self.assertEqual(self.reply("[happy] Task added. I'll keep an ", "eye on those bugs for you, sir."), "Task added.")
+        self.assertEqual(self.reply("I'm fine. Just keeping an eye on the lab. What's up?"), "I'm fine. What's up?")
+
+    def test_the_rest_stays(self):
+        for line in ("I'll keep an eye on things. See you later.", "Sure. Should I keep an eye on the timer?",
+                     "The eye mechanism works. Keep the eye on the left."):
+            self.assertEqual(self.reply(line), line)

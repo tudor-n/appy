@@ -14,7 +14,7 @@ from compaction import (
     compact, estimate_tokens, split,
 )
 from session_log import NullLogger
-from streaming import ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_repeats
+from streaming import ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_promises, drop_repeats, is_empty_promise
 from tools import (TOOL_SCHEMAS, ForcedCall, parse_written_call, run_tool as default_run_tool,
                    written_call_start)
 
@@ -885,6 +885,7 @@ class Agent:
         self.last_written_prose = ""  # what was said before a written call, after a line of talk
         # the start of a line of an unheld reply, until it's clear it isn't a call
         probe, started = "", hold
+        talked = False  # a sentence of this reply was said
 
         def gate(text: str):
             """A line that starts like a call (`desk_add(`, Gemma's own `desk_add{`, or
@@ -930,6 +931,15 @@ class Agent:
             self.last_written_prose = drop_repeats(reply.strip(), said)
             reply = head
 
+        def spoken(chunk: str) -> str:
+            """What of a finished sentence is said aloud: the same as the reply below keeps."""
+            nonlocal talked
+            chunk = drop_repeats(chunk, said)
+            if talked and is_empty_promise(chunk):
+                return ""
+            talked = talked or bool(chunk)
+            return chunk
+
         def on_text(text: str):
             nonlocal reply
             if not reply:
@@ -948,7 +958,7 @@ class Agent:
             reply += text
             if speak_aloud:
                 for chunk in chunker.feed(text):
-                    if chunk := drop_repeats(chunk, said):
+                    if chunk := spoken(chunk):
                         self.speaker.speak(chunk)
 
         finish = None
@@ -1002,7 +1012,7 @@ class Agent:
                 started = True
                 on_text(probe)
 
-        tail = drop_repeats(chunker.flush(), said)
+        tail = spoken(chunker.flush())
         if speak_aloud and tail:
             self.speaker.speak(tail)
 
@@ -1010,7 +1020,7 @@ class Agent:
         calls = [tool_calls[i] for i in sorted(tool_calls)]
         if self.last_written_call and calls:
             reply = self.last_written_prose  # a real call came too: the written one is never shown
-        return drop_repeats(reply.strip(), said), expression, calls, finish
+        return drop_promises(drop_repeats(reply.strip(), said)), expression, calls, finish
 
 
 # An expression tag that starts a later line of a reply (the tag parser takes only the first),
