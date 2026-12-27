@@ -154,6 +154,11 @@ from about 14k tokens), in a request that's dropped the moment a turn starts, so
 Only a talk close to the model's limit (about 18k) is still shortened while you wait.
 `APPY_QUIET_COMPACT=0` always does it between turns, as the lite Appy does.
 
+**"That was a bug"** (also "log that as a bug", with or without what went wrong: `bug_report.py`) keeps
+the last ten minutes of the log, the version and the mode in `~/.local/share/appy/bugs/`, readable only by
+you, with a replay case started from your last request. Fill in what should have happened and
+`dev/replay.py` tries it again on the real model.
+
 Set `APPY_DUMP_COMPACTION=1` to also write each compaction's exact prompt and the summary that
 came back to `<session>.compaction-N.txt` next to the log; `COMPACT_AT=7000` makes it happen
 sooner when testing (keep it above the ~5k-token system prompt + tools, or every turn compacts).

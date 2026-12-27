@@ -68,6 +68,7 @@ from power_strip import PowerStrip
 from song_carry import SongCarry
 from printer import Printer
 from printer_news import PrinterNews
+import bug_report
 import robots as robots_pkg
 from robots import Robots
 from robots.router import FOLLOW_UP_S, stop_target
@@ -1294,6 +1295,21 @@ def main():
             # screenshots" one too: screenshots_panel, never forced)
             if (tablet and (ready := tablet_route(user_input, tablet, copyable, clipboard))) or (
                     ready := claude.route(user_input, tools.pinned_expression() or "neutral")):
+                turn_times["user"] = time.monotonic()
+                presence.not_an_answer()
+                say_ready(user_input, *ready, source=source)
+                continue
+
+            if (about := bug_report.reported(user_input)) is not None:  # "that was a bug": kept, in code
+                try:
+                    kept = bug_report.save(log.path, user_input, about, {
+                        "version": version, "mode": tools.current_mode(), "effort": effort_state["value"],
+                        "model": model, "prompt": [fixed_id, facts_id]})
+                    print(f"[bug] kept: {kept}")
+                    ready = ("Got it. I kept the last ten minutes.", "neutral")
+                except OSError as exc:
+                    print(f"[bug] couldn't keep it: {exc}")
+                    ready = ("I couldn't save that one.", "skeptical")
                 turn_times["user"] = time.monotonic()
                 presence.not_an_answer()
                 say_ready(user_input, *ready, source=source)
