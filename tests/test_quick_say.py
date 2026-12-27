@@ -1,0 +1,89 @@
+"""quick_say.py: short confirmations and tools' questions said in code, and no hidden failures."""
+import json
+import random
+import unittest
+
+import quick_say
+from tests.fakes import text_chunk, tool_chunk
+from tests.test_agent import make_agent, run_quietly
+
+
+def said(name, args, result, text, mode="focus"):
+    return quick_say.line(name, json.dumps(args), json.dumps(result), text, mode, random.Random(1))
+
+
+LAMP = {"outlets": {"lamp": True, "usb": False}}
+
+
+class LineTests(unittest.TestCase):
+    def test_short_commands_are_confirmed(self):
+        for name, args, result, text, word in (
+                ("power_strip_switch", {"outlet": "lamp", "on": True}, LAMP, "LAMP ON", "lamp is on"),
+                ("power_strip_switch", {"outlet": "usb", "on": False}, LAMP, "yeah turn em off", "ports are off"),
+                ("led_strip_set", {"on": True}, {"on": True}, "leds on", "on"),
+                ("music_control", {"action": "pause"}, {"ok": True, "state": "paused"}, "pause", "."),
+                ("music_control", {"action": "next"}, {"ok": True, "title": "Hero - Live"}, "skip", "Hero"),
+                ("set_mode", {"mode": "focus"}, {"mode": "focus"}, "focus mode", "Understood"),
+                ("apps", {"action": "open", "name": "x"}, {"opening": "BambuStudio"}, "open it", "Bambu Studio")):
+            self.assertIn(word, said(name, args, result, text) or "", text)
+
+    def test_it_says_the_state_that_came_back_not_the_one_asked_for(self):
+        self.assertEqual(said("power_strip_switch", {"outlet": "lamp", "on": False}, LAMP, "lamp off"), "The lamp is on.")
+
+    def test_the_model_keeps_the_rest(self):
+        lamp = ("power_strip_switch", {"outlet": "lamp", "on": True})
+        self.assertIsNone(said(*lamp, LAMP, "relax and turn the lamp on"))  # two asks
+        self.assertIsNone(said(*lamp, LAMP, "it's getting pretty dark in here so lamp on"))  # long
+        self.assertIsNone(said(*lamp, {"error": "no answer"}, "lamp on"))
+        self.assertIsNone(said(*lamp, LAMP, ""))  # a turn he didn't start
+        self.assertIsNone(said("led_strip_set", {"color": "red"}, {"on": True}, "leds red"))
+        self.assertIsNone(said("set_mode", {"mode": "banter"}, {"mode": "banter"}, "back to banter"))
+        self.assertIsNone(quick_say.line("apps", "{", "nope", "open it", "focus"))
+
+    def test_a_tools_question_is_always_said(self):
+        self.assertEqual(said("desk", {}, {"say": "Did you mean X?"}, "a long one, and more, " * 5), "Did you mean X?")
+
+
+class HidesFailureTests(unittest.TestCase):
+    def test_which_replies_hide_it(self):
+        for reply in ("It's already on the smartboard, sir.", "Done.", "Sent it over.", "I've added that."):
+            self.assertTrue(quick_say.hides_failure(reply), reply)
+        for reply in ("I couldn't send it.", "That didn't work, sir.", "Which board did you mean?",
+                      "It's not on the smartboard yet.", "The strip isn't answering."):
+            self.assertFalse(quick_say.hides_failure(reply), reply)
+
+
+class AgentTests(unittest.TestCase):
+    def test_the_line_ends_the_turn_with_one_request(self):
+        agent, client, speaker, _ = make_agent([[tool_chunk(0, "c1", "x", "{}")]], quick_say=lambda *a: "Lamp's on.")
+        run_quietly(agent, "lamp on")
+        self.assertEqual(agent.last_reply(), "Lamp's on.")
+        self.assertEqual([m["role"] for m in agent.messages[-4:]], ["user", "assistant", "tool", "assistant"])
+        self.assertIn("Lamp's on.", " ".join(speaker.spoken))
+
+    def test_none_or_an_error_leaves_it_to_the_model(self):
+        def boom(*_):
+            raise RuntimeError("x")
+        for quick in (lambda *a: None, boom):
+            agent, *_ = make_agent([[tool_chunk(0, "c1", "x", "{}")], [text_chunk("On it is.")]], quick_say=quick)
+            run_quietly(agent, "lamp on")
+            self.assertEqual(agent.last_reply(), "On it is.")
+
+    def failed(self, reply):
+        agent, _, speaker, _ = make_agent([[tool_chunk(0, "c1", "x", "{}")], [text_chunk(reply)]],
+                                          run_tool=lambda n, a: '{"error":"nothing was sent"}')
+        run_quietly(agent, "send it over")
+        return agent.last_reply(), " ".join(speaker.spoken)
+
+    def test_a_failed_call_is_never_said_to_have_worked(self):
+        self.assertEqual(self.failed("[happy] It's already on the smartboard, sir."), (quick_say.FAILED,) * 2)
+
+    def test_an_honest_reply_is_said_once(self):
+        self.assertEqual(self.failed("I couldn't send it."), ("I couldn't send it.",) * 2)
+
+    def test_a_retry_that_works_is_left_alone(self):
+        results = iter(('{"error":"x"}', '{"ok":true}'))
+        agent, *_ = make_agent([[tool_chunk(0, "c1", "x", "{}")], [tool_chunk(0, "c2", "x", "{}")],
+                                [text_chunk("Done.")]], run_tool=lambda n, a: next(results))
+        run_quietly(agent, "send it")
+        self.assertEqual(agent.last_reply(), "Done.")

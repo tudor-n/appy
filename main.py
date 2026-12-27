@@ -26,6 +26,7 @@ from kwin import KWinScripts
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
 import presence.screen as screen_pkg
+import quick_say
 from presence.byes import Byes
 from presence.state import led_on, outlet_on, project_names, today_tasks
 from loose_ends import LooseEnds
@@ -850,6 +851,10 @@ def main():
         pinned_expression=tools.pinned_expression,
         keep_latest_tools=frozenset({"look"}),  # "what was the error again?" a few turns on
     )
+    # "Lamp on" and the questions a tool asks: said in code, with no second trip to the model
+    if os.getenv("APPY_QUICK_SAY", "1") != "0":
+        agent.quick_say = lambda name, args, result: quick_say.line(
+            name, args, result, tools.turn_text(), tools.current_mode())
     # "Playing it." with no call behind it: judged after the turn, and only logged for now
     if os.getenv("APPY_CLAIM_CHECK", "1") != "0":
         agent.on_no_call = ClaimCheck.build(client, model, agent.tools, log)

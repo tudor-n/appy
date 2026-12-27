@@ -8,6 +8,7 @@ from datetime import datetime
 
 import openai
 
+import quick_say
 from compaction import (
     COMPACT_AT, CONTEXT_TOKENS, PRUNED_TOOL_OUTPUT, SUMMARY_MAX, TAIL_BUDGET, TURN_RESERVE,
     compact, estimate_tokens, split,
@@ -180,6 +181,14 @@ def _accumulate_tool_calls(acc: dict[int, dict], deltas) -> None:
             entry["function"]["arguments"] += tc.function.arguments
 
 
+def _is_error(result: str) -> bool:
+    try:
+        got = json.loads(result)
+    except ValueError:
+        return False
+    return isinstance(got, dict) and bool(got.get("error")) and "state" not in got  # (a printer's report has an error field)
+
+
 class Agent:
     def __init__(
         self,
@@ -204,6 +213,7 @@ class Agent:
         pinned_expression=lambda: None,
         keep_latest_tools: frozenset[str] = frozenset(),
         on_no_call=None,
+        quick_say=None,
     ):
         """`on_tool_result(name, result)` is called after each tool runs, e.g. so the
         UI can show a card for it. Its errors are logged, never fatal to the turn.
@@ -217,8 +227,12 @@ class Agent:
         means their UI card shows up again).
 
         `on_no_call(user_text, reply, before)` is called after a turn of Tudor's that made no
-        call, with what Appy said and his last line before it (claims.py)."""
+        call, with what Appy said and his last line before it (claims.py).
+
+        `quick_say(name, arguments, result)` is asked after a turn's only call: the line to say
+        at once, in code, or None (the model says it; quick_say.py)."""
         self.on_no_call = on_no_call
+        self.quick_say = quick_say
         self.client = client
         self.model = model
         self.temperature = temperature
@@ -561,6 +575,7 @@ class Agent:
         retried = False  # a call written out as text is retried once, forced
         said = ""  # what Appy already said this turn, before tool calls: never said again
         made: set[tuple[str, str]] = set()  # calls written as text and made this turn
+        failed = False  # every call so far this turn failed: the reply mustn't say it worked
         for round_no in range(MAX_TOOL_ROUNDS + 1):
             allow_tools = use_tools and round_no < MAX_TOOL_ROUNDS
             forced = force if round_no == 0 else None
@@ -568,9 +583,15 @@ class Agent:
             # actually called the tool: LM Studio's tool_choice="required" is only a
             # hint, and a skipped call means an answer made up from stale context.
             reply, expression, tool_calls, finish = self._stream_round(
-                effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced),
+                effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced) or failed,
                 said=said,
             )
+            if failed and not forced and not tool_calls and not self.last_written_call:
+                if quick_say.hides_failure(reply):
+                    print(f"[said it worked, but it failed: {reply!r}] ", end="", flush=True)
+                    reply, expression = quick_say.FAILED, "skeptical"
+                if reply:
+                    self._deliver(reply, expression, speak_aloud)
             again = False  # a written call it already made this turn
             written = self.last_written_call and not tool_calls and not forced
             # What it said before a written call: spoken already, so whatever replaces the call
@@ -694,6 +715,17 @@ class Agent:
                     )
                     if act:
                         self._notify_tool_result(name, result)
+                results = [m["content"] for m in self.messages[-len(tool_calls):]]
+                failed = act and all(_is_error(r) for r in results) and (round_no == 0 or failed)
+                if act and len(tool_calls) == 1 and round_no == 0 and not shown and (
+                        line := self._quick_line(tool_calls[0]["function"], results[0])):
+                    expression = self.pinned_expression() or "neutral"
+                    self._deliver(line, expression, speak_aloud)
+                    print("\n")
+                    self.ui.response(line, expression)
+                    self.log.assistant(text=line, expression=expression)
+                    self.messages.append({"role": "assistant", "content": line})
+                    return
                 if shown:
                     self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=shown)
                     said = f"{said} {reply}".strip()
@@ -715,6 +747,15 @@ class Agent:
             elif said:  # all of it was a repeat: end the exchange on what he did say
                 self.messages.append({"role": "assistant", "content": said})
             return
+
+    def _quick_line(self, call: dict, result: str) -> str | None:
+        if self.quick_say is None:
+            return None
+        try:
+            return self.quick_say(call["name"], call["arguments"], result)
+        except Exception as exc:  # the model says it, as before
+            print(f"[quick] {type(exc).__name__}: {exc}")
+            return None
 
     def _synthetic_call(self, name: str, args: dict) -> dict:
         self._synthetic_calls += 1

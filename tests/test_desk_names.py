@@ -66,7 +66,7 @@ class DeskToolProjectTests(unittest.TestCase):
         args = {"kind": "note", "text": "Needs a heater.", "project": "garage"}
         out = self.run_tool("desk_add", **args)
         self.assertEqual(self.view.calls, [])
-        self.assertIn("garage", out["ask"].lower())
+        self.assertIn("garage", out["say"].lower())
         tools.new_turn("yeah")
         call = tools.forced_call("yeah", frozenset())
         self.assertEqual((call.name, call.fallback_args), ("desk_add", args))
@@ -83,18 +83,18 @@ class DeskToolProjectTests(unittest.TestCase):
         tools.new_turn("no, leave it")
         self.assertIsNone(tools.forced_call("no, leave it", frozenset()))
         out = self.run_tool("desk_add", kind="note", text="x", project="garage")
-        self.assertIn("ask", out)
+        self.assertIn("say", out)
         self.assertEqual(self.view.calls, [])
 
     def test_the_yes_is_only_for_what_was_asked(self):
         self.run_tool("desk_add", kind="note", text="x", project="garage")
         tools.new_turn("yes")
-        self.assertIn("ask", self.run_tool("desk_add", kind="note", text="x", project="attic"))
+        self.assertIn("say", self.run_tool("desk_add", kind="note", text="x", project="attic"))
 
     def test_deleting_a_project_needs_a_yes(self):
         tools.new_turn("delete the ninurta project")
         out = self.run_tool("desk", action="delete_project", project="mark-2-ninurta")
-        self.assertIn("Mark 2 - Ninurta", out["ask"])
+        self.assertIn("Mark 2 - Ninurta", out["say"])
         self.assertEqual(self.view.calls, [])
         tools.new_turn("yes, delete it")
         call = tools.forced_call("yes, delete it", frozenset())
@@ -105,7 +105,7 @@ class DeskToolProjectTests(unittest.TestCase):
     def test_the_model_cannot_answer_its_own_question(self):
         for _ in range(2):
             out = self.run_tool("desk", action="delete_project", project="fifi")
-        self.assertIn("ask", out)
+        self.assertIn("say", out)
         self.assertEqual(self.view.calls, [])
 
     def test_a_late_yes_answers_nothing(self):
@@ -116,7 +116,7 @@ class DeskToolProjectTests(unittest.TestCase):
 
     def test_open_with_an_old_name_asks_and_yes_opens_it(self):
         out = self.run_tool("desk", action="open", project="mark-2-concept")
-        self.assertIn("Mark 2 - Ninurta", out["ask"])
+        self.assertIn("Mark 2 - Ninurta", out["say"])
         tools.new_turn("yep that one")
         self.assertEqual(tools.forced_call("yep that one", frozenset()).fallback_args,
                          {"action": "open", "project": "mark-2---ninurta"})
@@ -146,7 +146,7 @@ class AppYesTests(unittest.TestCase):
     def test_yes_opens_the_app_asked_about_even_if_the_model_repeats_the_name(self):
         tools.set_apps(FakeApps())
         tools.new_turn("open the spec thing")
-        self.assertIn("Spectacle", json.loads(tools.apps("open", "spec"))["ask"])
+        self.assertIn("Spectacle", json.loads(tools.apps("open", "spec"))["say"])
         said = "Appy, what the fuck do you think I meant?"
         tools.new_turn(said)
         call = tools.forced_call(said, frozenset())

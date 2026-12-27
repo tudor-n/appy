@@ -833,6 +833,10 @@ _MAKE_PROJECT = re.compile(
     r"\b(?:new|create|start|make|open|set\s+up)\b[^.?!]*\bproject\b|\bas\s+a\s+(?:new\s+)?project\b", re.I)
 
 
+def _spoken_name(slug) -> str:
+    return " ".join(re.sub(r"[-_]+", " ", str(slug)).split())
+
+
 def _desk_project(name, tool: str, call: dict, key: str = "project",
                   may_make: bool = False) -> tuple[str, str | None]:
     """(the slug `name` means, None), or (name, a question for Tudor) when it's none of his
@@ -847,12 +851,12 @@ def _desk_project(name, tool: str, call: dict, key: str = "project",
     if len(maybe) == 1:
         title = maybe[0].get("title") or maybe[0]["slug"]
         return name, _ask_first(tool, {**call, key: maybe[0]["slug"]},
-                                f"There's no project called {name}. Did he mean {title}?")
+                                f"There's no project called {_spoken_name(name)}. Did you mean {title}?")
     if maybe:
         titles = " or ".join(str(p.get("title") or p["slug"]) for p in maybe[:3])
-        return name, json.dumps({"ask": f"Which project: {titles}?", "note": NOTHING_DONE})
+        return name, json.dumps({"say": f"Which project: {titles}?", "note": NOTHING_DONE})
     if may_make:
-        return name, _ask_first(tool, call, f"There's no project called {name}. Make a new one?")
+        return name, _ask_first(tool, call, f"There's no project called {_spoken_name(name)}. Want me to make one?")
     return name, None  # the desk's own "no project" error
 
 
@@ -1173,15 +1177,41 @@ def _send_selected(to: str) -> str | None:
     return json.dumps(result)
 
 
+# "now look at this and send it over" right after one to the smartboard goes there too (24 Dec:
+# refused, and he said it was already there)
+SEND_AGAIN_S = 600.0
+_SEND_IT = re.compile(r"\b(?:send|put|throw|move|push|stick|pop|drop|beam|toss|get)\s+(?:it|this|that|them|these|those"
+                      r"|(?:this|that|the\s+(?:next|new|other))\s+(?:one|view|angle))\b"
+                      r"(?:\s+(?:over|up|there|too|also|as\s+well|again|please|bro|bud|now)\b)+", re.IGNORECASE)
+_last_send: dict | None = None  # {"to", "at"}
+
+
+def _sent_there_just_now(to: str, said: str) -> bool:
+    """Whether he says to send another one ("send it over too") and names no place, soon after
+    one went `to` there."""
+    if not _last_send or _last_send["to"] != to or time.monotonic() - _last_send["at"] > SEND_AGAIN_S:
+        return False
+    return bool(_SEND_IT.search(_said_for_now(said))) and not any(p.search(said) for p in _PLACE_NAMED.values())
+
+
 def send_screenshot(to: str = "") -> str:
+    global _last_send
+    raw = _send_screenshot(to)
+    if "error" not in json.loads(raw):
+        _last_send = {"to": to, "at": time.monotonic()}
+    return raw
+
+
+def _send_screenshot(to: str = "") -> str:
     if _screenshots is None:
         return _NO_SCREENSHOTS
     if to not in ("smartboard", "tablet"):
         return json.dumps({"error": "to must be smartboard or tablet"})
     said = _turn["text"].replace("\u2019", "'")
-    if not _PLACE_NAMED[to].search(said):
+    again = _sent_there_just_now(to, said)
+    if not again and not _PLACE_NAMED[to].search(said):
         return json.dumps({"error": f"He didn't ask to send anything to the {to}: nothing was sent."})
-    if not _PLACE_NAMED[to].search(_said_for_now(said)):
+    if not again and not _PLACE_NAMED[to].search(_said_for_now(said)):
         return json.dumps({"error": "He asked to send it later, not now: nothing was sent."})
     if (selected := _send_selected(to)) is not None:
         return selected
@@ -1335,7 +1365,7 @@ def apps(action: str = "", name: str = "") -> str:
         name = _yes_to["args"]["name"]  # he said yes to this one; the model may repeat the misheard name
     raw = _apps.run(action, name)
     if meant := json.loads(raw).get("did_you_mean"):  # "yes" then opens (or closes) it, in code
-        return _ask_first("apps", {"action": action, "name": meant}, f"Did he mean {meant}?")
+        return _ask_first("apps", {"action": action, "name": meant}, f"Did you mean {meant}?")
     return raw
 
 
@@ -3338,7 +3368,7 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 # nothing (live 24 and 26 Dec). {"tool", "args"}
 _asked: dict | None = None
 _yes_to: dict | None = None  # what he said yes to this turn: that call goes through
-NOTHING_DONE = "Nothing was done yet. Ask Tudor exactly this, in your own voice."
+NOTHING_DONE = "Nothing was done yet: he was asked this first."
 
 _YES_LEAD = re.compile(r"^\W*(?:(?:hey|ok(?:ay)?|h?appy|bro|man|dude|uh|um|well|oh|please)\b\W*)+", re.I)
 _YES_WORD = re.compile(r"^(?:yes|yeah|yep|yup|yea|sure(?:\s+thing)?|ok(?:ay)?|obviously|duh|correct|right|exactly"
@@ -3382,7 +3412,7 @@ def _ask_first(tool: str, args: dict, question: str) -> str:
     """The tool's answer when Tudor must say yes first; his next message can (yes_call)."""
     global _asked
     _asked = {"tool": tool, "args": dict(args)}
-    return json.dumps({"ask": question, "note": NOTHING_DONE})
+    return json.dumps({"say": question, "note": NOTHING_DONE})
 
 
 def yes_call(text: str) -> "ForcedCall | None":
