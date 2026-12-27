@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 import claude_news
+from claude_watch import finish_min_s
 from claude_news import ClaudeNews
 from claude_sessions import Sessions
 from claude_usage import UsageStore
@@ -35,7 +36,7 @@ class NewsTests(unittest.TestCase):
         self.news = ClaudeNews(lambda source, text: self.queued.append((source, text)),
                                lambda: self.mode, lambda: self.present, self.sessions,
                                usage=self.usage, looking=lambda s: s.id in self.looking,
-                               clock=self.mono, quiet_s=5.0)
+                               clock=self.mono, quiet_s=5.0, finish_min_s=60)
         self.sessions.on_change = self.news.changed
 
     def tearDown(self):
@@ -237,6 +238,20 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(len(self.queued), 1)
 
     # -- finished ---------------------------------------------------------------------------------
+    def test_by_default_only_ten_minutes_of_work_is_news(self):
+        self.assertEqual(finish_min_s({}), None)
+        self.assertEqual(finish_min_s({"APPY_CLAUDE_FINISH_MIN": "1.5"}), 90)
+        self.assertEqual(finish_min_s({"APPY_CLAUDE_FINISH_MIN": "soon"}), None)
+        self.news = ClaudeNews(lambda source, text: self.queued.append(text), lambda: "banter", lambda: True,
+                               self.sessions, clock=self.mono)
+        self.sessions.on_change = self.news.changed
+        for minutes, said in ((9, 0), (11, 1)):
+            self.prompt()
+            self.advance(minutes * 60, step=5)
+            self.ev("Stop")
+            self.advance(4)
+            self.assertEqual(len(self.queued), said)
+
     def test_a_long_turn_finishing_is_said(self):
         self.prompt()
         self.advance(90, step=5)

@@ -64,6 +64,53 @@ class NewsTests(unittest.TestCase):
         self.news.take_over(raw)
         self.assertEqual(self.news.untold(), [])
 
+    def test_the_same_pause_again_at_once_waits_and_is_said_once_more_if_it_lasts(self):
+        self.now = {"job": "J1", "state": "paused"}
+        self.news.event(PAUSED)
+        self.run_for(10)
+        self.news.result(True)
+        self.news.event(PAUSED)  # he tried to resume it, and it stopped again
+        self.run_for(560)
+        self.assertEqual(len(self.queued), 1)
+        self.run_for(60)
+        self.assertEqual(len(self.queued), 2)
+
+    def test_the_same_pause_again_is_over_by_then(self):
+        self.now = {"job": "J1", "state": "paused"}
+        self.news.event(PAUSED)
+        self.run_for(10)
+        self.news.result(True)
+        self.news.event(PAUSED)
+        self.now = {"job": "J1", "state": "printing"}
+        self.run_for(700)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_another_reason_or_a_later_pause_is_said(self):
+        for reason, wait in (("the printer reports an error", 10), ("out of filament", 200)):
+            self.now = {"job": "J1", "state": "paused"}
+            self.news.event(PAUSED)
+            self.run_for(10)
+            self.news.result(True)
+            self.run_for(wait)
+            said = len(self.queued)
+            self.news.event(Event("paused", "J1", "dummy_gripper_v3", 40, reason))
+            self.run_for(10)
+            self.assertEqual(len(self.queued), said + 1, reason)
+            self.news.result(True)
+            self.run_for(1000)
+
+    def test_a_pause_told_by_the_hello_isnt_said_again(self):
+        self.now = {"job": "J1", "state": "paused"}
+        self.here = False
+        self.news.event(PAUSED)
+        self.run_for(5)
+        self.here = True
+        self.assertIn("out of filament", self.news.take_kept())
+        self.news.hello_result(True)
+        self.news.event(PAUSED)
+        self.run_for(100)
+        self.assertEqual(self.queued, [])
+
     def test_a_malformed_one_is_ignored(self):
         for raw in ({}, {"kind": "started", "job": "J", "file": "f", "at": 1}, {"kind": "failed", "job": 3, "file": "f", "at": 1},
                     {"kind": "failed", "job": "J", "file": "f", "at": True}):

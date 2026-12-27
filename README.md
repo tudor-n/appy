@@ -427,7 +427,8 @@ code is never printed or logged.
   its own, anywhere in the lab, a few quiet seconds after any turn, never over him. A cancel he
   made himself says nothing. Out of the room, the news waits for the hello ("Also tell him:
   ..."); back with no hello, it's said on its own after 10 s. In focus, only a pause or a
-  failure is said.
+  failure is said. The same pause again within 3 minutes of being told (it stopped again as you
+  resumed it) waits: still paused 10 minutes after the first line, it's said once more.
 - The corner remark follows it: a busy print gets its file, percent and time left (and maybe
   "what's it for?", once per print); idle or off, the corner is the whiteboard, with the light
   offered when the printer is on and its light off.
@@ -758,7 +759,7 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
     wait with its own line. One case still slips through: a tool you approve within those 5 s
     that then runs longer (a long Bash command) is announced once, since its PostToolUse only
     comes when it's done.
-  - "Finished": only for a turn that ran over a minute, and only when you're not looking at that
+  - "Finished": only for a turn that ran over 10 minutes (`APPY_CLAUDE_FINISH_MIN`), and only when you're not looking at that
     session (its terminal or editor in front, from the window watcher, and presence has you at the
     desk). In focus mode it waits for banter.
   - Lines a few seconds apart become one ("appy-44 and Dummy both finished"). While you're out of
