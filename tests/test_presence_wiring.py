@@ -215,6 +215,7 @@ class RemarksWiringTests(unittest.TestCase):
 
     def test_a_due_back_is_queued_as_a_desk_remark(self):
         r = self.remarks(state=lambda place: {"led": lambda: False})
+        r.offers._rng = type("Yes", (), {"random": lambda self: 0.0})()  # it offers the LEDs
         with redirect_stdout(io.StringIO()):
             r._on_due("back", "desk", 25, "workbench")
             self.wait_for_queue()
