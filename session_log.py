@@ -76,10 +76,11 @@ class SessionLogger:
         self._write("written_call", name=name, retried=retried, ran=ran,
                     output=output[:MAX_TOOL_RESULT_CHARS])
 
-    def claim(self, user: str, reply: str, unbacked: bool | None, claim: str, why: str) -> None:
+    def claim(self, user: str, reply: str, unbacked: bool | None, claim: str, why: str,
+              tool: str = "") -> None:
         """claims.py's verdict on a reply from a turn without a call: `unbacked`, it says he did or
-        will do something (`claim`); None, it wasn't judged (`why` says). Written after the reply, maybe during the next turn."""
-        self._write("claim", user=user, reply=reply, unbacked=unbacked, claim=claim, why=why)
+        will do something (`claim`); None, it wasn't judged (`why` says). `tool`: the one that makes it true, called next. Written after the reply, maybe during the next turn."""
+        self._write("claim", user=user, reply=reply, unbacked=unbacked, claim=claim, why=why, tool=tool)
 
     def turn_error(self, error: str, reply: str) -> None:
         """The turn failed and was rolled back from the history; `reply` is the
@@ -140,6 +141,7 @@ class NullLogger:
     def compaction(self, summary: str) -> None: ...
     def forced_cut_off(self, name: str, reason: str, output: str) -> None: ...
     def written_call(self, name: str, retried: bool, output: str, ran: bool = False) -> None: ...
-    def claim(self, user: str, reply: str, unbacked: bool | None, claim: str, why: str) -> None: ...
+    def claim(self, user: str, reply: str, unbacked: bool | None, claim: str, why: str,
+              tool: str = "") -> None: ...
     def turn_error(self, error: str, reply: str) -> None: ...
     def end(self, reason: str) -> None: ...

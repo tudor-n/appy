@@ -46,7 +46,7 @@ import whiteboard as whiteboard_pkg
 from whiteboard.frames import Camera as WhiteboardCamera
 from whiteboard.read import MAX_TOKENS as WHITEBOARD_MAX_TOKENS
 from agent import Agent, model_client
-from claims import ClaimCheck
+from claims import REDO, ClaimCheck
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
 from echo import EchoCancel, Said, own_voice, stop_in
@@ -100,7 +100,7 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
 SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup", "tablet",
-                "claude", "whiteboard", "robot")
+                "claude", "whiteboard", "robot", "redo")  # "redo": he said it, but never did it (claims.py)
 # The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
 # An alarm too (4.4 PR 2 review): its prompt can't say "no tools" (that stays in the history and
@@ -115,7 +115,7 @@ DEVICES_EVERY_S = 300.0
 CHATTY_DEVICES_EVERY_S = 30.0  # APPY_ROBOTS_CHATTY=1: Dummy's idle line comes within a minute or two
 # Appy's own prompts, logged as "presence": the memory side leaves those out (not Tudor's words)
 LOGGED_AS_PRESENCE = ("remark", "printer", "startup", "proactive", "tablet", "claude",
-                      "whiteboard", "robot")
+                      "whiteboard", "robot", "redo")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 # A robot's result ("Dummy picked up the pliers") is still news after Tudor spoke meanwhile
@@ -858,6 +858,9 @@ def main():
     # "Playing it." with no call behind it: judged after the turn, and only logged for now
     if os.getenv("APPY_CLAIM_CHECK", "1") != "0":
         agent.on_no_call = ClaimCheck.build(client, model, agent.tools, log)
+        if os.getenv("APPY_CLAIM_REDO", "1") != "0":
+            agent.on_no_call.redo = lambda user, claim, tool: turn_queue.put(
+                ("redo", REDO.format(claim=claim, user=user), time.monotonic(), user, tool))
     if printer:
         printer.start()  # its events can queue printer news from now on
     handover: Handover | None = None
@@ -1140,7 +1143,8 @@ def main():
                         print("[claude] dropped: answered meanwhile")
                         continue
                 turn_started()
-                tools.new_turn("")
+                redo_said, redo_tool = heard_meta[1:3] if source == "redo" else ("", "")
+                tools.new_turn(redo_said)  # the tools' own guards read what he said
                 user_input = greeting_seeds.fill_later(user_input)  # a hello from before the seeds
                 # logged as "presence": the memory side leaves those prompts out (it's Appy's own
                 # prompt, not something Tudor said)
@@ -1159,13 +1163,14 @@ def main():
                     text, hint = greeting_seeds.split_note(user_input)  # the hello's seed
                     greeting = source in ("startup", "presence")  # a hello: always a title
                     # answering Dummy back: no "sir" note, its "him" would be Dummy
-                    title = ("" if robots.answers_dummy(text, source)
+                    title = ("" if source == "redo" or robots.answers_dummy(text, source)
                              else titles.pick(tools.current_mode(), greeting))
                     agent.run_turn(text, hint=address.join(hint, title, robots.hint(text, source)),
                                    stamp=tools.turn_stamp(now.strftime("%I:%M %p"),
                                                           now.strftime("%a %-d %b %Y"),
                                                           presence.place_words()),
-                                   effort=effort_state["value"], force=None,
+                                   effort=effort_state["value"],
+                                   force=tools.ForcedCall(redo_tool, None) if redo_tool else None,
                                    act=source not in TALK_ONLY)
                     speaker.wait()
                     said = agent.last_turn_ok  # an LLM error rolled it back: not said (review)

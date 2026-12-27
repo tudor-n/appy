@@ -793,7 +793,7 @@ class MainWiringSourceTests(unittest.TestCase):
         import inspect
         import main
         src = inspect.getsource(main.main)
-        self.assertIn('"" if robots.answers_dummy(text, source)', src)
+        self.assertIn('"" if source == "redo" or robots.answers_dummy(text, source)', src)
 
     def test_ready_made_lines_open_dummys_echo_window_too(self):
         # QA 12 Dec: say_ready ("copy that", "pair the tablet") spoke without telling the robots,

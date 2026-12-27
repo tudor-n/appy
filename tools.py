@@ -924,7 +924,23 @@ def set_dj(dj) -> None:
 
 
 def play_music(query: str = "", kind: str = "track", queue: bool = False) -> str:
-    return _dj.play_music(query=query, kind=kind, queue=queue) if _dj else _NO_DJ
+    if not _dj:
+        return _NO_DJ
+    looped = kind == "track" and not queue and _AND_LOOP.search(turn_text())
+    raw = _dj.play_music(query=_AND_LOOP.sub("", str(query or "")) if looped else query, kind=kind, queue=queue)
+    if not looped or "error" in (played := json.loads(raw)):
+        return raw
+    # one forced round makes one call: the loop was dropped, and he said it was on (27 Dec)
+    loop = json.loads(_dj.music_control("repeat_song"))
+    return json.dumps({**played, **({"loop_error": loop["error"]} if "error" in loop else {"repeat": "song"})},
+                      ensure_ascii=False)
+
+
+# "play hells bells and loop it", "play X, put it on repeat"
+_AND_LOOP = re.compile(
+    r"\s*(?:,|\band\b|\bthen\b)+\s*(?:then\s+)?(?:(?:loop|repeat)\s+(?:it|this|that)"
+    r"|(?:put|play|keep|have|leave)\s+(?:it|this|that)\s+(?:playing\s+)?on\s+(?:a\s+)?(?:loop|repeat))\b[\s.!]*"
+    r"(?:(?:please|pls|for\s+me|bro|bud|man|appy)[\s.!]*)*$", re.IGNORECASE)
 
 
 def music_control(action: str = "", value: float | None = None) -> str:
@@ -1760,9 +1776,9 @@ _TO_BANTER = (r"relax|chill(?:\s+out)?|chillax|at\s+ease|loosen\s+up"
               r"|(?:go|switch|get|come)\s+(?:back\s+)?(?:to|into)\s+(?:banter|normal)(?:\s+mode)?")
 _TO_FOCUS = (r"focus(?:\s+up|\s+mode)?|lock\s+(?:it\s+)?in|get\s+serious|back\s+to\s+focus"
              r"|(?:go|switch|get)\s+(?:back\s+)?(?:to|into)\s+focus(?:\s+mode)?")
-_MODE_FILLER = r"(?:\s+(?:bud|buddy|man|dude|bro|appy|please|pls|now|mode))*"
+_MODE_FILLER = r"(?:\s+(?:bud|buddy|man|dude|bro|appy|please|pls|now|mode|by\s+the\s+way))*"
 _MODE = re.compile(
-    _LEAD + rf"(?:(?P<banter>{_TO_BANTER})|(?P<focus>{_TO_FOCUS}))" + _MODE_FILLER
+    _LEAD + rf"(?:you\s+(?:can|may)\s+)?(?:(?P<banter>{_TO_BANTER})|(?P<focus>{_TO_FOCUS}))" + _MODE_FILLER
     + r"\s*(?:[.!?]*\s*$|[,;.!]\s*(?P<rest>.*?)\s*$)",
     re.IGNORECASE,
 )
@@ -2595,7 +2611,9 @@ _DESK_AGENDA = re.compile(
 _DESK_PROJECTS = re.compile(_LEAD + _SHOW + r"(?:my|the)\s+projects\b", re.IGNORECASE)
 _DESK_OPEN = re.compile(_LEAD + _SHOW + r"(?P<what>\w.*)", re.IGNORECASE)
 _DESK_CLOSE = re.compile(
-    _LEAD + r"(?:(?:close|hide|dismiss)\s+(?:it|this|that|the\s+(?:list|card|desk|tasks|project))"
+    # "you can close projects", "closed the project tabs" (Whisper) got "I'll keep that in mind" (25 Dec)
+    _LEAD + r"(?:you\s+can\s+)?(?:(?:closed?|hide|dismiss)\s+(?:it|this|that|the\s+(?:list|card|desk|tasks|project)"
+    r"|(?:(?:the|my|all|those|these)\s+)*(?:projects|project\s+(?:tabs?|cards?|windows?)))"
     r"|put\s+(?:it|that)\s+away)(?:\s+(?:please|pls|bud|appy))?[.!]*\s*$",
     re.IGNORECASE,
 )
