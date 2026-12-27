@@ -40,7 +40,9 @@ def self_block(*, lite: bool, board: bool, presence: bool, openers: bool, alarms
     if board and handwriting:
         doing.append("He can also write to you by hand on the board.")
 
-    takeover = "When the workstation is off, a lite you takes over on the board." if board and lite_ready else ""
+    # (without the second sentence he said the lite one can see his screen, 7 times of 7)
+    takeover = ("When the workstation is off, a lite you takes over on the board. Unlike you, it can't see his screen or the "
+                "room, open apps, or move Dummy.") if board and lite_ready else ""
     lines = ["[You, right now]", " ".join(places), " ".join(doing), takeover,
              "These are finished. Never call them plans. Don't list them unless he asks."]
     return "\n".join(line for line in lines if line)
