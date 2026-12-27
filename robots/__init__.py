@@ -88,6 +88,7 @@ def chatty_level(env) -> str:
     """APPY_ROBOTS_CHATTY: 1 is "test", max is "max", anything else "off"."""
     value = env.get(CHATTY_ENV, "").strip().lower()
     return "test" if value == "1" else "max" if value == "max" else "off"
+_TWO_ORDERS = re.compile(r"\bthen\b|\band\s+(?:put|bring|let|drop|open|close|move|turn|go|wave|pick)\b|,", re.I)
 FOCUS_ERROR = "Focus mode: Tudor talks to Dummy himself (\"Dummy, ...\"); don't drive him now."
 TUDOR_SOURCES = ("voice", "text")  # a turn of Tudor's own words (main maps Dummy's mic to "voice")
 
@@ -883,7 +884,11 @@ class Robots:
         if cheer and st.get("moving") and not st.get("busy"):  # a step settling: a moment, then his gesture
             st = self.dummy.wait_idle()
         if why := self.dummy.can_drive(st):
-            return _json({"error": why})
+            offer = {}
+            if why.startswith("Live is off"):  # his to decide, but say how (Dec 2026: "Live is off", and that was it)
+                offer = {"note": "Offer to wake Dummy up: that turns Live on. Only if he says yes: "
+                                 "dummy_power (on=true), then this again once you're told he's up."}
+            return _json({"error": why, **offer})
         if st.get("busy") and not cheer:  # still on the last job: a new command would cut it off (mid-carry)
             return _json({"error": "Dummy is still busy with the last thing. Say \"Dummy, stop\" "
                                    "first if he should drop it."})
@@ -897,6 +902,9 @@ class Robots:
                 return _json({"ok": True, "heard": f"Dummy heard it, but couldn't show it now: {r.get('result')}"})
             return _json({"ok": True, "done": r.get("result")})
         if not r.get("ok"):
+            if r.get("kind") == "unknown" and _TWO_ORDERS.search(say):
+                return _json({"error": "Dummy takes one order at a time, so he did none of that. Call this once "
+                                       "for each, in order: the next one waits for the one before."})
             return _json({"error": f"Dummy: {r.get('result')}"})
         if r.get("pending"):
             self._register(r.get("id"), "do", say)

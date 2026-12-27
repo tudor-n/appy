@@ -92,8 +92,16 @@ class ToolTests(unittest.TestCase):
     def test_the_live_gate(self):
         r, dummy, _, _, _ = make()
         dummy.st = {**dummy.st, "live": False}
-        self.assertEqual(json.loads(r.tool_dummy("up")), {"error": "Live is off on Dummy"})
+        got = json.loads(r.tool_dummy("up"))
+        self.assertEqual(got["error"], "Live is off on Dummy")
+        self.assertIn("Offer to wake Dummy up", got["note"])
         self.assertEqual(dummy.said, [])
+
+    def test_two_orders_in_one(self):
+        r, dummy, _, _, _ = make()
+        dummy.say = lambda text, **kw: {"ok": False, "kind": "unknown", "result": "DUMMY doesn't know that command"}
+        self.assertIn("one order at a time", json.loads(r.tool_dummy("pick up the pen and then put it down"))["error"])
+        self.assertIn("doesn't know", json.loads(r.tool_dummy("juggle"))["error"])
 
     def test_a_refusal_is_an_error(self):
         r, dummy, _, _, _ = make()
