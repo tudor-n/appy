@@ -39,6 +39,7 @@ load_dotenv(ROOT / ".env")
 import openai  # noqa: E402
 
 import apps as apps_mod  # noqa: E402
+import desk_names  # noqa: E402
 import tools  # noqa: E402
 from agent import Agent  # noqa: E402
 from claims import REDO, ClaimCheck  # noqa: E402
@@ -273,7 +274,11 @@ def replay(case: dict, client, model: str, logs: Path, system: str) -> list[dict
             args = json.loads(arguments or "{}")
         except ValueError:
             args = {}
-        calls.append((name, args if isinstance(args, dict) else {}, result))
+        args = args if isinstance(args, dict) else {}
+        for key in ("project", "move_to"):  # what the tools took it for, not how the model wrote it
+            if args.get(key):
+                args[key] = desk_names.resolve(args[key], PROJECTS)[0] or args[key]
+        calls.append((name, args, result))
         return result
     ui = FakeUi()
     agent = Agent(client, model=model, temperature=float(os.getenv("TEMPERATURE", "0.6")), system_prompt=system,
@@ -302,7 +307,7 @@ def replay(case: dict, client, model: str, logs: Path, system: str) -> list[dict
         took, reply = time.monotonic() - t, agent.last_reply()
         if redo:
             user, claim, tool = redo[0]
-            tools.new_turn(user)
+            tools.new_turn(user, redo=True)
             agent.run_turn(REDO.format(claim=claim, user=user), stamp=tools.turn_stamp("10:32 PM"),
                            force=tools.ForcedCall(tool, None))
             reply += " / " + agent.last_reply()
