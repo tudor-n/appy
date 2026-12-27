@@ -20,6 +20,7 @@ import claude_watch
 import farewell
 import greeting_seeds
 import startup
+import last_time
 import look as look_pkg
 from apps import AppIndex, Apps
 from kwin import KWinScripts
@@ -729,6 +730,7 @@ def main():
         load_system_prompt(), memory_on=memory is not None, context=context,
         version_line=startup.version_line(version), self_block=what_he_is, projects=projects,
         extra=robots_pkg.CHATTY_PROMPT if robots.chatty else "",  # testing the robots: he can say so
+        last_time=last_time.block(default_logs_dir(), datetime.now().astimezone(), log.path),
         last=prompt_parts.facts_last())
     # Notes the user names get attached to their message (Gemma rarely calls memory_read)
     attacher = NoteAttacher(memory, context["index"]) if memory and context else None
