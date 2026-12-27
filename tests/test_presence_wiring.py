@@ -1,5 +1,6 @@
 import io
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -158,6 +159,7 @@ class RemarksWiringTests(unittest.TestCase):
 
     def test_a_due_remark_is_queued_with_the_state(self):
         r = self.remarks(state=lambda place: {"lamp": lambda: False})
+        r.offers._rng = type("Yes", (), {"random": lambda self: 0.0})()  # it offers the lamp
         with redirect_stdout(io.StringIO()):
             r._on_due("remark", "corner", 0)
             self.wait_for_queue()
@@ -169,7 +171,7 @@ class RemarksWiringTests(unittest.TestCase):
 
     def test_after_a_no_the_remark_makes_no_offer(self):
         # QA 2026-12-09: "no thanks", then the next remark offered again (10/10)
-        r = self.remarks(state=lambda place: {"led": lambda: False})
+        r = self.remarks(state=lambda place: {"led": lambda: False, "tasks": lambda: ["order screws"]})
         r._pending = ("remark", "desk", r._clock())
         r.result(True)
         r.replied("no thanks")
@@ -195,10 +197,12 @@ class RemarksWiringTests(unittest.TestCase):
         r._pending = ("remark", "corner", r._clock())
         with redirect_stdout(io.StringIO()):
             r._on_due("remark", "corner", 0)
-            self.wait_for_queue()
-        text = self.queued[0][1]
-        self.assertNotIn("only of", text)
-        self.assertIn("ask no question", text)
+            deadline = time.monotonic() + 2
+            while r._pending is not None and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertIsNone(r._pending)               # nothing else to say there: silence
+        self.assertEqual(self.queued, [])
+        self.assertIn("corner", r._remarked)        # and it counts as made, not tried again at once
 
     def test_the_hub_passes_his_reply_on(self):
         from presence.hub import Hub

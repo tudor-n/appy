@@ -458,6 +458,14 @@ class Remarks:
         if self._on_result is not None:
             self._on_result(said, line)
 
+    def nothing_to_say(self) -> None:
+        """The due remark had nothing in it for him (turns.worth_a_remark): it counts as made, in
+        silence."""
+        with self._lock:
+            if self._pending is not None and self._pending[0] in ("remark", "back"):
+                self._mark(self._pending[0], self._pending[1], self._clock())
+        self.result(False)
+
     def skip_opener(self) -> None:
         """The due opener had nothing to talk about (presence/__init__.py): nothing is said, and
         the next one waits the grown gap."""

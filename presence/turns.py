@@ -362,6 +362,14 @@ def _offering(place: str, state: dict, offer: bool, skip=frozenset(), extra: str
     return "Make no offer, and ask no question."
 
 
+def worth_a_remark(place: str, state: dict, offer: bool, skip=frozenset()) -> bool:
+    """Whether there's something in it for him: an offer, a print under way or done, or tasks due
+    today. The rest came out as "It's a bit of a mood with the music and the lights" (Dec 2026)."""
+    return bool((offer and offer_keys(place, state, skip))
+                or (place == "corner" and printer_busy(state.get("printer")))
+                or (place == "desk" and state.get("tasks")))
+
+
 def remark_turn(place: str, hour: int, state: dict,
                 back: tuple[str, int] | None = None, offer: bool = True,
                 angles: Angles | None = None, skip=frozenset()) -> str:

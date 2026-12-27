@@ -117,6 +117,12 @@ class SourceTests(unittest.TestCase):
         journal = gs.journal_seeds(Desk(), TODAY)[0]
         self.assertGreater(journal.weight, seeds[0].weight)  # progress before open to-dos
 
+    def test_his_private_life_is_never_small_talk(self):
+        found = gs.memory_seeds({"core": "- Tudor's girlfriend, Maria, has been with him for two years.\n"
+                                         "- Maria likes sushi.\n- He drives a W124.\n- His father had surgery.",
+                                 "index": "maria | Maria | birthday ideas | 2026\ncar | Car | a W124 | 2026"})
+        self.assertEqual([s.key for s in found], ["memory:he drives a w124.", "note:car"])
+
     def test_memory_facts_not_about_appy(self):
         got = " | ".join(texts(gs.memory_seeds(CONTEXT)))
         self.assertIn("not a heavy coffee drinker", got)
