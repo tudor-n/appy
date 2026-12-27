@@ -73,6 +73,9 @@ of `main.py`.
 cd appy-ui && cargo test
 ```
 
+GitHub runs both on every PR, and the memory service's tests on the Mac's Python 3.9
+(`.github/workflows/tests.yml`; its packages are in `requirements-ci.txt`: no GPU, mic or models).
+
 ## Version and startup
 
 `VERSION` holds Appy's version (`jv4.4.0`; "jv" is Jarvis version, on purpose) and
