@@ -137,8 +137,8 @@ class Dummy:
             return "Live is off on Dummy, so he isn't taking orders from me"
         return None
 
-    def say(self, text: str, need_wake: bool = False) -> dict:
-        return self.link.say(text, need_wake=need_wake)
+    def say(self, text: str, need_wake: bool = False, follow_up: bool = False) -> dict:
+        return self.link.say(text, need_wake=need_wake, follow_up=follow_up)
 
     def wait_idle(self, seconds: float = IDLE_WAIT_S) -> dict:
         """Wait (up to `seconds`) for what he's doing to finish, so a request chained after another

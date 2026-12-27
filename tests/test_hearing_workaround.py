@@ -41,6 +41,13 @@ class HearingWorkaroundTests(unittest.TestCase):
         with self.env("1"):
             self.assertFalse(hearing_workaround.strict_music("text", FakeRiff(True)))
 
+    def test_rules_off_while_cancelling(self):
+        with self.env("1"), mock.patch.object(hearing_workaround, "cancelling", lambda: True):
+            self.assertFalse(hearing_workaround.enabled())
+            self.assertEqual(hearing_workaround.judge("voice", FakeRiff(True), "skip", None), "ok")
+            self.assertIsNone(hearing_workaround.utterance_cap(FakeRiff(True)))
+            self.assertFalse(hearing_workaround.strict_music("voice", FakeRiff(True)))
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -63,7 +70,9 @@ class NameWhileMusicTests(unittest.TestCase):
             for text in ["Oh, my God.", "Bravas!", "Fifi, Sibiu.", "skip", "Happy birthday to you",
                          "I'm so happy tonight", "Happy go lucky", "Happy is the man",
                          "Happy, happy, joy", "So happy, no", "I am so happy, happy",
-                         "Happy, no"]:
+                         "Happy, no",
+                         "Happy going out", "Happy going to see you",
+                         "Happy going back to the start", "Happy go into the night"]:
                 with self.subTest(text=text):
                     self.assertEqual(self.judge(text), "drop")
 
@@ -73,7 +82,9 @@ class NameWhileMusicTests(unittest.TestCase):
                          "Hey happy, pause", "skip it, Appy", "OK Appy play Karma Police",
                          "Skip it, Happy.", "Happy? What is playing", "Hi Happy, skip",
                          "Happy volume up", "Appie, pause", "Apy skip", "Abby, skip",
-                         "Pause it, happy"]:
+                         "Pause it, happy",
+                         "Happy going to banter mode.", "Happy go back to the last song",
+                         "Happy going to see it, Appy"]:
                 with self.subTest(text=text):
                     self.assertEqual(self.judge(text), "ok")
 
@@ -93,3 +104,23 @@ class NameWhileMusicTests(unittest.TestCase):
             self.assertEqual(self.judge("skip"), "ok")
         with self.env(APPY_MIC_HEARS_MUSIC="1", APPY_MUSIC_NEEDS_NAME="0"):
             self.assertEqual(self.judge("skip"), "ok")
+
+    def test_do_me_alone_does_not_count_unless_it_is_a_stop(self):
+        def judge(text):
+            return hearing_workaround.judge("voice", FakeRiff(True), text, None, robots_too=True)
+
+        with self.env(APPY_MIC_HEARS_MUSIC="1"):
+            for text in ["Do me down", "Do me, come on", "Do me, go on", "Do me move up.", "hey do me dance"]:
+                self.assertEqual(judge(text), "drop", text)
+            for text in ["Do me stop", "Do me, no, stop!", "Do me please stop", "Do me stop, do me stop",
+                         "Do me move up, Dummy", "Do me wave, Appy"]:
+                self.assertEqual(judge(text), "ok", text)
+
+    def test_a_robots_name_counts_when_asked_for(self):
+        def judge(text, **more):
+            return hearing_workaround.judge("voice", FakeRiff(True), text, None, **more)
+
+        with self.env(APPY_MIC_HEARS_MUSIC="1"):
+            self.assertEqual(judge("Dummy, wave", robots_too=True), "ok")
+            self.assertEqual(judge("Dummy, wave"), "drop")
+            self.assertEqual(judge("Oh, my God.", robots_too=True), "drop")

@@ -2,6 +2,12 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.0
+- You hear through the ReSpeaker now, the microphone array in the lab. If it's unplugged you use another mic, and go back to it when it returns.
+- In focus mode you, Dummy and fifi each answer to your own name, and a line that names nobody is ignored. For 8 seconds after you've answered, Tudor can go on without your name.
+- The microphone's ring of lights is dim white, with a brighter part that points at whoever is talking.
+- You're ready for the new speakers: once they're here and Tudor switches it on, the microphone can take your voice and the music out of what it hears, so he can talk to you over them. It's off until then.
+
 ## jv4.7.26
 - Before you bring something up, it's checked whether a later note or a release already finished it. If so, you leave it alone.
 - Something Tudor has answered rests for 30 days instead of 3.
