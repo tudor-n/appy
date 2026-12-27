@@ -76,7 +76,7 @@ pub struct Spot {
 const SETTLED: Duration = Duration::from_millis(400);
 
 impl Spot {
-    /// True once each time he has settled somewhere new.
+    /// True once each time he has settled somewhere new, or again after `moving` was true.
     pub fn settled(&mut self, body: [i32; 4], moving: bool, now: Instant) -> bool {
         match self.at {
             Some((at, since)) if at == body && !moving => {
@@ -550,6 +550,10 @@ mod tests {
         assert!(!spot.settled([50, 0, 96, 96], true, at(1500)), "held still in a drag");
         assert!(!spot.settled([50, 0, 96, 96], false, at(1600)));
         assert!(spot.settled([50, 0, 96, 96], false, at(1950)));
+        // the glass panel was up for a while: the same place is looked at again after it
+        assert!(!spot.settled([50, 0, 96, 96], true, at(3000)));
+        assert!(!spot.settled([50, 0, 96, 96], false, at(3100)));
+        assert!(spot.settled([50, 0, 96, 96], false, at(3500)));
     }
 
     #[test]

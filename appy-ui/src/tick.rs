@@ -147,8 +147,9 @@ impl App {
     fn tell_where(&self, s: &mut SharedState, now: Instant) {
         let ints = |r: Rect| [r.x, r.y, r.w, r.h].map(|v| v.round() as i32);
         let body = ints(self.body_on_screen(s));
-        let moving = s.is_moving() || s.monitor_move.is_some() || !s.placement.is_initialized();
-        if !s.spot.settled(body, moving, now) {
+        // In glass mode his own panel is behind him: looked at once it's closed, as after a move
+        let away = s.locked || s.is_moving() || s.monitor_move.is_some() || !s.placement.is_initialized();
+        if !s.spot.settled(body, away, now) {
             return;
         }
         let Some(monitor) = self.ui.monitor_name() else {
