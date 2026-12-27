@@ -40,7 +40,7 @@ It only looks. A remark it missed goes in `tests/test_song_note.py`'s `ABOUT_IT`
 
 ## The prompt's order
 
-`prompt_parts.py`: `build` splits the prompt into `fixed` (the system message) and `facts` (sent after the tools by `Agent.request_messages`, never in `Agent.messages`), for `main.py` and `lite.py`. Anything that can differ between two launches belongs in `facts`, or the Mac reads everything again (~10 to 20 s). Tools that depend on what's running go in `varying`. `appy_memory/warm.py` (Python 3.9, `POST /warm`) keeps the fixed part in the model's cache; it must never get memory text. Tests that look at what the model was sent use `tests.fakes.prompt_sent`.
+`prompt_parts.py`: `build` splits the prompt into `fixed` (the system message) and `facts` (sent after the tools by `Agent.request_messages`, never in `Agent.messages`), for `main.py` and `lite.py`. Anything that can differ between two launches belongs in `facts`, or the Mac reads everything again (~10 to 20 s). `self_block` is there too, after the memory: before it, old notes won over it. Tools that depend on what's running go in `varying`. `appy_memory/warm.py` (Python 3.9, `POST /warm`) keeps the fixed part in the model's cache; it must never get memory text. Tests that look at what the model was sent use `tests.fakes.prompt_sent`.
 
 ## What he knows about himself
 

@@ -23,16 +23,17 @@ class PartsTests(unittest.TestCase):
     def test_the_fixed_part_is_the_same_with_the_mac_away(self):
         away = made(context=None, version_line="You're v1.")
         self.assertEqual(away.fixed, made(**A).fixed)
-        self.assertEqual(away.facts, "You're v1.")
+        self.assertEqual(away.facts, "You're v1.\n\nSELF")
         self.assertIn(MEMORY_RULES, away.fixed)
         self.assertNotIn(MEMORY_RULES, made(context=None, memory_on=False).fixed)
 
     def test_nothing_is_lost(self):
         p = made(**A, changing="WHY")
-        for text in ("Likes tea.", "x | X", "You're v1.", "Projects: a", "WHY"):
+        self.assertLess(p.facts.index("x | X"), p.facts.index("SELF"))  # over what an old note says
+        for text in ("Likes tea.", "x | X", "You're v1.", "SELF", "Projects: a", "WHY"):
             self.assertIn(text, p.facts)
             self.assertNotIn(text, p.fixed)
-        for text in ("BASE", "SELF", "EXTRA", MEMORY_RULES):
+        for text in ("BASE", "EXTRA", MEMORY_RULES):
             self.assertIn(text, p.fixed)
 
     def test_the_off_switch_is_the_prompt_from_before(self):

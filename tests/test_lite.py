@@ -537,9 +537,8 @@ class StintTests(LiteCase):
         said = self_block(lite=True, board=True, presence=False, openers=False, alarms=True, printer=True,
                           claude=False, handwriting=True, lite_ready=False)
         self.assertIn(said, system)
-        # his version can change between launches, what he is can't (prompt_parts.py)
-        self.assertLess(system.index(said), system.index(startup.version_line(self.lite.version)))
-        self.assertLess(system.index(startup.version_line(self.lite.version)), system.index("[Right now]"))
+        self.assertLess(system.index(startup.version_line(self.lite.version)), system.index(said))
+        self.assertLess(system.index(said), system.index("[Right now]"))
 
     def test_the_latest_journal_news_is_in_his_prompt(self):
         answer, reads = self.http._answer, []

@@ -40,8 +40,11 @@ def build(base: str, *, memory_on: bool, context: dict | None, version_line: str
     `context` None: the Mac is away, or memory is off. The fixed part is the same either way."""
     if not last:
         return Prompt(_join(system_prompt(base, context), version_line, self_block, extra, projects, changing))
-    return Prompt(_join(base, self_block, extra, MEMORY_RULES if memory_on else ""),
-                  _join(memory_text(context) if context is not None else "", version_line, projects, changing))
+    # What he is comes after his memory, as it always did, though it hardly ever changes: before it,
+    # an old note ("a lite version is being prepared") won over it (measured 28 Dec 2026)
+    return Prompt(_join(base, extra, MEMORY_RULES if memory_on else ""),
+                  _join(memory_text(context) if context is not None else "", version_line, self_block,
+                        projects, changing))
 
 
 def tool_order(steady: list[dict], varying: list[dict]) -> list[dict]:

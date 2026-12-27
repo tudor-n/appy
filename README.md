@@ -95,9 +95,9 @@ against the real model.
 ### A quick first word
 
 The Mac reuses what it has read of a prompt up to the first difference. So what's the same at every
-launch comes first (`prompt.txt`, the block below, the memory rules, then the tools), and what isn't
-(memory, note index, version, projects) goes in a message of its own after the tools
-(`prompt_parts.py`, `Agent.set_facts`). A change to those costs a few seconds at most, where it used
+launch comes first (`prompt.txt`, the memory rules, then the tools), and what isn't (memory, note
+index, version, projects) goes in a message of its own after the tools (`prompt_parts.py`,
+`Agent.set_facts`), with the block below after the memory, so an old note doesn't win over it. A change to those costs a few seconds at most, where it used
 to make the Mac read everything again. `APPY_FACTS_LAST=0` brings the old order back.
 
 The Mac also keeps the fixed part in the model's cache (`appy_memory/warm.py`): Appy hands it over
@@ -112,7 +112,7 @@ the model is loading.
 
 ## What he knows about himself
 
-`self_block.py` adds a short `[You, right now]` block to the system prompt: the
+`self_block.py` adds a short `[You, right now]` block to the prompt: the
 places he runs, what he does without being asked, and that all of it is finished. It's built once
 at start from what's switched on, so a part that's off isn't mentioned (`APPY_LAB_HUB`,
 `APPY_TABLET`, the cameras running, `APPY_OPENERS`, `APPY_ALARMS`, the printer,
