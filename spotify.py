@@ -38,6 +38,7 @@ PLAYLIST_BATCH = 100  # most URIs one playlist write takes
 LIMITS_PATH = Path.home() / ".cache" / "appy" / "spotify_limits.json"
 DEFAULT_RETRY_AFTER_S = 30
 PLAYLISTS_TTL_S = 60.0
+ALBUMS_TTL_S = 900.0  # his saved albums: seldom changed, and a request each time
 # a playlist Appy just made stays in the list until Spotify's own list has it (it lags a
 # create), or this long
 MADE_KEEP_S = 10 * 60.0
@@ -150,6 +151,7 @@ class Spotify:
         self._limits_path = Path(limits_path) if limits_path is not None else None
         self._lock = threading.Lock()
         self._blocked: dict[str, float] = self._load_limits()  # family -> until
+        self._albums: tuple[float, list[dict]] | None = None  # (fetched at, his saved albums)
         self._lists: tuple[float, list[dict]] | None = None  # (fetched at, his playlists)
         self._lists_gen = 0  # bumped by forget_playlists(): a fetch out then isn't kept
         self._made: dict[str, tuple[float, dict]] = {}  # id -> (made at, entry) not listed yet
@@ -302,6 +304,29 @@ class Spotify:
                 hit["popularity"] = item["popularity"]  # 0-100; not every app gets it
             out.append(hit)
         return out
+
+    def my_albums(self) -> list[dict]:
+        """His saved albums as {name, artist, uri}, newest first; asked for at most every
+        ALBUMS_TTL_S. A failed fetch isn't kept."""
+        with self._lock:
+            cached = self._albums
+        if cached is not None and self._clock() - cached[0] < ALBUMS_TTL_S:
+            return [dict(a) for a in cached[1]]
+        fetched_at, out = self._clock(), []
+        while True:
+            body = self._request("GET", "/me/albums", params={"limit": 50, "offset": len(out)}) or {}
+            items = body.get("items") or []
+            for item in items:
+                album = (item or {}).get("album") or {}
+                artists = album.get("artists") or []
+                out.append({"name": album.get("name") or "", "uri": album.get("uri") or "",
+                            "artist": (artists[0].get("name") or "") if artists else ""})
+            if not items or not body.get("next"):
+                break
+        out = [a for a in out if a["name"] and a["uri"]]
+        with self._lock:
+            self._albums = (fetched_at, out)
+        return [dict(a) for a in out]
 
     def my_playlists(self) -> list[dict]:
         """His playlists as {name, uri} (from the shared list)."""

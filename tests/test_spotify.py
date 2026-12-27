@@ -55,6 +55,19 @@ TRACK = {"name": "Hello", "uri": "spotify:track:h", "artists": [{"name": "Adele"
          "album": {"uri": "spotify:album:25"}}
 
 
+class SavedAlbumsTests(unittest.TestCase):
+    def test_his_saved_albums_asked_for_once_in_a_while(self):
+        t = [0.0]
+        item = {"album": {"name": "Iron Man 2", "uri": "spotify:album:a", "artists": [{"name": "AC/DC"}]}}
+        sp, api = client({("GET", "/v1/me/albums"): (200, {"items": [item, None], "next": None})}, clock=lambda: t[0])
+        for _ in range(2):
+            self.assertEqual(sp.my_albums(), [{"name": "Iron Man 2", "artist": "AC/DC", "uri": "spotify:album:a"}])
+        self.assertEqual(len(api.requests), 1)
+        t[0] = 901.0
+        sp.my_albums()
+        self.assertEqual(len(api.requests), 2)
+
+
 class SearchTests(unittest.TestCase):
     def test_search_track_returns_name_artist_uri(self):
         sp, api = client({("GET", "/v1/search"): (200, {"tracks": {"items": [TRACK]}})})
