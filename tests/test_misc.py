@@ -1000,6 +1000,7 @@ class ModeTests(unittest.TestCase):
                          "[10:32 PM \u00b7 Thu 3 Dec 2026 \u00b7 FOCUS]")
 
     def test_turn_text_is_the_message_that_started_the_turn(self):
+        tools.new_turn()  # whatever a test before this one said
         self.assertEqual(tools.turn_text(), "")
         tools.new_turn("remind me x")
         self.assertEqual(tools.turn_text(), "remind me x")
