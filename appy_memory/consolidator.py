@@ -207,6 +207,8 @@ def _dump(path: Path | None, prompt: str, outputs: list[str]) -> None:
 # Only a transcript line of its own is a call: a message or a result may quote one
 _DESK_ADD = re.compile(r'\[[\d:-]{5}\] A called desk_add\((.*)')
 # (no closing quote needed: a call the transcript cut short still counts, up to the cut)
+_DESK_TICK = re.compile(r'\[[\d:-]{5}\] A called desk\(\{.*"action"\s*:\s*"(done|undone)"')
+_DESK_SUMMARY = re.compile(r'"summary"\s*:\s*"(?:Done|Reopened): ((?:[^"\\]|\\.)*)')
 _DESK_TEXT = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)')
 _DESK_KIND = re.compile(r'"kind"\s*:\s*"(\w+)"')
 _DESK_PROJECT = re.compile(r'"project"\s*:\s*"((?:[^"\\]|\\.)*)"')
@@ -237,6 +239,29 @@ def _desk_calls(window: str) -> list[tuple[str, str, str, str]]:
     return out
 
 
+def _filed(window: str) -> list[tuple[list[str], list[str], list[str]]]:
+    """(project names, new lines, lines they take back) of every journal entry and every ticked
+    (or reopened) task in this window, in order: "Reprint the clamp" ticked is news to the note
+    that says the clamp needs reprinting. Only what the desk's answer says went through."""
+    out = []
+    lines = window.splitlines()
+    for line, after in zip(lines, lines[1:] + [""]):
+        result = after[len("  -> "):] if after.startswith("  -> ") else ""
+        named = _DESK_PROJECT.search(result)
+        projects = [_unescaped(named.group(1))] if named else []
+        if tick := _DESK_TICK.match(line):
+            text = _DESK_SUMMARY.search(result)
+            if text and named:
+                ticked = f'Tudor finished this task: "{_one_line(_unescaped(re.sub(r"…$", "", text.group(1))))}"'
+                out.append((projects, *(([ticked], []) if tick.group(1) == "done" else ([], [ticked]))))
+        else:
+            for _, text, project, _ in _desk_calls(f"{line}\n{after}"):
+                kind = _DESK_KIND.search(result)  # an error has none
+                if kind and kind.group(1) == "journal":
+                    out.append((projects + [project], _entries(text), []))
+    return out
+
+
 def desk_adds(window: str) -> list[tuple[str, str]]:
     """(kind, text) of every desk_add call in this window."""
     return [(kind, text) for kind, text, _, _ in _desk_calls(window)]
@@ -262,23 +287,19 @@ def _says(filed: str, fact: str, slug: str) -> bool:
 
 
 def journal_news(window: str, existing: set[str]) -> dict[str, list[str]]:
-    """What was filed in projects' journals in this window, oldest first, by the slug of the
+    """What was filed in projects' journals in this window and which of their tasks were ticked, oldest first, by the slug of the
     note about that project, if there is one. Only what the desk's answer says went into a
     journal; the project is the one it names, else the one in the call. Code reads it because
     the routing model leaves out what's in the desk."""
     news: dict[str, list[str]] = {}
-    for _, text, project, result in _desk_calls(window):
-        filed_as = _DESK_KIND.search(result)  # an error has none
-        if not filed_as or filed_as.group(1) != "journal":
-            continue
-        named = _DESK_PROJECT.search(result)
-        slugs = [re.sub(r"[^a-z0-9]+", "-", p.lower()).strip("-")
-                 for p in (named.group(1) if named else "", project)]
+    for projects, entries, taken_back in _filed(window):
+        slugs = [re.sub(r"[^a-z0-9]+", "-", p.lower()).strip("-") for p in projects]
         slug = next((s for s in slugs if s in existing and s not in (CORE, "general")), None)
         if slug is None:
             continue
         lines = news.setdefault(slug, [])
-        for entry in _entries(text):
+        lines[:] = [l for l in lines if l not in taken_back]
+        for entry in entries:
             # said again: it counts where it was said last ("broke", "fixed", "broke")
             lines[:] = [l for l in lines if _match_key(l) != _match_key(entry)] + [entry]
     return {slug: lines for slug, lines in news.items() if lines}
@@ -583,7 +604,7 @@ def rewrite(llm: LLM, slug: str, current: str | None, title: str, window: str,
 
 CORRECT_PROMPT = """\
 You keep one note in the long-term memory of Appy, the desktop assistant of a person named \
-Tudor, true. Below are the note and some news from Tudor's project journal, in order: \
+Tudor, true. Below are the note and some news from Tudor's project journal and task list, in order: \
 a later one counts over an earlier one. Find the lines of the note that the news shows are no \
 longer true.
 
