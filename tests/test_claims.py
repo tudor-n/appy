@@ -25,7 +25,7 @@ LIVE = ("Playing The Red by Chevelle. That's a much more intense vibe for the af
         "Sure thing \u2014 playing it now.", "Lamp's off.", "I'm going to check.",
         "I've gone ahead and turned it off.", "You're all set.",
         "Putting on The Red.", "Sure playing it now.", "Let me check that for you.", "The lamp has been turned off.",
-        "It's been added to the list.", "Changing it to blue.", "I've cleared your list.", "Reminder set for 5.")
+        "It's been added to the list.", "Changing it to blue.", "I've cleared your list.", "Reminder set for 5.", "It's already open.")
 CHAT = ("That's a solid choice for audio processing. Is it going into one of the current projects?",
         "Hell yeah indeed. That's the spirit we need for the lab, sir.",
         "Hello again, sir. Ready to get back into it?",

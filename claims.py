@@ -37,7 +37,7 @@ _CLAIM = re.compile(
     rf"|(?:^|[.!?,;:\u2026\u2013\u2014]\s*)(?:done|noted|{_DONE})\b"
     rf"|\b(?:sure|ok(?:ay)?|right)\s+{_DOING}\b|\blet\s+me\s+(?:check|look|see|find|get|pull)\b"
     rf"|\b(?:has|have|\w+'s)\s+been\s+{_DONE}\b|\b(?:reminder|timer|alarm)\s+set\b"
-    r"|\b(?:is|are|\w+'s)\s+(?:now\s+|back\s+)?(?:off|playing|paused|set|done|added|saved|open"
+    r"|\b(?:is|are|\w+'s)\s+(?:now\s+|back\s+|already\s+)?(?:off|playing|paused|set|done|added|saved|open"
     r"|on(?!\s+(?:your|my|the|a)\b)|up(?!\s+to\b))\b"
     r"|\b(?:just\s+a|one|give\s+me\s+a)\s+(?:moment|second|sec|minute)\b|\bcoming\s+(?:right\s+)?up\b|\bon\s+it\b",
     re.IGNORECASE)

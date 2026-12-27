@@ -1144,7 +1144,7 @@ def main():
                         continue
                 turn_started()
                 redo_said, redo_tool = heard_meta[1:3] if source == "redo" else ("", "")
-                tools.new_turn(redo_said)  # the tools' own guards read what he said
+                tools.new_turn(redo_said, redo=source == "redo")  # the tools' own guards read what he said
                 user_input = greeting_seeds.fill_later(user_input)  # a hello from before the seeds
                 # logged as "presence": the memory side leaves those prompts out (it's Appy's own
                 # prompt, not something Tudor said)

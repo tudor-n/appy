@@ -1375,6 +1375,7 @@ def look(at: str = "screen") -> str:
 # start pose, parking). QA 12 Dec: "Dummy's app froze, restart it" made Gemma close it with apps,
 # then say it was back up. Closing it by itself could drop an arm that's holding itself up
 _DUMMY_APP_NAMES = re.compile(r"\b(?:dumm(?:y|ie)|dumby|(?:robot(?:ic)?\s+)?arm)\b", re.IGNORECASE)
+_SAYS_CLOSE = re.compile(r"\b(?:clos|quit|exit|kill|shut|get\s+rid)", re.IGNORECASE)
 DUMMY_APP_CLOSE_ERROR = (
     "Nothing was closed: Dummy's app is the robots' to open and close. Use dummy_power (on=false "
     "parks him and closes it, on=true opens it and wakes him). If it froze, Tudor restarts it "
@@ -1394,6 +1395,8 @@ def apps(action: str = "", name: str = "") -> str:
         return json.dumps({"error": DUMMY_APP_CLOSE_ERROR})
     if not _apps:
         return json.dumps({"error": "Apps aren't set up."})
+    if _turn.get("redo") and str(action).lower() == "close" and not _SAYS_CLOSE.search(turn_text()):
+        return json.dumps({"error": "He didn't ask to close anything: nothing was closed."})
     if _yes_to and _yes_to["tool"] == "apps" and _yes_to["args"]["action"] == action:
         name = _yes_to["args"]["name"]  # he said yes to this one; the model may repeat the misheard name
     raw = _apps.run(action, name)
@@ -2625,6 +2628,10 @@ _DESK_AGENDA = re.compile(
     r"|what\s+(?:do\s+i|should\s+i)\s+(?:need|have)\s+to\s+(?:look\s+into|do)" + _AGENDA_END + ")",
     re.IGNORECASE,
 )
+_DESK_LEFT = re.compile(
+    _LEAD + r"what(?:'s|\s+is|\s+else\s+is|\s+do\s+(?:you|we|i))\s+(?:still\s+)?(?:have\s+)?(?:still\s+)?"
+    r"(?:left|to\s+do|unfinished)(?:\s+to\s+(?:do|fix|finish|build))?\s+(?:on|for|with|in)\s+(?:the\s+|my\s+)?"
+    r"(?P<what>\w[\w' -]{0,40}?)(?:\s+(?:project|then|now|appy|bud|bro))*\s*[?.!]*\s*$", re.IGNORECASE)
 _DESK_PROJECTS = re.compile(_LEAD + _SHOW + r"(?:my|the)\s+projects\b", re.IGNORECASE)
 _DESK_OPEN = re.compile(_LEAD + _SHOW + r"(?P<what>\w.*)", re.IGNORECASE)
 _DESK_CLOSE = re.compile(
@@ -2663,6 +2670,9 @@ def _open_call(what: str) -> ForcedCall | None:
         return ForcedCall("desk", {"action": "open", "project": "general", **({"part": part} if part else {})})
     slug = known_project(" ".join(words))
     if not words or slug is None or not set(words) <= _desk_matcher.get(slug, set()):
+        # "the Mark II project": the name matcher knows its other spellings
+        slug = desk_names.resolve(what, _desk_projects)[0] if re.search(r"\bproject\b", what, re.IGNORECASE) else None
+    if not words or slug is None:
         return None
     return ForcedCall("desk", {"action": "open", "project": slug, **({"part": part} if part else {})})
 
@@ -2777,6 +2787,12 @@ def desk_call(text: str, now: datetime.datetime | None = None) -> ForcedCall | N
         return reminder
     if _DESK_AGENDA.match(text):
         return ForcedCall("desk", {"action": "agenda"})
+    if left := _DESK_LEFT.match(text):  # his tasks say, not his memory: it called finished work open
+        name = left["what"].lower()
+        slug = "appy" if name in ("you", "yourself") else desk_names.resolve(name, _desk_projects)[0]
+        if slug and (slug in _desk_slugs or slug in {p.get("slug") for p in _desk_projects}):
+            return ForcedCall("desk", {"action": "open", "project": slug, "part": "tasks"},
+                              pinned=("action", "project", "part"))
     if _DESK_PROJECTS.match(text):
         return ForcedCall("desk", {"action": "projects"})
     note = _DESK_NOTE.match(text)
@@ -3461,7 +3477,7 @@ _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
          "tools": [], "tools_before": (), "last_tools": (), "tablet_look": None, "look_failed": None}
 
 
-def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
+def new_turn(user_text: str = "", now: datetime.datetime | None = None, redo: bool = False) -> None:
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
     just before it stamps the message with the time (`now`: that time, for tests)."""
     global _asked, _yes_to
@@ -3471,7 +3487,7 @@ def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
     if _turn["text"]:  # a presence turn has no words: his last message stays the one before
         _turn["before"], _turn["before_at"] = _turn["text"], _turn["at"]
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
-    _turn["no_time"] = {}
+    _turn["no_time"], _turn["redo"] = {}, redo
     _turn["tools_before"], _turn["tools"] = tuple(_turn["tools"]), []
     _turn["last_tools"] = _turn["tools_before"] or _turn["last_tools"]
     _turn["tablet_look"] = None  # the look show_on_tablet took this turn, its result
