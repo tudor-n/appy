@@ -92,9 +92,27 @@ running a dev copy doesn't use up the news. `APPY_OWN_STARTS=1` / `0` overrides 
 `APPY_STARTS_FILE` moves the state file (test runs). `dev/check_startup.py` checks the greeting
 against the real model.
 
+### A quick first word
+
+The Mac reuses what it has read of a prompt up to the first difference. So what's the same at every
+launch comes first (`prompt.txt`, the block below, the memory rules, then the tools), and what isn't
+(memory, note index, version, projects) goes in a message of its own after the tools
+(`prompt_parts.py`, `Agent.set_facts`). A change to those costs a few seconds at most, where it used
+to make the Mac read everything again. `APPY_FACTS_LAST=0` brings the old order back.
+
+The Mac also keeps the fixed part in the model's cache (`appy_memory/warm.py`): Appy hands it over
+after his own start-up read (never his memory), and it's sent again after a memory or loose-ends
+pass, a model reload, or half an hour, only while nobody is talking to him. `APPY_WARM=0` in the
+Mac's `.env` turns it off; `[warm]` lines in `service.log` say when it ran and how long it took.
+
+Each launch prints and logs `[start] first word 1.2 s, fixed 1a2b3c4d, facts 5e6f7a8b`: a
+fingerprint that changed since the last launch says why it was slow. Still slow: the first launch
+after an update that changes the tools or `prompt.txt` (about 20 s, once), and a launch right as
+the model is loading.
+
 ## What he knows about himself
 
-`self_block.py` adds a short `[You, right now]` block to the system prompt, after the version: the
+`self_block.py` adds a short `[You, right now]` block to the system prompt: the
 places he runs, what he does without being asked, and that all of it is finished. It's built once
 at start from what's switched on, so a part that's off isn't mentioned (`APPY_LAB_HUB`,
 `APPY_TABLET`, the cameras running, `APPY_OPENERS`, `APPY_ALARMS`, the printer,
@@ -991,7 +1009,7 @@ curl -X POST -H "Authorization: Bearer $MEMORY_TOKEN" $MEMORY_URL/undo   # undo 
 .venv/bin/python dev/check_memory_tools.py          # live check that the model calls the tools
 ```
 
-Set `APPY_DUMP_PROMPT=1` to write the exact system prompt of a run to `<session>.prompt.txt` next
+Set `APPY_DUMP_PROMPT=1` to write the exact system prompt and facts of a run to `<session>.prompt.txt` next
 to its log.
 
 ### The lite Appy's voice

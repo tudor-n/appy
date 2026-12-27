@@ -90,6 +90,34 @@ class FactsAfterToolsTests(unittest.TestCase):
         self.assertEqual(full.conversation_tokens(), plain.conversation_tokens())
 
 
+class LaunchTests(unittest.TestCase):
+    def test_told_once_the_model_has_read_it_and_only_if_it_did(self):
+        for reply, told in ((completion("x"), 1), (RuntimeError("away"), 0)):
+            agent, *_ = make_agent([reply])
+            calls = []
+            agent.on_preheated = lambda: calls.append(1)
+            agent.preheat()
+            self.assertEqual(len(calls), told)
+
+    def test_the_first_word_is_told_once_with_the_wait_for_the_preheat(self):
+        agent, *_ = make_agent([[text_chunk("One. ")], [text_chunk("Two. ")]])
+        waits = []
+        agent.on_first_word = waits.append
+        agent._preheated = SimpleNamespace(wait=lambda s: time.sleep(0.05))
+        run_quietly(agent, "a", speak_aloud=True)
+        run_quietly(agent, "b", speak_aloud=True)
+        self.assertEqual(len(waits), 1)
+        self.assertGreaterEqual(waits[0], 0.05)
+
+    def test_a_callback_that_fails_costs_nothing(self):
+        agent, _, speaker, *_ = make_agent([completion("x"), [text_chunk("Hi there. ")]])
+        agent.on_preheated = agent.on_first_word = mock.Mock(side_effect=RuntimeError("no"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.preheat()
+        run_quietly(agent, "a", speak_aloud=True)
+        self.assertTrue(agent.last_turn_ok)
+
+
 class TakeOverTests(unittest.TestCase):
     def entries(self, *said):
         at = time.mktime((2026, 12, 22, 14, 5, 0, 0, 0, -1))

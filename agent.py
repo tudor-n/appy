@@ -2,6 +2,7 @@
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from collections import deque
 from datetime import datetime
@@ -269,6 +270,10 @@ class Agent:
         # each request after the tools (request_messages), so no summary or trim ever sees it
         self.messages: list[dict] = [{"role": "system", "content": system_prompt}]
         self.set_facts(facts)
+        # Told once each, for the launch line and the Mac's warm-up (main.py)
+        self.on_preheated = None   # (): the model has read the fixed part
+        self.on_first_word = None  # (seconds since that turn began)
+        self._turn_began = 0.0
         # The server's prompt_tokens for the last request that reported one, and our own
         # estimate of what that request sent (completion_tokens is not used: it includes
         # reasoning tokens that never enter the history). context_tokens() adds the
@@ -367,6 +372,15 @@ class Agent:
         self._facts = [{"role": "user", "content": FACTS_HEAD + facts},
                        {"role": "assistant", "content": FACTS_ACK}] if facts else []
 
+    def _say(self, text: str) -> None:
+        if self.on_first_word:
+            told, self.on_first_word = self.on_first_word, None
+            try:
+                told(time.monotonic() - self._turn_began)
+            except Exception as exc:  # a log line must never cost him his voice
+                print(f"[start] {type(exc).__name__}: {exc}")
+        self.speaker.speak(text)
+
     def request_messages(self) -> list[dict]:
         """What the model is sent: the system message, the facts, then the talk."""
         return self.messages[:1] + self._facts + self.messages[1:]
@@ -396,6 +410,11 @@ class Agent:
             )
         except Exception:
             return
+        if self.on_preheated:
+            try:
+                self.on_preheated()
+            except Exception as exc:
+                print(f"[start] {type(exc).__name__}: {exc}")
         usage = getattr(response, "usage", None)
         if not usage:
             return
@@ -482,6 +501,7 @@ class Agent:
         `force` (a tools.ForcedCall) makes the first round call that tool: the model
         picks the arguments, and if it skips the call anyway the agent makes it itself
         with `force.fallback_args` (see tools.forced_call for why)."""
+        self._turn_began = time.monotonic()  # waiting for the preheat is part of his wait
         self._preheated.wait(PREHEAT_WAIT_S)
         checkpoint = len(self.messages)
         before = self.last_reply() if self.on_no_call else ""
@@ -831,9 +851,9 @@ class Agent:
         if speak_aloud:
             chunker = SpeechChunker()
             for chunk in chunker.feed(reply):
-                self.speaker.speak(chunk)
+                self._say(chunk)
             if tail := chunker.flush():
-                self.speaker.speak(tail)
+                self._say(tail)
 
     def _notify_tool_result(self, name: str, result: str):
         if not self.on_tool_result:
@@ -975,7 +995,7 @@ class Agent:
             if speak_aloud:
                 for chunk in chunker.feed(text):
                     if chunk := spoken(chunk):
-                        self.speaker.speak(chunk)
+                        self._say(chunk)
 
         finish = None
         try:
@@ -1030,7 +1050,7 @@ class Agent:
 
         tail = spoken(chunker.flush())
         if speak_aloud and tail:
-            self.speaker.speak(tail)
+            self._say(tail)
 
         expression = self.pinned_expression() or tags.expression
         calls = [tool_calls[i] for i in sorted(tool_calls)]

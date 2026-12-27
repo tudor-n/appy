@@ -91,6 +91,15 @@ class MemoryClient:
         except Exception:
             pass
 
+    def keep_warm(self, model: str, system: str, tools: list[dict]) -> bool:
+        """Hands the Mac what's the same at every launch, to keep in the model's cache
+        (appy_memory/warm.py). False: it can't, or it's an older service without it."""
+        try:
+            r = self.http.post("/warm", json={"model": model, "system": system, "tools": tools})
+            return r.status_code == 200
+        except Exception:
+            return False
+
     # -- tools: each returns a JSON string for the model ----------------------------
 
     def read(self, slug: str) -> str:

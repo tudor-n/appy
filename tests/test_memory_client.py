@@ -1,3 +1,4 @@
+import contextlib
 import io
 from contextlib import redirect_stdout
 import json
@@ -7,6 +8,7 @@ import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import httpx
@@ -71,6 +73,15 @@ class MemoryClientTests(unittest.TestCase):
         self.assertEqual(json.loads(memory.read("core")), UNREACHABLE)
         self.assertEqual(json.loads(memory.remember("x")), UNREACHABLE)
         self.assertEqual(json.loads(memory.forget("core", "x")), UNREACHABLE)
+
+    def test_keep_warm_hands_over_the_fixed_part(self):
+        self.assertFalse(self.memory.keep_warm("m", "sys", []))  # a service without the warm-up
+        kept = []
+        self.app.state.warmer = SimpleNamespace(keep=lambda body: kept.append(body) or True, cancel=lambda: None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(self.memory.keep_warm("m", "sys", [{"type": "function"}]))
+        self.assertEqual(kept, [{"model": "m", "system": "sys", "tools": [{"type": "function"}]}])
+        self.assertFalse(down_client().keep_warm("m", "sys", []))
 
     def test_activity_never_raises(self):
         down_client().activity()

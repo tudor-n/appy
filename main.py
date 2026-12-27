@@ -686,6 +686,8 @@ def main():
     dj.set_taste(memory, [playlist_picker, radio_picker], refresh=note_reader.refresh)
     if memory:  # the maintenance loop makes sure the music note exists and reads it
         maintenance.wake()
+    if memory:  # first thing: the Mac drops whatever it has the model doing
+        threading.Thread(target=memory.activity, daemon=True).start()
     context = memory.context() if memory else None
     if context is not None:
         notes = len(context["index"].splitlines())
@@ -989,6 +991,15 @@ def main():
 
     threading.Thread(target=_voice_forwarder, daemon=True).start()
     # Pre-heat the LLM server's KV cache in the background; the first turn waits for it
+    fixed_id, facts_id = prompt.fingerprint()
+
+    def first_word(seconds: float) -> None:
+        print(f"[start] first word {seconds:.1f} s, fixed {fixed_id}, facts {facts_id}")
+        log.launch(seconds, fixed_id, facts_id)
+    agent.on_first_word = first_word
+    if memory and prompt_parts.facts_last():  # the Mac keeps the fixed part warm for the next start
+        agent.on_preheated = lambda: threading.Thread(
+            target=memory.keep_warm, args=(model, prompt.fixed, agent.tools), daemon=True).start()
     agent.preheat_async()
     tools.prefetch()
 

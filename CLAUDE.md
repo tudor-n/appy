@@ -38,6 +38,10 @@ It only looks. A remark it missed goes in `tests/test_song_note.py`'s `ABOUT_IT`
 
 `claims.py` (`ClaimCheck`, the agent's `on_no_call`): after a turn of Tudor's with no tool call, a reply that sounds like "I did / I'll do it" is judged by the model in a side call on a background thread. One check at a time. It only logs for now (`claim` in the session log; `unbacked: null` is one that wasn't judged); `APPY_CLAIM_CHECK=0` turns it off. Only `main.py` wires it, not `lite.py`. A phrase it missed goes in `tests/test_claims.py`'s `LIVE` first.
 
+## The prompt's order
+
+`prompt_parts.py`: `build` splits the prompt into `fixed` (the system message) and `facts` (sent after the tools by `Agent.request_messages`, never in `Agent.messages`), for `main.py` and `lite.py`. Anything that can differ between two launches belongs in `facts`, or the Mac reads everything again (~10 to 20 s). Tools that depend on what's running go in `varying`. `appy_memory/warm.py` (Python 3.9, `POST /warm`) keeps the fixed part in the model's cache; it must never get memory text. Tests that look at what the model was sent use `tests.fakes.prompt_sent`.
+
 ## What he knows about himself
 
 `self_block.py`: the `[You, right now]` block of the system prompt, for `main.py` (`at_start`) and `lite.py` (`self_block`): where he runs and what he does unasked, only what's switched on, and that it's finished. Standard library only (lite imports it). A new part of him that works without being asked gets a line there, behind its switch, and a case in `tests/test_self_block.py`.
