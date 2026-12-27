@@ -11,6 +11,7 @@ from typing import Callable
 import time
 import httpx
 
+import desk_names
 from claude_usage import MENTIONS as claude_usage_named
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
 from taste import note as music_note
@@ -734,10 +735,13 @@ def set_desk(view) -> None:
     _desk = view
 
 
+_desk_projects: list[dict] = []  # {slug, title} of each, for desk_names
+
+
 def set_desk_projects(projects: list[dict]) -> None:
     """Rebuild what known_project matches against (DeskView calls this when projects change)."""
     from note_attach import _keywords
-    global _desk_matcher, _desk_slugs
+    global _desk_matcher, _desk_slugs, _desk_projects
     slugs = {str(p.get("slug") or "") for p in projects if p.get("slug")}
     matcher = {}
     for p in projects:
@@ -745,7 +749,7 @@ def set_desk_projects(projects: list[dict]) -> None:
         if slug and (words := _keywords(slug, str(p.get("title") or ""))):
             matcher[slug] = words
     # New objects, swapped in: forced_call may be reading the old ones on another thread
-    _desk_matcher, _desk_slugs = matcher, slugs
+    _desk_matcher, _desk_slugs, _desk_projects = matcher, slugs, [dict(p) for p in projects]
 
 
 def known_project(words: str) -> str | None:
@@ -825,6 +829,33 @@ def _no_time(raw: str) -> str:
     return json.dumps({**data, "note": NO_TIME_SAID}, ensure_ascii=False)
 
 
+_MAKE_PROJECT = re.compile(
+    r"\b(?:new|create|start|make|open|set\s+up)\b[^.?!]*\bproject\b|\bas\s+a\s+(?:new\s+)?project\b", re.I)
+
+
+def _desk_project(name, tool: str, call: dict, key: str = "project",
+                  may_make: bool = False) -> tuple[str, str | None]:
+    """(the slug `name` means, None), or (name, a question for Tudor) when it's none of his
+    projects: a miss used to make a new one without a word. The question's yes makes `call`."""
+    if not _desk_projects:  # not known yet (the Mac is down), or none: the desk decides
+        return name, None
+    slug, maybe = desk_names.resolve(name, _desk_projects)
+    if slug:
+        return slug, None
+    if may_make and (_said_yes_to(tool, call) or _MAKE_PROJECT.search(turn_text())):
+        return name, None
+    if len(maybe) == 1:
+        title = maybe[0].get("title") or maybe[0]["slug"]
+        return name, _ask_first(tool, {**call, key: maybe[0]["slug"]},
+                                f"There's no project called {name}. Did he mean {title}?")
+    if maybe:
+        titles = " or ".join(str(p.get("title") or p["slug"]) for p in maybe[:3])
+        return name, json.dumps({"ask": f"Which project: {titles}?", "note": NOTHING_DONE})
+    if may_make:
+        return name, _ask_first(tool, call, f"There's no project called {name}. Make a new one?")
+    return name, None  # the desk's own "no project" error
+
+
 def desk_add(kind: str, text: str, project: str | None = None, due: str | None = None,
              remind: str | None = None, prio: str | None = None,
              section: str | None = None) -> str:
@@ -832,6 +863,12 @@ def desk_add(kind: str, text: str, project: str | None = None, due: str | None =
     if not _desk:
         return _NO_DESK
     said = turn_text()
+    if project not in (None, "", "general"):
+        call = {k: v for k, v in (("kind", kind), ("text", text), ("project", project), ("due", due),
+                                  ("remind", remind), ("prio", prio)) if v is not None}
+        project, ask = _desk_project(project, "desk_add", call, may_make=True)
+        if ask:
+            return ask
     dropped = remind is not None and _invented_remind(remind, _said_for_remind(),
                                                       turn_time())
     if dropped:
@@ -850,9 +887,23 @@ def desk_add(kind: str, text: str, project: str | None = None, due: str | None =
 
 
 def desk(action: str, project=None, query=None, part=None, id=None, due=None, remind=None,
-         prio=None, text=None, move_to=None) -> str:
+         prio=None, text=None, move_to=None, new_name=None) -> str:
     if not _desk:
         return _NO_DESK
+    if action == "rename" and not text:
+        text = new_name  # the model's own name for it (live 25 and 26 Dec)
+    call = {k: v for k, v in (("action", action), ("project", project), ("query", query), ("part", part),
+                              ("id", id), ("due", due), ("remind", remind), ("prio", prio),
+                              ("text", text), ("move_to", move_to)) if v is not None}
+    for key in ("project", "move_to"):
+        if call.get(key) not in (None, "", "general"):
+            call[key], ask = _desk_project(call[key], "desk", call, key, may_make=key == "move_to")
+            if ask:
+                return ask
+    project, move_to = call.get("project"), call.get("move_to")
+    if action == "delete_project" and project and not _said_yes_to("desk", call):
+        title = next((p.get("title") for p in _desk_projects if p.get("slug") == project), None) or project
+        return _ask_first("desk", call, f"Delete the whole {title} project, with everything in it?")
     if action == "read" and not part:  # left out, it would silently be the spec
         part = named_part(turn_text())
     return _desk.run(action, project=project, query=query, part=part, id=id, due=due,
@@ -1278,7 +1329,14 @@ def apps(action: str = "", name: str = "") -> str:
     if (str(action or "").strip().lower() == "close" and _robots is not None
             and _robots.dummy is not None and _dummy_app(str(name or ""))):
         return json.dumps({"error": DUMMY_APP_CLOSE_ERROR})
-    return _apps.run(action, name) if _apps else json.dumps({"error": "Apps aren't set up."})
+    if not _apps:
+        return json.dumps({"error": "Apps aren't set up."})
+    if _yes_to and _yes_to["tool"] == "apps" and _yes_to["args"]["action"] == action:
+        name = _yes_to["args"]["name"]  # he said yes to this one; the model may repeat the misheard name
+    raw = _apps.run(action, name)
+    if meant := json.loads(raw).get("did_you_mean"):  # "yes" then opens (or closes) it, in code
+        return _ask_first("apps", {"action": action, "name": meant}, f"Did he mean {meant}?")
+    return raw
 
 
 _whiteboard = None  # the whiteboard job (whiteboard.job.Whiteboard), set by main()
@@ -2842,6 +2900,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
+    if answered := yes_call(text):
+        return answered
     if _SEND_AIMED.search(_said_for_now(text)):  # "...and put this on the smartboard": the model's
         return None
     if _screenshots is not None and _PANEL_NAMED.search(_said_for_now(text, _PANEL_VERB)):
@@ -3273,6 +3333,65 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 # minute" ... "yes please"), what desk_add filed this turn with its remind time dropped, and
 # the tools called this turn and the turn before, in order (a look follow-up: look_call), and
 # those of the last turn before this one that called any (a light follow-up: led_call)
+# A question a tool sent back instead of acting ("delete the whole project?"). His very next
+# message, if it's a yes, makes the call in code: the model answered "Opening it now" and called
+# nothing (live 24 and 26 Dec). {"tool", "args"}
+_asked: dict | None = None
+_yes_to: dict | None = None  # what he said yes to this turn: that call goes through
+NOTHING_DONE = "Nothing was done yet. Ask Tudor exactly this, in your own voice."
+
+_YES_LEAD = re.compile(r"^\W*(?:(?:hey|ok(?:ay)?|h?appy|bro|man|dude|uh|um|well|oh|please)\b\W*)+", re.I)
+_YES_WORD = re.compile(r"^(?:yes|yeah|yep|yup|yea|sure(?:\s+thing)?|ok(?:ay)?|obviously|duh|correct|right|exactly"
+                       r"|absolutely|definitely|affirmative|go\s+ahead|go\s+for\s+it|do\s+(?:it|that)|please\s+do"
+                       r"|that(?:'s|\s+is)?\s+(?:the\s+)?(?:one|right|it))\b\W*", re.I)
+_YES_BARE_ACT = re.compile(r"^(?:open|close|delete|remove|make|create|add)\s+(?:it|that|one)\b\W*", re.I)
+_YES_SURELY = re.compile(r"^(?:of\s+course(?!\s+not)|what\s+(?:(?:the\s+\w+|else)\s+)*(?:do|did)\s+you\s+think"
+                         r"(?:\s+i\s+(?:meant?|said|want(?:ed)?))?\W*$)", re.I)
+_YES_FILLER = re.compile(r"^(?:(?:please|pls|thanks|thank\s+you|bud|buddy|bro|man|h?appy|sir|that|this|one|it|the|i|did|do"
+                         r"|is|was|meant|mean|ahead|go|now|then|right|new|project|open|close|delete|remove|make|create|add"
+                         r"|yes|yeah|yep|sure)\b\W*)*$", re.I)
+
+
+def says_yes(text: str) -> bool:
+    """Whether his whole message is a yes to what he was just asked ("yeah", "of course I did",
+    "what do you think I meant?"), and asks for nothing else."""
+    said = text.replace("\u2019", "'").strip()
+    bare = _YES_LEAD.sub("", said) or said  # "ok" alone is the yes itself
+    if _YES_SURELY.match(bare):
+        return not re.search(r"\b(?:but|wait|stop|don't)\b", bare, re.I)
+    m = _YES_WORD.match(bare) or _YES_BARE_ACT.match(bare)
+    if m is None and bare != said:  # "ok do it", "please"
+        plain = re.sub(r"^\W+", "", said)
+        m = _YES_WORD.match(plain)
+        bare = plain if m else bare
+    return bool(m) and not said.endswith("or no?") and bool(_YES_FILLER.match(bare[m.end():]))
+
+
+def _same_call(a: dict | None, tool: str, args: dict) -> bool:
+    """The model may reword a filed text between the question and the call, never what it's about."""
+    keys = ("action", "project", "move_to", "name", "kind")
+    return bool(a) and a["tool"] == tool and all(
+        str(a["args"].get(k) or "").lower() == str(args.get(k) or "").lower() for k in keys)
+
+
+def _said_yes_to(tool: str, args: dict) -> bool:
+    return _same_call(_yes_to, tool, args)
+
+
+def _ask_first(tool: str, args: dict, question: str) -> str:
+    """The tool's answer when Tudor must say yes first; his next message can (yes_call)."""
+    global _asked
+    _asked = {"tool": tool, "args": dict(args)}
+    return json.dumps({"ask": question, "note": NOTHING_DONE})
+
+
+def yes_call(text: str) -> "ForcedCall | None":
+    """The call his yes to the last question makes, else None."""
+    if _yes_to is None or not says_yes(text):
+        return None
+    return ForcedCall(_yes_to["tool"], dict(_yes_to["args"]), pinned=tuple(_yes_to["args"]))
+
+
 _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
          "tools": [], "tools_before": (), "last_tools": (), "tablet_look": None, "look_failed": None}
 
@@ -3280,6 +3399,10 @@ _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
 def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
     just before it stamps the message with the time (`now`: that time, for tests)."""
+    global _asked, _yes_to
+    if user_text:  # only his very next message answers a question
+        _yes_to = _asked if _asked and says_yes(user_text) else None
+        _asked = None
     if _turn["text"]:  # a presence turn has no words: his last message stays the one before
         _turn["before"], _turn["before_at"] = _turn["text"], _turn["at"]
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()

@@ -340,6 +340,14 @@ class VagueNameTests(unittest.TestCase):
         self.assertEqual(self.tools.apps_call("close firefox").fallback_args, {"action": "close", "name": "firefox"})
         self.assertEqual(self.tools.apps_call("close system settings").fallback_args["action"], "close")
 
+    def test_a_misheard_whole_name_is_no_question(self):
+        index = apps.AppIndex([])
+        index.entries = {i: {"id": i, "name": n, "generic": "", "keywords": [], "wmclass": ""} for i, n in (
+            ("com.bambulab.BambuStudio", "BambuStudio"), ("org.kde.spectacle", "Spectacle"), ("firefox", "Firefox"))}
+        self.assertTrue(index.misheard("Bamboo Studio"))
+        for name in ("spec", "studio", "fire", "visual studio"):
+            self.assertFalse(index.misheard(name), name)
+
     def test_the_tool_asks_did_you_mean(self):
         result = json.loads(self.apps.run("open", "the spec"))
         self.assertEqual(result["did_you_mean"], "Spectacle")
