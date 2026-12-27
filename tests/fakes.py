@@ -26,6 +26,12 @@ def tool_chunk(index: int, call_id: str | None, name: str | None, arguments: str
     return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
 
 
+def prompt_sent(call: dict) -> str:
+    """The background of one request: its system message and the facts after the tools."""
+    first, second = call["messages"][0]["content"], call["messages"][1]["content"]
+    return f"{first}\n\n{second}" if str(second).startswith("[Background for you") else first
+
+
 class FakeClient:
     """Replays one scripted stream per create() call.
 

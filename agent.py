@@ -19,6 +19,9 @@ from tools import (TOOL_SCHEMAS, ForcedCall, parse_written_call, run_tool as def
                    written_call_start)
 
 KEEP_RECENT_TOOL_OUTPUTS = 6
+# Around the facts (Agent.set_facts): a user message, as the template wants, and its answer
+FACTS_HEAD = "[Background for you, not something Tudor said]\n"
+FACTS_ACK = "Noted."
 # A model that keeps calling tools would otherwise loop forever. After this many tool
 # rounds the next request disables tools so the model has to answer.
 MAX_TOOL_ROUNDS = 4
@@ -214,6 +217,7 @@ class Agent:
         keep_latest_tools: frozenset[str] = frozenset(),
         on_no_call=None,
         quick_say=None,
+        facts: str = "",
     ):
         """`on_tool_result(name, result)` is called after each tool runs, e.g. so the
         UI can show a card for it. Its errors are logged, never fatal to the turn.
@@ -261,7 +265,10 @@ class Agent:
         # be recognised a couple of messages later
         self._recent_turn_tools: deque[frozenset[str]] = deque(maxlen=RECENT_TURNS)
         self._synthetic_calls = 0
+        # The history. What changes between launches (memory, projects) isn't in it: it's added to
+        # each request after the tools (request_messages), so no summary or trim ever sees it
         self.messages: list[dict] = [{"role": "system", "content": system_prompt}]
+        self.set_facts(facts)
         # The server's prompt_tokens for the last request that reported one, and our own
         # estimate of what that request sent (completion_tokens is not used: it includes
         # reasoning tokens that never enter the history). context_tokens() adds the
@@ -355,6 +362,15 @@ class Agent:
         """Tools called in the last turn (none if it failed: it was rolled back)."""
         return self._recent_turn_tools[-1] if self._recent_turn_tools else frozenset()
 
+    def set_facts(self, facts: str) -> None:
+        """The background sent right after the tools on every request ("": none)."""
+        self._facts = [{"role": "user", "content": FACTS_HEAD + facts},
+                       {"role": "assistant", "content": FACTS_ACK}] if facts else []
+
+    def request_messages(self) -> list[dict]:
+        """What the model is sent: the system message, the facts, then the talk."""
+        return self.messages[:1] + self._facts + self.messages[1:]
+
     def preheat_async(self) -> None:
         """preheat on its own thread; turns wait for it (up to PREHEAT_WAIT_S)."""
         self._preheated.clear()
@@ -369,7 +385,7 @@ class Agent:
     def preheat(self):
         """Send a 1-token request so the server caches the system prompt + tool schemas.
         Its count measures that fixed part (and the ratio, if no turn has yet)."""
-        messages = [self.messages[0], {"role": "user", "content": "."}]
+        messages = [self.messages[0], *self._facts, {"role": "user", "content": "."}]
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
@@ -392,7 +408,7 @@ class Agent:
 
     def _estimate_now(self) -> int:
         """Estimate of what the next normal request would send: the history and every tool."""
-        return estimate_tokens(self.messages) + estimate_tokens(self.tools)
+        return estimate_tokens(self.request_messages()) + estimate_tokens(self.tools)
 
     def _learn_ratio(self, real: int, estimated: int) -> None:
         if estimated > 0:
@@ -412,7 +428,7 @@ class Agent:
         """The system prompt + tool schemas: measured by preheat, else estimated."""
         if self.base_tokens is not None:
             return self.base_tokens
-        return round(self.token_ratio * (estimate_tokens(self.messages[:1])
+        return round(self.token_ratio * (estimate_tokens(self.messages[:1] + self._facts)
                                          + estimate_tokens(self.tools)))
 
     def conversation_tokens(self) -> int:
@@ -856,7 +872,7 @@ class Agent:
             tools = [t for t in tools if t["function"]["name"] == force_tool]
         request = dict(
             model=self.model,
-            messages=self.messages,
+            messages=self.request_messages(),
             tools=tools,
             temperature=self.temperature,
             presence_penalty=0.3,
@@ -873,7 +889,7 @@ class Agent:
         # With tool_choice "none" the server leaves the schemas out of the prompt (LM Studio:
         # 26 tokens instead of 1175), so they aren't counted as sent; context_tokens() adds
         # them back, and such a prompt doesn't teach the ratio (it's mostly schemas' JSON)
-        sending = estimate_tokens(self.messages) + (estimate_tokens(tools) if allow_tools else 0)
+        sending = estimate_tokens(self.request_messages()) + (estimate_tokens(tools) if allow_tools else 0)
 
         hidden = HiddenChannelFilter()  # before the tag parser: the tag can follow it
         tags = ExpressionTagParser()

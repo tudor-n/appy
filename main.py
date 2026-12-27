@@ -25,6 +25,7 @@ from apps import AppIndex, Apps
 from kwin import KWinScripts
 import hearing_workaround  # HEARING-WORKAROUND(respeaker)
 import presence as presence_pkg
+import prompt_parts
 import presence.screen as screen_pkg
 import quick_say
 from presence.byes import Byes
@@ -52,7 +53,7 @@ from dj import DJ, Ducker
 from echo import EchoCancel, Said, own_voice, stop_in
 from player import BackgroundPlayer
 from hearing import Ear, Heard
-from memory_client import MemoryClient, system_prompt
+from memory_client import MemoryClient
 from memory_review import MemoryReview
 from desk_attach import SpecAttacher
 from desk_client import DeskClient, projects_block
@@ -691,20 +692,16 @@ def main():
         print(f"[memory] core ~{math.ceil(len(context['core']) / 3.2)} tokens, {notes} notes")
     elif not os.getenv("MEMORY_URL", "").strip():
         print("[memory] off (MEMORY_URL not set)")
-    prompt = system_prompt(load_system_prompt(), context)
     # His version, always (4.4): asked, he knows it without the desk
     version = startup.read_version()
-    if startup.version_line(version):
-        prompt += "\n\n" + startup.version_line(version)
     # The desk (tasks, reminders, project notes) lives on the Mac beside memory
     desk_client = DeskClient.from_memory(memory)
     desk_box["client"] = desk_client
     # What he is and where he runs, from what's on at start
     board_mark = Path.home() / ".local/share/appy/board-asked"  # a board asked for him (handover.py)
-    prompt += "\n\n" + self_block.at_start(os.environ, presence=presence, printer=printer,
-                                            desk=desk_client, mark=board_mark)
-    if robots.chatty:  # testing the robots: he can say so when asked
-        prompt += "\n\n" + robots_pkg.CHATTY_PROMPT
+    what_he_is = self_block.at_start(os.environ, presence=presence, printer=printer,
+                                     desk=desk_client, mark=board_mark)
+    projects = ""
     desk_view = None
     spec_attacher = None
     if desk_client:
@@ -718,10 +715,17 @@ def main():
         tools.set_desk(desk_view)
         desk_view.refresh_projects()
         # Only at startup: the prompt stays fixed (KV cache). New projects arrive in tool results.
-        prompt += "\n\n" + projects_block(desk_view.projects(), desk_view.news(date.today()))
+        projects = projects_block(desk_view.projects(), desk_view.news(date.today()))
         spec_attacher = spec_box["attacher"] = SpecAttacher(desk_view)
     else:
         tools.set_desk(None)
+    # What's the same at every launch first, the rest after the tools: the Mac reuses its reading
+    # of the prompt up to the first difference (prompt_parts.py)
+    prompt = prompt_parts.build(
+        load_system_prompt(), memory_on=memory is not None, context=context,
+        version_line=startup.version_line(version), self_block=what_he_is, projects=projects,
+        extra=robots_pkg.CHATTY_PROMPT if robots.chatty else "",  # testing the robots: he can say so
+        last=prompt_parts.facts_last())
     # Notes the user names get attached to their message (Gemma rarely calls memory_read)
     attacher = NoteAttacher(memory, context["index"]) if memory and context else None
     # One real thing of his for the greetings (desk, memory, weather), gathered in the background
@@ -744,7 +748,8 @@ def main():
         dump = log.path.with_suffix(".prompt.txt")
         try:
             dump.parent.mkdir(parents=True, exist_ok=True)
-            dump.write_text(prompt, encoding="utf-8")
+            dump.write_text("\n\n[After the tools]\n".join(p for p in (prompt.fixed, prompt.facts) if p),
+                            encoding="utf-8")
             print(f"[memory] system prompt -> {dump}")
         except OSError as exc:
             print(f"[memory] couldn't write {dump}: {exc}")
@@ -822,10 +827,10 @@ def main():
         client,
         model=model,
         temperature=float(os.getenv("TEMPERATURE", "0.6")),
-        system_prompt=prompt,
-        tools=(tools.TOOL_SCHEMAS + (tools.MEMORY_TOOL_SCHEMAS if memory else [])
+        system_prompt=prompt.fixed,
+        facts=prompt.facts,
+        tools=prompt_parts.tool_order(tools.TOOL_SCHEMAS + (tools.MEMORY_TOOL_SCHEMAS if memory else [])
                + (tools.DESK_TOOL_SCHEMAS if desk_view else [])
-               + (tools.PRESENCE_TOOL_SCHEMAS if presence.remarks is not None else [])
                + (power_strip.schemas() if power_strip else [])
                + (led_strip.schemas() if led_strip else [])
                + (printer.schemas() if printer else [])
@@ -833,7 +838,8 @@ def main():
                + (tools.SCREENSHOT_TOOL_SCHEMAS if shots else [])
                + (tools.LOOK_TOOL_SCHEMAS if looker else []) + tools.APPS_TOOL_SCHEMAS
                + tools.CLAUDE_TOOL_SCHEMAS
-               + (tools.WHITEBOARD_TOOL_SCHEMAS if board_job else [])
+               + (tools.WHITEBOARD_TOOL_SCHEMAS if board_job else []),
+               varying=(tools.PRESENCE_TOOL_SCHEMAS if presence.remarks is not None else [])
                + robots.schemas()),
         speaker=speaker,
         ui=ui,

@@ -33,10 +33,13 @@ def system_prompt(base: str, context: dict | None) -> str:
     """prompt.txt plus core.md and the note index. Built once per run (KV cache)."""
     if context is None:
         return base
+    return f"{base}\n\n{memory_text(context)}\n\n{MEMORY_RULES}"
+
+
+def memory_text(context: dict) -> str:
     core = (context.get("core") or "").strip() or "(empty)"
     index = (context.get("index") or "").strip() or "(none yet)"
-    return (f"{base}\n\n[Long-term memory]\n{core}\n\n[Notes you can read]\n{index}"
-            f"\n\n{MEMORY_RULES}")
+    return f"[Long-term memory]\n{core}\n\n[Notes you can read]\n{index}"
 
 
 def _in_use(path: Path) -> bool:

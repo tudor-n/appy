@@ -171,10 +171,8 @@ class AtStartTests(unittest.TestCase):
         self.mark.unlink()
         self.assertEqual(self.start(), block(lite_ready=False))
 
-    def test_main_puts_it_after_the_version_line(self):
+    def test_main_builds_it_once_and_puts_it_in_the_fixed_part(self):
         import main
         src = inspect.getsource(main.main)
-        version, here, chatty = (src.index(s) for s in (
-            "startup.version_line(version)", "self_block.at_start(", "robots_pkg.CHATTY_PROMPT"))
-        self.assertTrue(version < here < chatty)
+        self.assertIn("self_block=what_he_is", src)
         self.assertEqual(src.count("self_block.at_start("), 1)  # built once: the KV cache

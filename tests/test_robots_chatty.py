@@ -104,8 +104,7 @@ class GapTests(unittest.TestCase):
         self.assertEqual(main.CHATTY_DEVICES_EVERY_S, 30.0)
         src = inspect.getsource(main.main)
         self.assertIn("CHATTY_DEVICES_EVERY_S if robots.chatty else DEVICES_EVERY_S", src)
-        self.assertIn("if robots.chatty:", src)
-        self.assertIn("robots_pkg.CHATTY_PROMPT", src)
+        self.assertIn('robots_pkg.CHATTY_PROMPT if robots.chatty else ""', src)
         self.assertIn("say chatty test mode is on", robots_pkg.CHATTY_PROMPT)
 
 

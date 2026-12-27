@@ -14,7 +14,7 @@ import httpx
 
 import lite as lite_mod
 from lite_voice import HOLD_EVERY_S, MAX_CHARS, RETRY_S, LiteVoice, NoOutput, NoVoice
-from tests.fakes import capture_stdout, text_chunk
+from tests.fakes import prompt_sent, capture_stdout, text_chunk
 from tests.test_lite import FINISHED, LiteCase
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -235,7 +235,7 @@ class LiteWithVoiceTests(LiteCase):
         self.lite.step()
         pump(self.voice)
         self.assertEqual((self.said, self.tv.said), (["Sure thing."], ["Sure thing."]))
-        self.assertIn("hears your answers from the TV", self.client.calls[-1]["messages"][0]["content"])
+        self.assertIn("hears your answers from the TV", prompt_sent(self.client.calls[-1]))
 
     def test_typing_cuts_him_and_the_new_answer_is_heard(self):
         self.role()

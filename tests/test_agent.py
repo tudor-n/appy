@@ -14,7 +14,7 @@ import openai
 import agent as agent_mod
 import tools
 import compaction
-from agent import NEVER_ANSWERED, RECORD_MAX, RECORD_REPLY, Agent, prune_old_tool_outputs
+from agent import FACTS_ACK, FACTS_HEAD, NEVER_ANSWERED, RECORD_MAX, RECORD_REPLY, Agent, prune_old_tool_outputs
 from status import SpeechActivity, StatusTracker
 from compaction import estimate_tokens
 from tools import ForcedCall
@@ -46,6 +46,48 @@ def make_agent(scripts, run_tool=None, log=None, client=None, **agent_kwargs):
 def run_quietly(agent: Agent, text: str, **kwargs):
     with contextlib.redirect_stdout(io.StringIO()):
         agent.run_turn(text, **kwargs)
+
+
+class FactsAfterToolsTests(unittest.TestCase):
+    PAIR = [{"role": "user", "content": FACTS_HEAD + "LIKES-TEA"}, {"role": "assistant", "content": FACTS_ACK}]
+
+    def test_the_facts_go_right_after_the_system_message_and_not_in_the_history(self):
+        agent, *_ = make_agent([[text_chunk("Hi.")]], facts="LIKES-TEA")
+        run_quietly(agent, "hey")
+        self.assertEqual(agent.request_messages()[1:3], self.PAIR)
+        self.assertNotIn("LIKES-TEA", str(agent.messages))
+        agent.set_facts("")
+        self.assertEqual(agent.request_messages(), agent.messages)
+
+    def test_every_request_of_a_turn_has_them_once(self):
+        agent, client, *_ = make_agent([[tool_chunk(0, "c1", "x", "{}")], [text_chunk("Done.")]], facts="LIKES-TEA")
+        run_quietly(agent, "hey")
+        self.assertEqual([str(c["messages"]).count("LIKES-TEA") for c in client.calls], [1, 1])
+
+    def test_the_preheat_starts_like_the_first_turn(self):
+        agent, client, *_ = make_agent([RuntimeError("only the request matters"), [text_chunk("Hi.")]], facts="LIKES-TEA")
+        agent.preheat()
+        run_quietly(agent, "hey")
+        warm, turn = client.calls
+        self.assertEqual(warm["messages"][:-1], turn["messages"][:3])
+        self.assertEqual(warm["tools"], turn["tools"])
+
+    def test_they_survive_a_summary_and_never_reach_it(self):
+        agent, client, *_ = make_agent([[text_chunk("One.")], [text_chunk("Two.")], completion("GOAL: x"),
+                                        [text_chunk("Three.")]], facts="LIKES-TEA")
+        run_quietly(agent, "a")
+        run_quietly(agent, "b")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(agent.maybe_compact(force=True))
+        self.assertNotIn("LIKES-TEA", str(client.calls[2]["messages"]))
+        run_quietly(agent, "c")
+        self.assertEqual(client.calls[3]["messages"][1:3], self.PAIR)
+
+    def test_the_ring_counts_them_as_fixed(self):
+        plain, *_ = make_agent([])
+        full, *_ = make_agent([], facts="FACT " * 200)
+        self.assertGreater(full.fixed_tokens(), plain.fixed_tokens())
+        self.assertEqual(full.conversation_tokens(), plain.conversation_tokens())
 
 
 class TakeOverTests(unittest.TestCase):
