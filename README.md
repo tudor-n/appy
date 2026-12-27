@@ -63,6 +63,11 @@ runs `~/.local/bin/appy --no-build` (so the symlink above is needed, and the ove
 have been built once), logging to `~/.cache/appy/appy.log`. Appy pops out showing a
 loading bar until he's ready; after that a click shows or hides him.
 
+**Black or white** (`backdrop.py`): on a light window or wallpaper Appy turns dark, on a dark one light. When
+you put him somewhere new, or the window under him changes (at most every 10 s), Spectacle takes a picture
+in the background; only the brightness right around him is read, and the picture is deleted at once.
+`APPY_BACKDROP=light` or `dark` says what's behind him instead, `0` turns it off.
+
 To work on the UI without the audio stack or an LLM, run `dev/mock_backend.py` instead
 of `main.py`.
 
