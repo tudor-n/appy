@@ -393,6 +393,11 @@ class DeskView:
         text = str(args["text"]).strip().removeprefix("- ").strip()
         return self._add(kind="spec", text=text, project=project)
 
+    def open_project(self) -> Optional[str]:
+        """The project the card shows, else None."""
+        with self._lock:
+            return self._slug if self._open and self._view == "project" else None
+
     def open_spec(self) -> Optional[tuple]:
         """(slug, keys) when the card shows a project's spec or overview, else None."""
         with self._lock:

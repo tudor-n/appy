@@ -132,6 +132,20 @@ class DeskToolProjectTests(unittest.TestCase):
         self.assertEqual(self.view.calls[0][1]["project"], "garage")
 
 
+class RenameTests(DeskToolProjectTests):
+    def rename(self, said, project="appy", text="Mark 2 Ninurta", open_=None):
+        tools._desk.open_project = lambda: open_
+        tools.new_turn(said)
+        return self.run_tool("desk", action="rename", project=project, new_name=text)
+
+    def test_this_project_is_the_open_one_or_a_question(self):
+        said = "rename this project into mark 2 ninurta"
+        self.assertIn("Rename Appy", self.rename(said)["say"])
+        self.assertNotIn("say", self.rename(said, open_="appy"))
+        self.assertNotIn("say", self.rename("rename the appy project to Mark 2 Ninurta"))
+        self.assertIn("say", self.rename("Appy, rename this project to Mark 2"))  # he's talking to him
+
+
 class FakeApps:
     def run(self, action, name):
         return json.dumps({"opening": name} if name == "Spectacle" else {"did_you_mean": "Spectacle"})

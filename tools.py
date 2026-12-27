@@ -829,6 +829,19 @@ def _no_time(raw: str) -> str:
     return json.dumps({**data, "note": NO_TIME_SAID}, ensure_ascii=False)
 
 
+def _means_project(slug: str) -> bool:
+    """Whether he named `slug` this turn, or it's the one open on the desk: "rename this project"
+    with neither renamed Appy (live 26 Dec)."""
+    if getattr(_desk, "open_project", lambda: None)() == slug:
+        return True
+    project = next((p for p in _desk_projects if p.get("slug") == slug), {"slug": slug})
+    said = set(desk_names.words(_VOCATIVE.sub("", turn_text(), count=1)))
+    # the new name may hold its words too: "rename this project into mark 2 ninurta"
+    said_old = set(desk_names.words(re.split(r"\b(?:to|into|as)\b", turn_text(), maxsplit=1, flags=re.I)[0])) & said
+    return any(w in said_old for name in (slug, project.get("title")) for w in desk_names.words(name)
+               if not w.isdigit())
+
+
 _MAKE_PROJECT = re.compile(
     r"\b(?:new|create|start|make|open|set\s+up)\b[^.?!]*\bproject\b|\bas\s+a\s+(?:new\s+)?project\b", re.I)
 
@@ -908,6 +921,10 @@ def desk(action: str, project=None, query=None, part=None, id=None, due=None, re
     if action == "delete_project" and project and not _said_yes_to("desk", call):
         title = next((p.get("title") for p in _desk_projects if p.get("slug") == project), None) or project
         return _ask_first("desk", call, f"Delete the whole {title} project, with everything in it?")
+    if action == "rename" and project and text and not _said_yes_to("desk", call) \
+            and not _means_project(project):
+        title = next((p.get("title") for p in _desk_projects if p.get("slug") == project), None) or project
+        return _ask_first("desk", call, f"Rename {title} to {text}?")
     if action == "read" and not part:  # left out, it would silently be the spec
         part = named_part(turn_text())
     return _desk.run(action, project=project, query=query, part=part, id=id, due=due,
