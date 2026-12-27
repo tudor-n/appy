@@ -1134,11 +1134,12 @@ class Worker:
     """Runs the consolidator in a background thread whenever it's kicked (a new log) and,
     after an error, again every `retry_seconds`. Never dies on an exception."""
 
-    def __init__(self, consolidator: Consolidator, retry_seconds: float = 300):
+    def __init__(self, consolidator: Consolidator, retry_seconds: float = 300, on_done=None):
         import threading
 
         self.consolidator = consolidator
         self.retry_seconds = retry_seconds
+        self.on_done = on_done  # called when it used the model (warm.py)
         self._event = threading.Event()
         self._stopping = False
         self._refresh: list[str] = []
@@ -1180,12 +1181,14 @@ class Worker:
             self._event.clear()
             if self._stopping:
                 return
+            used = False
             try:
                 while True:
                     with self._refresh_lock:
                         slug = self._refresh[0] if self._refresh else None
                     if slug is None:
                         break
+                    used = True
                     try:
                         result = self.consolidator.refresh(slug)
                         tries[slug] = tries.get(slug, 0) + 1
@@ -1199,7 +1202,7 @@ class Worker:
                     tries.pop(slug, None)
                     with self._refresh_lock:
                         self._refresh.remove(slug)
-                self.consolidator.run_pending()
+                used = bool(self.consolidator.run_pending()) or used
                 retry = False
             except LLMError as exc:
                 print(f"[consolidator] LLM unavailable ({exc}); retrying in "
@@ -1208,3 +1211,5 @@ class Worker:
             except Exception:
                 print("[consolidator] crashed:\n" + traceback.format_exc(), flush=True)
                 retry = True
+            if self.on_done and (used or retry):  # a failed pass may have used it too
+                self.on_done()
