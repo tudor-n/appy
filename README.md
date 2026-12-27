@@ -130,6 +130,20 @@ screen). Replace that whole line with:
 - You have no body: never claim a song is stuck in your head, that you're tired, cold or hungry, or that you smelled something. You do see through the lab's cameras and his screen, but only say you saw something when a tool or a note this turn told you.
 ```
 
+He also knows where your last conversation ended (`last_time.py`): the last few lines of the newest log
+you spoke in, if that was within a week, so "put that back" or "where were we?" works after a restart.
+`APPY_LAST_TIME=0` leaves it out.
+
+## Doing what he says
+
+- **Short confirmations are said by code** (`quick_say.py`): "lamp on" gets "Lamp's on." as soon as it is,
+  without asking the model for the words (about 1.7 s sooner). A failed action, a long one or two at once is
+  still the model's to tell. `APPY_QUICK_SAY=0` turns it off.
+- **"Let me look"** comes right away when he looks at your screen, and after 3.5 s when a song takes long to
+  find. `APPY_MEANWHILE=0` turns it off.
+- **A claim with nothing behind it is done over** (`claims.py`): "I've added it" with no action behind it
+  makes him take the turn again, this time with the action. `APPY_CLAIM_REDO=0` only logs it.
+
 ## Spoken reminders
 
 `alarms.py`: every 30 s Appy reads the desk's agenda and says the items whose `remind` time has
@@ -157,6 +171,10 @@ from about 14k tokens), in a request that's dropped the moment a turn starts, so
 Only a talk close to the model's limit (about 18k) is still shortened while you wait.
 `APPY_QUIET_COMPACT=0` always does it between turns, as the lite Appy does.
 
+**How he did each week:** `.venv/bin/python dev/weekly.py` counts it from these logs: how long you waited,
+claims with nothing behind them, failed actions, how often he spoke up by himself and how often you answered,
+goodbyes and hellos. It prints no words of the conversations.
+
 **"That was a bug"** (also "log that as a bug", with or without what went wrong: `bug_report.py`) keeps
 the last ten minutes of the log, the version and the mode in `~/.local/share/appy/bugs/`, readable only by
 you, with a replay case started from your last request. Fill in what should have happened and
@@ -174,7 +192,8 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
 - **Playing by name** goes to Appy's own background player,
   [spotifyd](https://github.com/Spotifyd/spotifyd), which shows up in Spotify as the device
   **Appy**. It starts with Appy and stops when he quits. (Riff, the GTK Spotify client,
-  can't be told to play a specific song.)
+  can't be told to play a specific song.) Your own songs, playlists and saved albums come before
+  Spotify's search, and a live version or remix only plays if you ask for one or there's no other.
 - **Pause, skip, volume and "what's playing"** go over MPRIS to whichever player is
   playing: Appy's, or [Riff](https://flathub.org/apps/dev.diegovsky.Riff) when you've put
   something on yourself. To move Appy's music into Riff, pick "This Device" in Riff's
@@ -536,7 +555,8 @@ what's off: at the desk the LED strip, music, today's tasks and opening one of h
 name); at the workbench music, Dummy and the USB ports, the
 soldering iron's power supply; at the corner (the printer) the lamp and
 music (`presence/state.py` checks what's on, 3 s limit per part). Not where he arrives (the
-hello is that line), once per place per hour, and never within 5 s of a turn. Coming back to the
+hello is that line), once per place per hour, never within 5 s of a turn, and only with something in
+it for you: an offer, a print, or tasks due today. Coming back to the
 desk after 10+ s at the workbench or the corner gets its own line ("Back to the code, sir?"),
 whatever the desk's hour says. After an hour in the room without a break, it tells him to take
 one; leaving the room or saying so ("I'm taking a break", then "I'm back": the `take_break`
@@ -1066,7 +1086,7 @@ talk), and rewrites those notes with the new facts folded in. Code checks every 
 gist kept, bullets only, under the size cap, actually changed). What Appy filed in the desk stays
 there, but journal news can correct a note: a separate, small model call names the lines the news
 shows are no longer true ("the pump is finished" once it broke), and code replaces or removes just
-those, never adding one. The result waits as a proposal in
+those, never adding one. A task you tick by asking him counts as such news too. The result waits as a proposal in
 `~/appy-data/pending/<note>.json`, one per note, for you to approve in the overlay; nothing reaches
 memory without that (unless auto-approve is on, below). While you're talking to Appy the consolidator waits (the laptop pings
 `/activity` at each turn), so it never competes with live chat for the model.
