@@ -22,6 +22,23 @@ _CONTROL = {
 _OUTLETS = {"soldering_iron": "The soldering iron", "usb": "The USB ports", "lamp": "The lamp"}
 
 
+# Tools that keep him waiting: after how many seconds, what he hears meanwhile. Looking at the screen
+# took 5.9 s (median, December); finding a song usually 2.6 s, one time in ten over 8
+_SLOW = {
+    "look": (0.0, ("Let me look.", "Having a look.", "Let's see.")),
+    "play_music": (3.5, ("Looking for it.", "One moment.", "Finding it.")),
+    "music_playlist": (3.5, ("One moment.", "Working on it.")),
+    "send_screenshot": (2.5, ("Sending it.", "One moment.")),
+    "power_strip_switch": (4.0, ("One moment.", "Working on it.")),
+}
+
+
+def meanwhile(name: str) -> tuple[float, str] | None:
+    """(seconds, line): what to say if the tool isn't done by then; None: nothing."""
+    after, lines = _SLOW.get(name, (0.0, ()))
+    return (after, random.choice(lines)) if lines else None
+
+
 def _names(result: dict) -> str:
     title = str(result.get("title") or "")
     title = re.split(r"\s+-\s+|\s+\(", title)[0].strip()  # "Hero - Live From Nashville"

@@ -204,6 +204,35 @@ class ShortenWhenQuietTests(unittest.TestCase):
         self.assertEqual(self.bodies, [])
 
 
+class MeanwhileTests(unittest.TestCase):
+    """A slow tool isn't six seconds of silence."""
+
+    def run_it(self, after, slow_s=0.0, first=(), aloud=True, call="look"):
+        def tool(name, args):
+            time.sleep(slow_s)
+            return '{"seen": "an error"}'
+        agent, client, speaker, _ = make_agent(
+            [[*first, tool_chunk(0, "c1", call, "{}")], [text_chunk("It's an error. ")]], run_tool=tool)
+        agent.meanwhile = lambda name: (after, "Let me look.") if name == "look" else None
+        run_quietly(agent, "what's this?", speak_aloud=aloud)
+        return speaker.spoken, client.calls[1]["messages"][-1]["content"], agent
+
+    def test_said_at_once_and_the_model_knows(self):
+        spoken, result, agent = self.run_it(0.0)
+        self.assertEqual(spoken, ["Let me look.", "It's an error."])
+        self.assertIn("Let me look.", result)
+        self.assertEqual(agent.last_reply(), "It's an error.")
+
+    def test_only_if_it_takes_that_long(self):
+        self.assertEqual(self.run_it(0.2)[0], ["It's an error."])
+        self.assertEqual(self.run_it(0.05, slow_s=0.3)[0], ["Let me look.", "It's an error."])
+
+    def test_not_after_he_said_something_or_silently_or_for_other_tools(self):
+        self.assertEqual(self.run_it(0.0, first=[text_chunk("On it. ")])[0], ["On it.", "It's an error."])
+        self.assertEqual(self.run_it(0.0, aloud=False)[0], [])
+        self.assertEqual(self.run_it(0.0, call="desk")[0], ["It's an error."])
+
+
 class TakeOverTests(unittest.TestCase):
     def entries(self, *said):
         at = time.mktime((2026, 12, 22, 14, 5, 0, 0, 0, -1))

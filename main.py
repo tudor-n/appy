@@ -866,6 +866,8 @@ def main():
     if os.getenv("APPY_QUICK_SAY", "1") != "0":
         agent.quick_say = lambda name, args, result: quick_say.line(
             name, args, result, tools.turn_text(), tools.current_mode())
+    if os.getenv("APPY_MEANWHILE", "1") != "0":  # "Let me look." while a slow tool runs
+        agent.meanwhile = quick_say.meanwhile
     # "Playing it." with no call behind it: judged after the turn, and only logged for now
     if os.getenv("APPY_CLAIM_CHECK", "1") != "0":
         agent.on_no_call = ClaimCheck.build(client, model, agent.tools, log)

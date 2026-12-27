@@ -276,6 +276,9 @@ class Agent:
         self.messages: list[dict] = [{"role": "system", "content": system_prompt}]
         self.set_facts(facts)
         # Told once each, for the launch line and the Mac's warm-up (main.py)
+        # `meanwhile(tool)` -> (seconds, line) or None: said aloud if the tool isn't done by then and
+        # he has said nothing yet (quick_say.meanwhile)
+        self.meanwhile = None
         self.on_preheated = None   # (): the model has read the fixed part
         self.on_first_word = None  # (seconds since that turn began)
         self._turn_began = 0.0
@@ -796,6 +799,7 @@ class Agent:
                 if shown:
                     self.ui.response(shown, expression)
                     self.log.assistant(text=shown, expression=expression)
+                filler = ""  # what he heard while a slow tool ran
                 self.status.set_phase("thinking")
                 self.messages.append(
                     {"role": "assistant", "content": shown or None, "tool_calls": tool_calls}
@@ -807,7 +811,9 @@ class Agent:
                     extra = {"pinned_from": pinned_from[call["id"]]} if call["id"] in pinned_from else {}
                     self.log.tool_call(call_id=call["id"], name=name, args=args, **extra)
                     if act:
-                        result = self.run_tool(name, args)
+                        quiet = speak_aloud and not (shown or said or filler)
+                        result, line = self._run_aloud(name, args) if quiet else (self.run_tool(name, args), "")
+                        filler = filler or line
                     else:
                         print("[not run: Appy started this turn] ", end="", flush=True)
                         result = NOT_ASKED_RESULT
@@ -828,8 +834,8 @@ class Agent:
                     self.log.assistant(text=line, expression=expression)
                     self.messages.append({"role": "assistant", "content": line})
                     return
-                if shown:
-                    self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=shown)
+                if shown or filler:
+                    self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=shown or filler)
                     said = f"{said} {reply}".strip()
                 continue  # Loop back so Appy speaks the tool result
 
@@ -849,6 +855,36 @@ class Agent:
             elif said:  # all of it was a repeat: end the exchange on what he did say
                 self.messages.append({"role": "assistant", "content": said})
             return
+
+    def _run_aloud(self, name: str, args: str) -> tuple[str, str]:
+        """The tool's result, and the line he heard while it ran ("": it was quick, or has none)."""
+        try:
+            after, line = (self.meanwhile and self.meanwhile(name)) or (0.0, "")
+        except Exception as exc:
+            print(f"[meanwhile] {type(exc).__name__}: {exc}")
+            line = ""
+        if not line:
+            return self.run_tool(name, args), ""
+        said, lock, done = [], threading.Lock(), threading.Event()
+
+        def speak():
+            with lock:  # never after the result, which has its own line
+                if not done.is_set():
+                    said.append(line)
+                    self._say(line)
+        timer = threading.Timer(after, speak)
+        timer.daemon = True
+        if after:
+            timer.start()
+        else:
+            speak()
+        try:
+            result = self.run_tool(name, args)
+        finally:
+            with lock:
+                done.set()
+            timer.cancel()
+        return result, "".join(said)
 
     def _quick_line(self, call: dict, result: str) -> str | None:
         if self.quick_say is None:
