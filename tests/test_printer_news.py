@@ -111,6 +111,22 @@ class NewsTests(unittest.TestCase):
         self.run_for(100)
         self.assertEqual(self.queued, [])
 
+    def test_several_finishes_are_one_line(self):
+        jobs = [Event("finished", f"J{n}", f"part_{n}", 0, None) for n in range(3)]
+        for event in jobs:
+            self.news.event(event)
+        self.run_for(10)
+        self.assertEqual(len(self.queued), 1)
+        for n in range(3):
+            self.assertIn(f"part_{n}", self.queued[0][1])
+        self.news.result(False)  # he spoke: all of them come again
+        self.run_for(10)
+        self.assertEqual(len(self.queued), 2)
+        self.news.result(True)
+        self.assertTrue(all(self.told.has(f"J{n}", "finished") for n in range(3)))
+        self.run_for(300)
+        self.assertEqual(len(self.queued), 2)
+
     def test_a_malformed_one_is_ignored(self):
         for raw in ({}, {"kind": "started", "job": "J", "file": "f", "at": 1}, {"kind": "failed", "job": 3, "file": "f", "at": 1},
                     {"kind": "failed", "job": "J", "file": "f", "at": True}):

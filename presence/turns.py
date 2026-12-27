@@ -547,9 +547,10 @@ def break_turn(place: str, minutes: int, hour: int) -> str:
 
 # The 3D printer (docs/superpowers/specs/2026-12-05-printer-design.md): what Appy says on its own
 # when a print starts, finishes, pauses or fails, anywhere in the lab (Tudor)
-def printer_turn(event, hour: int, projects: list[str] | None, ask_for: bool) -> str:
+def printer_turn(event, hour: int, projects: list[str] | None, ask_for: bool, also: list[str] | None = None) -> str:
     """What Appy is told about a print event (printer.Event). `ask_for`: it may ask what the
-    print is for (once per print, at the start); a finish may offer to note it in its project."""
+    print is for (once per print, at the start); a finish may offer to note it in its project.
+    `also`: other prints that finished, for the same line."""
     name = event.file or "the print"
     reason = f": {event.reason}" if event.reason else ""
     if event.kind == "started":
@@ -557,6 +558,9 @@ def printer_turn(event, hour: int, projects: list[str] | None, ask_for: bool) ->
         what = f"The 3D printer just started printing {name}{left}."
     elif event.kind == "finished":
         what = f"The 3D printer just finished {name}; it's waiting on the bed."
+        if also:
+            others = ", ".join(also[:4]) + (f" and {len(also) - 4} more" if len(also) > 4 else "")
+            what = f"The 3D printer finished these since he last heard: {name}, {others}."
     elif event.kind == "paused" and event.reason:
         what = f"The 3D printer paused {name}{reason}. It needs him."
     elif event.kind == "paused":  # no error: he paused it himself (Tudor, live 2026-12-06)
