@@ -1200,7 +1200,7 @@ def main():
             began, count = heard_meta if heard_meta else (None, None)
             over_him.settled(count)
             focus = tools.current_mode() == "focus"
-            came_in = heard_at if began is None else began
+            said_at = heard_at if began is None else began
             verdict = hearing_workaround.judge(
                 "voice" if source == "dummy_ear" else source, music, user_input or "",
                 None if replied_at is None or began is None else began - replied_at,
@@ -1220,7 +1220,6 @@ def main():
             # the robots: a stop goes out now; in focus, a line for Dummy or fifi goes to them, and
             # one for nobody here is dropped; a line both mics heard counts once (robots/router.py)
             route = robots.route(user_input, source, heard_at, began)
-            said_at = came_in
             if route.action == "robot" or route.stop:
                 presence.not_an_answer()
             if route.action == "listen":  # just "Appy": what he says next needs no name
@@ -1305,7 +1304,7 @@ def main():
                 )
                 if agent.last_turn_ok:  # a failed one was rolled back: his next try counts
                     presence.turn_answered(source, agent.last_turn_tools | ({force.name} if force else set()),
-                                           turn_times["user"] if came_in is None else came_in)
+                                           turn_times["user"] if said_at is None else said_at)
                 speaker.wait()
                 if source == "voice" and verdict == "ok":  # HEARING-WORKAROUND(respeaker)
                     replied_at = time.monotonic()  # an answer to this needs no name
