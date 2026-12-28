@@ -9,11 +9,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 import echo
-from echo import EchoCancel, Said, board_sink, own_voice
+from echo import SPEAKERS, EchoCancel, Said, board_sink, own_voice
 
 BOARD = "alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800_4-Mic_Array_1-00.analog-stereo"
 LAPTOP = "alsa_output.pci-0000_00_1f.3.analog-stereo"
 PEBBLES = "alsa_output.usb-Creative_Pebble_V3-00.analog-stereo"
+HDMI = "alsa_output.pci-0000_01_00.1.hdmi-stereo"
 OTHERS_MODULE = "module-loopback\tsource=x.monitor sink=y"
 
 
@@ -29,9 +30,20 @@ class FakePactl:
         self.broken = None  # an exception to raise instead of answering
         self.muted = set()
         self.lost_load = False  # the next load works, but its answer never comes
+        self.hidden = 40  # the board's second playback volume, of 60, which pactl doesn't show
+
+    def amixer(self, args):
+        assert args[:2] == ["-c", "3"] and args[3] == echo.HIDDEN_VOLUME, args
+        if args[2] == "cset":
+            self.hidden = int(args[4])
+        return SimpleNamespace(returncode=0, stderr="", stdout=f"numid=6,iface=MIXER\n"
+                               f"  ; type=INTEGER,access=rw---R--,values=1,min=0,max=60,step=0\n  : values={self.hidden}\n")
 
     def __call__(self, cmd, **kwargs):
-        assert cmd[0] == "pactl" and kwargs.get("timeout"), cmd
+        assert kwargs.get("timeout"), cmd
+        if cmd[0] == "amixer":
+            return self.amixer(cmd[1:])
+        assert cmd[0] == "pactl", cmd
         args = cmd[1:]
         self.calls.append(args)
         if self.broken:
@@ -51,12 +63,19 @@ class FakePactl:
         elif args[0] == "load-module":
             self.next += 1
             self.modules[self.next] = "\t".join([args[1], " ".join(args[2:])])
+            if args[1] == "module-null-sink":
+                self.sinks[SPEAKERS] = self.next + 1000
             if self.lost_load:
                 self.lost_load = False
                 raise subprocess.TimeoutExpired(cmd, 2)
             out = f"{self.next}\n"
         elif args[0] == "unload-module":
-            code = 0 if self.modules.pop(int(args[1]), None) else 1
+            gone = self.modules.pop(int(args[1]), None)
+            code = 0 if gone else 1
+            if gone and gone.startswith("module-null-sink"):
+                del self.sinks[SPEAKERS]
+                if self.default == SPEAKERS:
+                    self.default = HDMI  # PipeWire's own pick, not his
         elif args[0] not in ("set-sink-volume", "set-source-volume"):
             raise AssertionError(args)
         return SimpleNamespace(stdout=out, stderr="", returncode=code)
@@ -66,20 +85,32 @@ class FakePactl:
 
     @property
     def copies(self):
-        return {i: rest for i, rest in self.modules.items() if echo.MARKER in rest}
+        """Every module of ours."""
+        return {i: rest for i, rest in self.modules.items() if echo.MARKER in rest or SPEAKERS in rest}
+
+    def loop_to(self, sink):
+        """The one loopback into `sink`: its arguments."""
+        (args,) = [rest.split() for rest in self.modules.values() if f"sink={sink}" in rest.split()]
+        return args
 
 
 class EchoTests(unittest.TestCase):
     def setUp(self):
         self.pactl = FakePactl()
         self.hears = True  # the ReSpeaker is the mic, with audio arriving
+        self.now = 1000.0
         self.out = io.StringIO()
         printed = contextlib.redirect_stdout(self.out)
         printed.__enter__()
         self.addCleanup(printed.__exit__, None, None, None)
 
     def make(self, mode="copy"):
-        return EchoCancel(mode, lambda: self.hears, run=self.pactl)
+        return EchoCancel(mode, lambda: self.hears, run=self.pactl, clock=lambda: self.now, card=lambda: "3")
+
+    def settled(self, e):
+        """Is it active once the clocks have had their time?"""
+        self.now += echo.SETTLE_S
+        return e.active()
 
     @property
     def printed(self):
@@ -108,32 +139,65 @@ class EchoTests(unittest.TestCase):
         self.assertEqual(len(self.printed), 1)
         self.assertIn("loud", self.printed[0])
 
-    def test_copy_goes_from_the_speakers_to_the_board(self):
+    def test_everything_plays_into_our_output_and_from_there_to_both(self):
         e = self.make()
         self.assertFalse(e.active())
-        with mock.patch.dict("os.environ", {"APPY_ECHO_LATENCY_MS": ""}):
+        with mock.patch.dict("os.environ", {"APPY_ECHO_LATENCY_MS": "", "APPY_ECHO_STEREO": ""}):
             e.check()
-        (load,) = self.pactl.did("load-module")
-        self.assertEqual(load[1], "module-loopback")
-        for arg in (f"source={LAPTOP}.monitor", f"sink={BOARD}", "latency_msec=20",
-                    # else the copy would move to the speakers when the board goes
-                    "source_dont_move=true", "sink_dont_move=true"):
-            self.assertIn(arg, load)
-        self.assertIn(["set-source-volume", f"{LAPTOP}.monitor", "100%"], self.pactl.calls)
+        self.assertEqual(self.pactl.default, SPEAKERS)
+        # volume keys act on our output: without this they'd change neither
+        (sink,) = [m for m in self.pactl.modules.values() if m.startswith("module-null-sink")]
+        self.assertIn("monitor.channel-volumes=true", sink)
+        for real in (BOARD, LAPTOP):
+            for arg in ("module-loopback", f"source={SPEAKERS}.monitor", "source_dont_move=true",
+                        "sink_dont_move=true", "channels=1", "channel_map=mono"):
+                self.assertIn(arg, self.pactl.loop_to(real))
         self.assertIn(["set-sink-volume", BOARD, "100%"], self.pactl.calls)
-        self.assertEqual(self.pactl.did("set-default-sink"), [])
-        self.assertTrue(e.active())
+        self.assertTrue(self.settled(e))
 
-    def test_the_latency_setting(self):
-        for value, used in (("50", 50), ("soon", 20), ("-5", 20)):
+    def test_the_board_gets_it_before_the_speakers(self):
+        for value, first in (("", 20), ("50", 50), ("soon", 20), ("-5", 20)):
             self.pactl = FakePactl()
             with mock.patch.dict("os.environ", {"APPY_ECHO_LATENCY_MS": value}):
                 self.make().check()
-            self.assertIn(f"latency_msec={used}", self.pactl.did("load-module")[0])
+            self.assertIn(f"latency_msec={first}", self.pactl.loop_to(BOARD))
+            self.assertIn(f"latency_msec={first + 20}", self.pactl.loop_to(LAPTOP))
+
+    def test_stereo_speakers_when_asked_for_and_the_board_still_gets_one_channel(self):
+        with mock.patch.dict("os.environ", {"APPY_ECHO_STEREO": "1"}):
+            self.make().check()
+        self.assertNotIn("channels=1", self.pactl.loop_to(LAPTOP))
+        self.assertIn("channels=1", self.pactl.loop_to(BOARD))
+
+    def test_not_active_until_the_clocks_agree(self):
+        e = self.make()
+        e.check()
+        self.now += echo.SETTLE_S - 1
+        e.check()  # a check with nothing new doesn't start the wait again
+        self.assertFalse(e.active())
+        self.now += 1
+        self.assertTrue(e.active())
+
+    def test_the_hidden_volume_goes_up_and_back(self):
+        e = self.make()
+        e.check()
+        self.assertEqual(self.pactl.hidden, 60)
+        e.stop()
+        self.assertEqual(self.pactl.hidden, 40)
+
+    def test_no_amixer_means_not_cancelling(self):
+        with mock.patch.object(self.pactl, "amixer", side_effect=FileNotFoundError("amixer")):
+            e = self.make()
+            e.check()
+            self.assertFalse(self.settled(e))
+        self.assertIn("amixer", self.printed[-1])
+        self.assertEqual(self.pactl.default, LAPTOP)  # nothing half made is left in the way
+        self.assertEqual(self.pactl.copies, {})
 
     def test_active_needs_the_respeaker_as_the_mic_and_runs_nothing(self):
         e = self.make()
         e.check()
+        self.now += echo.SETTLE_S
         calls = len(self.pactl.calls)
         self.hears = False
         self.assertFalse(e.active())
@@ -147,91 +211,134 @@ class EchoTests(unittest.TestCase):
         e = self.make()
         for _ in range(3):
             e.check()
-        self.assertEqual(len(self.pactl.did("load-module")), 1)
+        self.assertEqual(len(self.pactl.did("load-module")), 3)
         self.assertEqual(self.pactl.did("unload-module"), [])
-        self.assertEqual(len(self.pactl.did("set-sink-volume")), 1)
+        self.assertEqual(len(self.pactl.did("set-default-sink")), 1)
         self.assertEqual(len(self.printed), 1)
 
-    def test_copy_never_feeds_the_board_to_itself(self):
+    def test_the_board_as_his_speakers_needs_no_copy(self):
         self.pactl.default = BOARD
         e = self.make()
         e.check()
         self.assertEqual(self.pactl.copies, {})
-        self.assertTrue(e.active())
+        self.assertTrue(self.settled(e))
         self.pactl.default = LAPTOP
         e.check()
-        self.assertEqual(len(self.pactl.copies), 1)
-        self.pactl.default = BOARD
+        self.assertEqual(self.pactl.default, SPEAKERS)
+        self.pactl.default = BOARD  # he picks it
         e.check()
-        self.assertEqual(self.pactl.copies, {})
-        self.assertTrue(e.active())
+        self.assertEqual((self.pactl.copies, self.pactl.default), ({}, BOARD))
+        self.assertTrue(self.settled(e))
 
-    def test_new_speakers_rebuild_the_copy(self):
+    def test_speakers_he_picks_himself_become_the_real_ones(self):
         e = self.make()
         e.check()
-        (old,) = self.pactl.copies
+        self.settled(e)
         self.pactl.sinks[PEBBLES] = 500
         self.pactl.default = PEBBLES
         e.check()
-        self.assertEqual(self.pactl.did("unload-module"), [["unload-module", str(old)]])
-        ((_, args),) = self.pactl.copies.items()
-        self.assertIn(f"source={PEBBLES}.monitor", args)
-        self.assertTrue(e.active())
+        self.assertEqual(self.pactl.default, SPEAKERS)
+        self.assertTrue(self.pactl.loop_to(PEBBLES))
+        self.assertEqual(len(self.pactl.copies), 3)
+        self.assertFalse(e.active())  # new clocks to agree
+        self.assertTrue(self.settled(e))
+        e.stop()
+        self.assertEqual(self.pactl.default, PEBBLES)
+
+    def test_picking_the_same_speakers_again_makes_nothing_new(self):
+        e = self.make()
+        e.check()
+        self.pactl.default = LAPTOP
+        e.check()
+        self.assertEqual(self.pactl.default, SPEAKERS)
+        self.assertEqual(self.pactl.did("unload-module"), [])
+
+    def test_the_real_speakers_gone(self):
+        self.pactl.sinks[HDMI] = 61
+        self.pactl.sinks[PEBBLES] = 500
+        self.pactl.default = PEBBLES
+        e = self.make()
+        e.check()
+        del self.pactl.sinks[PEBBLES]
+        e.check()  # our output would play to nobody: gone, and PipeWire picks
+        self.assertFalse(self.settled(e))
+        self.assertEqual((self.pactl.copies, self.pactl.default), ({}, HDMI))
+        e.check()
+        self.assertTrue(self.pactl.loop_to(HDMI))
 
     def test_the_board_unplugged_and_back(self):
         e = self.make()
         e.check()
+        self.settled(e)
         self.hears = False
         del self.pactl.sinks[BOARD]
         self.assertFalse(e.active())
         e.check()
-        self.assertEqual(self.pactl.copies, {})
+        self.assertEqual((self.pactl.copies, self.pactl.default), ({}, LAPTOP))  # sound goes on
         self.hears = True
-        self.assertFalse(e.active())
         self.pactl.sinks[BOARD] = 600
+        self.pactl.hidden = 40  # plugged in anew
         self.assertFalse(e.active())
         e.check()
-        self.assertTrue(e.active())
-        self.assertEqual(len(self.pactl.copies), 1)
+        self.assertTrue(self.settled(e))
+        self.assertEqual((len(self.pactl.copies), self.pactl.default, self.pactl.hidden), (3, SPEAKERS, 60))
 
     def test_replugged_between_two_checks(self):
         e = self.make()
         e.check()
-        (old,) = self.pactl.copies
+        old = set(self.pactl.copies)
         self.pactl.sinks[BOARD] = 600  # the same name, a new device: the old copy goes nowhere
         e.check()
-        self.assertEqual(len(self.pactl.copies), 1)
-        self.assertNotIn(old, self.pactl.copies)
+        self.assertEqual(len(self.pactl.copies), 3)
+        self.assertFalse(old & set(self.pactl.copies))
+        self.assertEqual(self.pactl.default, SPEAKERS)
 
-    def test_a_copy_that_vanished_is_made_again(self):
+    def test_what_vanished_is_made_again(self):
         e = self.make()
         e.check()
         self.pactl.modules.clear()  # PipeWire was restarted
+        del self.pactl.sinks[SPEAKERS]
+        self.pactl.default = LAPTOP
         e.check()
-        self.assertEqual(len(self.pactl.copies), 1)
+        self.assertEqual(len(self.pactl.copies), 3)
         self.assertEqual(self.pactl.did("unload-module"), [])
-        self.assertTrue(e.active())
+        self.assertTrue(self.settled(e))
 
-    def test_a_crashed_appys_copy_is_unloaded_and_nothing_else(self):
-        self.pactl.modules[70] = f"module-loopback\tsource=a.monitor sink=b sink_input_properties=node.name={echo.MARKER}"
-        self.make().check()
-        self.assertEqual(self.pactl.did("unload-module"), [["unload-module", "70"]])
+    def test_one_loopback_gone_makes_them_all_again(self):
+        e = self.make()
+        e.check()
+        gone = next(i for i, m in self.pactl.modules.items() if f"sink={LAPTOP}" in m.split())
+        del self.pactl.modules[gone]  # his speakers are silent
+        e.check()
+        self.assertEqual(len(self.pactl.copies), 3)
+        self.assertTrue(self.pactl.loop_to(LAPTOP))
+        self.assertEqual(self.pactl.default, SPEAKERS)
+
+    def test_a_crashed_appys_are_unloaded_and_nothing_else(self):
+        self.make().check()  # and then it's killed
+        old = set(self.pactl.copies)
+        e = self.make()
+        e.check()
+        self.assertFalse(old & set(self.pactl.copies))
+        self.assertEqual(len(self.pactl.copies), 3)
         self.assertIn(50, self.pactl.modules)
-        self.assertEqual(len(self.pactl.copies), 1)
+        self.assertTrue(self.pactl.loop_to(LAPTOP))  # his speakers, not PipeWire's pick
+        e.stop()
+        self.assertEqual((self.pactl.copies, self.pactl.default), ({}, LAPTOP))
 
-    def test_a_copy_whose_answer_never_came_isnt_left_behind(self):
+    def test_a_load_whose_answer_never_came_isnt_left_behind(self):
         e = self.make()
         self.pactl.lost_load = True
         e.check()
-        self.assertFalse(e.active())
+        self.assertFalse(self.settled(e))
         e.check()
-        self.assertTrue(e.active())
-        self.assertEqual(len(self.pactl.copies), 1)
+        self.assertTrue(self.settled(e))
+        self.assertEqual(len(self.pactl.copies), 3)
         self.pactl.lost_load = True
         self.pactl.sinks[BOARD] = 600
         e.check()
         e.stop()
-        self.assertEqual(self.pactl.copies, {})
+        self.assertEqual((self.pactl.copies, self.pactl.default), ({}, LAPTOP))
 
     def test_pactl_failing_is_said_once_and_recovers(self):
         e = self.make()
@@ -241,40 +348,46 @@ class EchoTests(unittest.TestCase):
             before = len(self.pactl.calls)
             e.check()
             self.assertEqual(len(self.pactl.calls), before + 1)  # gave up at the first
-            self.assertFalse(e.active())
+            self.assertFalse(self.settled(e))
         self.assertEqual(len(self.printed), 2)
         self.pactl.broken = None
         e.check()
         self.assertTrue(e.active())
-        self.assertEqual(len(self.pactl.did("load-module")), 1)  # the copy was there all along
+        self.assertEqual(len(self.pactl.did("load-module")), 3)  # they were there all along
         self.assertEqual(len(self.printed), 3)
         self.pactl.broken = OSError()
         e.stop()  # doesn't raise
 
-    def test_stop_unloads_only_its_own_module(self):
+    def test_stop_takes_away_only_its_own_and_gives_the_speakers_back(self):
         e = self.make()
         e.check()
-        (own,) = self.pactl.copies
         e.stop()
-        self.assertEqual(self.pactl.did("unload-module"), [["unload-module", str(own)]])
+        self.assertEqual((self.pactl.copies, self.pactl.default), ({}, LAPTOP))
         self.assertIn(50, self.pactl.modules)
-        self.assertEqual(self.pactl.did("set-default-sink"), [])
-        self.assertFalse(e.active())
+        self.assertFalse(self.settled(e))
         e.check()  # a check that was still to come
         e.stop()
         self.assertEqual(self.pactl.copies, {})
-        self.assertEqual(len(self.pactl.did("unload-module")), 1)
+        self.assertEqual(len(self.pactl.did("unload-module")), 3)
 
     def test_stop_leaves_a_module_that_only_has_its_number(self):
         e = self.make()
         e.check()
-        (own,) = self.pactl.copies
-        self.pactl.modules[own] = OTHERS_MODULE  # PipeWire was restarted and counts from the start
+        for own in self.pactl.copies:
+            self.pactl.modules[own] = OTHERS_MODULE  # PipeWire was restarted and counts from the start
         e.stop()
         self.assertEqual(self.pactl.did("unload-module"), [])
 
+    def test_stop_leaves_speakers_he_has_just_picked(self):
+        e = self.make()
+        e.check()
+        self.pactl.sinks[PEBBLES] = 500
+        self.pactl.default = PEBBLES
+        e.stop()
+        self.assertEqual(self.pactl.default, PEBBLES)
+
     def test_the_thread_checks_and_stop_ends_it(self):
-        with mock.patch("echo.CHECK_S", 0.01):
+        with mock.patch("echo.CHECK_S", 0.01), mock.patch("echo.SETTLE_S", 0):
             e = self.make()
             e.start()
             deadline = time.monotonic() + 5
@@ -312,7 +425,7 @@ class EchoTests(unittest.TestCase):
                 self.assertIn("muted", self.printed[-1])
                 self.pactl.muted.clear()  # he unmutes it
                 e.check()
-                self.assertTrue(e.active())
+                self.assertTrue(self.settled(e))
                 self.assertNotIn("muted", self.printed[-1])
                 self.assertEqual(self.pactl.did("set-sink-mute"), [])
 
@@ -327,7 +440,7 @@ class EchoTests(unittest.TestCase):
             self.assertIn("isn't the mic in use", self.printed[-1])
             self.hears = True
             e.check()
-            self.assertTrue(e.active())
+            self.assertTrue(self.settled(e))
             self.assertNotIn("isn't the mic in use", self.printed[-1])
         self.assertEqual(len(self.printed), 4)  # each said once
 
@@ -524,7 +637,8 @@ class WiringTests(unittest.TestCase):
         src = self.src
         self.assertLess(src.index("ear.start()"), src.index("echo_cancel.start()"))
         self.assertIn("ear.open_while = echo_cancel.active", src)
-        self.assertIn("hearing_workaround.cancelling = echo_cancel.active", src)
+        # the music rules stay on: nothing on the board says whether it really cancels (28 Dec)
+        self.assertNotIn("hearing_workaround.cancelling", src)
         final = src[src.rindex("    finally:\n"):]
         self.assertLess(final.index("echo_cancel.stop()"), final.index("log.end("))
 

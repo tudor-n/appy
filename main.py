@@ -615,7 +615,6 @@ def main():
     # that works, the ear stays open as Appy talks
     echo_cancel = EchoCancel(os.getenv("APPY_ECHO_CANCEL", ""), ear.on_respeaker)
     ear.open_while = echo_cancel.active
-    hearing_workaround.cancelling = echo_cancel.active  # HEARING-WORKAROUND(respeaker)
     atexit.register(echo_cancel.stop)  # also when he ends before the main loop's finally
     echo_cancel.start()
     led_ring = Ring()  # the ReSpeaker's LEDs follow the voice (APPY_RING, ring.py)

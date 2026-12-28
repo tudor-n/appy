@@ -17,18 +17,32 @@ it (first seen with the laptop's built-in mic):
   because the pause that ends Tudor's sentence never shows up.
 
 The fix is hardware: the ReSpeaker mic array, which does echo cancellation on the board. It's
-here; the Pebble V3 speakers aren't yet. Until the cancelling has held up with them, this stays.
+here, and so are the Pebble V3 speakers. Until the cancelling has held up with them, this stays.
 
 **Hardware note:** the ReSpeaker can only cancel audio it's given to play. `APPY_ECHO_CANCEL`
 (`echo.py`, README "Hearing") does that: `copy` with the speakers on the PC, `board` with them on
-the ReSpeaker's 3.5 mm output. Playback through the board is 16 kHz only. While it cancels, none of
-the rules below apply; they come back if the board or the copy goes.
+the ReSpeaker's 3.5 mm output. Playback through the board is 16 kHz only. The rules below apply with
+it on too.
+
+**Measured 28 Dec 2026**, Pebbles on the laptop's jack, a song in the mic at about -16 to -20 dB:
+
+- A plain copy cancelled nothing: a second volume on the board had it 20 dB too quiet, and it came
+  20 ms after the sound did.
+- Earlier with a shorter buffer: the laptop's output stumbled (60,000 errors), and the clocks never agreed.
+- The copy first and the speakers 20 ms later: the two ends stay within 0.1 ms, once they've had about
+  25 s and the mic's recording isn't restarted. In stereo the song goes down to about -37 dB (left
+  channel) and -21 (right), in mono to -56 and -32.
+- Whisper on 6 lines over the song, one try each, nothing turned down, exactly right on the right
+  channel: 0 without the copy, 2 in stereo, 3 in mono (and the other 3 close). "Dummy, stop!" and
+  "Stop!" both came through only in mono.
+- The board's `AEC_AECCONVERGED` stays 1 once it has been, also with no copy at all: it can't tell
+  whether the cancelling works.
 
 ## The pieces
 
 | Piece | Where | What it does |
 |-------|-------|--------------|
-| The switch | `.env`: `APPY_MIC_HEARS_MUSIC=1`; `hearing_workaround.py` | Turns on the code rules below, and only while music is playing (Riff or Appy's player). Unset gives the old behaviour, and so does echo cancelling while it works (`hearing_workaround.cancelling`, set in `main.py`). |
+| The switch | `.env`: `APPY_MIC_HEARS_MUSIC=1`; `hearing_workaround.py` | Turns on the code rules below, and only while music is playing (Riff or Appy's player). Unset gives the old behaviour. |
 | His name while music plays | `hearing_workaround.py` (`judge`, `FOLLOW_UP_S`; the name patterns are `names.py`'s), `main.py` (the check at the top of the turn loop, `replied_at`) | While the switch is on and music plays, a spoken turn counts only if it says "Appy" (or "Happy"/"Abby", Whisper's spellings of it, first or after a last comma; "Happy go/going to" only with "mode" after it, as in "Happy going to banter mode"), or in focus is addressed to Dummy or fifi ("Do me", Whisper's "Dummy", counts here only in a stop), or if Tudor started saying it within 8 s of Appy's reply to a turn that did. Such an answer opens no window of its own, so a lyric that slips in can't keep the door open. Everything else is logged as `[hearing] not for me` and dropped, quit words included. `APPY_MUSIC_NEEDS_NAME=0` turns just this rule off. Seen live: Appy answered lyrics and noise ("Oh, my God.", "Bravas!"). |
 | Strict music commands | `tools.py` (`music_call`, `STRICT_MUSIC_MAX_WORDS`), `main.py` (`strict_music=`) | While the switch is on and music plays, a spoken message only forces a music tool if it's at most 8 words, not counting a leading "hey Appy, can you". |
 | Utterance cap | `hearing.py` (`over_cap`, `Ear(utterance_cap=)`, the capped block in `_listen_on`), `main.py` (`utterance_cap=`) | While the switch is on and music plays, a spoken turn is closed after 15 s of non-stop "speech". |
@@ -52,15 +66,14 @@ talks, the raw mic is good enough.
 3. Remove every remaining tagged spot (the grep above):
    - `hearing.py`: `over_cap`, the `utterance_cap` parameter and attribute, `cap`, and
      the capped block in `_listen_on`
-   - `main.py`: the import, `utterance_cap=`, `strict_music=`, the
-     `hearing_workaround.cancelling` line, the "not for me" check at the top of the turn
+   - `main.py`: the import, `utterance_cap=`, `strict_music=`, the "not for me" check at the top of the turn
      loop, `verdict` (also in the two `== "ok"` checks after a turn) and `replied_at`
    - `tools.py`: `STRICT_MUSIC_MAX_WORDS`, the `strict` parameter of `music_call` and its
      check, and the `strict_music` parameter of `forced_call`
    - `.env.example`
    - the tagged tests in `tests/test_hearing.py` and `tests/test_misc.py`
    - tests that use these: `ear.utterance_cap` in `tests/test_hearing.py`, the
-     `cancelling` assert in `tests/test_echo.py`, and the source checks that look for
+     `cancelling` line in `tests/test_echo.py`, and the source checks that look for
      the tag in `tests/test_screen_wiring.py` and `tests/test_startup.py`
    - also: `strict` in `tests/test_router.py`
      (`test_small_talk_counts_as_words_while_the_mic_hears_the_music`), the `strict_music=`

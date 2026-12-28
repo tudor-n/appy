@@ -2,7 +2,10 @@
 canceller can take that out of what it hears. APPY_ECHO_CANCEL picks how:
 
 - off (the default): nothing is done, and the ear shuts while Appy talks;
-- copy: the speakers are the computer's, and the board gets a silent copy (a PipeWire loopback);
+- copy: the speakers are the computer's. Everything plays into an output of ours (SPEAKERS), which
+  feeds the board a copy and, LEAD_MS later, the speakers: a sound the board hears before it's been
+  given it can't be taken out (measured 28 Dec: 20 ms late, nothing was). The speakers are mono, as
+  the board has one channel to compare with; APPY_ECHO_STEREO=1 leaves them stereo and cancels less;
 - board: the speakers are on the board's own jack, so it's made the default output (16 kHz).
 
 Also here: telling what's left of Appy's own voice in the mic from Tudor (own_voice, Said).
@@ -14,6 +17,7 @@ import subprocess
 import threading
 import time
 from itertools import accumulate
+from pathlib import Path
 from typing import Callable
 
 from speech_text import speakable
@@ -21,8 +25,14 @@ from speech_text import speakable
 MODES = ("off", "copy", "board")
 CHECK_S = 2.0  # how often to look whether it's still in place
 PACTL_TIMEOUT_S = 2.0
-LATENCY_MS = 20
-MARKER = "appy-echo"  # the copy's stream name: how a crashed Appy's is told from anybody else's
+LATENCY_MS = 20  # less makes the laptop's own output stumble
+LEAD_MS = 20  # how much earlier than the speakers the board gets it
+SETTLE_S = 25.0  # after a change, until PipeWire has the two devices' clocks running together
+SPEAKERS = "appy_speakers"  # our output
+MARKER = "appy-echo"  # our loopbacks' stream name: how a crashed Appy's are told from anybody else's
+MONO = ("channels=1", "channel_map=mono")
+# the board has a second playback volume, which pactl doesn't show: it was at -20 dB
+HIDDEN_VOLUME = "name='PCM Playback Volume',index=1"
 
 OWN_VOICE_MIN_WORDS = 3  # shorter ("stop", "Dummy, wave") is never taken for his own voice
 OWN_VOICE_AFTER_S = 0.5  # a line begun this soon after his last sound may still be him; one begun
@@ -41,11 +51,23 @@ def board_sink(sinks: str) -> str | None:
                  if name.startswith("alsa_output.") and "reSpeaker_XVF3800" in name), None)
 
 
-def _copies(modules: str) -> set[str]:
-    """The ids of the loopbacks with our marker in `pactl list modules short`."""
-    return {fields[0] for line in modules.splitlines()
-            if len(fields := line.split(None, 2)) == 3 and fields[1] == "module-loopback"
-            and MARKER in fields[2]}
+def _ours(modules: str) -> dict[str, str]:
+    """Id -> arguments of our output and loopbacks in `pactl list modules short`, oldest first."""
+    return {fields[0]: fields[2] for line in modules.splitlines()
+            if len(fields := line.split(None, 2)) == 3
+            and (fields[1] == "module-loopback" and MARKER in fields[2]
+                 or fields[1] == "module-null-sink" and f"sink_name={SPEAKERS}" in fields[2])}
+
+
+def board_card() -> str | None:
+    """The ReSpeaker's sound card number, for amixer."""
+    for stream in Path("/proc/asound").glob("card*/stream0"):
+        try:
+            if "reSpeaker XVF3800" in stream.read_text():
+                return stream.parent.name.removeprefix("card")
+        except OSError:
+            pass  # unplugged just now
+    return None
 
 
 def _latency_ms() -> int:
@@ -54,11 +76,12 @@ def _latency_ms() -> int:
 
 
 class _PactlFailed(Exception):
-    pass
+    """pactl or amixer didn't do it."""
 
 
 class EchoCancel:
-    def __init__(self, mode: str, on_respeaker: Callable[[], bool], run=subprocess.run):
+    def __init__(self, mode: str, on_respeaker: Callable[[], bool], run=subprocess.run,
+                 clock: Callable[[], float] = time.monotonic, card: Callable[[], str | None] = board_card):
         """`on_respeaker()`: is the ReSpeaker the mic, with audio arriving?"""
         self.mode = mode.strip().lower() or "off"
         if self.mode not in MODES:
@@ -66,15 +89,19 @@ class EchoCancel:
             self.mode = "off"
         self.on_respeaker = on_respeaker
         self._run = run
+        self._clock = clock
+        self._card = card
         self._lock = threading.Lock()  # one check or stop at a time
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
         self._in_place = False  # at the last check
         self._told = None  # the state last printed
         # copy
-        self._module: str | None = None  # the loopback we loaded
-        self._route = None  # what it goes from and to
-        self._strays = True  # there may be a marked loopback that isn't _module
+        self._modules: list[str] = []  # our output and its two loopbacks
+        self._route = None  # the speakers and the board they go to, each with its index
+        self._strays = True  # there may be some of ours that aren't in _modules
+        self._settled = 0.0  # when the clocks agree
+        self._hidden: str | None = None  # the board's hidden volume before us
         # board
         self._previous: str | None = None  # the default output before us
         self._taken: str | None = None  # the board (its index) we made the default
@@ -90,7 +117,7 @@ class EchoCancel:
         if not self.on_respeaker():
             self._in_place = False  # the board may have gone: wait for a check to find it again
             return False
-        return True
+        return self._clock() >= self._settled
 
     def start(self) -> None:
         """Set it up and keep it so, on a thread of its own (pactl may hang)."""
@@ -116,7 +143,7 @@ class EchoCancel:
                 if self._in_place and not self.on_respeaker():  # active() says no then
                     state += ", but not cancelling: the ReSpeaker isn't the mic in use"
             except _PactlFailed as e:
-                self._in_place, state, detail = False, "not cancelling: pactl doesn't work", f" ({e})"
+                self._in_place, state, detail = False, "not cancelling: the sound settings don't answer", f" ({e})"
             if state != self._told and not self._stopped.is_set():
                 self._told = state
                 print(f"[echo] {state}{detail}", flush=True)
@@ -128,10 +155,8 @@ class EchoCancel:
         if not self.on or not self._lock.acquire(timeout=PACTL_TIMEOUT_S + 1):
             return
         try:
-            if self.mode == "copy" and (self._module or self._strays):
-                copies = _copies(self._ask("list", "modules", "short"))
-                for module in copies if self._strays else copies & {self._module}:
-                    self._ask("unload-module", module)
+            if self.mode == "copy" and (self._modules or self._strays):
+                self._take_away(self._ask)
             elif self.mode == "board" and self._previous:
                 sinks = self._ask("list", "sinks", "short")
                 # not if he has picked other speakers himself since
@@ -140,7 +165,7 @@ class EchoCancel:
         except _PactlFailed as e:
             print(f"[echo] couldn't clean up: {e}", flush=True)
         finally:
-            self._module, self._previous, self._strays = None, None, False
+            self._modules, self._previous, self._strays = [], None, False
             self._lock.release()
 
     # ---------- the two modes: (in place, what to print) ----------
@@ -151,44 +176,81 @@ class EchoCancel:
         return True, state
 
     def _check_copy(self) -> tuple[bool, str]:
+        if self._strays:
+            self._take_away(self._pactl)
         sinks = self._pactl("list", "sinks", "short")
         default = self._pactl("get-default-sink").strip()
-        copies = _copies(self._pactl("list", "modules", "short"))
-        if self._module not in copies:
-            self._module = None
-        if self._strays:
-            for module in copies - {self._module}:
-                self._pactl("unload-module", module)
-            self._strays = False
         index, board = _sinks(sinks), board_sink(sinks)
+        # what he picks himself while ours is the default are his new speakers
+        speakers = self._route[0] if self._modules and default == SPEAKERS else default
         route = None
-        if board and default in index and default != board:
-            # by index too: replugged, the same name is a new device the old copy doesn't reach
-            route = (default, index[default], board, index[board])
-        if self._module and route != self._route:
-            self._pactl("unload-module", self._module)
-            self._module = None
+        if board and speakers in index and speakers not in (board, SPEAKERS):
+            # by index too: replugged, the same name is a new device the old loopback doesn't reach
+            route = (speakers, index[speakers], board, index[board])
+        if self._modules:
+            there = _ours(self._pactl("list", "modules", "short"))
+            if route != self._route or SPEAKERS not in index or not there.keys() >= set(self._modules):
+                self._take_away(self._pactl)
         if not board:
             return False, "not cancelling: the ReSpeaker's output isn't there"
-        if default == board:  # it plays everything itself already
+        if speakers == board:  # it plays everything itself already
             return self._unless_muted(board, "the ReSpeaker is the default output: no copy needed")
         if not route:
             return False, "not cancelling: there's no default output to copy"
-        if not self._module:
-            self._load(default, board)
+        if not self._modules:
+            self._build(speakers, board)
             self._route = route
-        return self._unless_muted(board, f"the ReSpeaker gets a copy of {default}")
+        elif default != SPEAKERS:
+            self._pactl("set-default-sink", SPEAKERS)
+        return self._unless_muted(board, f"the ReSpeaker gets a copy of what {speakers} plays"
+                                         f" (it needs {SETTLE_S:.0f} s to settle)")
 
-    def _load(self, default: str, board: str) -> None:
-        self._pactl("set-source-volume", f"{default}.monitor", "100%")
+    def _build(self, speakers: str, board: str) -> None:
+        self._raise_hidden_volume()
         self._pactl("set-sink-volume", board, "100%")
-        self._strays = True  # until we have its id: the load may work and its answer not come
-        # dont_move: if either end goes, the copy must end, not play into the speakers
-        self._module = self._pactl(
-            "load-module", "module-loopback", f"source={default}.monitor", f"sink={board}",
-            f"latency_msec={_latency_ms()}", "source_dont_move=true", "sink_dont_move=true",
-            f"sink_input_properties=node.name={MARKER}").strip()
-        self._strays = False
+        self._strays = True  # until all of it is there: a load may work and its answer not come
+        first = _latency_ms()
+        stereo = os.getenv("APPY_ECHO_STEREO", "").strip() == "1"
+        modules = [self._pactl("load-module", "module-null-sink", f"sink_name={SPEAKERS}", "rate=48000",
+                               # else the volume keys, which act on this output, change nothing
+                               "channels=2", "sink_properties=monitor.channel-volumes=true").strip()]
+        for sink, latency, channels in ((board, first, MONO),
+                                        (speakers, first + LEAD_MS, () if stereo else MONO)):
+            # dont_move: if either end goes, the loopback must end, not play somewhere else
+            modules.append(self._pactl(
+                "load-module", "module-loopback", f"source={SPEAKERS}.monitor", f"sink={sink}",
+                f"latency_msec={latency}", "source_dont_move=true", "sink_dont_move=true", *channels,
+                f"sink_input_properties=node.name={MARKER}").strip())
+        self._pactl("set-default-sink", SPEAKERS)
+        self._modules, self._strays = modules, False
+        self._settled = self._clock() + SETTLE_S
+
+    def _take_away(self, pactl: Callable[..., str]) -> None:
+        """Unload ours (a crashed Appy's too while there may be strays) and give his speakers back."""
+        there = _ours(pactl("list", "modules", "short"))
+        ours = [m for m in there if self._strays or m in self._modules]
+        if ours and pactl("get-default-sink").strip() == SPEAKERS:
+            sinks = pactl("list", "sinks", "short")
+            fed = [arg.removeprefix("sink=") for m in ours for arg in there[m].split() if arg.startswith("sink=")]
+            real = next((sink for sink in fed if sink in _sinks(sinks) and sink != board_sink(sinks)), None)
+            if real:  # else PipeWire picks, once ours is gone
+                pactl("set-default-sink", real)
+        for module in reversed(ours):
+            pactl("unload-module", module)
+        self._modules, self._route, self._strays = [], None, False
+        if self._hidden is not None:
+            hidden, self._hidden = self._hidden, None
+            if self._card() is not None:
+                self._amixer("cset", hidden)
+
+    def _raise_hidden_volume(self) -> None:
+        out = self._amixer("cget")
+        now, top = re.search(r": values=(\d+)", out), re.search(r"max=(\d+)", out)
+        if not now or not top:
+            raise _PactlFailed("amixer: no volume in its answer")
+        if now[1] != top[1]:
+            self._amixer("cset", top[1])
+            self._hidden = now[1]
 
     def _check_board(self) -> tuple[bool, str]:
         sinks = self._pactl("list", "sinks", "short")
@@ -215,14 +277,23 @@ class EchoCancel:
         return self._ask(*args)
 
     def _ask(self, *args: str) -> str:
+        return self._command("pactl", *args)
+
+    def _amixer(self, what: str, *value: str) -> str:
+        card = self._card()
+        if card is None:
+            raise _PactlFailed("amixer: no card for the ReSpeaker")
+        return self._command("amixer", "-c", card, what, HIDDEN_VOLUME, *value)
+
+    def _command(self, *cmd: str) -> str:
         try:
-            done = self._run(["pactl", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            done = self._run([*cmd], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              text=True, timeout=PACTL_TIMEOUT_S,
                              env={**os.environ, "LC_ALL": "C"})  # "Mute: yes" in English
         except Exception as e:
-            raise _PactlFailed(f"pactl {args[0]}: {type(e).__name__}") from None
+            raise _PactlFailed(f"{cmd[0]}: {type(e).__name__}") from None
         if done.returncode:
-            raise _PactlFailed(f"pactl {args[0]} failed")
+            raise _PactlFailed(f"{' '.join(cmd[:2])} failed")
         return done.stdout
 
 

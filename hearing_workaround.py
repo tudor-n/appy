@@ -12,10 +12,10 @@ playing:
   turn ("yes"): seen
   live, he answered lyrics and noise ("Oh, my God.", "Bravas!"). APPY_MUSIC_NEEDS_NAME=0
   turns just this rule off.
-Unset, or while the ReSpeaker cancels the music (`cancelling`), none of this applies. Removal: docs/hearing-workaround.md.
+Unset, none of this applies. While the ReSpeaker gets a copy of the music it all still does: the
+board can't say whether it really cancels. Removal: docs/hearing-workaround.md.
 """
 import os
-from typing import Callable
 
 from names import APPY, DO_ME, DO_ME_FIRST, HAPPY_GO_SUNG, addressed
 from robots.router import stop_target
@@ -25,12 +25,8 @@ FOLLOW_UP_S = 8.0  # after Appy's reply, an answer to it needs no name
 FOLLOW_UP_GRACE_S = 1.0  # speech that began just as he finished still answers him
 
 
-# whether the ReSpeaker is cancelling what the speakers play (main sets it: EchoCancel.active)
-cancelling: Callable[[], bool] = lambda: False
-
-
 def enabled() -> bool:
-    return os.getenv("APPY_MIC_HEARS_MUSIC", "").strip() == "1" and not cancelling()
+    return os.getenv("APPY_MIC_HEARS_MUSIC", "").strip() == "1"
 
 
 def strict_music(source: str, riff) -> bool:
