@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 from self_block import at_start, self_block
 
-SWITCHES = ("board", "presence", "openers", "alarms", "printer", "claude", "handwriting", "lite_ready")
+SWITCHES = ("board", "presence", "openers", "alarms", "printer", "claude", "handwriting", "lite_ready", "tablet",
+            "whiteboard")
 ON = {name: True for name in SWITCHES}
 
 HEAD = "[You, right now]\n"
@@ -24,6 +25,8 @@ DUE = "say reminders when they're due"
 TELL = "tell him about prints and Claude Code sessions"
 UNASKED = f"Without being asked, {SEE}, {START}, {DUE}, and {TELL}."
 WRITE = "He can also write to you by hand on the board."
+TABLET = "The tablet on the workbench is your screen there."
+READS = "You read his whiteboard through Dummy's camera."
 TAKEOVER = ("When the workstation is off, a lite you takes over on the board. Unlike you, it can't see his screen or the room, "
             "open apps, or move Dummy.")
 END = "These are finished. Never call them plans. Don't list them unless he asks."
@@ -33,8 +36,8 @@ def block(lite=False, **off):
     return self_block(lite=lite, **{**ON, **off})
 
 
-def text(places=PLACES + SAME, unasked=UNASKED, write=WRITE, takeover=TAKEOVER):
-    lines = [places, " ".join(filter(None, (unasked, write))), takeover, END]
+def text(places=PLACES + SAME, unasked=UNASKED, write=WRITE, takeover=TAKEOVER, tablet=TABLET, reads=READS):
+    lines = [places, " ".join(filter(None, (unasked, write, tablet, reads))), takeover, END]
     return HEAD + "\n".join(filter(None, lines))
 
 
@@ -46,7 +49,7 @@ class SwitchTests(unittest.TestCase):
     def test_everything_on(self):
         got = block()
         self.assertEqual(got, text())
-        self.assertLessEqual(len(got.split()), 170)
+        self.assertLessEqual(len(got.split()), 180)
 
     def test_the_board_off(self):
         # writing on it and the lite one taking it over go with it
@@ -72,6 +75,10 @@ class SwitchTests(unittest.TestCase):
 
     def test_handwriting_off(self):
         self.assertEqual(block(handwriting=False), text(write=""))
+
+    def test_the_tablet_and_the_whiteboard_off(self):
+        self.assertEqual(block(tablet=False), text(tablet=""))
+        self.assertEqual(block(whiteboard=False), text(reads=""))
 
     def test_no_lite_to_take_over(self):
         self.assertEqual(block(lite_ready=False), text(takeover=""))
@@ -109,7 +116,7 @@ class LiteTests(unittest.TestCase):
 
     def test_everything_on(self):
         got = block(lite=True)
-        self.assertEqual(got, text(places=self.PLACES + SAME, takeover="",
+        self.assertEqual(got, text(places=self.PLACES + SAME, takeover="", tablet="", reads="",
                                    unasked=f"Without being asked, you {DUE} and tell him about prints."))
         self.assertIn("the lab board's laptop", got)
         self.assertIn("The full you is on his workstation", got)
@@ -119,15 +126,16 @@ class LiteTests(unittest.TestCase):
     def test_each_of_its_own_switches(self):
         same = self.PLACES + SAME
         self.assertEqual(block(lite=True, alarms=False),
-                         text(places=same, takeover="", unasked="Without being asked, you tell him about prints."))
+                         text(places=same, takeover="", tablet="", reads="",
+                              unasked="Without being asked, you tell him about prints."))
         self.assertEqual(block(lite=True, printer=False),
-                         text(places=same, takeover="", unasked=f"Without being asked, you {DUE}."))
+                         text(places=same, takeover="", tablet="", reads="", unasked=f"Without being asked, you {DUE}."))
         self.assertEqual(block(lite=True, handwriting=False),
-                         text(places=same, takeover="", write="",
+                         text(places=same, takeover="", tablet="", reads="", write="",
                               unasked=f"Without being asked, you {DUE} and tell him about prints."))
 
     def test_what_only_the_full_one_has_changes_nothing(self):
-        for name in ("presence", "openers", "claude", "lite_ready"):
+        for name in ("presence", "openers", "claude", "lite_ready", "tablet", "whiteboard"):
             self.assertEqual(block(lite=True, **{name: False}), block(lite=True), name)
 
 
@@ -149,7 +157,8 @@ class AtStartTests(unittest.TestCase):
         self.assertEqual(self.start(), block())
 
     def test_the_settings(self):
-        for env, off in (({"APPY_LAB_HUB": "0"}, {"board": False}), ({"APPY_TABLET": "0"}, {"board": False}),
+        for env, off in (({"APPY_LAB_HUB": "0"}, {"board": False}), ({"APPY_TABLET": "0"}, {"board": False, "tablet": False}),
+                         ({"APPY_WHITEBOARD": "0"}, {"whiteboard": False}),
                          ({"APPY_ALARMS": "0"}, {"alarms": False}),
                          ({"APPY_CLAUDE_WATCH": " 0 "}, {"claude": False})):
             with self.subTest(env=env):

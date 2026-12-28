@@ -59,7 +59,8 @@ HISTORY = 6  # messages before the turn, as in the dataset
 DESK_TRUTH_CHARS = 3000
 # The version each part of him came with: a rebuilt moment claims nothing that wasn't there yet
 SINCE = {"board": (4, 5, 7), "lite_ready": (4, 7, 0), "handwriting": (4, 7, 21),
-         "openers": (4, 4, 2), "alarms": (4, 4, 1), "claude": (4, 5, 2)}
+         "openers": (4, 4, 2), "alarms": (4, 4, 1), "claude": (4, 5, 2),
+         "tablet": (4, 5, 0), "whiteboard": (4, 5, 3)}
 # How an opener's prompt asks, by kind (the logs don't name the kind)
 KINDS = {"loose_end": "could close it", "idea": "share an idea or opinion",
          "follow_up": "how it's holding up", "moment": "shared memory",

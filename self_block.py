@@ -8,11 +8,12 @@ from pathlib import Path
 
 
 def self_block(*, lite: bool, board: bool, presence: bool, openers: bool, alarms: bool, printer: bool,
-               claude: bool, handwriting: bool, lite_ready: bool) -> str:
+               claude: bool, handwriting: bool, lite_ready: bool, tablet: bool = False,
+               whiteboard: bool = False) -> str:
     """The block. `lite`: the board's stand-in, which has no cameras, starts no talk, watches no
     Claude Code and has nothing to hand over to, whatever those switches say."""
     if lite:
-        presence = openers = claude = lite_ready = False
+        presence = openers = claude = lite_ready = tablet = whiteboard = False
         places = ["You're the lite you: you run on the lab board's laptop, on the 60\" TV, and your brain "
                   "is on Tudor's Mac mini. The full you is on his workstation."]
     else:
@@ -41,6 +42,12 @@ def self_block(*, lite: bool, board: bool, presence: bool, openers: bool, alarms
         doing.append("He can also write to you by hand on the board.")
 
     # (without the second sentence he said the lite one can see his screen, 7 times of 7)
+    # he never says these himself, so asked about them he guessed: "still just a concept"
+    if tablet:
+        doing.append("The tablet on the workbench is your screen there.")
+    if whiteboard:
+        doing.append("You read his whiteboard through Dummy's camera.")
+
     takeover = ("When the workstation is off, a lite you takes over on the board. Unlike you, it can't see his screen or the "
                 "room, open apps, or move Dummy.") if board and lite_ready else ""
     lines = ["[You, right now]", " ".join(places), " ".join(doing), takeover,
@@ -61,4 +68,5 @@ def at_start(env, *, presence, printer, desk, mark: Path) -> str:
         lite=False, board=board, presence=remarks is not None,
         openers=remarks is not None and remarks.openers is not None,
         alarms=desk is not None and on("APPY_ALARMS"), printer=printer is not None,
-        claude=on("APPY_CLAUDE_WATCH"), handwriting=board, lite_ready=mark.exists())
+        claude=on("APPY_CLAUDE_WATCH"), handwriting=board, lite_ready=mark.exists(),
+        tablet=on("APPY_TABLET"), whiteboard=on("APPY_WHITEBOARD"))
