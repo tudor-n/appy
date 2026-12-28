@@ -1665,6 +1665,9 @@ _PRINT_QUESTION = re.compile(
     r"(?=.*\b(print|printer|printing)\b)"
     r"(?:.*\?\s*$|\s*(how|how's|hows|what|what's|whats|is|are|has|did|when|check|status|any)\b)",
     re.IGNORECASE)
+# "Which print are we talking about?" "the 3d printer bud": he answered "It's finished", made up
+_WHICH_PRINT = re.compile(r"\bprint(?:er|s)?\b[^.!?]*\?", re.I)
+_THE_PRINTER = re.compile(r"^\W*(?:(?:appy|on|the|my|3-?d|bambu|that|one)\b\W*)*(?:print|printer)\b(?:\W+\w+){0,2}\W*$", re.I)
 _PRINT_FOLLOW_UP = re.compile(
     r"^\s*(and\s+)?(check( it| again)?|now|still|done( yet)?|is it done( yet)?|finished( yet)?|"
     r"how long( left)?|progress)\W*$", re.IGNORECASE)
@@ -3024,7 +3027,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
                                                                        lambda words: False))):
         return music
     if _printer is not None and (_PRINT_QUESTION.search(text) or (
-            "printer_status" in recent_tools and _PRINT_FOLLOW_UP.match(text))):
+            "printer_status" in recent_tools and _PRINT_FOLLOW_UP.match(text)) or (
+            _WHICH_PRINT.search(last_reply) and _THE_PRINTER.match(text))):
         return ForcedCall("printer_status", {})
     if (looking := look_call(text, recent_tools)) or (looking := apps_call(text)):
         return looking

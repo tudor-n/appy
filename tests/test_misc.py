@@ -329,6 +329,13 @@ class ForcedCallTests(unittest.TestCase):
                          "what's the 3D printer printing right now?", "check the printer",
                          "how long left on the print", "hows the printer doing"]:
                 self.assertEqual(tools.forced_call(text, frozenset()).name, "printer_status", text)
+            # his answer to "which print?": said without a look, it was made up
+            which = "Which print are we talking about, the bracket or something else?"
+            for text in ("the 3d printer bud", "the print", "on the printer"):
+                self.assertEqual(tools.forced_call(text, frozenset(), last_reply=which).name, "printer_status", text)
+                self.assertIsNone(tools.forced_call(text, frozenset(), last_reply="Playing Hero."), text)
+            for text in ("the bracket", "never mind", "i'll print it later when i'm home"):
+                self.assertIsNone(tools.forced_call(text, frozenset(), last_reply=which), text)
             recent = frozenset({"printer_status"})
             for text in ["check", "and now?", "done yet?", "how long left?"]:
                 self.assertEqual(tools.forced_call(text, recent).name, "printer_status", text)
