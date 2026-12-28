@@ -26,7 +26,7 @@ TELL = "tell him about prints and Claude Code sessions"
 UNASKED = f"Without being asked, {SEE}, {START}, {DUE}, and {TELL}."
 WRITE = "He can also write to you by hand on the board."
 TABLET = "The tablet on the workbench is your screen there."
-READS = "You read his whiteboard through Dummy's camera."
+READS = "You read the marker whiteboard on the wall through Dummy's camera."
 TAKEOVER = ("When the workstation is off, a lite you takes over on the board. Unlike you, it can't see his screen or the room, "
             "open apps, or move Dummy.")
 END = "These are finished. Never call them plans. Don't list them unless he asks."

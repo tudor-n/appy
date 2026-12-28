@@ -46,7 +46,7 @@ def self_block(*, lite: bool, board: bool, presence: bool, openers: bool, alarms
     if tablet:
         doing.append("The tablet on the workbench is your screen there.")
     if whiteboard:
-        doing.append("You read his whiteboard through Dummy's camera.")
+        doing.append("You read the marker whiteboard on the wall through Dummy's camera.")
 
     takeover = ("When the workstation is off, a lite you takes over on the board. Unlike you, it can't see his screen or the "
                 "room, open apps, or move Dummy.") if board and lite_ready else ""
