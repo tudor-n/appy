@@ -5,6 +5,7 @@ use std::f64::consts::{PI, TAU};
 use gtk4::cairo::{Context, LineCap, Matrix};
 
 use crate::protocol::{AppyState, Expression};
+use crate::theme;
 
 /// The mascot is drawn in a SIZE x SIZE box, centred horizontally and sitting
 /// BOTTOM_PAD above the bottom of its drawing area. The headroom above is for
@@ -113,7 +114,8 @@ pub fn draw(cr: &Context, canvas_w: f64, canvas_h: f64, pose: &Pose) {
 fn draw_body(cr: &Context, w: f64, h: f64) {
     // Squircle body
     rounded_rect(cr, w * 0.10, h * 0.22, w * 0.80, h * 0.72, w * 0.24);
-    cr.set_source_rgba(BODY.0, BODY.1, BODY.2, BODY.3);
+    let (r, g, b) = theme::grey((BODY.0, BODY.1, BODY.2));
+    cr.set_source_rgba(r, g, b, BODY.3);
     let _ = cr.fill();
 
     // Blush-white leaf
@@ -121,7 +123,8 @@ fn draw_body(cr: &Context, w: f64, h: f64) {
     cr.curve_to(w * 0.52, h * 0.06, w * 0.58, h * 0.05, w * 0.67, h * 0.04);
     cr.curve_to(w * 0.66, h * 0.16, w * 0.60, h * 0.21, w * 0.50, h * 0.23);
     cr.close_path();
-    cr.set_source_rgba(251.0 / 255.0, 242.0 / 255.0, 242.0 / 255.0, 0.96);
+    let (r, g, b) = theme::grey((251.0 / 255.0, 242.0 / 255.0, 242.0 / 255.0));
+    cr.set_source_rgba(r, g, b, 0.96);
     let _ = cr.fill();
 }
 
@@ -365,14 +368,15 @@ fn draw_coaster(cr: &Context, w: f64, h: f64, cy: f64, t: f64) {
     let cx = w * 0.50;
     let radius = h * 0.13;
 
-    cr.set_source_rgba(INK.0, INK.1, INK.2, 0.16);
+    let (r, g, b) = theme::grey(INK);
+    cr.set_source_rgba(r, g, b, 0.16);
     cr.set_line_width((w * 0.02).max(1.2));
     cr.arc(cx, cy, radius, 0.0, TAU);
     let _ = cr.stroke();
 
     // Cairo measures angles from +x, clockwise on screen; ours start at the top
     let (start, end) = coaster_arc(t);
-    cr.set_source_rgba(INK.0, INK.1, INK.2, 0.85);
+    cr.set_source_rgba(r, g, b, 0.85);
     cr.set_line_width((w * 0.045).max(2.0));
     cr.set_line_cap(LineCap::Round);
     cr.arc(cx, cy, radius, start - PI / 2.0, end - PI / 2.0);
@@ -405,7 +409,8 @@ fn arc_eyes(cr: &Context, w: f64, h: f64, cy: f64, eyes: ArcEyes) {
 }
 
 fn set_ink(cr: &Context) {
-    cr.set_source_rgb(INK.0, INK.1, INK.2);
+    let (r, g, b) = theme::grey(INK);
+    cr.set_source_rgb(r, g, b);
 }
 
 fn rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
@@ -497,6 +502,9 @@ mod tests {
         let dir = std::env::var("APPY_FACES_DIR").expect("set APPY_FACES_DIR");
         std::fs::create_dir_all(&dir).unwrap();
         let (cw, ch, scale) = (120.0, 136.0, 3.0);
+        let light = std::env::var("APPY_FACES_LIGHT").is_ok();
+        theme::set_inverted(light);
+        while theme::step(1.0) {}
         let faces = [
             ("neutral", Expression::Neutral, 1.0),
             ("happy", Expression::Happy, 1.0),
@@ -519,8 +527,9 @@ mod tests {
                 wobble_y: 0.0,
                 blink_scale,
             };
-            // A dark desktop behind him, like the overlay usually has
-            cr.set_source_rgb(0.17, 0.18, 0.19);
+            // A dark desktop behind him, like the overlay usually has (or a white page)
+            let behind = if light { (0.97, 0.97, 0.97) } else { (0.17, 0.18, 0.19) };
+            cr.set_source_rgb(behind.0, behind.1, behind.2);
             let _ = cr.paint();
             draw(cr, cw, ch, &pose);
         };

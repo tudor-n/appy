@@ -109,7 +109,8 @@ pub fn format_temp(temp_c: f64) -> String {
     format!("{rounded:.0}°")
 }
 
-fn set_color(cr: &Context, (r, g, b): (f64, f64, f64)) {
+fn set_color(cr: &Context, color: (f64, f64, f64)) {
+    let (r, g, b) = crate::theme::grey(color);
     cr.set_source_rgb(r, g, b);
 }
 

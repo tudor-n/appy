@@ -127,6 +127,12 @@ impl Mode {
 pub enum BackendEvent {
     /// The mic heard the start of speech.
     Wake,
+    /// Whether what's behind Appy is light (theme.rs turns his colours over). None: not
+    /// measured yet, so say where he is (`ClientEvent::Placed`).
+    Backdrop {
+        #[serde(default)]
+        light: Option<bool>,
+    },
     /// What the user said. `is_final: false` is reserved for live partial transcripts.
     Transcript {
         text: String,
@@ -242,6 +248,7 @@ impl BackendEvent {
         matches!(
             self,
             BackendEvent::Effort { .. }
+                | BackendEvent::Backdrop { .. }
                 | BackendEvent::Context { .. }
                 | BackendEvent::Mode { .. }
                 | BackendEvent::Screenshots { .. }
@@ -625,6 +632,13 @@ pub enum ClientEvent {
     },
     /// The screenshots card's ✕ closed it.
     ScreenshotsClosed,
+    /// Where Appy is, once he has settled there: `body` and what else of his is up (`avoid`)
+    /// as [x, y, w, h] on output `monitor`. The brain looks how light it is around him.
+    Placed {
+        monitor: String,
+        body: [i32; 4],
+        avoid: Vec<[i32; 4]>,
+    },
 }
 
 impl ClientEvent {

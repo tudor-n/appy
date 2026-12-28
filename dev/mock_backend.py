@@ -21,6 +21,7 @@ refresh mid-drag). It
 prints every screenshot_* event and answers `screenshot_send` with `screenshot_sent`.
 MOCK_SHOTS=120 sends 120 items (the 7 images cycled); MOCK_SHOTS_FAIL=1 answers with an
 error; MOCK_SHOTS_SILENT=1 doesn't answer (the card says "Appy didn't answer").
+`--light` says the desktop behind him is light, so his colours turn over (theme.rs).
 MOCK_PORT picks the port (default 8001); pair it with the overlay's APPY_WS_URL.
 """
 import asyncio
@@ -544,6 +545,8 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.send_json({"type": "status", "state": "idle", "label": "idle"})
     history: List[Dict[str, str]] = []
     await ws.send_json(context_event(history))
+    if "--light" in sys.argv:
+        await ws.send_json({"type": "backdrop", "light": True})
     if "--demo" in sys.argv:
         await play_demo(ws, history)
     desk = MockDesk()

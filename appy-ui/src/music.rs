@@ -121,7 +121,8 @@ impl MusicCard {
 
 fn draw_glyph(cr: &Context, w: f64, h: f64, state: PlaybackState, repeat: bool) {
     let (cx, cy) = (w * 0.5, h * 0.5);
-    cr.set_source_rgb(INK.0, INK.1, INK.2);
+    let (r, g, b) = crate::theme::grey(INK);
+    cr.set_source_rgb(r, g, b);
     cr.set_line_cap(LineCap::Round);
     match state {
         PlaybackState::Playing => note(cr, cx, cy),
