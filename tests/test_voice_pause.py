@@ -328,6 +328,38 @@ class BrokenSoundTests(unittest.TestCase):
         self.assertEqual(self.states[-1], "silent")
 
 
+class LoadTests(unittest.TestCase):
+    def test_one_espeak_for_every_line(self):
+        # kokoro-onnx loads a new copy of it for each and never lets go: 6 MB a sentence, a gigabyte in 80 turns
+        tokenizer = mock.Mock(normalize_text=str.strip, vocab=set("abc"))
+        kokoro = mock.Mock(tokenizer=tokenizer)
+        kokoro.sess.get_providers.return_value = []
+        made, inside = [], []
+
+        class Espeak:
+            def __init__(self, lang, **_):
+                time.sleep(0.02)
+                made.append(lang)
+
+            def phonemize(self, lines):  # espeak is one set of globals: never two at once
+                inside.append(1)
+                self.most = max(getattr(self, "most", 0), len(inside))
+                time.sleep(0.005)
+                inside.pop()
+                most.append(self.most)
+                return lines
+        most = []
+        with mock.patch.object(voice, "Kokoro", return_value=kokoro), mock.patch.object(voice.ort, "preload_dlls"), \
+                mock.patch("phonemizer.backend.EspeakBackend", Espeak), mock.patch.dict("os.environ", ONNX_PROVIDER=""):
+            loaded = voice.Speaker._load()
+            threads = [threading.Thread(target=lambda: loaded.tokenizer.phonemize("abc", "en-us")) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(5)
+        self.assertEqual((made, len(most), max(most, default=0)), (["en-us"], 6, 1))
+
+
 class UpToTests(unittest.TestCase):
     def test_the_words_that_had_begun(self):
         self.assertEqual(up_to("The print is done in ten minutes.", 0.0), "")

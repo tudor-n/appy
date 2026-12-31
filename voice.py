@@ -10,6 +10,7 @@ import onnxruntime as ort
 import sounddevice as sd
 from kokoro_onnx import Kokoro
 
+from appy_voice.engine import quick_phonemes
 from status import SpeechActivity
 from speech_text import Spoken, speakable, up_to
 
@@ -107,6 +108,7 @@ class Speaker:
         model = os.getenv("KOKORO_MODEL", "kokoro-v1.0.onnx")
         voices = os.getenv("KOKORO_VOICES", "voices-v1.0.bin")
         kokoro = Kokoro(model, voices)
+        kokoro.tokenizer.phonemize = quick_phonemes(kokoro.tokenizer)
         warning = provider_warning(os.getenv("ONNX_PROVIDER"), kokoro.sess.get_providers())
         if warning:
             print(warning, flush=True)
