@@ -114,6 +114,23 @@ class HouseRouterTests(RouterCase):
                      "play that again", "play the last song again", "queue this"):
             self.assertIsNone(self.route(text), text)
 
+    def test_the_printer_and_figures_of_speech_start_no_song(self):
+        # each searched Spotify for those words and played what came up
+        for text in ("queue the print", "queue the next plate", "queue up another print", "play the recording",
+                     "play the timelapse from the print", "play back what I said", "play it by ear",
+                     "play a prank on Dummy"):
+            self.assertIsNone(self.route(text), text)
+        for text in ("queue Fingerprints by Eminem", "queue the printer by nobody", "play pranks by the band",
+                     "play the record by boygenius"):
+            self.assertEqual(self.name(text)[0], "play_music", text)
+
+    def test_a_huge_time_is_no_crash(self):
+        # nothing catches an error here: it ended the main loop, and Appy with it
+        tools.set_desk(object())
+        self.addCleanup(tools.set_desk, None)
+        self.assertEqual(tools.forced_call("remind me in 99999999999999 minutes to stretch", frozenset()),
+                         ForcedCall("desk_add", None))
+
     def test_the_right_ones_still_are(self):
         for text in ("how's the print?", "is the print done?", "how long left on the print?", "is the printer on?"):
             self.assertEqual(self.name(text), ("printer_status", None), text)

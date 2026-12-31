@@ -1963,6 +1963,8 @@ _POINTS_BACK = re.compile(r"play\s+(?:it|that|this|them|those|these)(?:\s+(?:one
                           r"play\s+the\s+(?:last|previous)\s+(?:song|track|one)\s+again|queue\s+(?:it|that|this)")
 # "play" that's about a game or a part, not a song
 _NOT_MUSIC = re.compile(
+    r"^queue\s+(?:up\s+)?(?:the|my|a|another)\s+(?:next\s+)?(?:print|plate|print\s+job)$|^play\s+back\b|"
+    r"^play\s+(?:the\s+(?:recording|time\s*-?\s*lapse)\b|it\s+by\s+ear$|a\s+prank\b)|"
     r"\bleds\b|\bled\s+(?:strip|lights?)\b|\blight\s+show\b|\btime\s*-?\s*lapse$|\bvideo$|"  # not Led Zeppelin
     r"\band\s+(?:then\s+)?(?:turn|switch|set|make|dim)\s|"  # a second request: the model does both
     r"\bgames?\b|\bwith\s+me\b|\bwith\s+you\b|\brole\b|\bpretend\b|devil'?s\s+advocate|\bchess\b|"
@@ -2629,8 +2631,11 @@ def reminder_call(text: str, now: datetime.datetime) -> ForcedCall | None:
         if day or part:
             return unsure
         # in real elapsed time: across a clock change "in 90 minutes" isn't 90 on the wall clock
-        later = now.astimezone() + datetime.timedelta(minutes=_minutes(durations[0].group(0)))
-        when = later.astimezone().replace(tzinfo=None)
+        try:
+            later = now.astimezone() + datetime.timedelta(minutes=_minutes(durations[0].group(0)))
+            when = later.astimezone().replace(tzinfo=None)
+        except (OverflowError, ValueError):  # past the year 9999
+            return unsure
     else:
         c = clocks[0]
         when = _clock_time(int(c["h"]), int(c["m"] or 0), c["ampm"], day, part, now)
