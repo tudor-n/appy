@@ -1564,6 +1564,7 @@ def main():
         reason = "error"
         raise
     finally:
+        speaker.cut()  # silent at once, not when everything below is done
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
         if handover:
             handover.bye()  # the board switches to its lite Appy at once
