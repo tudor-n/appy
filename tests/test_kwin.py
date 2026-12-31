@@ -2,8 +2,11 @@
 import json
 import shutil
 import subprocess
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from jeepney import DBusAddress, MessageType, new_method_call, new_method_return
 from jeepney.low_level import HeaderFields
@@ -78,6 +81,35 @@ class ServiceTests(unittest.TestCase):
         conn = FakeConn(replies={"RequestName": ("u", (3,))})  # EXISTS
         service = kwin.ActivityService(self.got.append, connect=lambda: conn)
         self.assertFalse(service.start())
+
+    def test_a_lost_connection_is_made_again(self):
+        # one error ended the thread, and he went on being told about the window from before it
+        class Bus(FakeConn):
+            def __init__(self, *script):
+                super().__init__(replies={"RequestName": ("u", (1,))})
+                self.script = list(script)
+
+            def receive(self, timeout=None):
+                step = self.script.pop(0) if self.script else TimeoutError()
+                if isinstance(step, Exception):
+                    if isinstance(step, TimeoutError):
+                        time.sleep(0.01)
+                    raise step
+                return step
+
+        got = threading.Event()
+        buses = [Bus(ConnectionResetError("gone")), OSError("no bus yet"), Bus(event_call(body=('{"kind": "hello"}',)))]
+
+        def connect():
+            bus = buses.pop(0)
+            if isinstance(bus, Exception):
+                raise bus
+            return bus
+        service = kwin.ActivityService(lambda event: got.set(), connect=connect)
+        with mock.patch.object(kwin, "RECONNECT_S", 0.01):
+            self.assertTrue(service.start())
+            self.assertTrue(got.wait(3))
+            service.stop()
 
     def test_no_bus_is_false(self):
         def broken():

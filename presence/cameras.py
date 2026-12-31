@@ -196,8 +196,11 @@ class BenchCamera:
     until that server stops)."""
 
     def __init__(self, device: str, fetch: Callable[[], tuple[int, bytes] | None] = fetch_dummy,
-                 open_capture: Callable = _open_cv, clock: Callable[[], float] = time.monotonic):
+                 open_capture: Callable = _open_cv, clock: Callable[[], float] = time.monotonic,
+                 locate: Callable[[], str | None] = lambda: None):
+        """`locate()`: where the camera is now; replugged, its /dev/videoN can be another one."""
         self._device, self._fetch, self._open, self._clock = device, fetch, open_capture, clock
+        self._locate = locate
         self._lock = threading.Lock()
         self.mode = "own"
         self._cap = None
@@ -280,6 +283,7 @@ class BenchCamera:
                 # or the camera was replugged): open it again, as the laptop camera does
                 if frame is None and self._clock() - self._opened_at >= REOPEN_S:
                     self._release()
+                    self._device = self._locate() or self._device
         if frame is not None:
             self._last_frame_at = self._clock()
         return frame
@@ -312,6 +316,8 @@ def bench_finder(sysfs: Path = SYSFS, env=os.environ) -> Callable[[], BenchCamer
         return None
 
     def find() -> BenchCamera | None:
-        device = find_cameras(sysfs, env).get("bench")
-        return BenchCamera(device) if device is not None else None
+        def locate() -> str | None:
+            return find_cameras(sysfs, env).get("bench")
+        device = locate()
+        return BenchCamera(device, locate=locate) if device is not None else None
     return find

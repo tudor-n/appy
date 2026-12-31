@@ -16,6 +16,8 @@ DEFAULT_BINARY = Path.home() / ".local" / "bin" / "spotifyd"
 DEFAULT_CACHE = Path.home() / ".cache" / "appy" / "spotifyd"
 DEVICE_NAME = "Appy"
 STOP_TIMEOUT_S = 3.0
+MAX_CACHE_BYTES = 3_000_000_000  # the songs it keeps: without a limit, 6 GB in the first month
+MAX_LOG_BYTES = 2_000_000  # a longer log is set aside (.1) at the next start
 # Where spotifyd's login waits for the browser; its default, 8000, is often taken
 OAUTH_PORT = 8897
 
@@ -62,6 +64,7 @@ class BackgroundPlayer:
             "--device-name", self.name, "--device-type", "computer",
             *self.output, "--bitrate", "320", "--volume-normalisation",
             "--disable-discovery", "--cache-path", str(self.cache),
+            "--max-cache-size", str(MAX_CACHE_BYTES),
         ]
 
     def _credentials(self) -> Path:
@@ -81,7 +84,13 @@ class BackgroundPlayer:
             return False
         self.cache.mkdir(parents=True, exist_ok=True)
         self._stop_leftover()
-        log = open(self.cache.parent / "spotifyd.log", "ab")
+        log_path = self.cache.parent / "spotifyd.log"
+        try:
+            if log_path.stat().st_size > MAX_LOG_BYTES:
+                log_path.replace(log_path.with_name("spotifyd.log.1"))
+        except OSError:
+            pass  # none yet
+        log = open(log_path, "ab")
         try:
             self._proc = self._popen(self.command(), stdout=log, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, preexec_fn=_die_with_parent)

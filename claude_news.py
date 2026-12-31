@@ -31,10 +31,12 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from claude_usage import SAME_WINDOW_S
+from clocks import since_boot
 
 SETTLE_S = 5.0       # a "needs you" waits this long first: answered by then, nothing's said
 MERGE_S = 3.0        # lines this close together are one
 MERGE_MAX_S = 15.0   # ...but nothing waits longer than this for the merging to stop
+RETRY_S = (60.0, 300.0, 900.0)  # between tries when the model couldn't say it (as printer_news)
 REPEAT_S = 600.0     # still waiting this long after it was said: once more
 # a shorter turn finishing isn't news. It was 60 s: 107 of December's 142 finishes were under 5 min,
 # the same line again and again; APPY_CLAUDE_FINISH_MIN (minutes) changes it
@@ -43,6 +45,7 @@ HELLO_WAIT_S = 10.0  # back in the room: the hello has this long to take the kep
 IN_FLIGHT_S = 120.0  # a queued line never reported back is free again after this
 BUSY_S = 120.0       # a turn that never ends stops blocking after this
 TICK_S = 0.5
+READ_EVERY_S = 5.0    # how often to look whether he has a finished session in front of him
 MAX_LINES = 5
 
 NEED_WORDS = {"permission_prompt": "needs his permission",
@@ -55,8 +58,8 @@ NEED_WORDS = {"permission_prompt": "needs his permission",
 class Item:
     kind: str                 # "needs" | "finished" | "hot"
     key: str                  # the session id, or "usage:<window>"
-    arrived: float            # monotonic
-    ready_at: float           # monotonic: not before this
+    arrived: float            # clocks.since_boot
+    ready_at: float           # the same: not before this
     project: str = ""
     branch: str = ""
     need: str = ""            # a NEED_WORDS key
@@ -69,6 +72,7 @@ class Item:
     pct: float = 0.0
     resets_at: int = 0
     away: bool = False        # came up while he was out
+    first: float | None = None  # a repeat: when it was said the first time (clock)
 
 
 def _name(item: Item) -> str:
@@ -78,8 +82,15 @@ def _name(item: Item) -> str:
     return name
 
 
-def _fact(item: Item, you: bool = True) -> str:
-    """One item as a clause: "Claude on appy-44 needs his permission"."""
+def _ago(item: Item, now: float | None) -> str:
+    minutes = 10 if now is None or item.first is None else max(10, round((now - item.first) / 60))
+    return ("ten minutes" if minutes < 15 else f"{minutes} min" if minutes < 90
+            else f"{round(minutes / 60)} h") + " ago"
+
+
+def _fact(item: Item, now: float | None = None) -> str:
+    """One item as a clause: "Claude on appy-44 needs his permission". `now`: the clock, for how
+    long ago a repeat is."""
     if item.kind == "hot":
         from claude_usage import WINDOW_WORDS, when_words
         what = WINDOW_WORDS.get(item.window, item.window)
@@ -92,14 +103,14 @@ def _fact(item: Item, you: bool = True) -> str:
         return f"{who} finished its turn ({item.minutes} min)"
     need = NEED_WORDS.get(item.need, "needs him")
     if item.repeat:
-        return f"{who} is still waiting: it {need}, since about ten minutes ago"
+        return f"{who} is still waiting: it {need}, since about {_ago(item, now)}"
     return f"{who} {need}"
 
 
-def claude_turn(items: list[Item]) -> str:
+def claude_turn(items: list[Item], now: float | None = None) -> str:
     """The self-started turn's prompt."""
     away = any(i.away for i in items)
-    facts = [_fact(i) for i in items[:MAX_LINES]]
+    facts = [_fact(i, now) for i in items[:MAX_LINES]]
     if len(items) > MAX_LINES:
         facts.append(f"and {len(items) - MAX_LINES} more")
     lead = ("Tudor just came back; while he was out: " if away else "Claude Code news for Tudor: ")
@@ -109,16 +120,16 @@ def claude_turn(items: list[Item]) -> str:
     return f"[claude] {lead}" + "; ".join(facts) + f". {how}{naming}; no question, no advice."
 
 
-def kept_line(items: list[Item]) -> str:
+def kept_line(items: list[Item], now: float | None = None) -> str:
     """The kept lines, for the hello ("Also tell him: …")."""
-    return "while he was out, " + "; ".join(_fact(i) for i in items[:MAX_LINES])
+    return "while he was out, " + "; ".join(_fact(i, now) for i in items[:MAX_LINES])
 
 
 class ClaudeNews:
     def __init__(self, queue: Callable[[str, str], None], mode: Callable[[], str],
                  present: Callable[[], bool], sessions, usage=None,
                  looking: Callable[[object], bool] = lambda s: False,
-                 clock: Callable[[], float] = time.monotonic, quiet_s: float = 5.0,
+                 clock: Callable[[], float] = since_boot, quiet_s: float = 5.0,
                  finish_min_s: float | None = None):
         self._finish_min_s = FINISH_MIN_S if finish_min_s is None else finish_min_s
         self._queue, self._mode, self._present = queue, mode, present
@@ -128,12 +139,15 @@ class ClaudeNews:
         self._pending: dict[str, Item] = {}
         self._kept: dict[str, Item] = {}
         self._in_flight: tuple[list[Item], float] | None = None
+        self._trying = False  # main is saying the queued line (recheck)
+        self._failed = 0      # lines in a row it tried and couldn't say
         self._hello: list[Item] = []
         self._hello_at = 0.0
         self._told: dict[str, dict] = {}  # sid -> {"since", "at", "repeated"}: a said "needs you"
         self._quiet_from: float | None = None
         self._busy_since: float | None = None
         self._here_since: float | None = None
+        self._read_at = 0.0
         self._stop = threading.Event()
 
     def start(self) -> None:
@@ -201,8 +215,23 @@ class ClaudeNews:
             return False
 
     # -- the loop ---------------------------------------------------------------------------------
+    def _drop_read(self, now: float) -> None:
+        """A finish held back (focus) that he has had in front of him since is no news."""
+        with self._lock:
+            if now - self._read_at < READ_EVERY_S:
+                return
+            self._read_at = now
+            held = [i for i in self._pending.values() if i.kind == "finished" and not i.away]
+        for item in held:  # outside the lock: reads files
+            row = self._sessions.get(item.key)
+            if row is not None and self._is_looking(row):
+                with self._lock:
+                    if self._pending.get(item.key) is item:
+                        del self._pending[item.key]
+
     def tick(self) -> None:
         now = self._clock()
+        self._drop_read(now)
         with self._lock:
             if not self._present():
                 for item in self._pending.values():
@@ -228,7 +257,7 @@ class ClaudeNews:
                 if not told["repeated"] and now - told["at"] >= REPEAT_S and sid not in self._pending:
                     told["repeated"] = True
                     self._pending[sid] = replace(told["item"], arrived=now, ready_at=now, repeat=True,
-                                                 away=False)
+                                                 away=False, first=told["at"])
             busy = self._busy_since is not None and now - self._busy_since < BUSY_S
             quiet = self._quiet_from is None or now - self._quiet_from >= self._quiet_s
             if self._in_flight or self._hello or busy or not quiet or not self._pending:
@@ -250,7 +279,7 @@ class ClaudeNews:
         items.sort(key=lambda i: ({"needs": 0, "hot": 1, "finished": 2}[i.kind], i.arrived))
         with self._lock:
             self._in_flight = (items, now)
-        self._queue("claude", claude_turn(items))
+        self._queue("claude", claude_turn(items, now))
 
     def _relevant(self, item: Item) -> bool:
         if item.kind == "hot":
@@ -278,15 +307,16 @@ class ClaudeNews:
             if self._in_flight is None or self._in_flight[1] != at:
                 return None
             self._in_flight = (items, at) if items else None
-        return claude_turn(items) if items else None
+            self._trying = bool(items)
+        return claude_turn(items, self._clock()) if items else None
 
-    def _put_back(self, items: list[Item], now: float) -> None:
+    def _put_back(self, items: list[Item], ready_at: float) -> None:
         """Caller holds the lock: a line that wasn't said. Needs-you, hot and the while-you-were-
         out summary come again; a plain finished line follows the stale rule (gone)."""
         for item in items:
             if item.kind == "finished" and not item.away:
                 continue
-            self._pending.setdefault(item.key, replace(item, ready_at=now))
+            self._pending.setdefault(item.key, replace(item, ready_at=ready_at))
 
     def turn_started(self) -> None:
         with self._lock:
@@ -302,14 +332,22 @@ class ClaudeNews:
             return bool(self._in_flight and any(i.kind == "hot" for i in self._in_flight[0]))
 
     def result(self, said: bool) -> None:
-        """What main.py did with the queued line: said, or dropped (he spoke meanwhile)."""
+        """What main.py did with the queued line: said, dropped (he spoke meanwhile), or tried and
+        failed (the model didn't answer): then it comes again after a pause, as each try shuts his ear."""
         now = self._clock()
         with self._lock:
             flight, self._in_flight = self._in_flight, None
+            tried, self._trying = self._trying, False
+            if said:
+                self._failed = 0
+            wait = 0.0
+            if tried and not said:
+                wait = RETRY_S[min(self._failed, len(RETRY_S) - 1)]
+                self._failed += 1
             if flight is None:
                 return
             if not said:
-                self._put_back(flight[0], now)
+                self._put_back(flight[0], now + wait)
                 return
             self._told_locked(flight[0], now)
         self._warned(flight[0])
@@ -340,7 +378,7 @@ class ClaudeNews:
             return None
         with self._lock:
             self._hello, self._hello_at = self._hello + kept, self._clock()
-        return kept_line(kept)
+        return kept_line(kept, self._clock())
 
     def hello_result(self, said: bool) -> None:
         now = self._clock()

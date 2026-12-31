@@ -14,6 +14,7 @@ import httpx
 
 import desk_names
 from claude_usage import MENTIONS as claude_usage_named
+from clocks import since_boot
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
 from taste import note as music_note
 from taste.playlists import _plain as plain_playlist_name
@@ -247,12 +248,12 @@ def _fetch_weather() -> dict:
     r.raise_for_status()
     data = r.json()
     _weather_cache["data"] = data
-    _weather_cache["ts"] = time.monotonic()
+    _weather_cache["ts"] = since_boot()
     return data
 
 
 def _weather_data() -> dict:
-    if _weather_cache["data"] and (time.monotonic() - _weather_cache["ts"] < CACHE_TTL):
+    if _weather_cache["data"] and (since_boot() - _weather_cache["ts"] < CACHE_TTL):
         return _weather_cache["data"]
     return _fetch_weather()
 
@@ -1866,6 +1867,32 @@ _DISLIKES = [
 ]
 _THE_SONG = rf"(?:(?:this|that)\s+(?:song|track|one)|{_SONG})"
 _IT = rf"(?:it|this|that|{_THE_SONG})"  # the song playing
+# "what's this song called?": which song is on, in any words. Only the whole message counts, or his
+# whole sentence for the hint (song_note). Live 31 Dec: "what's this song called?" and "the current
+# one" got neither, and he twice named the song he'd started himself, minutes and songs before
+_NOW = r"(?:right\s+now|rn|now|currently|at\s+the\s+moment|again|on\s+(?:spotify|riff|(?:your|the)\s+player))"
+_NOUN = r"(?:song|track|tune|music)"
+_THIS_SONG = rf"(?:this|that|the)\s+(?:current\s+)?{_NOUN}"
+_IS = r"(?:'?s|\s+is|\s+was)"
+_ON = r"(?:that(?:'?s|\s+is)\s+)?(?:currently\s+)?(?:playing|on)"
+_WHAT_SONG = (
+    rf"(?:(?:what|which){_IS}\s+(?:{_THIS_SONG}(?:\s+(?:called|named|{_ON}|(?:that\s+)?(?:you're"
+    rf"|we're)\s+playing))?"
+    rf"|(?:currently\s+|now\s+)?playing|(?:the\s+)?(?:name|title)\s+of\s+{_THIS_SONG}(?:\s+{_ON})?"
+    rf"|the\s+{_NOUN}'?s?\s+(?:name|title))"
+    rf"|(?:what|which)\s+{_NOUN}(?:{_IS}\s+(?:this|that|it|on|(?:currently\s+)?playing)|\s+(?:this"
+    rf"|it)\s+is)"
+    rf"|what\s+{_THIS_SONG}\s+is(?:\s+called)?"
+    rf"|what(?:\s+{_NOUN})?\s+(?:(?:are\s+we|am\s+i|we're|i'm)\s+(?:listening\s+to|hearing)|(?:are\s+you"
+    rf"|you're)\s+playing)"
+    rf"|(?:the\s+)?(?:name|title)\s+of\s+{_THIS_SONG}(?:\s+{_ON})?|(?:the\s+)?{_NOUN}\s+(?:name|title)"
+    rf"|(?:the\s+)?current\s+{_NOUN})"
+    rf"(?:\s+{_NOW})?")
+_THE_ONE_PLAYING = rf"the\s+(?:one|{_NOUN})\s+(?:that(?:'?s|\s+is)\s+)?(?:currently\s+)?playing(?:\s+{_NOW})?"
+_ASK_LEAD = (r"(?:(?:wait|hmm+|oh+|ah|um|uh|no|nah|yeah|nice|cool|man|bro|dude|sir|actually|but"
+             r"|i\s+(?:mean|meant|said))[,.!]*\s+)*"
+             r"(?:(?:please\s+)?(?:tell|remind)\s+me\s+|do\s+you\s+know\s+|(?:any|got\s+any)\s+idea\s+)?")
+_ASK_END = r"(?:,?\s+(?:h?appy|sir|boss|bro|man|dude|bud(?:dy)?|though))?"
 # (pattern, action, when): "running" = Riff open, "playing" = music playing right now
 _MUSIC_CONTROLS = [
     (re.compile(rf"pause(?:\s+(?:it|this|that|{_SONG}|the\s+music))?"), "pause", "running"),
@@ -1888,13 +1915,13 @@ _MUSIC_CONTROLS = [
                 r"louder|volume\s+up"), "volume_up", "running"),
     (re.compile(r"turn\s+(?:it|this|the\s+music|the\s+volume)\s+down|turn\s+down\s+the\s+(?:music|volume)|"
                 r"quieter|softer|volume\s+down"), "volume_down", "running"),
-    (re.compile(r"(?:what(?:'?s|\s+is)\s+(?:this\s+song|playing|the\s+song(?:\s+playing)?)|"
-                r"what\s+song\s+is\s+(?:this|playing)|who(?:'s|\s+is)\s+singing|"
-                r"what\s+are\s+we\s+listening\s+to)(?:\s+(?:right\s+now|rn|now))?|"
+    (re.compile(rf"{_ASK_LEAD}(?:{_WHAT_SONG}|{_THE_ONE_PLAYING}|who(?:'s|\s+is)\s+singing(?:\s+{_NOW})?){_ASK_END}|"
                 # the song before: the result names it too ("before")
-                r"what\s+was\s+(?:playing|that\s+song|the\s+(?:last|previous)\s+song)|"
+                r"what\s+was\s+(?:playing|that\s+song|the\s+(?:last|previous)\s+(?:song|track)|the\s+song\s+before)"
+                r"(?:\s+called)?(?:\s+(?:before(?:\s+(?:this|that|it))?|this|that)(?:\s+(?:one|song))?)?|"
                 r"what\s+song\s+was\s+(?:that|playing)"), "now_playing", "running"),
-    (re.compile(rf"(?:put\s+(?:it|this|that|(?:this\s+)?{_SONG})\s+on\s+repeat|repeat\s+(?:it|this|that|(?:this\s+)?{_SONG})|"
+    (re.compile(rf"(?:put\s+(?:it|this|that|(?:this\s+)?{_SONG})\s+on\s+repeat|repeat\s+(?:(?:this|that)\s+)?{_SONG}|"
+                # (not "repeat that": what Appy just said)
                 rf"loop\s+(?:it|this|that|(?:this\s+)?{_SONG}))"), "repeat_song", "running"),
     (re.compile(r"repeat\s+(?:the|this)\s+(?:playlist|album)|(?:put\s+)?(?:the\s+)?(?:playlist|album)\s+on\s+repeat"),
      "repeat_all", "running"),
@@ -1937,6 +1964,8 @@ _POINTS_BACK = re.compile(r"play\s+(?:it|that|this|them|those|these)(?:\s+(?:one
                           r"play\s+the\s+(?:last|previous)\s+(?:song|track|one)\s+again|queue\s+(?:it|that|this)")
 # "play" that's about a game or a part, not a song
 _NOT_MUSIC = re.compile(
+    r"^queue\s+(?:up\s+)?(?:the|my|a|another)\s+(?:next\s+)?(?:print|plate|print\s+job)$|^play\s+back\b|"
+    r"^play\s+(?:the\s+(?:recording|time\s*-?\s*lapse)\b|it\s+by\s+ear$|a\s+prank\b)|"
     r"\bleds\b|\bled\s+(?:strip|lights?)\b|\blight\s+show\b|\btime\s*-?\s*lapse$|\bvideo$|"  # not Led Zeppelin
     r"\band\s+(?:then\s+)?(?:turn|switch|set|make|dim)\s|"  # a second request: the model does both
     r"\bgames?\b|\bwith\s+me\b|\bwith\s+you\b|\brole\b|\bpretend\b|devil'?s\s+advocate|\bchess\b|"
@@ -2603,8 +2632,11 @@ def reminder_call(text: str, now: datetime.datetime) -> ForcedCall | None:
         if day or part:
             return unsure
         # in real elapsed time: across a clock change "in 90 minutes" isn't 90 on the wall clock
-        later = now.astimezone() + datetime.timedelta(minutes=_minutes(durations[0].group(0)))
-        when = later.astimezone().replace(tzinfo=None)
+        try:
+            later = now.astimezone() + datetime.timedelta(minutes=_minutes(durations[0].group(0)))
+            when = later.astimezone().replace(tzinfo=None)
+        except (OverflowError, ValueError):  # past the year 9999
+            return unsure
     else:
         c = clocks[0]
         when = _clock_time(int(c["h"]), int(c["m"] or 0), c["ampm"], day, part, now)
@@ -2985,7 +3017,7 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
-    if answered := yes_call(text):
+    if (answered := yes_call(text)) and _heard_question(last_reply):
         return answered
     if _SEND_AIMED.search(_said_for_now(text)):  # "...and put this on the smartboard": the model's
         return None
@@ -3057,26 +3089,52 @@ _SONG_REMARK = re.compile(
     re.IGNORECASE)
 # Forced, these act on the song playing or name it in their result
 MUSIC_CALLS = frozenset({"play_music", "music_control", "music_dislike", "music_playlist"})
+# A question whose answer is the song on, in more words than forced_call takes, and the short
+# answers that point at it ("the current one", "what about now?"): the hint is all these get
+_SONG_ASKED = re.compile(
+    rf"\b(?:{_WHAT_SONG}|{_THE_ONE_PLAYING})(?=\s*(?:[,.!?\u2026]|$|(?:h?appy|sir|bro|man|and|because"
+    rf"|cause)\b))"
+    rf"|\bwho(?:'?s|\s+is)\s+(?:{_THIS_SONG}|it)\s+by\b|\bwho(?:'?s|\s+is)\s+(?:the\s+(?:artist|singer"
+    rf"|band)|playing)\s*(?:{_NOW})?\W*$"
+    rf"|\bwho(?:\s+is|'s)?\s+(?:sings|singing|plays|playing)\s+(?:this|that|it|{_THIS_SONG})\b"
+    r"|\b(?:what|which)\s+(?:band|artist|singer|album)\s+(?:is|was)\s+(?:this|that|it)\b"
+    r"|\bwhat(?:'?s|\s+is)\s+(?:(?:this|that)(?:\s+one)?|it)\s+called(?=\s*(?:[,.!?\u2026]|$))"
+    r"|\bsame\s+song\b"
+    r"|\bwhat(?:'?s|\s+is)\s+(?:this|that)\s+you(?:'re\s+playing|\s+put\s+on)\b"
+    r"|\b(?:like|love|dig)\s+(?:this|it)[,.!]*\s+what(?:'?s|\s+is)\s+(?:this|it)\b"
+    rf"|^\W*{_ASK_LEAD}(?:(?:and|what\s+about|how\s+about)\s+)*(?:the\s+current(?:\s+one)?|this\s+one"
+    rf"|the\s+one\s+(?:that(?:'?s|\s+is)\s+)?on(?:\s+{_NOW})?"
+    rf"|(?:what|which)(?:'?s|\s+one(?:'?s|\s+is))\s+(?:this|on|it|the\s+title)(?:\s+(?:one|{_NOW}))?)\W*$"
+    r"|^\W*(?:and|(?:and\s+)?(?:what|how)\s+about)\s+(?:right\s+)?now\W*$"
+    r"|\bwhat(?:\s+song)?\s+(?:did|have)\s+you\s+(?:just\s+)?(?:put|got)\s+on\b|\bis\s+this\s+still\b",
+    re.IGNORECASE)
 
 
 def song_note(user_text: str, force: ForcedCall | None = None) -> str:
-    """The hint for a turn that talks about the song playing without naming it: its title and
-    artist, looked up now. "" for any other turn, with nothing playing, and when `force` is a
-    music tool. Given along rather than a forced music_control: it can only look, never change
-    the music. Agent.run_turn takes a hint out of the history again: the song goes stale."""
+    """The hint for a turn that talks about the song playing, or asks which it is, without naming
+    it: its title and artist, looked up now. "" for any other turn, and when `force` is a music
+    tool. With nothing playing: "" for a remark, and for a question that nothing is. Given along
+    rather than a forced music_control: it can only look, never change the music. Agent.run_turn
+    takes a hint out of the history again: the song goes stale."""
     if _dj is None or (force and force.name in MUSIC_CALLS):
         return ""
-    if not _SONG_REMARK.search(user_text.replace("\u2019", "'")):
+    text = user_text.replace("\u2019", "'")
+    asked = bool(_SONG_ASKED.search(text))
+    if not (asked or _SONG_REMARK.search(text)):
         return ""
     try:
         now = json.loads(_dj.music_control("now_playing"))
     except Exception as exc:  # never lets the music break a turn
         print(f"[music] couldn't look at the song playing: {type(exc).__name__}: {exc}", flush=True)
         return ""
-    if now.get("state") != "playing" or not now.get("title"):
+    if asked and "error" in now:
+        return (f"[Looked up for you: {now['error']} If he asks about the song that's on: nothing is, "
+                "so don't name an earlier one as if it were.]")
+    if now.get("state") != "playing" and not asked or not now.get("title"):
         return ""
     song = f"{now['title']} by {now['artist']}" if now.get("artist") else now["title"]
-    return (f"[Playing right now, looked up for you (Tudor didn't say it): {song}. If he means the song "
+    on = "Playing right now" if now.get("state") == "playing" else "On the player, paused"
+    return (f"[{on}, looked up for you (Tudor didn't say it): {song}. If he means the song "
             "that's on, it's this one, not an earlier one. A remark about it is no request: leave the "
             "music as it is unless he asks.]")
 
@@ -3439,6 +3497,7 @@ _YES_FILLER = re.compile(r"^(?:(?:please|pls|thanks|thank\s+you|bud|buddy|bro|ma
                          r"|yes|yeah|yep|sure)\b\W*)*$", re.I)
 
 
+_YEAH_RIGHT = re.compile(r"^\W*yeah\W+right\b\W*(?:(?:man|bro|dude|sir|h?appy)\W*)?$", re.I)
 _YES_I_DID = re.compile(r"^(?:i\s+(?:did|do|meant?)|it\s+(?:is|was)|that's\s+it)\b(?!\s+not\b)", re.I)
 _YES_VERB = re.compile(r"\b(open|close|delete|remove|make|create|add)\b", re.I)
 # The verbs a yes may repeat, by the first word of the action he was asked about
@@ -3459,7 +3518,7 @@ def says_yes(text: str, action: str | None = None) -> bool:
         # "of course I did, I'm not a panda"; never enough to delete something
         return not (action or "").startswith("delete") and bool(_YES_I_DID.match(rest)) \
             and not re.search(r"\b(?:but|wait|stop|don't)\b", rest, re.I)
-    if said.endswith("?"):  # "right now?", "yeah?"
+    if said.endswith("?") or _YEAH_RIGHT.match(said):  # "right now?", "yeah?"
         return False
     if any(verb.lower() not in _VERBS_FOR.get((action or "").split("_")[0], ()) for verb in _YES_VERB.findall(said)):
         return False
@@ -3485,8 +3544,18 @@ def _said_yes_to(tool: str, args: dict) -> bool:
 def _ask_first(tool: str, args: dict, question: str) -> str:
     """The tool's answer when Tudor must say yes first; his next message can (yes_call)."""
     global _asked
-    _asked = {"tool": tool, "args": dict(args), "at": time.monotonic()}
+    _asked = {"tool": tool, "args": dict(args), "at": time.monotonic(), "question": question}
     return json.dumps({"say": question, "note": NOTHING_DONE})
+
+
+def _heard_question(last_reply: str) -> bool:
+    """Whether what he heard last was that question, maybe in the model's words: a round that failed
+    never asked it, and his "ok" was to something else. "" (not known) counts as heard."""
+    if not last_reply or _yes_to["question"] in last_reply:
+        return True
+    names = " ".join(str(_yes_to["args"].get(k) or "") for k in ("project", "name", "move_to"))
+    return "?" in last_reply and not {*re.findall(r"[a-z0-9]+", names.lower())}.isdisjoint(
+        re.findall(r"[a-z0-9]+", last_reply.lower()))
 
 
 def forget_question() -> None:

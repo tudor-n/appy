@@ -2,11 +2,11 @@ import contextlib
 import datetime
 import io
 import json
-import time
 import unittest
 from unittest import mock
 
 import tools
+from clocks import since_boot
 from status import SpeechActivity, StatusTracker
 
 
@@ -241,7 +241,7 @@ FAKE_OPEN_METEO = {
 class WeatherToolTests(unittest.TestCase):
     def setUp(self):
         self._cache = dict(tools._weather_cache)
-        tools._weather_cache.update(data=FAKE_OPEN_METEO, ts=time.monotonic())
+        tools._weather_cache.update(data=FAKE_OPEN_METEO, ts=since_boot())
 
     def tearDown(self):
         tools._weather_cache.clear()
@@ -292,7 +292,7 @@ class WeatherClockTests(unittest.TestCase):
             def now(cls, tz=None):
                 return local.astimezone(tz) if tz else local.replace(tzinfo=None)
 
-        with mock.patch.dict(tools._weather_cache, data=self.data(**data), ts=time.monotonic()), \
+        with mock.patch.dict(tools._weather_cache, data=self.data(**data), ts=since_boot()), \
                 mock.patch.object(datetime, "datetime", Clock):
             return json.loads(tools.get_weather())
 
@@ -515,6 +515,10 @@ class MusicForcedCallTests(unittest.TestCase):
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(self.forced(text), expected)
+        # his own words again, please: it looped the song and said "It's on loop."
+        for text in ("repeat that", "Appy, can you repeat that?", "could you repeat that please", "can you repeat it?"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
         tools.set_dj(StateDJ("closed"))
         for text in cases:
             with self.subTest(closed=text):

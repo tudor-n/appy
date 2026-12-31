@@ -64,6 +64,37 @@ class NewsTests(unittest.TestCase):
         self.news.take_over(raw)
         self.assertEqual(self.news.untold(), [])
 
+    def test_a_start_kept_through_focus_is_old_news(self):
+        # said three hours later: "just started, about 2 h to go", and of a print he'd cancelled too
+        for state, wait, said in (("cancelled", 60, 0), ("printing", 60, 1), ("printing", 3600, 0)):
+            self.setUp()
+            self.addCleanup(self._tmp.cleanup)
+            self.mode, self.now = "focus", {"job": "J1", "state": "printing"}
+            self.news.event(STARTED)
+            self.run_for(wait)
+            self.now, self.mode = {"job": "J1", "state": state}, "banter"
+            self.run_for(10)
+            self.assertEqual(len(self.queued), said, (state, wait))
+
+    def test_a_line_the_model_couldnt_say_waits_before_the_next_try(self):
+        # the model's server down: every try shut the ear for 30 s, one after the other
+        self.news.event(FINISHED)
+        self.run_for(10)
+        self.news.recheck()  # main: about to say it
+        self.news.result(False)
+        self.run_for(50)
+        self.assertEqual(len(self.queued), 1)
+        self.run_for(20)
+        self.assertEqual(len(self.queued), 2)
+        self.news.recheck()
+        self.news.result(False)
+        self.run_for(280)
+        self.assertEqual(len(self.queued), 2)
+        self.run_for(30)
+        self.news.result(False)  # dropped, he spoke: that's no failure
+        self.run_for(10)
+        self.assertEqual(len(self.queued), 4)
+
     def test_the_same_pause_again_at_once_waits_and_is_said_once_more_if_it_lasts(self):
         self.now = {"job": "J1", "state": "paused"}
         self.news.event(PAUSED)

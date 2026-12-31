@@ -57,7 +57,19 @@ class BackgroundPlayerTests(unittest.TestCase):
             str(self.binary), "--no-daemon", "--use-mpris", "--device-name", "Appy",
             "--device-type", "computer", "--backend", "pulseaudio", "--bitrate", "320",
             "--volume-normalisation", "--disable-discovery", "--cache-path", str(self.cache),
+            "--max-cache-size", "3000000000",
         ])
+
+    def test_a_long_log_is_set_aside_at_the_start(self):
+        # 11 MB in its first month, and nothing ever took any of it away
+        self.login()
+        log, old = self.dir / "spotifyd.log", self.dir / "spotifyd.log.1"
+        log.write_bytes(b"x" * 100)
+        self.player().start()
+        self.assertEqual((log.stat().st_size, old.exists()), (100, False))
+        log.write_bytes(b"x" * 3_000_000)
+        self.player().start()
+        self.assertEqual((log.stat().st_size, old.stat().st_size), (0, 3_000_000))
 
     def test_starts_when_installed_and_logged_in(self):
         self.login()

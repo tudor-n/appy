@@ -230,6 +230,25 @@ class BenchCameraTests(unittest.TestCase):
         self.assertEqual(len(self.opener.caps), 2)
         self.assertEqual(len(self.opener.open_now()), 1)
 
+    def test_replugged_under_another_number_it_is_found_again(self):
+        there, opened = ["/dev/video2"], []
+
+        def open_capture(device):
+            opened.append(device)
+            return self.opener(device)
+        self.opener.script = lambda: BRIGHT if opened[-1] == there[0] else None
+        self.cam = BenchCamera("/dev/video2", fetch=lambda: None, open_capture=open_capture, clock=self.clock,
+                               locate=lambda: there[0])
+        self.assertIsNotNone(self.cam.read())
+        there[0] = "/dev/video4"
+        for _ in range(3):
+            self.clock.t += REOPEN_S
+            frame = self.cam.read()
+        self.assertIsNotNone(frame)
+        there[0] = None  # not plugged in: the last one known, as before
+        self.clock.t += REOPEN_S
+        self.assertIsNone(self.cam.read())
+
     def test_a_good_capture_is_never_reopened(self):
         self.cam.poll()
         for _ in range(10):

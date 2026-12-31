@@ -748,6 +748,32 @@ class OpenersInRemarksTests(RemarksBase):
         self.stay("desk", 2000)
         self.assertEqual(self.kinds("event"), [])
 
+    def test_music_that_stopped_long_ago_isnt_mentioned(self):
+        self.no_openers()
+        self.r.music(True)
+        self.stay("desk", 100)
+        self.r.music(False)
+        self.mode = "focus"
+        self.stay("desk", 4 * 3600)
+        self.mode = "banter"
+        self.stay("desk", 1000)
+        self.assertEqual(self.kinds("event"), [])
+
+    def test_the_late_line_isnt_said_again_after_a_restart(self):
+        self.no_openers()
+        said, night = set(), ["2026-12-30"]
+        self.hour = 22
+        for _ in range(2):  # the second one is a fresh start, the same evening
+            self.r = self.make(self.r._t)
+            self.r.remember(lambda key: key not in said, said.add, night=lambda: night[0])
+            self.stay("desk", 100)
+        self.assertEqual(len(self.kinds("event")), 1)
+        night[0] = "2026-12-31"
+        self.r = self.make(self.r._t)
+        self.r.remember(lambda key: key not in said, said.add, night=lambda: night[0])
+        self.stay("desk", 100)
+        self.assertEqual(len(self.kinds("event")), 2)
+
     def test_late_event_once_after_21_and_once_after_midnight(self):
         self.no_openers()
         self.hour = 20

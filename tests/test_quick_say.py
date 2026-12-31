@@ -48,6 +48,12 @@ class HidesFailureTests(unittest.TestCase):
     def test_which_replies_hide_it(self):
         for reply in ("It's already on the smartboard, sir.", "Done.", "Sent it over.", "I've added that."):
             self.assertTrue(quick_say.hides_failure(reply), reply)
+        for reply in ("Lamp's off.", "LEDs are on.", "The lights are off now, sir.", "I turned it off.", "I added it.",
+                      "I just sent it.", "Reminder set for five.", "Your reminder is set.", "Turning it off now."):
+            self.assertTrue(quick_say.hides_failure(reply), reply)
+        for reply in ("I turned to the strip and got silence, nothing.",
+                      "Setting that up needs the printer.", "The printer's asleep.", "Your desk is unreachable."):
+            self.assertFalse(quick_say.hides_failure(reply), reply)
         for reply in ("I couldn't send it.", "That didn't work, sir.", "Which board did you mean?",
                       "It's not on the smartboard yet.", "The strip isn't answering."):
             self.assertFalse(quick_say.hides_failure(reply), reply)

@@ -214,6 +214,29 @@ class YesTests(unittest.TestCase):
         self.assertIsNone(tools._yes_to)
 
 
+class NeverAskedTests(unittest.TestCase):
+    """The model says the question when it has said something before the call. If that second round
+    fails he hears an apology, and his "ok" to it deleted the project."""
+
+    def call(self, said, last_reply):
+        tools._ask_first("desk", {"action": "delete_project", "project": "led-strip"},
+                         "Delete the whole LED strip project, with everything in it?")
+        tools.new_turn(said)
+        self.addCleanup(tools.new_turn, "x")
+        return tools.forced_call(said, frozenset(), last_reply=last_reply)
+
+    def test_only_a_question_he_was_asked_gets_a_yes(self):
+        for heard in ("Delete the whole LED strip project, with everything in it?", "You want the LED strip one gone, sir?"):
+            self.assertEqual(self.call("yes", heard).name, "desk", heard)
+        for heard in ("What's next, sir?", "That's done.", "I'll sort out the LED strip project."):
+            self.assertIsNone(self.call("ok", heard), heard)
+
+    def test_yeah_right_is_no_yes(self):
+        for text in ("yeah right", "Yeah, right.", "yeah right man"):
+            self.assertFalse(tools.says_yes(text, "delete_project"), text)
+        self.assertTrue(tools.says_yes("right, yeah", "delete_project"))
+
+
 class WorkedLatelyTests(unittest.TestCase):
     def setUp(self):
         tools._worked.clear()

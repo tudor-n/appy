@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -24,6 +24,8 @@ POLL_S = 30.0
 DATE_ONLY_HOUR = 9
 # The first run ever (no store yet): reminders older than this are taken as already told
 FIRST_RUN_S = 3600.0
+# A reminder the model couldn't say is tried again after this long: each try shuts his ear for a while
+RETRY_S = (60.0, 120.0, 300.0)
 STORE = Path.home() / ".local" / "share" / "appy" / "alarms.json"
 
 
@@ -86,6 +88,8 @@ class Alarms:
         self._first_run = not self._store.exists()
         self._fired = self._load()
         self._queued: list[dict[str, str]] = []  # batches queued, not said yet (oldest first)
+        # tried and not said: id -> (its remind time, how often, not again before)
+        self._failed: dict[str, tuple[str, int, datetime]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -136,6 +140,8 @@ class Alarms:
                 if self._first_run and (now - at).total_seconds() > self._first_run_s:
                     old[key] = remind
                     continue
+                if key in self._failed and self._failed[key][0] == remind and now < self._failed[key][2]:
+                    continue
                 due.append(item)
             self._first_run = False
             # what's no longer on the agenda (ticked off, deleted) is forgotten
@@ -153,7 +159,9 @@ class Alarms:
 
     def result(self, said: bool) -> None:
         """main.py: the oldest queued alarm turn was said (with a reply), or not (an LLM error,
-        or he left before it came up): not said, it's due again at the next poll."""
+        or he left before it came up): not said, it's due again, after an error with a pause (each
+        try shuts his ear until the model is given up on)."""
+        here = self._is_present()  # gone: it wasn't tried
         with self._lock:
             if not self._queued:
                 return
@@ -161,6 +169,12 @@ class Alarms:
             if said:
                 self._fired.update(batch)
                 self._save()
+            for key, remind in batch.items():
+                was, tries, _ = self._failed.pop(key, ("", 0, None))
+                if not said and here:
+                    tries = tries if was == remind else 0
+                    wait = timedelta(seconds=RETRY_S[min(tries, len(RETRY_S) - 1)])
+                    self._failed[key] = (remind, tries + 1, self._clock() + wait)
 
     def export(self) -> dict[str, str]:
         """What fired (id -> its remind time), for the other Appy (handover.py)."""

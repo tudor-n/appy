@@ -32,7 +32,8 @@ One ear for Appy, Dummy and fifi; `hearing.py` knows nothing of robots or routin
 `dj.py` wires them into the music tools.
 The auto-DJ's songs never reach the conversation: `tools.song_note` looks the song up for a turn
 that talks about the one playing without naming it, as that turn's `hint` (`main.py` and `lite.py`).
-It only looks. A remark it missed goes in `tests/test_song_note.py`'s `ABOUT_IT` first.
+"What's this song called?" as his whole message forces the look-up (`_WHAT_SONG`, in `_MUSIC_CONTROLS`); a looser question or a short answer ("the current one") gets the hint (`_SONG_ASKED`), also that nothing is on.
+It only looks. A remark it missed goes in `tests/test_song_note.py`'s `ABOUT_IT` first, a question in `ASKED` or `POINTED`.
 
 ## Claims without a call
 
@@ -90,6 +91,8 @@ Whiteboard capture (`whiteboard/`): `frames.py` (Dummy's full frame, else Appy's
 ## Presence
 
 Where Tudor is in the room (`presence/`): `cameras.py` (finding the laptop and workbench cameras, sharing the workbench one with Dummy), `models.py` (YOLO person detector, YuNet/SFace faces), `tracker.py` (who is who across frames), `places.py` (desk, workbench, corner, out), `hub.py` (what Appy asks; a blind camera means "in the room"), `watcher.py` (the camera loop), `turns.py` (hello, bye, remark and break turns), `byes.py` (the ready-made bye lines), `remarks.py` (when a place remark or break nudge is due), `openers.py` (when Appy starts a conversation, and which kind), `topics.py` (what about: settled lines are left out, except as a moment; `Answered`: a topic he answered rests 30 days, `GreetingSeeds.rest`, for the greetings too), `state.py` (what's on, for a remark's offer), `scene.py` (the hallway and furniture the detector takes for people), `setup.py` (`appy --setup-presence`). Tests never open a real camera.
+
+What counts hours (how long he was away, once in half an hour, since when a session waits) reads `clocks.since_boot`: `time.monotonic` stands still while the laptop sleeps.
 
 ## Screen sight
 

@@ -143,6 +143,13 @@ fi
 if running; then
     die "Appy already seems to be running (port 8001 or 8002 is in use)"
 fi
+# The ports only open some seconds in: until then this lock says so. Held by the launcher alone
+# (9>&- below), so nothing that outlives it keeps the next start out
+mkdir -p "$LOG_DIR"
+if command -v flock >/dev/null; then
+    exec 9>"$LOG_DIR/appy.lock"
+    flock -n 9 || die "Appy is already starting or running"
+fi
 
 [[ -x "$UI_BIN" ]] || die "overlay binary not found at $UI_BIN (run without --no-build)"
 
@@ -176,10 +183,10 @@ trap 'exit 130' INT TERM
 # going to this script only, which then shuts the jobs down in order.
 set -m
 
-"$UI_BIN" >"$UI_LOG" 2>&1 &
+"$UI_BIN" >"$UI_LOG" 2>&1 9>&- &
 ui_pid=$!
 
-"$PYTHON" main.py &
+"$PYTHON" main.py 9>&- &
 brain_pid=$!
 
 echo "appy: running (brain pid $brain_pid, overlay pid $ui_pid). Overlay log: $UI_LOG"
