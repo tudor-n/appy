@@ -685,7 +685,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(src.count("over_him.release_user()"), 5)  # those four, and on_audio
         for ending in src.split("over_him.turn_over()")[:-1]:
             self.assertIn("over_him.release_user()", ending[ending.rindex("ear.resume(grace="):])
-        self.assertEqual(src.count("over_him.settled(count)"), 1)
+        self.assertEqual(src.count("over_him.settled(count)"), 2)  # taken off the queue, or a hush
 
 
 class ForwarderTests(unittest.TestCase):

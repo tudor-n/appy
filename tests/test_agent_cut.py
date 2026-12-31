@@ -46,7 +46,8 @@ class CutTurnTests(unittest.TestCase):
 
     def talk_over(self, verdict=HIM, line="Wait, what about tomorrow?"):
         self.over.over_him(1)
-        self.over.heard(1, line, lambda: verdict, lambda: self.queued.append(line))
+        self.over.heard(1, line, lambda: verdict,
+                        lambda verdict: self.queued.append(line) if verdict != HUSH else None)
 
     def after(self, samples, **kwargs):
         self.stream.when(self.stream.total + samples, lambda: self.talk_over(**kwargs))

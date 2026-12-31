@@ -36,13 +36,13 @@ _HUSH = "|".join((
     r"stop(?: (?:it|that|there|talking))?", r"sh+", r"hush", r"(?:be )?quiet", r"silence",
     r"shut (?:up|it)", r"zip it", r"freeze", r"halt",
     r"(?:that's |that is )?enough", r"that'll do", r"(?:ok|okay)(?: (?:ok|okay))+", r"never ?mind",
-    r"(?:wait|hold on|hang on)(?: a (?:second|sec|minute|moment))?", r"one (?:second|sec|moment)",
+    r"hold it", r"(?:wait|hold on|hang on)(?: a (?:second|sec|minute|moment))?", r"one (?:second|sec|moment)",
 ))
 # What may stand around it: Appy's name (as the ear hears it too) and small words. Not "yes": that
 # may answer something he was asking
 _SMALL = "|".join((
     r"appy|appie|apy|happy|abby|everyone|everybody|sir|man|dude|buddy|mate",
-    r"hey|oh|ok|okay|alright|all right|right|no|please|now|just|already|thanks|thank you",
+    r"hey|oh|whoa|woah|all of you|ok|okay|alright|all right|right|no|please|now|just|already|thanks|thank you",
 ))
 _ONLY_HUSH = re.compile(rf"(?:(?:{_SMALL}) )*(?:{_HUSH}) (?:(?:{_HUSH}|{_SMALL}) )*")
 
@@ -155,22 +155,23 @@ class TalkedOver:
             self._settle(utterance)
             self._go_on_if_free()
 
-    def heard(self, utterance: int, line: str, judge: Callable[[], str], queue_it: Callable[[], None]) -> None:
-        """A line from the ear: `queue_it()` unless it's a hush. `judge()` says who it's for (HIM, HUSH
-        or OTHERS), asked only if it was said over him."""
+    def heard(self, utterance: int, line: str, judge: Callable[[], str],
+              take: Callable[[str | None], None]) -> None:
+        """A line from the ear. `judge()` says who it's for (HIM, HUSH or OTHERS), asked only if it was
+        said over him, and `take(verdict)` puts it on the queue (or not, a hush); None: it wasn't."""
         with self._lock:
             over = utterance in self._waiting
-        verdict = OTHERS
+        verdict = None
         if over:
             try:
                 verdict = judge()
             except Exception as e:  # the line isn't lost, and he goes on
+                verdict = OTHERS
                 print(f"[talked over] judging {line!r} failed: {type(e).__name__}: {e}", flush=True)
         with self._lock:  # queued under it: the main loop can't start that turn before this is done
             self._settle(utterance)
-            if verdict != HUSH:
-                queue_it()
-            if verdict == OTHERS:
+            take(verdict)
+            if verdict in (None, OTHERS):
                 self._go_on_if_free()
             elif self._running and not self.cut.is_set():
                 self._cut_off(line if verdict == HUSH else "")

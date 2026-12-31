@@ -48,7 +48,7 @@ class SourceTests(unittest.TestCase):
                 self.assertFalse(main.self_started_is_stale(source, now - waited, 0.0, now), source)
         self.assertFalse(main.self_started_is_stale("alarm", now - 9999, now, now))  # never lost
         src = inspect.getsource(main.main)
-        block = src[src.index("            if source in SELF_STARTED:\n"):src.index("                turn_started()\n                redo_said")]
+        block = src[src.index("            if source in SELF_STARTED:\n"):src.index("                redo_said, redo_tool")]
         self.assertLess(block.index("held_back("), block.index("self_started_is_stale("))
         self.assertNotIn("if source in NEVER_STALE:", block)
 

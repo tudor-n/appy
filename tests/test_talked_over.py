@@ -211,7 +211,8 @@ class Rig:
         return cut
 
     def hear(self, utterance, verdict, line="x"):
-        self.over.heard(utterance, line, lambda: verdict, lambda: self.queued.append(line))
+        self.over.heard(utterance, line, lambda: verdict,
+                        lambda verdict: self.queued.append(line) if verdict != HUSH else None)
 
 
 class TalkedOverTests(unittest.TestCase):
@@ -223,8 +224,8 @@ class TalkedOverTests(unittest.TestCase):
         rig.start("one two three four", "five six", pause_at=1500)
         self.assertEqual(rig.shown[-1], "listening")
         cut_when_queued = []
-        rig.over.heard(1, "x", lambda: HIM, lambda: cut_when_queued.append(rig.over.cut.is_set()))
-        self.assertEqual(cut_when_queued, [False])  # there before the turn's end looks for it
+        rig.over.heard(1, "x", lambda: HIM, lambda verdict: cut_when_queued.append((verdict, rig.over.cut.is_set())))
+        self.assertEqual(cut_when_queued, [(HIM, False)])  # there before the turn's end looks for it
         self.assertTrue(rig.end())
         self.assertLess(rig.stream.total, 1700)
         self.assertEqual(rig.shown, ["thinking", "speaking", "listening"])  # never idle
@@ -258,7 +259,7 @@ class TalkedOverTests(unittest.TestCase):
     def test_an_error_in_judging_loses_neither_the_line_nor_the_reply(self):
         rig = self.rig
         rig.start(pause_at=1500)
-        rig.over.heard(1, "x", lambda: 1 / 0, lambda: rig.queued.append("x"))
+        rig.over.heard(1, "x", lambda: 1 / 0, lambda verdict: rig.queued.append("x"))
         self.assertFalse(rig.end())
         self.assertEqual(rig.queued, ["x"])
 
@@ -443,6 +444,82 @@ class TalkedOverTests(unittest.TestCase):
         self.assertFalse(rig.end())
         self.assertFalse(rig.speaker._held)
         self.assertEqual(rig.shown[-1], "idle")
+
+
+class WhoForTests(unittest.TestCase):
+    """main.who_for: a line said over him, sorted before its turn comes."""
+
+    def who_for(self, line, mode="banter", music="ok"):
+        import main
+        from robots.router import Router
+        return main.who_for(line, music, Router(lambda: mode).peek)
+
+    def test_his_line_a_hush_or_neither(self):
+        for line, verdict in (("What's the weather?", HIM), ("Appy, stop.", HUSH), ("Whoa, stop!", HUSH),
+                              ("Hold it.", HUSH), ("Appy.", HIM), ("Dummy, stop!", OTHERS), ("Stop moving.", OTHERS),
+                              ("Stop the music.", HIM), ("Yes, do that.", HIM)):
+            self.assertEqual(self.who_for(line), verdict, line)
+
+    def test_a_lyric_isnt_his(self):
+        self.assertEqual(self.who_for("Stop.", music="drop"), OTHERS)
+        self.assertEqual(self.who_for("Baby, come back.", music="drop"), OTHERS)
+
+    def test_in_focus_a_line_for_a_robot_isnt_his(self):
+        self.assertEqual(self.who_for("Dummy, wave.", mode="focus"), OTHERS)
+        self.assertEqual(self.who_for("Appy, what's next?", mode="focus"), HIM)
+        self.assertEqual(self.who_for("Shh.", mode="focus"), HUSH)
+
+
+class DropQueuedTests(unittest.TestCase):
+    def test_only_that_source(self):
+        import main
+        turns = queue.Queue()
+        for item in (("redo", "a"), ("voice", "b"), ("redo", "c"), ("alarm", "d")):
+            turns.put(item)
+        main.drop_queued(turns, "redo")
+        self.assertEqual([turns.get_nowait()[1] for _ in range(turns.qsize())], ["b", "d"])
+
+
+class WiringTests(unittest.TestCase):
+    """main.py's side, read from its source: main() can't run in a test."""
+
+    def setUp(self):
+        import inspect
+
+        import main
+        self.src = inspect.getsource(main.main)
+
+    def test_every_turn_can_be_talked_over(self):
+        src = self.src
+        self.assertEqual(src.count("talked_over.turn_started()"), 4)  # a ready line, bye, his own, Tudor's
+        self.assertEqual(src.count("talked_over.turn_over()"), 4)
+        for turn in src.split("talked_over.turn_started()")[1:]:
+            order = [turn.index(step) for step in ("ear.pause()", "speaker.wait()", "cut_off()",
+                                                   "over_him.turn_over()", "talked_over.turn_over()")]
+            self.assertEqual(order, sorted(order))
+        self.assertIn("talked_over.turn_over", src[src.index("def recover():"):src.index("def one_turn():")])
+
+    def test_the_ear_the_speaker_and_the_agent_are_told(self):
+        for line in ("speaker.on_held = talked_over.tick", "ear.on_nothing = talked_over.nothing",
+                     "ear.on_over_him = talked_over.over_him", "agent.cut = talked_over.cut",
+                     "talked_over.speech(ear.utterance)", "on_part=own_words.part", "quick=fall_silent"):
+            self.assertIn(line, self.src)
+
+    def test_one_switch_turns_it_off(self):
+        self.assertIn('fall_silent = os.getenv("APPY_FALL_SILENT", "1").strip() != "0"', self.src)
+        for line in ("        ear.on_over_him = ", "        agent.cut = "):
+            before = self.src[:self.src.index(line)].rstrip().splitlines()[-1]
+            self.assertIn("if fall_silent:", before)
+
+    def test_paused_the_music_stays_down(self):
+        audio = self.src[self.src.index("def on_audio("):self.src.index("speaker = Speaker(")]
+        self.assertIn('elif state != "paused":', audio)
+
+    def test_what_was_cut_off_isnt_told(self):
+        src = self.src
+        self.assertIn('told(speaker.said(), lead=1 if source == "presence" else 0)', src)
+        self.assertIn('elif source == "startup" and starts and heard is None', src)
+        self.assertIn('if heard is None and not his_next_waits(turn_queue, "presence")', src)
 
 
 if __name__ == "__main__":

@@ -793,7 +793,7 @@ class MainWiringSourceTests(unittest.TestCase):
         import main
         src = inspect.getsource(main.main)
         self.assertEqual(src.count("robots.turn_started(user_input, source"), 2)  # his turns, self-started
-        self.assertIn("robots.turn_done(agent.last_reply())", src)
+        self.assertIn("robots.turn_done(agent.last_reply()\n", src)
         self.assertIn("robots.hint(user_input, source)", src)
         self.assertIn("presence.on_place(robots.place_changed)", src)
         self.assertIn("robots.place = presence.place", src)
