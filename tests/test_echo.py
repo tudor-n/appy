@@ -868,6 +868,7 @@ class ForwarderTests(unittest.TestCase):
         his = "There are three things open on the rover, the dock"
         for text, want in [
                 (f"{his}. Okay, that's enough.", "Okay, that's enough."), (f"{his}... No, I meant the other project.", "No, I meant the other project."),
+                (f"{his}, the- No, I meant the other project.", "No, I meant the other project."),  # cut off in a word
                 ("Three things open on the rover. The wiring and the last test drive. What about the lamp?",
                  "What about the lamp?"),
                 ("Yes, sir. That's enough.",) * 2,  # too short to tell
