@@ -186,9 +186,10 @@ class TalkedOver:
             if verdict in (None, OTHERS):
                 self._go_on_if_free()
                 return
-            if verdict == HUSH and self._his and takes_back(line):
-                self.on_taken_back(self._his)
-                self._his = []
+            before = [u for u in self._his if u < utterance]
+            if verdict == HUSH and before and takes_back(line):
+                self.on_taken_back(before)
+                self._his = [u for u in self._his if u not in before]
                 if self.cut.is_set():
                     self.hush = line
             if self._running and not self.cut.is_set():

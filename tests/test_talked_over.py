@@ -479,6 +479,15 @@ class TalkedOverTests(unittest.TestCase):
                 rig.hear(4, HUSH, "Never mind.")
                 self.assertEqual(rig.withdrawn, [1] if taken_back else [])
 
+    def test_it_takes_back_only_what_was_said_before_it(self):
+        rig = Rig(self)
+        rig.start(pause_at=1000)
+        rig.over.speech(2)
+        rig.hear(2, HIM, "turn on the printer light")
+        rig.hear(1, HUSH, "Never mind.")  # said first, and longer with Whisper
+        self.assertTrue(rig.end())
+        self.assertEqual(rig.withdrawn, [])
+
     def test_and_just_after_that_turn(self):
         rig = Rig(self)
         rig.start(pause_at=1000)
