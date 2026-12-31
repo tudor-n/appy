@@ -289,9 +289,10 @@ def hearing_threading():
 class FakeWhose:
     """The judge's answers set by the test: sure a person talks after `sure_after` chunks of a line."""
 
-    def __init__(self, sure_after=None):
+    def __init__(self, sure_after=None, sees=()):
         self.sure_after, self.sure = sure_after, False
-        self.heard_, self.talking, self.restarts, self.chunks = [], [], 0, 0
+        self.sees = sees  # the chunks (from 1) in which it sees a person
+        self.heard_, self.labels, self.restarts, self.chunks = [], [], 0, 0
 
     def restart(self):
         self.restarts += 1
@@ -304,8 +305,14 @@ class FakeWhose:
         self.chunks += 1
         self.sure = self.sure or self.chunks == self.sure_after
 
+    @property
+    def person(self):
+        return len(self.heard_) in self.sees
+
+    talking = person
+
     def label(self, talking):
-        self.talking.append(talking)
+        self.labels.append(talking)
         return "tudor" if self.sure else "appy" if talking else "speakers"
 
 
@@ -667,7 +674,8 @@ class MicSwitchTests(unittest.TestCase):
         ear.open_while = lambda: True
         ear.on_over_him = lambda utterance: over.append(utterance)
         ear.turn_detector = SimpleNamespace(is_complete=lambda audio: (True, 0.9))
-        ear._recognize = lambda audio: "hello there"
+        self.audio = []
+        ear._recognize = lambda audio: self.audio.append(len(audio)) or "hello there"
         over, answers = [], iter(probs)
         ear.vad = lambda audio, rate: SimpleNamespace(item=lambda: next(answers))
         frames = np.tile(np.arange(1, channels + 1, dtype=np.float32), 512).tobytes()
@@ -710,7 +718,7 @@ class MicSwitchTests(unittest.TestCase):
         over, lines = self.judged(whose, line * 2)
         self.assertEqual(over, [1, 2])
         self.assertEqual(lines, ["tudor", "tudor"])
-        self.assertEqual(whose.talking, [True, True])
+        self.assertEqual(whose.labels, [True, True])
 
     def test_nobody_is_told_when_he_isnt_talking(self):
         over, lines = self.judged(FakeWhose(sure_after=5), [0.9] * 8 + [0.1] * 8, left_open=False)
@@ -719,6 +727,17 @@ class MicSwitchTests(unittest.TestCase):
     def test_a_line_of_the_speakers_says_so(self):
         over, lines = self.judged(FakeWhose(), [0.9] * 8 + [0.1] * 8)
         self.assertEqual((over, lines), ([], ["appy"]))
+
+    def test_a_line_the_voice_detector_misses_begins_on_the_detectors_word(self):
+        # live over a song: Tudor at full loudness, and the VAD said 0.1 all along
+        whose = FakeWhose(sees=range(4, 12))
+        over, lines = self.judged(whose, [0.1] * 24)
+        self.assertEqual(lines, ["appy"])
+        self.assertEqual(self.ear._utterance, 1)
+        self.assertEqual(self.audio, [(3 + 1 + 7 + 6) * 512])  # with what came just before it
+
+    def test_no_line_begins_on_nothing(self):
+        self.assertEqual(self.judged(FakeWhose(), [0.1] * 24), ([], []))
 
     def test_an_error_in_the_detector_costs_only_the_label(self):
         for broken in ("heard", "begin", "label", "restart"):

@@ -1,10 +1,12 @@
-"""Makes pretend takes for dev/whose_eval.py, until there are real ones (and to try what those lack).
+"""Makes pretend takes for dev/whose_eval.py, to try what the real ones lack.
 
     ONNX_PROVIDER=CPUExecutionProvider .venv/bin/python dev/whose_sim.py OUT_DIR [--seed 1]
 
 A room, the ReSpeaker's canceller and its suppression, imitated from the levels measured with a song on
 (docs/hearing-workaround.md). It plays and records nothing. **What does well here only works; whether it
-works on the real board, only a real take can say.** The voices are Kokoro's, the song is made here.
+works on the real board, only a real take can say.** Unlike here, the real right channel starts each of
+Appy's lines loud (-18 dB) and is down in the room's noise 2 s later, and the real left one is nearly
+silent for him. The voices are Kokoro's, the song is made here.
 
 OUT_DIR gets mic.wav, played.wav and events.json, as the guided recorder writes them, plus in the
 "tudor" events `voice_at`/`voice_until`: when the voice really was there.

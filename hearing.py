@@ -348,6 +348,11 @@ class Ear:
         except Exception as e:
             print(f"[hearing] on_over_him failed: {type(e).__name__}: {e}", flush=True)
 
+    def _sees_tudor(self) -> bool:
+        """Does the sound say he's talking, whatever the VAD says? Over a song that misses whole lines
+        of his, which Whisper reads well."""
+        return self.whose is not None and bool(self.whose.person if self.speaking else self.whose.talking)
+
     def _label_line(self):
         """Whose the utterance that just ended was, for its Heard."""
         for old in [u for u in list(self._labels) if u < self._utterance - 20]:
@@ -413,9 +418,10 @@ class Ear:
                 if self.speaking:
                     self._tell_over_him()
 
-                if speech_prob > 0.45:
+                seen = self._sees_tudor()
+                if speech_prob > 0.45 or seen:
                     if not self.speaking:
-                        speech_chunks += 1
+                        speech_chunks += 3 if seen else 1  # `seen` is over several chunks already
                         if speech_chunks >= 3:  # ~96ms sustained speech
                             self.speaking = True
                             silence_chunks = 0

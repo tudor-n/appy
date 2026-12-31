@@ -9,15 +9,21 @@ sound can, next to a recording of what was played (the reference). Every 32 ms, 
 - is the excess the reference anyway? The canceller loses it now and then, and then Appy is as loud as
   Tudor. But his pitch lines come through whatever the board's suppression does to the loudness: if
   the excess has the reference's lines, it's him;
-- is the excess a voice, with a pitch of its own? A knock or a cough isn't.
+- is the excess a voice, with a pitch of its own? A knock isn't. (A cough over
+  him can be: it's Tudor's.)
 
 A voice that is louder than the ceiling, and not the reference's, for long enough is a person: `sure`.
 At the end of a line, `label` says whose it was, or None when it can't tell: no reference, nothing
 learned yet, too short, or in between. A line of Tudor's lost is worse than an echo let through, so
 "it's the speakers'" needs the reference's lines in it, not just little excess.
 
-The left channel's loudness against the right's isn't used: over a song it's about the same for
-Tudor (-12 to -23 dB) as for the song (-19 to -22). Each channel has a ceiling of its own.
+Both channels are asked, each with a ceiling of its own. The right one (the canceller's own output,
+which Whisper gets) finds most of it: alone 49 of the 55 lines recorded on 31 Dec, the left one (echo
+and noise suppressed: nearly silent for the speakers, but for much of Tudor too) 24. The left's
+loudness against the right's isn't used: over a song it's about the same for Tudor as for the song.
+
+The canceller learns for some 15 s of sound after a start. Until then Appy is as loud as Tudor in both
+channels, and it takes more to be sure (`need_new`).
 
 `Whose` is the judge, numpy only; it runs in the ear's loop. `Reference` records what's played.
 Every number that decides something is in `Limits`; dev/whose_eval.py tries them on recordings.
@@ -54,7 +60,9 @@ RETRY_S = 2.0
 
 @dataclass(frozen=True)
 class Limits:
-    """Everything that decides. Set on pretend takes (dev/whose_sim.py): not yet on real ones."""
+    """Everything that decides. Set on two real recordings of Tudor over Appy and over a song, both of
+    31 Dec, in one room at one loudness; `trace`, `need_new` and `echo_person_chunks` with both at hand, the
+    others before the second was."""
     voice: float = 0.5  # the voice detector's answer, from which a chunk counts as a voice
     nobody: float = 0.3  # under this nobody talks, and the ceiling may be learned
     quiet_db: float = -62.0  # the reference's loudest band under this: nothing is playing
@@ -68,6 +76,8 @@ class Limits:
     margin_db: float = 3.0  # above the ceiling by less is no excess
     most_db: float = 12.0  # a band counts for no more than this
     # one chunk that's a person's
+    trace: float = 0.1  # the voice detector's answer: over a song it hardly notices Tudor, but it's 0 for
+    # the song alone
     excess_db: float = 1.5  # the mean over the bands
     like_reference: float = 0.3  # the excess's lines match the reference's by this or more: it's an echo
     pitch: float = 0.5  # how much it repeats, 0 to 1
@@ -75,9 +85,14 @@ class Limits:
     # a person, for sure: `need` of the last `span` chunks
     need: int = 6
     span: int = 9
+    # until this much was played (15 s) the canceller is still learning, and Appy comes through as
+    # loud as Tudor: a person takes more then
+    new_chunks: int = 470
+    need_new: int = 8
     # a line that's only the speakers'
     echo_like_reference: float = 0.33  # all of it matches by at least this
-    echo_person_chunks: int = 2  # with never more than this many of a person's in `span`
+    echo_person_chunks: int = 0  # with never more than this many of a person's in `span`: one that's his
+    # let through is text the word filter looks at, one of Tudor's dropped is gone
     least_chunks: int = 6  # of a voice; shorter is don't know
     known: float = 0.9  # this part of it with a reference and a ceiling
     # lining up
@@ -197,6 +212,8 @@ class Whose:
         self._persons: collections.deque = collections.deque(maxlen=self.limits.span)
         self._unlearned: collections.deque = collections.deque()
         self._since_voice = 0
+        self.person = False  # the last chunk was a person's
+        self.talking = False  # enough of the last ones were: also when no line has begun
 
     def begin(self) -> None:
         """A line begins: the last chunks count too, since the ear needs three to notice one."""
@@ -239,6 +256,7 @@ class Whose:
         self._lag = 3  # 48 ms, until it's known
         self._lag_sums = np.zeros((3, len(LAGS)))
         self._lag_seen = 0
+        self._played_chunks = 0  # with something playing
         self.aligned = False
 
     def _take_reference(self) -> None:
@@ -319,6 +337,12 @@ class Whose:
         return self._ceiling.level
 
     @property
+    def need(self) -> int:
+        """How many of the last `span` chunks must be a person's."""
+        limits = self.limits
+        return limits.need_new if self._played_chunks < limits.new_chunks else limits.need
+
+    @property
     def learned(self) -> bool:
         level = self._ceiling.level
         return level is not None and np.isfinite(level[0]).mean() >= 0.5
@@ -343,6 +367,7 @@ class Whose:
             reference = self._ref_bands[frame % KEPT]
             quiet = reference.max() < limits.quiet_db
             self._learn(chunk, reference, quiet)
+            self._played_chunks += not quiet
             known = quiet or self.aligned
             if known:
                 floor = self._floor(len(chunk.bands))
@@ -356,14 +381,15 @@ class Whose:
                 all_of_it = self._compare(chunk.lines, lines, self._heard_bins(chunk))
         self._recent.append(near)
         match = _matched(sum(self._recent))
-        if known and voice >= limits.voice and excess >= limits.excess_db:
+        if known and voice >= limits.trace and excess >= limits.excess_db:
             pitch = _repeats(chunk.power[loudest], above[loudest])
             person = match < limits.like_reference and pitch >= limits.pitch
         self.seen = (known, voice, excess, match, pitch, person)
+        self.person = person
         self._persons.append(person)
         self._most = max(self._most, sum(self._persons))
-        if sum(self._persons) >= limits.need:
-            self.sure = True
+        self.talking = sum(self._persons) >= self.need
+        self.sure = self.sure or self.talking
         if voice >= limits.voice:
             self._voiced += 1
             self._known += known

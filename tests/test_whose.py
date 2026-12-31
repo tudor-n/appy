@@ -9,7 +9,7 @@ import unittest
 
 import numpy as np
 
-from whose import CHUNK, RATE, Reference, Whose
+from whose import CHUNK, RATE, Limits, Reference, Whose
 
 
 def talk(seconds, seed, pitch=110.0):
@@ -113,6 +113,41 @@ class WhoseTests(unittest.TestCase):
             self.assertIsNotNone(sure, seed)
             self.assertLess(sure, 0.8, seed)
             self.assertEqual(scene.whose.label(talking=True), "tudor", seed)
+
+    def test_tudor_the_voice_detector_hardly_notices(self):
+        # live over a song it answers 0.1 or 0.2 to Tudor at full loudness, and 0 to the song
+        for voice, there in ((0.15, True), (0.0, False)):
+            scene = Scene().learn()
+            scene.whose.begin()
+            played = talk(3, 4)
+            sure = scene.run(played, room(played, -15), voice, own=talk(3, 60, pitch=150))
+            self.assertEqual(sure is not None, there, voice)
+
+    def test_it_takes_more_until_the_canceller_has_learned(self):
+        # live: Appy's first lines come through 10 dB louder than all later ones
+        limits = Limits()
+        for seconds, need in ((3, limits.need_new), (2 * limits.new_chunks * CHUNK / RATE, limits.need)):
+            scene = Scene()
+            played = talk(seconds, 1)
+            scene.run(played, room(played, -15), 0.1)
+            self.assertEqual(scene.whose.need, need)
+        scene.whose.lost()  # a new recording: maybe a board that was plugged in just now
+        scene.run(played := talk(1, 2), room(played, -15), 0.1)
+        self.assertEqual(scene.whose.need, limits.need_new)
+
+    def test_silence_teaches_the_canceller_nothing(self):
+        scene = Scene()
+        scene.run(silence(30), silence(30), 0.0)
+        scene.run(played := talk(1, 2), room(played, -15), 0.1)
+        self.assertEqual(scene.whose.need, Limits().need_new)
+
+    def test_talking_is_only_while_he_does(self):
+        scene = Scene().learn()
+        scene.whose.begin()
+        scene.run(silence(2), silence(2), 0.9, own=talk(2, 5))
+        scene.run(silence(1), silence(1), 0.0)
+        self.assertTrue(scene.whose.sure)
+        self.assertFalse(scene.whose.talking or scene.whose.person)
 
     def test_tudor_over_a_loud_rest_of_him(self):
         scene = Scene().learn()
