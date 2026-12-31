@@ -132,6 +132,7 @@ TALKING_S = 20.0  # speech started this recently and no turn yet: he's still tal
 # ...but not for ever: song lyrics start the ear too, so after this long it's said anyway
 # (still behind any turn of his that's queued)
 TALKING_WAIT_MAX_S = 60.0
+STALE_SOON_WAIT_S = SELF_STARTED_FRESH_S - 5  # ...or this, when waiting longer would only lose it
 
 
 def self_started_is_stale(source: str, queued_at: float, last_user_turn: float,
@@ -147,15 +148,23 @@ def self_started_is_stale(source: str, queued_at: float, last_user_turn: float,
 
 
 def self_started_waits(pending: list[str], talking_since: float | None, now: float,
-                       queued_at: float | None = None) -> bool:
-    """Whether a never-stale turn should wait (it's put back on the queue): a turn of his is
-    queued behind it, or he started talking and his turn isn't in yet (for at most
-    TALKING_WAIT_MAX_S after it was queued)."""
+                       queued_at: float | None = None, at_most: float = TALKING_WAIT_MAX_S) -> bool:
+    """Whether a turn Appy starts should wait (it's put back on the queue): a turn of his is
+    queued behind it, or he started talking and his turn isn't in yet (for `at_most` seconds
+    after it was queued)."""
     if any(source in ("voice", "text", "dummy_ear") for source in pending):  # Dummy's mic: his too
         return True
-    if queued_at is not None and now - queued_at > TALKING_WAIT_MAX_S:
+    if queued_at is not None and now - queued_at > at_most:
         return False
     return talking_since is not None and now - talking_since < TALKING_S
+
+
+def held_back(source: str, pending: list[str], talking_since: float | None, now: float,
+              queued_at: float) -> bool:
+    """self_started_waits for a turn from `source`, which mustn't go stale by waiting."""
+    lasts = not self_started_is_stale(source, queued_at, -math.inf, queued_at + TALKING_WAIT_MAX_S)
+    return self_started_waits(pending, talking_since, now, queued_at,
+                              TALKING_WAIT_MAX_S if lasts or source in NEVER_STALE else STALE_SOON_WAIT_S)
 
 
 def says_quit(text: str, source: str, focus: bool, his_turn: bool = False) -> bool:
@@ -1140,22 +1149,17 @@ def main():
                 continue
             if source in SELF_STARTED:
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
-                if source in NEVER_STALE:
-                    with turn_queue.mutex:
-                        pending = [item[0] for item in turn_queue.queue]
-                    if self_started_waits(pending, talking["since"], time.monotonic(), queued_at):
-                        # behind his turn: back on the queue in a second, its time kept
-                        later = threading.Timer(1.0, turn_queue.put,
-                                                args=((source, user_input, queued_at),))
-                        later.daemon = True
-                        later.start()
-                        continue
-                if source == "redo":  # he's saying something, maybe the same thing again: his turn does it
-                    with turn_queue.mutex:
-                        pending = [item[0] for item in turn_queue.queue]
-                    if self_started_waits(pending, talking["since"], time.monotonic()):
+                with turn_queue.mutex:
+                    pending = [item[0] for item in turn_queue.queue]
+                if held_back(source, pending, talking["since"], time.monotonic(), queued_at):
+                    if source == "redo":  # maybe he's saying the same thing again: his turn does it
                         print("[redo] dropped: he's talking")
                         continue
+                    # behind his turn: back on the queue in a second, its time kept
+                    later = threading.Timer(1.0, turn_queue.put, args=((source, user_input, queued_at),))
+                    later.daemon = True
+                    later.start()
+                    continue
                 if source not in NEVER_STALE and self_started_is_stale(
                         source, queued_at, turn_times["user"], time.monotonic()):
                     print(f"[{source}] dropped: Tudor spoke meanwhile, or it waited too long")
