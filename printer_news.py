@@ -96,6 +96,7 @@ class PrinterNews:
             self._kept.pop(event.job, None)
             self._pending.pop(event.job, None)
             self._pending[event.job] = event
+            self._failed, self._retry_at = 0, -math.inf  # an older line's pause isn't this one's
             self._seen[event.job], self._seen_at[event.job] = self._clock(), self._wall()
             at, reason = self._pause_said.get(event.job, (-REMIND_S, None))
             self._not_before.pop(event.job, None)
@@ -226,15 +227,16 @@ class PrinterNews:
         with self._lock:
             self._quiet_from, self._busy_since = self._clock(), None
 
-    def result(self, said: bool) -> None:
-        """What main.py did with the last queued printer line: said, or dropped (he spoke)."""
+    def result(self, said: bool, cut: bool = False) -> None:
+        """What main.py did with the last queued printer line: said, or dropped (he spoke). `cut`: he
+        talked over it, which is no failure either."""
         with self._lock:
             flight, self._in_flight = self._in_flight, None
             also, self._also = self._also, []
             tried, self._trying = self._trying, False
             if said:
                 self._failed = 0
-            elif tried:
+            elif tried and not cut:
                 self._retry_at = self._clock() + RETRY_S[min(self._failed, len(RETRY_S) - 1)]
                 self._failed += 1
             if flight is None:

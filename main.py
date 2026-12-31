@@ -956,7 +956,7 @@ def main():
             name, args, result, tools.turn_text(), tools.current_mode())
     if os.getenv("APPY_MEANWHILE", "1") != "0":  # "Let me look." while a slow tool runs
         agent.meanwhile = quick_say.meanwhile
-    # "Playing it." with no call behind it: judged after the turn, and only logged for now
+    # "Playing it." with no call behind it: judged after the turn, logged, and done after all (redo)
     if os.getenv("APPY_CLAIM_CHECK", "1") != "0":
         agent.on_no_call = ClaimCheck.build(client, model, agent.tools, log)
         if os.getenv("APPY_CLAIM_REDO", "1") != "0":
@@ -1386,7 +1386,7 @@ def main():
                     if source in REMARK_LIKE:  # with his line: a yes to it does what it offered
                         presence.remark_result(said, agent.last_reply() if said else "")
                     elif source == "printer" and news:
-                        news.result(said)
+                        news.result(said, cut=heard is not None)
                     elif source == "presence" and news:
                         news.hello_result(said)
                     elif source == "alarm" and alarms:  # not said: due again (review)
@@ -1531,6 +1531,8 @@ def main():
                     effort=effort_state["value"],
                     force=force,
                 )
+                if not agent.last_turn_ok:
+                    tools.forget_question()  # rolled back, and he heard an apology instead
                 if agent.last_turn_ok:  # a failed one was rolled back: his next try counts
                     presence.turn_answered(source, agent.last_turn_tools | ({force.name} if force else set()),
                                            turn_times["user"] if said_at is None else said_at)

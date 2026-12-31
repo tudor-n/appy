@@ -95,6 +95,26 @@ class NewsTests(unittest.TestCase):
         self.run_for(10)
         self.assertEqual(len(self.queued), 4)
 
+    def test_new_news_doesnt_wait_for_an_older_lines_next_try(self):
+        # a finish that failed three times held back the next print's failure for 15 minutes
+        self.news.event(FINISHED)
+        for _ in range(3):
+            self.run_for(1000)
+            self.news.recheck()
+            self.news.result(False)
+        said = len(self.queued)
+        self.news.event(Event("failed", "J2", "plate", 0, "out of filament"))
+        self.run_for(60)
+        self.assertEqual(len(self.queued), said + 1)
+
+    def test_a_line_he_talked_over_is_no_failure(self):
+        self.news.event(FINISHED)
+        self.run_for(10)
+        self.news.recheck()
+        self.news.result(False, cut=True)
+        self.run_for(20)
+        self.assertEqual(len(self.queued), 2)
+
     def test_the_same_pause_again_at_once_waits_and_is_said_once_more_if_it_lasts(self):
         self.now = {"job": "J1", "state": "paused"}
         self.news.event(PAUSED)
