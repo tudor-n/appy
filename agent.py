@@ -387,6 +387,7 @@ class Agent:
         """What cut_short needs to know of the turn: where it begins in the history, what it answers,
         and whether what it tells of was done in code (record_said)."""
         self._turn_at, self._turn_text, self._in_code = at, user_text, in_code
+        self._owes = False  # its message asks for something of an earlier one too (CUT_UNANSWERED)
         self._acts = True  # its tools really run (run_turn's act)
         self._stopped = False  # the model was stopped before its reply was whole
         self._shown: list[str] = []  # the bubbles of it
@@ -694,6 +695,7 @@ class Agent:
         if notes:
             parts.append(f"[Memory changed since your last reply: {' | '.join(notes)}]")
         parts.extend(asides)
+        self._owes = any(CUT_THEN in aside for aside in asides)
         if attached_block:
             parts.append(attached_block)
         content = "\n\n".join(parts + [user_text] + ([hint] if hint else []))
@@ -1074,7 +1076,7 @@ class Agent:
         return result, "".join(said)
 
     def _quick_line(self, call: dict, result: str) -> str | None:
-        if self.quick_say is None:
+        if self.quick_say is None or self._owes:  # the model has more to answer than this call
             return None
         try:
             return self.quick_say(call["name"], call["arguments"], result)

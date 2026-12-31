@@ -215,6 +215,19 @@ class CutTurnTests(unittest.TestCase):
         self.talk_over()
         return iter([text_chunk("Shall I skip it?")])
 
+    def test_an_ask_he_still_owes_isnt_lost_to_a_line_made_in_code(self):
+        self.agent.quick_say = lambda name, args, result: "Lamp's on."
+        self.client.responder = lambda kwargs: self.cut_now()
+        self.turn(text="what's the weather tomorrow")
+        self.client.responder = None
+        lamp = [tool_chunk(0, "c1", "lamp", "{}")]
+        self.turn(lamp, [text_chunk("Lamp's on, and it'll be sunny.")], text="turn the lamp on")
+        asked = [m["content"] for m in self.client.calls[-1]["messages"] if m["role"] == "user"][-1]
+        self.assertIn("what's the weather tomorrow", asked)
+        self.assertEqual(self.bubbles()[-1], "Lamp's on, and it'll be sunny.")
+        self.turn(lamp, text="and off again")  # nothing owed: said in code
+        self.assertEqual(self.bubbles()[-1], "Lamp's on.")
+
     def test_the_answer_after_a_tool_is_cut_off(self, history=("Let me check that.", "It is sunny")):
         def answer():
             self.after(2500)
