@@ -577,6 +577,51 @@ class MicSwitchTests(unittest.TestCase):
         self.run_ear()
         self.assertTrue(self.procs[0].terminated)
 
+    def hung_pactl(self):
+        """Every pactl call hangs until its timeout; without one it would hang for good."""
+        import subprocess
+        asked = []
+
+        def hang(cmd, **kwargs):
+            asked.append(cmd[1])
+            if not kwargs.get("timeout"):
+                self.ear.running = False
+                raise AssertionError(f"{cmd[:2]} has no timeout: he'd be deaf")
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        import hearing
+        hearing.subprocess.run = hearing.subprocess.check_output = hang  # patched in setUp, put back after
+        return asked
+
+    def test_a_hung_pactl_doesnt_make_him_deaf(self):
+        asked = self.hung_pactl()
+        self.run_ear()
+        self.assertEqual(asked, ["set-source-mute"])
+        self.assertEqual(len(self.samples), 4)
+
+    def test_nor_does_one_on_a_headset(self):
+        asked = self.hung_pactl()
+        self.sources = "90\tbluez_input.7D_DB\tPipeWire\ts16le 1ch 16000Hz\tIDLE"
+        self.run_ear()
+        self.assertEqual(asked, ["set-source-mute", "list"])
+        self.assertEqual(len(self.samples), 4)
+
+    def test_nor_leaving_one(self):
+        asked = self.hung_pactl()
+        self.ear._bt_card = "bluez_card.7D_DB"
+        self.run_ear()
+        self.assertEqual(asked, ["set-card-profile", "set-source-mute"])
+        self.assertEqual(len(self.samples), 4)
+        self.assertIsNone(self.ear._bt_card)
+
+    def test_a_headset_whose_switch_hung_still_gets_its_sound_back(self):
+        import subprocess
+        from unittest import mock
+
+        import hearing
+        hearing.subprocess.check_output = lambda cmd, **kwargs: "7\tbluez_card.7D_DB\tmodule-bluez5-device.c"
+        hearing.subprocess.run = mock.Mock(side_effect=subprocess.TimeoutExpired("pactl", 5))
+        self.assertEqual(self.ear._set_bt_profile("headset-head-unit"), "bluez_card.7D_DB")
+
     def test_whisper_failing_three_times_is_no_ear(self):
         import numpy as np
         from types import SimpleNamespace

@@ -30,6 +30,7 @@ MIC_CHECK_S = 2.0  # how often to look for a mic that has gone or come back
 MIC_RETRY_S = 1.0  # wait before reopening when parec ends
 MIC_ALIVE_S = 2.0  # audio this recent means the mic is working
 MIC_STALL_S = 5.0  # no audio for this long: the stream is stuck, reopen it
+PACTL_TIMEOUT_S = 5  # a pactl that hangs mustn't leave him deaf
 RIGHT = 1  # the channel of the ReSpeaker that Whisper reads best (docs/hearing-workaround.md)
 ASR_FAILS = 3  # this many failed transcriptions in a row: he's as good as deaf
 
@@ -135,6 +136,14 @@ def parec_cmd(mic_device: str | None, channels: int = 1) -> list[str]:
     return cmd
 
 
+def _pactl(*args: str) -> None:
+    """Change a sound setting; one that can't be changed isn't worth his hearing."""
+    try:
+        subprocess.run(["pactl", *args], stderr=subprocess.DEVNULL, timeout=PACTL_TIMEOUT_S)
+    except Exception as e:
+        print(f"[hearing] pactl {args[0]} didn't work: {type(e).__name__}", flush=True)
+
+
 def mic_channel() -> int:
     """MIC_CHANNEL: which of the ReSpeaker's channels to use, 0 (left) or 1 (right, the default).
     Over music the board leaves too little of Tudor's voice in the left one."""
@@ -218,14 +227,12 @@ class Ear:
     def _set_bt_profile(self, profile: str) -> str | None:
         """Flip connected Bluetooth card to HFP or back to A2DP."""
         try:
-            out = subprocess.check_output(["pactl", "list", "cards", "short"], text=True)
+            out = subprocess.check_output(["pactl", "list", "cards", "short"], text=True,
+                                          timeout=PACTL_TIMEOUT_S)
             for line in out.splitlines():
                 if "bluez_card." in line:
                     card = line.split()[1]
-                    subprocess.run(
-                        ["pactl", "set-card-profile", card, profile],
-                        stderr=subprocess.DEVNULL,
-                    )
+                    _pactl("set-card-profile", card, profile)
                     return card
         except Exception:
             pass
@@ -244,10 +251,7 @@ class Ear:
 
     def _restore_bt_profile(self):
         if self._bt_card:
-            subprocess.run(
-                ["pactl", "set-card-profile", self._bt_card, "a2dp-sink"],
-                stderr=subprocess.DEVNULL,
-            )
+            _pactl("set-card-profile", self._bt_card, "a2dp-sink")
             self._bt_card = None
 
     def on_respeaker(self) -> bool:
@@ -369,10 +373,7 @@ class Ear:
         if current.kind != "bluetooth":
             self._restore_bt_profile()  # moved off the headset: give it its sound back
         if device:
-            subprocess.run(
-                ["pactl", "set-source-mute", device, "0"],
-                stderr=subprocess.DEVNULL,
-            )
+            _pactl("set-source-mute", device, "0")
 
         channel = mic_channel()
         chunk_bytes = CHUNK_SIZE * 4 * current.channels  # 512 float32 samples a channel
