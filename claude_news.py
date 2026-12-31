@@ -31,6 +31,7 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from claude_usage import SAME_WINDOW_S
+from clocks import since_boot
 
 SETTLE_S = 5.0       # a "needs you" waits this long first: answered by then, nothing's said
 MERGE_S = 3.0        # lines this close together are one
@@ -57,8 +58,8 @@ NEED_WORDS = {"permission_prompt": "needs his permission",
 class Item:
     kind: str                 # "needs" | "finished" | "hot"
     key: str                  # the session id, or "usage:<window>"
-    arrived: float            # monotonic
-    ready_at: float           # monotonic: not before this
+    arrived: float            # clocks.since_boot
+    ready_at: float           # the same: not before this
     project: str = ""
     branch: str = ""
     need: str = ""            # a NEED_WORDS key
@@ -128,7 +129,7 @@ class ClaudeNews:
     def __init__(self, queue: Callable[[str, str], None], mode: Callable[[], str],
                  present: Callable[[], bool], sessions, usage=None,
                  looking: Callable[[object], bool] = lambda s: False,
-                 clock: Callable[[], float] = time.monotonic, quiet_s: float = 5.0,
+                 clock: Callable[[], float] = since_boot, quiet_s: float = 5.0,
                  finish_min_s: float | None = None):
         self._finish_min_s = FINISH_MIN_S if finish_min_s is None else finish_min_s
         self._queue, self._mode, self._present = queue, mode, present

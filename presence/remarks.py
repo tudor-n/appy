@@ -42,6 +42,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable
 
+from clocks import asleep
+
 ROOM = ("desk", "workbench", "corner", "doorway")
 SPOTS = ("desk", "workbench", "corner")  # the places a remark can be about
 
@@ -125,6 +127,7 @@ def is_accept(text: str) -> bool:
 # He's had enough: nothing unasked but a break or a real event for HUSH_S
 MUSIC_NEWS_S = 1800.0  # music that stopped longer ago than this isn't remarked on
 HUSH_S = 3600.0
+SLEPT_S = 600.0  # the laptop slept this long: he's been away from it
 BACK_FRESH_S = 120.0  # at the desk longer than this, "back at the desk" is old news
 _HUSH = re.compile(r"\b(shut up|be quiet|stop (talking|bothering me|bugging me|nagging)|leave me alone"
                    r"|quit (talking|nagging|bugging me)|you'?re (being )?annoying|you talk too much"
@@ -237,6 +240,7 @@ class Remarks:
         self._screen_err: str | None = None     # the last failure reading it (logged once)
         self._on_result = on_result  # told what became of each due line, and the line
         self._lock = threading.Lock()
+        self._slept = asleep()                 # how long the laptop had slept at the last tick
         self._place: str | None = None
         self._since = 0.0
         self._arriving = True                  # the next place to settle is where he arrived
@@ -278,6 +282,9 @@ class Remarks:
     def tick(self, place: str) -> None:
         with self._lock:
             now = self._clock()
+            before, self._slept = self._slept, asleep()
+            if self._slept - before >= SLEPT_S:
+                self._woke(now)
             if self.screen is not None:  # a stretch only counts time at the desk (4.5 PR 5)
                 try:
                     self.screen.where(place, now)
@@ -316,6 +323,15 @@ class Remarks:
                       if due[0] == "back" else f"[presence] event due: {due[3]}"
                       if due[0] == "event" else f"[presence] {due[0]} due: {due[1]}")
             self._on_due(*due)
+
+    def _woke(self, now: float) -> None:
+        """The laptop slept for a while with him in the room: as if he comes in now. No "break after
+        an hour" with the night in between, and nothing about last night's music."""
+        self._room_since, self._on_break, self._arriving, self._since = None, False, True, now
+        self._forget_trip()
+        self._music_on, self._music_stopped_at = False, None
+        if self.openers is not None:
+            self.openers.left()
 
     def _trip(self, place: str, now: float) -> None:
         """He moved: keep track of the trip away from the desk."""

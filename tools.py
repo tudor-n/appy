@@ -14,6 +14,7 @@ import httpx
 
 import desk_names
 from claude_usage import MENTIONS as claude_usage_named
+from clocks import since_boot
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
 from taste import note as music_note
 from taste.playlists import _plain as plain_playlist_name
@@ -247,12 +248,12 @@ def _fetch_weather() -> dict:
     r.raise_for_status()
     data = r.json()
     _weather_cache["data"] = data
-    _weather_cache["ts"] = time.monotonic()
+    _weather_cache["ts"] = since_boot()
     return data
 
 
 def _weather_data() -> dict:
-    if _weather_cache["data"] and (time.monotonic() - _weather_cache["ts"] < CACHE_TTL):
+    if _weather_cache["data"] and (since_boot() - _weather_cache["ts"] < CACHE_TTL):
         return _weather_cache["data"]
     return _fetch_weather()
 
