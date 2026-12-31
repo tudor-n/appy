@@ -268,11 +268,16 @@ def who_for(line: str, music: str, peek, heard_at: float | None = None, began: f
         "turn", "listen") else talked_over_pkg.OTHERS
 
 
-def drop_queued(turn_queue: queue.Queue, source: str) -> None:
+def drop_queued(turn_queue: queue.Queue, source: str, which=lambda item: True) -> None:
     with turn_queue.mutex:
-        kept = [item for item in turn_queue.queue if item[0] != source]
+        kept = [item for item in turn_queue.queue if item[0] != source or not which(item)]
         turn_queue.queue.clear()
         turn_queue.queue.extend(kept)
+
+
+def take_back(turn_queue: queue.Queue, utterances: list[int]) -> None:
+    """Tudor said a line to him, and then "never mind": it isn't answered. A robot's stop always goes."""
+    drop_queued(turn_queue, "voice", lambda item: item[3] in utterances and not stop_target(item[1]))
 
 
 def each(*steps) -> None:
@@ -679,13 +684,14 @@ def main():
         status.interrupted()
         ui.wake()
 
-    def on_hushed():
+    def on_hushed(line: str):
         if not over_him.talking():  # nobody has started talking since
             on_speech_discarded()
 
     talked_over = talked_over_pkg.TalkedOver(
         speaker, lambda: ear.speaking, on_pause=on_paused, on_carry_on=status.carry_on,
-        on_cut=status.cut_off, on_hushed=on_hushed, on_lost=over_him.settled)
+        on_cut=status.cut_off, on_hushed=on_hushed, on_lost=over_him.settled,
+        on_taken_back=lambda utterances: take_back(turn_queue, utterances))
     speaker.on_held = talked_over.tick
     ear.on_nothing = talked_over.nothing
     if fall_silent:

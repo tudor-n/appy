@@ -165,7 +165,7 @@ class Rig:
 
     def __init__(self, case, words="one two three four"):
         quietly(case)
-        self.shown, self.lost, self.hushes = [], [], 0
+        self.shown, self.lost, self.hushes, self.withdrawn = [], [], 0, []
         self.status = StatusTracker(self.shown.append)
         self.stream = FakeStream()
         self.kokoro = FakeKokoro()
@@ -174,7 +174,8 @@ class Rig:
         self.now, self.talking, self.queued = 100.0, False, []
         self.over = TalkedOver(self.speaker, lambda: self.talking, on_pause=self.paused,
                                on_carry_on=self.status.carry_on, on_cut=self.status.cut_off,
-                               on_hushed=self.hushed, on_lost=self.lost.append, clock=lambda: self.now)
+                               on_hushed=self.hushed, on_lost=self.lost.append,
+                               on_taken_back=self.withdrawn.extend, clock=lambda: self.now)
         self.speaker.on_held = self.over.tick
         self.words = words
 
@@ -182,7 +183,7 @@ class Rig:
         self.status.interrupted()
         self.shown.append("listening")
 
-    def hushed(self):
+    def hushed(self, line):
         self.hushes += 1
         self.status.speech_discarded()
 
@@ -444,6 +445,34 @@ class TalkedOverTests(unittest.TestCase):
         rig.start()
         self.assertFalse(rig.end())
 
+    def test_never_mind_takes_back_the_line_he_was_cut_off_by(self):
+        for hush, taken_back in (("Never mind.", True), ("Appy, stop.", True), ("Shut up.", True),
+                                 ("Wait.", False), ("Okay, okay.", False), ("Freeze!", False)):
+            with self.subTest(hush=hush):
+                rig = Rig(self)
+                rig.start(pause_at=1000)
+                rig.hear(1, HIM, "turn on the printer light")
+                rig.over.speech(2)  # a tool of the first turn still runs
+                rig.hear(2, HUSH, hush)
+                rig.hear(3, None, "said before he spoke")
+                self.assertTrue(rig.end())
+                self.assertEqual(rig.withdrawn, [1] if taken_back else [])
+                self.assertEqual(rig.over.hush, hush if taken_back else "")
+                self.assertEqual(rig.hushes, int(taken_back))
+                rig.start()  # the next turn's own line isn't this one's to take back
+                rig.end()
+                rig.hear(4, HUSH, "Never mind.")
+                self.assertEqual(rig.withdrawn, [1] if taken_back else [])
+
+    def test_and_just_after_that_turn(self):
+        rig = Rig(self)
+        rig.start(pause_at=1000)
+        rig.hear(1, HIM, "turn on the printer light")
+        rig.over.speech(2)
+        rig.end()
+        rig.hear(2, HUSH, "Never mind.")
+        self.assertEqual(rig.withdrawn, [1])
+
     def test_every_order_of_events_ends_with_nobody_paused(self):
         # a storm of signals, lines and noises from several threads, over many short turns
         rig = self.rig
@@ -503,7 +532,7 @@ class MusicTests(unittest.TestCase):
                 self.over_him.release_user()
         rig.speaker._activity._on_change = on_audio
         rig.over.on_pause = lambda: (self.ducker.hold("user"), rig.paused())
-        rig.over.on_hushed = lambda: None if self.over_him.talking() else self.ducker.release("user")
+        rig.over.on_hushed = lambda line: None if self.over_him.talking() else self.ducker.release("user")
         rig.over.on_lost = self.over_him.settled
 
     def holds(self):
@@ -597,6 +626,15 @@ class DropQueuedTests(unittest.TestCase):
             turns.put(item)
         main.drop_queued(turns, "redo")
         self.assertEqual([turns.get_nowait()[1] for _ in range(turns.qsize())], ["b", "d"])
+
+    def test_the_lines_he_took_back_but_never_a_robots_stop(self):
+        import main
+        turns = queue.Queue()
+        for item in (("voice", "lamp on", None, 3), ("voice", "Dummy, stop!", None, 4), ("voice", "and?", None, 5),
+                     ("text", "typed", 1.0), ("voice", "hello", None, 2)):
+            turns.put(item)
+        main.take_back(turns, [3, 4, 5])
+        self.assertEqual([turns.get_nowait()[1] for _ in range(turns.qsize())], ["Dummy, stop!", "typed", "hello"])
 
 
 class WiringTests(unittest.TestCase):

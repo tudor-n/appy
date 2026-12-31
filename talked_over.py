@@ -6,6 +6,7 @@ stops mid-word. When that utterance has been transcribed and sorted, it's one of
 - HIM, a line for him: the rest of his reply is dropped (`cut`, which the agent looks at too, for what
   the model is still writing) and the line is the next turn;
 - HUSH, only a "stop" or "shh": he's quiet, and doesn't answer it (`is_hush`);
+  One after a line that cut him off, before that line's turn begins ("never mind"), takes the line back;
 - OTHERS, or nothing at all (noise, his own voice, a lyric, a line for a robot): he goes on from where
   he was.
 
@@ -46,6 +47,9 @@ _SMALL = "|".join((
 ))
 _ONLY_HUSH = re.compile(rf"(?:(?:{_SMALL}) )*(?:{_HUSH}) (?:(?:{_HUSH}|{_SMALL}) )*")
 
+# Of those, the ones that take back a line just said to him, too ("wait" or a robot's "freeze" doesn't)
+_TAKES_BACK = re.compile(r"\b(?:stop|never ?mind|shut (?:up|it)|quiet|sh+|hush|silence|zip it|enough|that'll do)\b")
+
 REAL_WORDS = 4  # a sentence of fewer ("Heads up, sir.") only leads up to the point
 MOST = 0.7
 
@@ -57,6 +61,10 @@ def is_hush(text: str) -> bool:
     if "?" in text or not 0 < len(words) <= HUSH_MAX_WORDS:
         return False
     return _ONLY_HUSH.fullmatch(" ".join(words) + " ") is not None
+
+
+def takes_back(hush: str) -> bool:
+    return _TAKES_BACK.search(hush.lower().replace("\u2019", "'")) is not None
 
 
 def told(lines: list[Spoken], lead: int = 0) -> bool:
@@ -91,14 +99,15 @@ def cut_bubbles(chat: collections.deque, is_his: Callable[[dict], bool], text: s
 
 class TalkedOver:
     def __init__(self, speaker, talking: Callable[[], bool], on_pause=lambda: None,
-                 on_carry_on=lambda: None, on_cut=lambda: None, on_hushed=lambda: None,
-                 on_lost=lambda utterance: None, clock: Callable[[], float] = time.monotonic):
+                 on_carry_on=lambda: None, on_cut=lambda: None, on_hushed=lambda line: None,
+                 on_lost=lambda utterance: None, on_taken_back=lambda utterances: None, clock: Callable[[], float] = time.monotonic):
         """`speaker` is a voice.Speaker, whose on_held must be `tick`. `talking()`: is Tudor
-        mid-utterance? `on_hushed()` comes once a hushed turn is over; `on_lost(utterance)` when the
-        ear never said what became of it, nor of those before it."""
+        mid-utterance? `on_hushed(line)` comes once a hushed turn is over; `on_lost(utterance)` when the
+        ear never said what became of it, nor of those before it; `on_taken_back(utterances)` when lines
+        for him that are queued aren't to be answered after all."""
         self.speaker, self.talking, self.clock = speaker, talking, clock
         self.on_pause, self.on_carry_on, self.on_cut = on_pause, on_carry_on, on_cut
-        self.on_hushed, self.on_lost = on_hushed, on_lost
+        self.on_hushed, self.on_lost, self.on_taken_back = on_hushed, on_lost, on_taken_back
         self.cut = threading.Event()  # the running turn is cut off
         self.hush = ""  # by this hush, if it was one
         self._lock = threading.RLock()  # the ear's threads, the speaker's and the main loop
@@ -106,6 +115,7 @@ class TalkedOver:
         self._paused_at: float | None = None
         self._talked_at: float | None = None  # Tudor, last seen talking in this pause; None: not looked yet
         self._waiting: dict[int, float] = {}  # utterances over him that aren't settled -> since when
+        self._his: list[int] = []  # the lines for him since this turn began
         self._settled: collections.deque[int] = collections.deque(maxlen=32)
 
     # ---------- the main loop ----------
@@ -113,7 +123,7 @@ class TalkedOver:
         """Before anything of the turn is said."""
         with self._lock:
             self.cut.clear()
-            self.hush = ""
+            self.hush, self._his = "", []
             self.speaker.begin()
             self._running = True
             now = self.clock()
@@ -130,7 +140,7 @@ class TalkedOver:
                 self.speaker.carry_on()
                 self.on_cut()
             if self.hush:
-                self.on_hushed()
+                self.on_hushed(self.hush)
 
     # ---------- the ear's threads ----------
     def over_him(self, utterance: int) -> None:
@@ -171,12 +181,20 @@ class TalkedOver:
         with self._lock:  # queued under it: the main loop can't start that turn before this is done
             self._settle(utterance)
             take(verdict)
+            if verdict == HIM:
+                self._his.append(utterance)
             if verdict in (None, OTHERS):
                 self._go_on_if_free()
-            elif self._running and not self.cut.is_set():
+                return
+            if verdict == HUSH and self._his and takes_back(line):
+                self.on_taken_back(self._his)
+                self._his = []
+                if self.cut.is_set():
+                    self.hush = line
+            if self._running and not self.cut.is_set():
                 self._cut_off(line if verdict == HUSH else "")
             elif verdict == HUSH and not self._running:
-                self.on_hushed()
+                self.on_hushed(line)
 
     # ---------- the speaker's thread, while it's held ----------
     def tick(self) -> None:
