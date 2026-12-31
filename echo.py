@@ -1,7 +1,8 @@
 """Gives the ReSpeaker what the speakers play (Appy's voice, the music, any app), so its own echo
 canceller can take that out of what it hears. APPY_ECHO_CANCEL picks how:
 
-- off (the default): nothing is done, and the ear shuts while Appy talks;
+- off (the default): nothing is done, and the ear shuts while Appy talks. Only what a killed Appy left
+  of `copy` is cleared away, once;
 - copy: the speakers are the computer's. Everything plays into an output of ours (SPEAKERS), which
   feeds the board a copy and, LEAD_MS later, the speakers: a sound the board hears before it's been
   given it can't be taken out (measured 28 Dec: 20 ms late, nothing was). The speakers are mono, as
@@ -81,8 +82,10 @@ class _PactlFailed(Exception):
 
 class EchoCancel:
     def __init__(self, mode: str, on_respeaker: Callable[[], bool], run=subprocess.run,
-                 clock: Callable[[], float] = time.monotonic, card: Callable[[], str | None] = board_card):
-        """`on_respeaker()`: is the ReSpeaker the mic, with audio arriving?"""
+                 clock: Callable[[], float] = time.monotonic, card: Callable[[], str | None] = board_card,
+                 two_voices=None):
+        """`on_respeaker()`: is the ReSpeaker the mic, with audio arriving? `two_voices`: the board's
+        setting for two voices at once (respeaker.TwoVoices), kept while it cancels."""
         self.mode = mode.strip().lower() or "off"
         if self.mode not in MODES:
             print(f"[echo] APPY_ECHO_CANCEL={mode!r} isn't one of {', '.join(MODES)}: off", flush=True)
@@ -91,10 +94,15 @@ class EchoCancel:
         self._run = run
         self._clock = clock
         self._card = card
+        self._two_voices = two_voices
         self._lock = threading.Lock()  # one check or stop at a time
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
         self._in_place = False  # at the last check
+        # The source that records what's played, for whose.py, and a mark that changes when it's made
+        # anew; None: nothing is cancelled. Also while the clocks settle: a recording begun later
+        # could upset them
+        self.playing: tuple[str, str] | None = None
         self._told = None  # the state last printed
         # copy
         self._modules: list[str] = []  # our output and its two loopbacks
@@ -102,6 +110,7 @@ class EchoCancel:
         self._strays = True  # there may be some of ours that aren't in _modules
         self._settled = 0.0  # when the clocks agree
         self._hidden: str | None = None  # the board's hidden volume before us
+        self._played_on: tuple[str, str] | None = None  # `playing`, once it's in place
         # board
         self._previous: str | None = None  # the default output before us
         self._taken: str | None = None  # the board (its index) we made the default
@@ -120,14 +129,24 @@ class EchoCancel:
         return self._clock() >= self._settled
 
     def start(self) -> None:
-        """Set it up and keep it so, on a thread of its own (pactl may hang)."""
-        if self.on:
-            self._thread = threading.Thread(target=self._loop, daemon=True)
-            self._thread.start()
+        """Set it up and keep it so, on a thread of its own (pactl may hang). Off: only clear away what
+        an Appy that was killed left, or the sound keeps going through an output nobody looks after."""
+        self._thread = threading.Thread(target=self._loop if self.on else self._clear_away, daemon=True)
+        self._thread.start()
+
+    def _clear_away(self) -> None:
+        with self._lock:
+            try:
+                self._take_away(self._pactl)
+            except _PactlFailed as e:
+                if not self._stopped.is_set():
+                    print(f"[echo] couldn't look for what an earlier Appy left: {e}", flush=True)
 
     def _loop(self) -> None:
         while not self._stopped.is_set():
             self.check()
+            if self._two_voices and self._in_place:
+                self._two_voices.keep()  # outside the lock: stop() doesn't wait for USB then
             self._stopped.wait(CHECK_S)
 
     def check(self) -> None:
@@ -139,6 +158,7 @@ class EchoCancel:
                 return
             try:
                 self._in_place, state = self._check_copy() if self.mode == "copy" else self._check_board()
+                self.playing = self._played_on if self._in_place else None
                 detail = ""
                 if self._in_place and not self.on_respeaker():  # active() says no then
                     state += ", but not cancelling: the ReSpeaker isn't the mic in use"
@@ -151,8 +171,12 @@ class EchoCancel:
     def stop(self) -> None:
         """Take away what we made, and nothing else. No check does anything after this."""
         self._stopped.set()
-        self._in_place = False
-        if not self.on or not self._lock.acquire(timeout=PACTL_TIMEOUT_S + 1):
+        self._in_place, self.playing = False, None
+        if not self.on:
+            return
+        if self._two_voices:
+            self._two_voices.put_back()
+        if not self._lock.acquire(timeout=PACTL_TIMEOUT_S + 1):
             return
         try:
             if self.mode == "copy" and (self._modules or self._strays):
@@ -194,6 +218,7 @@ class EchoCancel:
         if not board:
             return False, "not cancelling: the ReSpeaker's output isn't there"
         if speakers == board:  # it plays everything itself already
+            self._played_on = (f"{board}.monitor", index[board])
             return self._unless_muted(board, "the ReSpeaker is the default output: no copy needed")
         if not route:
             return False, "not cancelling: there's no default output to copy"
@@ -202,6 +227,7 @@ class EchoCancel:
             self._route = route
         elif default != SPEAKERS:
             self._pactl("set-default-sink", SPEAKERS)
+        self._played_on = (f"{SPEAKERS}.monitor", self._modules[0])
         return self._unless_muted(board, f"the ReSpeaker gets a copy of what {speakers} plays"
                                          f" (it needs {SETTLE_S:.0f} s to settle)")
 
@@ -267,6 +293,7 @@ class EchoCancel:
         self._taken = index
         if default != board:
             return False, f"not cancelling: the default output is {default}"
+        self._played_on = (f"{board}.monitor", index)
         return self._unless_muted(board, "the ReSpeaker is the default output")
 
     # ---------- pactl ----------

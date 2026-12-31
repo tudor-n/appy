@@ -83,3 +83,8 @@ def one_channel(raw: bytes, channels: int, use: int) -> np.ndarray:
     if channels > 1:
         audio = audio[use % channels::channels]
     return audio.copy()
+
+
+def other_channel(raw: bytes, channels: int, use: int) -> np.ndarray | None:
+    """The channel one_channel leaves out, or None when there's only one."""
+    return one_channel(raw, channels, use + 1) if channels > 1 else None

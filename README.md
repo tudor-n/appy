@@ -330,7 +330,10 @@ it's given to play, and only if it gets it before the speakers' sound reaches it
   sound only; not tried yet).
 
 It starts working 25 s after a start or a change of speakers. Then Appy keeps listening as he talks.
-A line that only repeats what he's saying is dropped, and a "stop" among his words still goes out.
+A line that only repeats what he's saying is dropped, and so is one that by its sound is only what the
+speakers play, whatever Whisper made of it (`whose.py` compares the mic with a recording of what's
+played; `APPY_WHOSE=0` turns that off). When the sound can't say, the words decide. A "stop" among his
+words still goes out, whatever it sounds like.
 
 Talk over him and he falls silent (`talked_over.py`), once the ear is sure it's you:
 
@@ -343,12 +346,15 @@ Talk over him and he falls silent (`talked_over.py`), once the ear is sure it's 
 
 `APPY_FALL_SILENT=0` turns it off: he finishes first, and takes your line next. You don't need
 to say his name over music then, except in those first 25 s (`APPY_MUSIC_NEEDS_NAME=1` keeps that rule). If the ReSpeaker goes, or its output is muted (Appy doesn't unmute it), it all goes
-back by itself; the log's `[echo]` lines say how it is. `dev/echo_test.py` shows what Whisper hears
+back by itself; the log's `[echo]` lines say how it is. Meanwhile the ReSpeaker also gets a setting that
+lets more of your voice through while the speakers play (`APPY_ECHO_TWO_VOICES`, default 13, `off`
+leaves it alone; USB access as for the ring, below). It isn't saved on the board, and quitting puts the
+old value back; after a hard kill it stays until the ReSpeaker is unplugged. `dev/echo_test.py` shows what Whisper hears
 over a song with and without it.
 
 Quitting undoes it. If Appy is killed hard, in `board` mode the ReSpeaker stays the default output
 (`pactl set-default-sink <your speakers>` puts it back), and in `copy` mode sound keeps going through
-`appy_speakers` until Appy next starts with `copy`, or you log in again.
+`appy_speakers` until Appy next starts (with any setting), or you log in again.
 
 **The ring.** The ReSpeaker's 12 LEDs stay dim white while Appy runs, and the 3 towards whoever is
 talking are bright. He leaves the ring dim when he quits. Appy saves nothing on the board; the solid

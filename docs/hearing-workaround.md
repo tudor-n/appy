@@ -44,6 +44,18 @@ it on too.
 - The board's `AEC_AECCONVERGED` stays 1 once it has been, also with no copy at all: it can't tell
   whether the cancelling works.
 
+**Measured 31 Dec 2026**, two guided recordings, Tudor over Appy's voice with and without a song (55 lines):
+
+- Once the canceller has learned (some 15 s of sound), the best linear filter from what's played takes
+  only 1 to 2 dB more out of the right channel: a second canceller in software isn't worth it. Before
+  that Appy comes through 10 dB louder on the right, and over 30 on the left.
+- Over a song the voice detector gave some whole lines of Tudor's under 0.2, at full loudness: no line
+  began at all. With `whose.py` they begin.
+- `PP_DTSENSITIVE` at 5 and more: Tudor over a song is 22 to 36 dB louder on the left than Appy alone;
+  at 0, 3 to 7. The values were tried in rising order, so part of it may be the board learning.
+- `whose.py` finds more on the right channel (49 lines) than on the left (24), at any setting. Whisper
+  reads Tudor on the right, and hardly ever on the left.
+
 ## The pieces
 
 | Piece | Where | What it does |
@@ -88,7 +100,8 @@ talks, the raw mic is good enough.
 4. Drop the pointer to this doc from `CLAUDE.md` and the README's Music and Hearing sections.
 5. Run the tests.
 
-**Keep:** `names.py` (the router uses its name patterns); `Heard`, `Ear._starts`, `Ear.utterance`
+**Keep:** `whose.py` and `respeaker.py` (part of the cancelling, not of this);
+`names.py` (the router uses its name patterns); `Heard`, `Ear._starts`, `Ear.utterance`
 and the voice forwarder's extra fields (the router, `echo.py` and `main.py` need when a line began
 and which it was); `import time` in `main.py`; the leading "Happy" in `tools._MUSIC_PREFIX`
 (Whisper writes "Appy" that way with any mic); and ducking (`dj.Ducker`). Turning the music down

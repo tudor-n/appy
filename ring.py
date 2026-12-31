@@ -16,6 +16,8 @@ HOLD_S = 0.8  # it stays lit this long after the last speech
 POLL_S = 0.1
 RETRY_S = 3.0  # how often to look for a board that's gone
 TIMEOUT_MS = 200  # one USB transfer
+RETRY_BUSY = 64  # the board's answer when it has to be asked again
+USB = threading.Lock()  # one question and its answer at a time: respeaker.py talks to the same board
 STOP_S = 1.0  # how long stop() waits for the thread
 
 
@@ -131,18 +133,20 @@ class Ring:
         self._lit = spot is not None
 
     def _write(self, dev, cmd: int, data: bytes) -> None:
-        dev.ctrl_transfer(0x40, 0, cmd, RESID, data, TIMEOUT_MS)
+        with USB:
+            dev.ctrl_transfer(0x40, 0, cmd, RESID, data, TIMEOUT_MS)
 
     def _look(self, dev) -> tuple[int, int] | None:
         """(degrees, speech 0/1), or None once stop() has been called."""
-        for _ in range(20):
-            answer = bytes(dev.ctrl_transfer(0xC0, 0, 0x80 | DOA, RESID, 5, TIMEOUT_MS))
-            if answer[0] == 0:
-                return struct.unpack("<HH", answer[1:5])
-            if answer[0] != 64:  # 64: ask again
-                raise RuntimeError(f"status {answer[0]}")
-            if self._stopped.wait(0.01):
-                return None
+        with USB:
+            for _ in range(20):
+                answer = bytes(dev.ctrl_transfer(0xC0, 0, 0x80 | DOA, RESID, 5, TIMEOUT_MS))
+                if answer[0] == 0:
+                    return struct.unpack("<HH", answer[1:5])
+                if answer[0] != RETRY_BUSY:
+                    raise RuntimeError(f"status {answer[0]}")
+                if self._stopped.wait(0.01):
+                    return None
         raise RuntimeError("no answer")
 
     def _let_go(self, dev) -> None:
