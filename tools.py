@@ -1919,7 +1919,8 @@ _MUSIC_CONTROLS = [
                 r"what\s+was\s+(?:playing|that\s+song|the\s+(?:last|previous)\s+(?:song|track)|the\s+song\s+before)"
                 r"(?:\s+called)?(?:\s+(?:before(?:\s+(?:this|that|it))?|this|that)(?:\s+(?:one|song))?)?|"
                 r"what\s+song\s+was\s+(?:that|playing)"), "now_playing", "running"),
-    (re.compile(rf"(?:put\s+(?:it|this|that|(?:this\s+)?{_SONG})\s+on\s+repeat|repeat\s+(?:it|this|that|(?:this\s+)?{_SONG})|"
+    (re.compile(rf"(?:put\s+(?:it|this|that|(?:this\s+)?{_SONG})\s+on\s+repeat|repeat\s+(?:(?:this|that)\s+)?{_SONG}|"
+                # (not "repeat that": what Appy just said)
                 rf"loop\s+(?:it|this|that|(?:this\s+)?{_SONG}))"), "repeat_song", "running"),
     (re.compile(r"repeat\s+(?:the|this)\s+(?:playlist|album)|(?:put\s+)?(?:the\s+)?(?:playlist|album)\s+on\s+repeat"),
      "repeat_all", "running"),

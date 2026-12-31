@@ -513,6 +513,10 @@ class MusicForcedCallTests(unittest.TestCase):
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(self.forced(text), expected)
+        # his own words again, please: it looped the song and said "It's on loop."
+        for text in ("repeat that", "Appy, can you repeat that?", "could you repeat that please", "can you repeat it?"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
         tools.set_dj(StateDJ("closed"))
         for text in cases:
             with self.subTest(closed=text):
