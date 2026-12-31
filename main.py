@@ -881,6 +881,7 @@ def main():
                     return
                 turn_queue.put(("redo", REDO.format(claim=claim, user=user), time.monotonic(), user, tool))
             agent.on_no_call.redo = redo
+            agent.on_no_call.turn = lambda: turn_times["user"]
     if printer:
         printer.start()  # its events can queue printer news from now on
     handover: Handover | None = None

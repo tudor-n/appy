@@ -104,6 +104,20 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(asked, [("play it", "Playing it", "play_music")] * redone, (unbacked, tool))
             self.assertEqual(log.named("claim")[0]["tool"], "play_music" if redone else "")
 
+    def test_not_redone_once_he_said_something_else(self):
+        # "play the red", only claimed; "never mind" came before the verdict, and it played anyway
+        check, _, _ = self.check(*[{"why": "w", "unbacked": True, "claim": "Playing it", "tool": "play_music"}] * 2)
+        waiting, asked, turn = [], [], [1]
+        check.start, check.turn = waiting.append, lambda: turn[0]
+        check.redo = lambda *a: asked.append(a)
+        self.run_it(check, "play the red", LIVE[0], "")
+        turn[0] = 2
+        self.run_it(waiting.pop())
+        self.assertEqual(asked, [])
+        self.run_it(check, "play it", LIVE[0], "")
+        self.run_it(waiting.pop())
+        self.assertEqual(len(asked), 1)
+
     def test_a_promise_to_write_something_down_is_not_redone(self):
         tools = [*TOOLS, {"type": "function", "function": {"name": "desk_add"}}]
         for claim, redone in (("I'll be sure to file that under features", 0), ("I've added that to the notes", 1)):

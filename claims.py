@@ -127,6 +127,8 @@ class ClaimCheck:
     `redo(user, claim, tool)` is called for one a tool can still make true."""
 
     redo: Callable[[str, str, str], None] | None = None
+    # His newest turn (main: when it was): one since the claim may have called it off
+    turn = staticmethod(lambda: None)
 
     def __init__(self, judge: Judge, log, start: Callable[[Callable[[], None]], None] = _in_background):
         self.judge, self.log, self.start = judge, log, start
@@ -143,15 +145,16 @@ class ClaimCheck:
         if not self._busy.acquire(blocking=False):
             self._no_verdict(user, reply, "another check was running")
             return
+        turn = self.turn()
         try:
-            self.start(lambda: self._run(user, reply, before))
+            self.start(lambda: self._run(user, reply, before, turn))
         except BaseException:
             self._busy.release()
             raise
 
-    def _run(self, user: str, reply: str, before: str) -> None:
+    def _run(self, user: str, reply: str, before: str, turn=None) -> None:
         try:
-            self._check(user, reply, before)
+            self._check(user, reply, before, turn)
         finally:
             self._busy.release()
 
@@ -159,7 +162,7 @@ class ClaimCheck:
         """Logged too, or the log would count too few."""
         self.log.claim(user=user, reply=reply, unbacked=None, claim="", why=f"not judged: {why}")
 
-    def _check(self, user: str, reply: str, before: str) -> None:
+    def _check(self, user: str, reply: str, before: str, turn) -> None:
         got = self.judge(user, reply, before)
         if got is None:
             self._no_verdict(user, reply, "no answer")
@@ -169,5 +172,5 @@ class ClaimCheck:
         self.log.claim(user=user, reply=reply, **got)
         # "I'll file that under features": a joke would write a note he never asked for
         joke = got["tool"] in _WRITES and _PROMISE.search(got["claim"] or reply)
-        if got["tool"] and self.redo and not joke:
+        if got["tool"] and self.redo and not joke and self.turn() == turn:
             self.redo(user, got["claim"] or reply, got["tool"])
