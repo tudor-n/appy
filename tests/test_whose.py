@@ -193,6 +193,21 @@ class WhoseTests(unittest.TestCase):
         self.assertLess(np.nanmax(np.abs(scene.whose.ceiling - before)), 4)
 
     # ---------- what changes ----------
+    def test_a_canceller_that_leaves_nothing_to_line_up_by_changes_nothing(self):
+        # live: between its lapses there's only the room in the mic, and the match fades away
+        scene = Scene().learn()
+        played = talk(40, 3)
+        scene.run(played, silence(40), 0.1)
+        self.assertTrue(scene.whose.aligned)
+        scene.whose.begin()
+        self.assertIsNone(scene.run(played := talk(3, 4), room(played, 2), 0.9))
+        self.assertEqual(scene.whose.label(talking=True), "appy")
+
+    def test_a_reference_that_is_something_else_never_lines_up(self):
+        scene = Scene()
+        scene.run(talk(30, 3), room(talk(30, 77, pitch=170), -5), 0.1)
+        self.assertFalse(scene.whose.aligned)
+
     def test_the_speakers_turned_up_is_learned(self):
         scene = Scene().learn(-20).learn(-8, seconds=25)
         scene.whose.begin()

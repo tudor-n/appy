@@ -59,7 +59,9 @@ class Limits:
     nobody: float = 0.3  # under this nobody talks, and the ceiling may be learned
     quiet_db: float = -62.0  # the reference's loudest band under this: nothing is playing
     # the ceiling
-    ceiling: float = 0.9  # as loud as the echo gets in this part of the time
+    ceiling: float = 0.7  # as loud as the echo gets in this part of the time: not in its worst
+    # moments, which its lines give away; with those in it, Tudor would have to shout
+    start_db: float = -15.0  # a band's ceiling until it's learned, against the reference
     learn_chunks: int = 600  # it's learned from the last this many (19 s of sound)
     enough_chunks: int = 60  # and not used before this many (2 s)
     hold_chunks: int = 10  # not learned from either, this close to a voice
@@ -80,7 +82,7 @@ class Limits:
     known: float = 0.9  # this part of it with a reference and a ceiling
     # lining up
     late_chunks: int = 8  # a reference further behind than this isn't waited for
-    aligned: float = 0.12  # the match at the best lag, over some seconds, before it's trusted
+    aligned: float = 0.05  # how far the match at the best lag stands out from the others'
 
 
 LIMITS = Limits()
@@ -237,6 +239,7 @@ class Whose:
         self._lag = 3  # 48 ms, until it's known
         self._lag_sums = np.zeros((3, len(LAGS)))
         self._lag_seen = 0
+        self.aligned = False
 
     def _take_reference(self) -> None:
         with self._lock:
@@ -298,12 +301,12 @@ class Whose:
         if match[best] > match[self._lag - LAGS[0]] + 0.02:
             self._lag = LAGS[best]
         self.match_at_lag = float(match[self._lag - LAGS[0]])
+        if (self._lag_seen >= self.limits.enough_chunks
+                and self.match_at_lag - np.median(match) >= self.limits.aligned):
+            self.aligned = True  # and stays so: with the canceller at its best there's nothing to go by
 
     match_at_lag = 0.0
-
-    @property
-    def aligned(self) -> bool:
-        return self._lag_seen >= self.limits.enough_chunks and self.match_at_lag >= self.limits.aligned
+    seen = (False, 0.0, 0.0, 0.0, 0.0, False)  # the last chunk, for dev/whose_eval.py --trace
 
     @property
     def lag_ms(self) -> float:
@@ -334,17 +337,17 @@ class Whose:
     def _judge(self, chunk: _Chunk, frame: int | None) -> None:
         limits = self.limits
         voice = chunk.voice or 0.0
-        person, known, excess = False, False, 0.0
+        person, known, excess, pitch = False, False, 0.0, 0.0
         near, all_of_it = np.zeros(3), np.zeros(3)
         if frame is not None:
             reference = self._ref_bands[frame % KEPT]
             quiet = reference.max() < limits.quiet_db
             self._learn(chunk, reference, quiet)
-            known = quiet or (self.learned and self.aligned)
+            known = quiet or self.aligned
             if known:
                 floor = self._floor(len(chunk.bands))
                 above = chunk.bands - self._top(reference, floor, quiet)
-                above = np.clip(np.nan_to_num(above, nan=0.0) - limits.margin_db, 0, limits.most_db)
+                above = np.clip(above - limits.margin_db, 0, limits.most_db)
                 by_channel = above.mean(1)
                 loudest = int(by_channel.argmax())
                 excess = float(by_channel[loudest])
@@ -352,9 +355,11 @@ class Whose:
                 near = self._compare(chunk.lines, lines, above[:, _LINE_BAND])
                 all_of_it = self._compare(chunk.lines, lines, self._heard_bins(chunk))
         self._recent.append(near)
+        match = _matched(sum(self._recent))
         if known and voice >= limits.voice and excess >= limits.excess_db:
-            person = (_matched(sum(self._recent)) < limits.like_reference
-                      and _repeats(chunk.power[loudest], above[loudest]) >= limits.pitch)
+            pitch = _repeats(chunk.power[loudest], above[loudest])
+            person = match < limits.like_reference and pitch >= limits.pitch
+        self.seen = (known, voice, excess, match, pitch, person)
         self._persons.append(person)
         self._most = max(self._most, sum(self._persons))
         if sum(self._persons) >= limits.need:
@@ -371,9 +376,13 @@ class Whose:
 
     def _top(self, reference: np.ndarray, floor: np.ndarray, quiet: bool) -> np.ndarray:
         """The loudest the mic should be in each band if nobody talks."""
-        if quiet or self._ceiling.level is None or len(self._ceiling.level) != len(floor):
+        if quiet:
             return floor
-        return 10 * np.log10(10 ** ((reference + self._ceiling.level) / 10) + 10 ** (floor / 10))
+        level = self._ceiling.level
+        if level is None or len(level) != len(floor):
+            level = np.full_like(floor, np.nan)
+        level = np.where(np.isfinite(level), level, self.limits.start_db)
+        return 10 * np.log10(10 ** ((reference + level) / 10) + 10 ** (floor / 10))
 
     def _learn(self, chunk: _Chunk, reference: np.ndarray, quiet: bool) -> None:
         """Only from chunks with no voice near them, before or after: an echo that reads as a voice may be
@@ -394,9 +403,13 @@ class Whose:
         if quiet:
             self._noise.add(bands, limits.enough_chunks)
             return
-        without = 10 ** (bands / 10) - 10 ** (self._floor(len(bands)) / 10)
+        # only where the reference is louder than the room is in the mic: elsewhere it's the room that
+        # would be learned, as an echo louder than what made it
+        floor = self._floor(len(bands))
+        without = 10 ** (bands / 10) - 10 ** (floor / 10)
         through = 10 * np.log10(np.maximum(without, 10 ** (bands / 10) * 0.05) + 1e-12) - reference
-        self._ceiling.add(np.where(reference > limits.quiet_db, through, -np.inf), limits.enough_chunks)
+        self._ceiling.add(np.where(reference > np.maximum(floor, limits.quiet_db), through, -np.inf),
+                          limits.enough_chunks)
 
     # ---------- the line ----------
     def label(self, talking: bool) -> str | None:
