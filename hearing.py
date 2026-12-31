@@ -17,6 +17,7 @@ from silero_vad import load_silero_vad
 from transformers import WhisperFeatureExtractor
 
 import mic
+from squeak import is_fifi
 
 os.environ["KMP_DUPLICATE_LIB_OK"] = "True"
 
@@ -570,6 +571,10 @@ class Ear:
         self._asr_failed = 0
         if text is not None and is_prompt_echo(text, WHISPER_PROMPT, self.hotwords):
             print(f"[hearing] dropped a prompt echo: {text!r}", flush=True)
+            text = None
+        # after Whisper, not before: a "stop" is never thrown away, whatever it sounds like
+        if text is not None and "stop" not in text.lower() and is_fifi(audio_array):
+            print(f"[hearing] that was Fifi: {text!r}", flush=True)
             text = None
         dt_ms = (time.monotonic() - t0) * 1000
         if text is not None:
