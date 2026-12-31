@@ -7,10 +7,16 @@ second half is the same over a song. dev/whose_eval.py then tries the detector (
 Unlike dev/echo_test.py this SAVES the recording: both mic channels and what the speakers played, in
 ~/.local/share/appy/datasets/over-him/, for this user only and never in the repo. The sound settings
 are put back at the end.
+
+--board tries the board's own setting for two voices at once instead (PP_DTSENSITIVE, for the left
+channel: low suppresses his echo hardest, high keeps Tudor's voice better), the same lines with each
+value. It isn't saved on the board, and is put back at the end; unplugging the board does that too.
 """
+import argparse
 import json
 import os
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -49,6 +55,8 @@ OVER = ["Stop.", "What about tomorrow?", "Appy, hold on a second.", "No, the oth
         "Can you turn the lamp on?"]
 OVER_MUSIC = ["Appy, stop.", "Skip this one.", "Never mind.", "Dummy, stop!", "Wait, what did you say?",
               "Turn it down a little.", "No, I meant the other project.", "Shh."]
+DOUBLE_TALK = (0, 3, 5, 13, 15)  # 10 and up: with its extra detector of the near voice
+OVER_BOARD = ["What about tomorrow?", "Turn the lamp off, please.", "No, I meant the other project."]
 NOISES = ["Cough", "Type on the keyboard", "Knock on the desk twice", "Clear your throat",
           "Move your chair or put a cup down"]
 TALK = ["Yeah, go ahead.", "What's next on the list?", "Turn the lamp off, please.", "It's for the new dock."]
@@ -144,6 +152,18 @@ class Take:
         for text in TALK_MUSIC if music else TALK:
             self.you(text, song + "you alone", music)
 
+    def board(self, music: bool, set_to) -> None:
+        song = "song, " if music else ""
+        self.head("Each time: stay quiet for his first line, then talk over the next three.")
+        for value in DOUBLE_TALK:
+            set_to(value)
+            print(f"\n  Setting {value}. Stay quiet for this one...", flush=True)
+            time.sleep(1)
+            round_ = f"{song}setting {value}"
+            self.line(LONG[-1], round_, music)
+            for text, over in zip(LONG, OVER_BOARD):
+                self.line(text, round_, music, ("tudor", over))
+
     @staticmethod
     def head(text: str) -> None:
         print(f"\n  {text}", flush=True)
@@ -169,6 +189,33 @@ def pactl(*args: str) -> str:
                           env={**os.environ, "LC_ALL": "C"}).stdout.strip()
 
 
+class Board:
+    """Its setting for two voices at once, over USB, put back by restore()."""
+    WHERE = 17, 31  # resource and command, from Seeed's xvf_host.py; one int32
+
+    def __init__(self):
+        from ring import _find
+        self.dev = _find()
+        self.was = self.read()
+
+    def read(self) -> int:
+        for _ in range(50):
+            answer = bytes(self.dev.ctrl_transfer(0xC0, 0, 0x80 | self.WHERE[1], self.WHERE[0], 5, 500))
+            if answer[0] == 0:
+                return struct.unpack("<i", answer[1:5])[0]
+            time.sleep(0.01)
+        raise OSError("the board doesn't answer")
+
+    def set(self, value: int) -> None:
+        self.dev.ctrl_transfer(0x40, 0, self.WHERE[1], self.WHERE[0], struct.pack("<i", value), 500)
+        time.sleep(0.05)
+        if (now := self.read()) != value:
+            raise OSError(f"the board kept {now} instead of {value}")
+
+    def restore(self) -> None:
+        self.set(self.was)
+
+
 def appy_runs() -> bool:
     """Is an Appy open? He'd answer all this, and has the output himself."""
     for cmd in Path("/proc").glob("[0-9]*/cmdline"):
@@ -182,6 +229,9 @@ def appy_runs() -> bool:
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--board", action="store_true", help="try the board's setting for two voices")
+    args = ap.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     if appy_runs():
         sys.exit("Appy is running: quit him first.")
@@ -205,6 +255,7 @@ def main():
                                 speed=float(os.getenv("SPEED", "1.08")))[0].astype(np.float32)
             for text in dict.fromkeys(ALONE + LONG)}
 
+    board = Board() if args.board else None
     muted = pactl("get-source-mute", source.device).endswith("yes")
     if muted:
         print("The ReSpeaker is muted: on for the recording, muted again after it.")
@@ -223,15 +274,16 @@ def main():
                 stream.write(audio)
                 time.sleep(stream.latency)
             take = Take(made.__getitem__, play)
+            half = (lambda music: take.board(music, board.set)) if board else take.half
             print(f"Settling for {SETTLE_S:.0f} s, nothing to do yet...", flush=True)
             time.sleep(SETTLE_S)
             print("\n=== 1 of 2: no music ===", flush=True)
-            take.half(music=False)
+            half(music=False)
             input("\nHalfway. Play a song with singing, as loud as you'd normally have it, and press Enter. ")
             print("\n=== 2 of 2: over a song ===", flush=True)
             time.sleep(8)  # the board gets used to it
             print("  Song in the mic, left/right: %s / %s dB" % tuple(taps["mic"].level(3)))
-            take.half(music=True)
+            half(music=True)
         folder = OUT / datetime.now().strftime("%Y-%m-%d_%H%M%S")
         save(folder, taps, {n: t.stop() for n, t in taps.items()}, take.events)
         print(f"\nDone, thank you. Saved in {folder}\nThe sound settings are back as they were.")
@@ -239,6 +291,8 @@ def main():
         for tap in taps.values():
             tap.stop()
         echo.stop()
+        if board:
+            board.restore()
         if muted:
             pactl("set-source-mute", source.device, "1")
 
