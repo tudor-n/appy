@@ -71,7 +71,7 @@ class Tap:
         self.channels, self.t0, self._chunks = channels, None, []
         self._proc = subprocess.Popen(
             ["parec", f"--device={device}", f"--rate={RATE}", f"--channels={channels}",
-             "--format=s16le", "--latency-msec=30"], stdout=subprocess.PIPE)
+             "--format=s16le", "--latency-msec=30", f"--client-name=appy-ear-{channels}"], stdout=subprocess.PIPE)
         self._thread = threading.Thread(target=self._pull, daemon=True)
         self._thread.start()
 

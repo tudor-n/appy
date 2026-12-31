@@ -66,7 +66,8 @@ class Recorder:
     def __init__(self, device: str):
         self._chunks: list[bytes] = []
         self._proc = subprocess.Popen(["parec", f"--device={device}", f"--rate={RATE}", "--channels=2",
-                                       "--format=float32le", "--latency-msec=30"], stdout=subprocess.PIPE)
+                                       "--format=float32le", "--latency-msec=30",
+                                       "--client-name=appy-ear-2"], stdout=subprocess.PIPE)
         threading.Thread(target=self._pull, daemon=True).start()
 
     def _pull(self):

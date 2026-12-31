@@ -99,6 +99,13 @@ class DiscardCallbackTests(unittest.TestCase):
 class SelfHearingTests(unittest.TestCase):
     """Appy must not hear (and answer) its own voice."""
 
+    def test_the_ear_has_its_own_name_for_each_number_of_channels(self):
+        """PipeWire keeps volumes by that name: with "parec", another program's mono recording muted the
+        right channel, the one he hears words with."""
+        from hearing import parec_cmd
+        names = [next(a for a in parec_cmd(None, n) if a.startswith("--client-name=")) for n in (1, 2)]
+        self.assertEqual(names, ["--client-name=appy-ear-1", "--client-name=appy-ear-2"])
+
     def test_parec_asks_for_low_latency(self):
         # parec's default buffer runs ~2s behind, so after Appy stops talking the pipe
         # would still be full of its own last sentence

@@ -131,6 +131,9 @@ def parec_cmd(mic_device: str | None, channels: int = 1) -> list[str]:
         f"--channels={channels}",
         "--format=float32le",
         f"--latency-msec={PAREC_LATENCY_MS}",
+        # A name of his own: PipeWire keeps the volume per name, and one kept from somebody's mono
+        # "parec" mutes the right channel of a stereo one. So one name for each number of channels too.
+        f"--client-name=appy-ear-{channels}",
     ]
     if mic_device:
         cmd.extend(["-d", mic_device])
