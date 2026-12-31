@@ -89,6 +89,22 @@ class NameWhileMusicTests(unittest.TestCase):
             self.assertEqual(self.judge("yes", after_reply=hearing_workaround.FOLLOW_UP_S + 1), "drop")
             self.assertEqual(self.judge("Appy, yes", after_reply=3.0), "ok")
 
+    def test_no_name_needed_while_the_board_cancels_the_music(self):
+        # live, 31 Dec: with the cancelling on, a song never started the ear
+        def judge(source, cancelling):
+            return hearing_workaround.judge(source, FakeRiff(True), "skip this one", None,
+                                            cancelling=cancelling)
+        with self.env(APPY_MIC_HEARS_MUSIC="1"):
+            self.assertEqual(judge("voice", True), "ok")
+            self.assertEqual(judge("voice", False), "drop")  # its first 25 s, or the board is gone
+        with self.env(APPY_MIC_HEARS_MUSIC="1", APPY_MUSIC_NEEDS_NAME="1"):
+            self.assertEqual(judge("voice", True), "drop")
+
+    def test_only_his_own_ear_is_cancelled(self):  # Dummy's mic hears the song as ever
+        import inspect
+        import main
+        self.assertIn('cancelling=source == "voice" and echo_cancel.active()', inspect.getsource(main.main))
+
     def test_only_spoken_turns_while_music_plays_with_the_flag(self):
         with self.env(APPY_MIC_HEARS_MUSIC="1"):
             self.assertEqual(self.judge("skip", playing=False), "ok")

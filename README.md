@@ -331,8 +331,8 @@ it's given to play, and only if it gets it before the speakers' sound reaches it
 
 It starts working 25 s after a start or a change of speakers. Then Appy keeps listening as he talks.
 A line that only repeats what he's saying is dropped, and a "stop" among his words still goes out. He
-doesn't fall silent when you talk over him: he takes your line next. While music plays, you still say
-his name first. If the ReSpeaker goes, or its output is muted (Appy doesn't unmute it), it all goes
+doesn't fall silent when you talk over him: he takes your line next. You don't need
+to say his name over music then, except in those first 25 s (`APPY_MUSIC_NEEDS_NAME=1` keeps that rule). If the ReSpeaker goes, or its output is muted (Appy doesn't unmute it), it all goes
 back by itself; the log's `[echo]` lines say how it is. `dev/echo_test.py` shows what Whisper hears
 over a song with and without it.
 

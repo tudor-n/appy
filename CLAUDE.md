@@ -15,7 +15,7 @@ cd appy-ui && cargo test
 
 There's a temporary workaround for the mic hearing the music (`hearing_workaround.py`,
 `APPY_MIC_HEARS_MUSIC=1`). The ReSpeaker is here, but it stays until echo cancelling
-(`APPY_ECHO_CANCEL`) has held up with the Pebble V3s; until then its rules apply with the cancelling on too.
+(`APPY_ECHO_CANCEL`) has held up with the Pebble V3s; until then its rules apply with the cancelling on too, except that his name isn't needed (`judge`, `cancelling`).
 Read docs/hearing-workaround.md before touching `hearing.py` or the music forced calls in
 `tools.py`. Every piece of it is tagged `HEARING-WORKAROUND(respeaker)`.
 

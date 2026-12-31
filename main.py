@@ -1261,7 +1261,7 @@ def main():
             verdict = hearing_workaround.judge(
                 "voice" if source == "dummy_ear" else source, music, user_input or "",
                 None if replied_at is None or began is None else began - replied_at,
-                robots_too=focus)
+                robots_too=focus, cancelling=source == "voice" and echo_cancel.active())
             if user_input and verdict == "drop":
                 print(f"[hearing] not for me (music playing, no \"Appy\"): {user_input!r}", flush=True)
                 talking["since"] = None
