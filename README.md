@@ -330,10 +330,16 @@ it's given to play, and only if it gets it before the speakers' sound reaches it
   sound only; not tried yet).
 
 It starts working 25 s after a start or a change of speakers. Then Appy keeps listening as he talks.
-A line that only repeats what he's saying is dropped, and a "stop" among his words still goes out. He
+A line that only repeats what he's saying is dropped, and so is one that by its sound is only what the
+speakers play, whatever Whisper made of it (`whose.py` compares the mic with a recording of what's
+played; `APPY_WHOSE=0` turns that off). When the sound can't say, the words decide. A "stop" among his
+words still goes out, whatever it sounds like. He
 doesn't fall silent when you talk over him: he takes your line next. You don't need
 to say his name over music then, except in those first 25 s (`APPY_MUSIC_NEEDS_NAME=1` keeps that rule). If the ReSpeaker goes, or its output is muted (Appy doesn't unmute it), it all goes
-back by itself; the log's `[echo]` lines say how it is. `dev/echo_test.py` shows what Whisper hears
+back by itself; the log's `[echo]` lines say how it is. Meanwhile the ReSpeaker also gets a setting that
+lets more of your voice through while the speakers play (`APPY_ECHO_TWO_VOICES`, default 13, `off`
+leaves it alone; USB access as for the ring, below). It isn't saved on the board, and quitting puts the
+old value back; after a hard kill it stays until the ReSpeaker is unplugged. `dev/echo_test.py` shows what Whisper hears
 over a song with and without it.
 
 Quitting undoes it. If Appy is killed hard, in `board` mode the ReSpeaker stays the default output
