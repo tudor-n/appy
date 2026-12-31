@@ -2,6 +2,7 @@
 one: with any way out it stops."""
 import argparse
 import os
+import signal
 import socket
 import stat
 import sys
@@ -64,7 +65,8 @@ def main() -> int:
         print("[rig] NOT SHUT IN, nothing was started. Reachable:\n  " + "\n  ".join(found))
         return 2
     print("[rig] shut in: no network but lo, no real sound, D-Bus, devices, home or .env", flush=True)
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # started with "&" it's ignored, and Appy inherits that
+    sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT)]
     import scenarios
     ap = argparse.ArgumentParser()
     ap.add_argument("scenarios", nargs="*")

@@ -236,7 +236,7 @@ def listen() -> None:
             elif what == "self":
                 box["say"](order["source"], order["text"])
             elif what == "voiced":
-                box["voiced"][order["text"]] = order["path"]
+                box["voiced"][voice.speakable(order["text"])] = order["path"]
             elif what == "judge":  # whose.py, as it is now
                 whose = getattr(box["ear"], "whose", None)
                 tell("judge", there=whose is not None, learned=bool(whose and whose.learned),

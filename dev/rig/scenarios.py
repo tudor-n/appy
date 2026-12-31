@@ -4,6 +4,7 @@ import collections
 import json
 import os
 import random
+import re
 import signal
 import socket
 import subprocess
@@ -269,7 +270,7 @@ class Rig:
     def real_takes(self) -> list[tuple[str, np.ndarray]]:
         """(the owner or a noise, both channels of the mic) from his recordings: what was said over him."""
         takes = []
-        for folder in sorted(OVER_HIM.glob("*")) if OVER_HIM.is_dir() else ():
+        for folder in take_folders():
             data = json.loads((folder / "events.json").read_text())
             with wave.open(str(folder / "mic.wav")) as w:
                 mic = np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, w.getnchannels()) / 32768
@@ -474,7 +475,7 @@ def goes_on(rig: Rig, t: float, sound: float, what: str) -> audio.Played:
     return p
 
 
-@scenario(also=True)
+@scenario
 def noise(rig: Rig):
     """Talked over by something without words: he goes on from there with nothing lost"""
     a = rig.appy
@@ -855,6 +856,10 @@ def real_lines(rig: Rig):
     rig.check(not any("lost" in c for c in counts), "whenever he went on, nothing was lost")
 
 
+def take_folders() -> list[Path]:
+    return [f.parent for f in sorted(OVER_HIM.glob("*/events.json"))]
+
+
 def takes_of(folder: Path) -> tuple[list[dict], list[dict]]:
     """His lines alone, and the ones with somebody or something over them; each with its two sounds: what
     was played (`played`, 24 kHz) and what the mic had (`mic`), from the same moment on."""
@@ -873,7 +878,7 @@ def takes_of(folder: Path) -> tuple[list[dict], list[dict]]:
         a, b = (int((x - data["mic_t0"]) * data["rate"]) for x in (e["at"], until))
         take = {"played": np.interp(np.arange(len(played) * 3 // 2) / 1.5, np.arange(len(played)), played),
                 "mic": sound["mic"][a:b], "who": other and other["who"], "text": other and other["text"],
-                "asked": other and other["at"] - e["at"]}
+                "asked": other and other["at"] - e["at"], "said": re.sub(r"[.!?](?=\s)", ",", e["text"])}
         (over_him if other else alone).append(take)
     return alone, over_him
 
@@ -883,7 +888,7 @@ def takes(rig: Rig):
     """The real recordings played again through whose.py: the owner over him, noises, him alone"""
     from robots.router import stop_target
     from talked_over import is_hush
-    folders = [f for f in sorted(OVER_HIM.glob("*")) if (f / "events.json").exists()] if OVER_HIM.is_dir() else []
+    folders = take_folders()
     if not folders:
         return rig.note("there are none on this machine")
     rig.private = True
@@ -892,7 +897,7 @@ def takes(rig: Rig):
         a = rig.ready()
         alone, over_him = takes_of(folder)
         for n, take in enumerate([*alone, *over_him]):
-            text, path = f"Take {n} of this one.", RUN / f"take-{n}.f32"
+            text, path = take["said"], RUN / f"take-{n}.f32"
             take["played"].astype("<f4").tofile(path)
             a.do("voiced", text=text, path=str(path))
             rig.model.script.clear()
@@ -910,6 +915,8 @@ def takes(rig: Rig):
             what = "answered" if turns else "quiet" if cuts else "went on"
             if take["who"] == "tudor":
                 line = take["text"]
+                if turns and len(turns[0]["text"].split()) > len(line.split()) + 3:
+                    counts["more than the owner's words in the line he answers (his own before them?)"] += 1
                 kind, right = (("a hush", "quiet") if is_hush(line) else ("a robot's stop", "went on") if stop_target(line)
                                else ("a line for him", "answered"))
                 counts[f"the owner, {kind}: {'as it should' if held and what == right else what if held else 'he never paused, ' + what}"] += 1
@@ -918,6 +925,13 @@ def takes(rig: Rig):
             else:
                 kind = "a noise" if take["who"] else "nobody"
                 counts[f"{kind}: {what}{', after a pause' if held and what == 'went on' else '' if held else ', no pause'}"] += 1
+            since = time.monotonic()
+            a.do("judge")
+            learned = a.wait("judge", since)["learned"]
+            asked = "" if take["asked"] is None else f" at {take['asked']:.1f} s"
+            pause = f"paused at {held[0]['at'] - began:.1f} s" if held else "no pause"
+            rig.note(f"{n:2} {take['who'] or 'nobody'}{asked}: "
+                     f"{pause}, {what}{'' if learned else ' (his voice not learned yet)'}")
             if what == "went on":
                 p = rig.played(t)
                 if p.lost_ms or p.clicks:
@@ -1099,7 +1113,7 @@ def soak(rig: Rig):
     a.stop()
 
 
-TAKE_WAIT_S = 0.0
+TAKE_WAIT_S = 0.05  # so that the mic is about 40 ms behind the speakers, as in the room
 
 
 def pressure() -> float:

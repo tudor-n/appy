@@ -51,7 +51,7 @@ class Played:
     holes: list[tuple[int, int, float]] = field(default_factory=list)  # in a line: (line, ms, at what second of it)
     between: list[int] = field(default_factory=list)  # ms from one line's last sound to the next one's first, beyond its own silence
     clicks: int = 0
-    slips: int = 0  # jumps of 1 to 10 ms: the sound card ran dry
+    slips: int = 0  # jumps of a few ms (at most 25 left out, 10 put in): the sound card ran dry
     first: float | None = None  # seconds into the recording
     last: float | None = None
 
@@ -67,7 +67,7 @@ class Played:
         if self.between and max(self.between) > 60:
             said += f", waits between lines up to {max(self.between)} ms"
         if self.slips:
-            said += f", {self.slips} slips under 10 ms"
+            said += f", {self.slips} slips of a few ms"
         return said + (f", {self.clicks} CLICKS" if self.clicks else "")
 
 
@@ -131,7 +131,9 @@ def compare(tape48: np.ndarray, made: list[np.ndarray], start: float = 0.0) -> P
                     lost += len(piece)
                 run = []
             ms = lost * 1000 // RATE
-            if ms > (10 if new is not None and shift is not None else 0):  # he fades out and in at a hold
+            if ms <= 30 and new is not None and shift is not None:  # a fade at a hold, or the card ran dry
+                out.slips += ms > 10
+            elif ms:
                 out.lost_ms += ms
                 out.lost_at.append(f"{ms} ms of line {n + 1} at {missing[0] / RATE:.2f} s")
             missing.clear()
@@ -156,7 +158,7 @@ def compare(tape48: np.ndarray, made: list[np.ndarray], start: float = 0.0) -> P
                     out.between.append((new - last_end) * 1000 // RATE)
                 if out.first is None:
                     out.first = found / RATE
-            elif abs(new - shift) > RATE // 100:
+            elif not -RATE // 40 <= new - shift <= RATE // 100:
                 out.holes.append((n, (new - shift) * 1000 // RATE, at / RATE))
             elif abs(new - shift) > RATE // 1000:
                 out.slips += 1
