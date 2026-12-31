@@ -2,6 +2,7 @@
 needs the same server, so it's hung up on, also while it says nothing."""
 from __future__ import annotations
 
+import contextlib
 import queue
 import socket
 import threading
@@ -15,6 +16,80 @@ class CutOff(Exception):
     text = ""
 
 
+class Line:
+    """The connection a thread's request runs over, to end it from another: also while the server reads
+    the prompt, before there's a response to ask for it. Known for a client given to `note_sockets`."""
+
+    def __init__(self):
+        self.gone = False  # hung up: nothing more is sent, so the client's own retry isn't either
+        self._stream = None
+        self._lock = threading.Lock()
+
+    def sends_on(self, stream) -> None:
+        with self._lock:
+            if self.gone:
+                raise ConnectionAbortedError("hung up")
+            self._stream = stream
+
+    def hang_up(self) -> None:
+        with self._lock:
+            self.gone = True
+            if self._stream is not None:
+                _shut(self._stream)
+
+
+_here = threading.local()
+
+
+@contextlib.contextmanager
+def on(line: Line):
+    """What this thread asks for meanwhile runs over `line`."""
+    _here.line = line
+    try:
+        yield
+    finally:
+        _here.line = None
+
+
+def hung_up() -> bool:
+    """This thread's request was dropped: not one to try again."""
+    line = getattr(_here, "line", None)
+    return line is not None and line.gone
+
+
+def note_sockets(client) -> None:
+    """Have an httpx client tell the thread's Line which connection each request is sent on, new or
+    kept. Its transport doesn't let a network backend in, so it goes in underneath."""
+    try:
+        pool = client._transport._pool
+        pool._network_backend = _Backend(pool._network_backend)
+    except AttributeError as e:  # another version: then it's hung up on once the headers are in
+        print(f"[model] can't be hung up on early: {e}", flush=True)
+
+
+class _Backend:
+    def __init__(self, backend):
+        self._backend = backend
+
+    def __getattr__(self, name):
+        return getattr(self._backend, name)
+
+    def connect_tcp(self, *args, **kwargs):
+        return _noted(self._backend.connect_tcp(*args, **kwargs))
+
+
+def _noted(stream):
+    write, start_tls = stream.write, stream.start_tls
+
+    def noted_write(*args, **kwargs):
+        if line := getattr(_here, "line", None):
+            line.sends_on(stream)
+        return write(*args, **kwargs)
+    stream.write = noted_write
+    stream.start_tls = lambda *args, **kwargs: _noted(start_tls(*args, **kwargs))
+    return stream
+
+
 def until_cut(start: Callable[[], Iterable], cut: threading.Event | None) -> Iterator:
     """The chunks of `start()`, a request to the model; CutOff once `cut` is set, unless the whole
     of it is in. Read on a thread of its own: nothing else gets out of a read that waits."""
@@ -26,11 +101,13 @@ def until_cut(start: Callable[[], Iterable], cut: threading.Event | None) -> Ite
     chunks: queue.SimpleQueue = queue.SimpleQueue()
     left, ended = threading.Event(), threading.Event()
     streams: list = []
+    line = Line()
 
     def read():
         error = None
         try:
-            streams.append(start())
+            with on(line):
+                streams.append(start())
             for chunk in streams[0]:
                 if left.is_set():
                     break
@@ -58,8 +135,10 @@ def until_cut(start: Callable[[], Iterable], cut: threading.Event | None) -> Ite
             yield chunk
     finally:
         left.set()
-        if not ended.is_set() and streams:
-            _hang_up(streams[0])
+        if not ended.is_set():  # wake the thread that reads it: closing from here wouldn't
+            line.hang_up()
+            if streams:
+                _shut(getattr(getattr(streams[0], "response", None), "extensions", {}).get("network_stream"))
 
 
 def _close(stream) -> None:
@@ -69,10 +148,8 @@ def _close(stream) -> None:
         pass  # it's gone either way
 
 
-def _hang_up(stream) -> None:
-    """Wake the thread that reads it: closing from here wouldn't, ending the connection does."""
+def _shut(stream) -> None:
     try:
-        connection = stream.response.extensions["network_stream"].get_extra_info("socket")
-        connection.shutdown(socket.SHUT_RDWR)
+        stream.get_extra_info("socket").shutdown(socket.SHUT_RDWR)
     except Exception:
         pass  # not a real one, or gone: its thread leaves at the next chunk

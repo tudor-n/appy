@@ -15,7 +15,7 @@ from compaction import (
     COMPACT_AT, CONTEXT_TOKENS, PRUNED_TOOL_OUTPUT, SUMMARY_MAX, TAIL_BUDGET, TURN_RESERVE,
     compact, estimate_tokens, split,
 )
-from model_stream import CutOff, until_cut
+from model_stream import CutOff, hung_up, note_sockets, until_cut
 from session_log import NullLogger
 from speech_text import Spoken, up_to
 from streaming import (SENTENCE_END, ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_promises,
@@ -184,12 +184,19 @@ def drop_stale_tool_exchanges(messages: list[dict], start: int, stale_tools: fro
 
 class _AskOnce(openai.DefaultHttpxClient):
     """The client's one retry is for a connection that failed or had gone stale. A server that took
-    the request and stayed silent isn't asked again: that would double the wait."""
+    the request and stayed silent isn't asked again: that would double the wait. Nor is one that Appy
+    hung up on (model_stream.py)."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        note_sockets(self)
 
     def send(self, request, **kwargs):
         try:
             return super().send(request, **kwargs)
         except Exception as exc:
+            if hung_up():
+                raise openai.APIConnectionError(request=request) from exc
             if type(exc).__name__ != "ReadTimeout":  # by name: httpx's or httpx2's, as openai has it
                 raise
             raise openai.APITimeoutError(request=request) from exc  # its own errors it doesn't retry

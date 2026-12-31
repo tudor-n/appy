@@ -2,6 +2,7 @@
 keep of it. The agent, the speaker and TalkedOver are the real ones."""
 import http.server
 import json
+import socket
 import threading
 import time
 import unittest
@@ -391,6 +392,77 @@ class UntilCutTests(unittest.TestCase):
                 cut.set()
         self.assertEqual(got, ["hi"])
         self.assertTrue(gone.wait(2))
+
+    def test_it_sees_that_too_while_it_reads_the_prompt(self):
+        """LM Studio sends nothing at all until then, not even the headers. On a new connection and on
+        one that was kept, and it's never asked again."""
+        from agent import model_client
+        listening = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listening.close)
+        body = b'{"id":"x","object":"chat.completion","created":1,"model":"m","choices":[]}'
+        asked, gone = [], []
+
+        def serve(connection):
+            connection.settimeout(5)
+            got = b""
+            while True:
+                try:
+                    more = connection.recv(65536)
+                except OSError:
+                    return
+                if not more:
+                    gone.append(connection)
+                    return
+                got += more
+                if b"}]" not in got:  # its body comes by itself
+                    continue
+                asked.append(connection)
+                if b'"stream":true' not in got.replace(b" ", b""):  # an ordinary request: the connection is kept
+                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                       + str(len(body)).encode() + b"\r\n\r\n" + body)
+                got = b""
+
+        def accept():
+            while True:
+                try:
+                    connection = listening.accept()[0]
+                except OSError:
+                    return
+                self.addCleanup(connection.close)
+                threading.Thread(target=serve, args=(connection,), daemon=True).start()
+        threading.Thread(target=accept, daemon=True).start()
+        client = model_client(f"http://127.0.0.1:{listening.getsockname()[1]}/v1", "key")
+        ask = dict(model="m", messages=[{"role": "user", "content": "x"}])
+        for kept in (False, True):
+            with self.subTest(kept=kept):
+                asked.clear(), gone.clear()
+                if kept:
+                    client.chat.completions.create(**ask)
+                before = len(asked)
+                cut = threading.Event()
+                threading.Thread(target=lambda: (until(lambda: len(asked) > before), cut.set()), daemon=True).start()
+                with self.assertRaises(CutOff):
+                    list(until_cut(lambda: client.chat.completions.create(**ask, stream=True), cut))
+                until(lambda: gone)
+                time.sleep(1.2)  # the client's own retry would have come by now
+                self.assertEqual(len(asked), before + 1)
+                if kept:
+                    self.assertIs(asked[0], asked[1])
+        client.chat.completions.create(**ask)  # and the client still works
+
+    def test_cut_while_it_connects_nothing_is_sent(self):
+        from agent import model_client
+        import model_stream
+        listening = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listening.close)
+        client = model_client(f"http://127.0.0.1:{listening.getsockname()[1]}/v1", "key")
+        line = model_stream.Line()
+        line.hang_up()
+        with model_stream.on(line), self.assertRaises(Exception):
+            client.chat.completions.create(model="m", messages=[{"role": "user", "content": "x"}])
+        connection = listening.accept()[0]
+        connection.settimeout(2)
+        self.assertEqual(connection.recv(100), b"")
 
 
 if __name__ == "__main__":
