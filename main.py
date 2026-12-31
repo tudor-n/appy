@@ -1597,8 +1597,8 @@ def main():
         reason = "error"
         raise
     finally:
-        speaker.cut()  # silent at once, not when everything below is done
         ducker.close()  # first: the launcher SIGTERMs us 5 s after Ctrl+C
+        speaker.cut()  # silent at once, not when everything below is done
         if handover:
             handover.bye()  # the board switches to its lite Appy at once
         if activity is not None:  # second, quick: a KWin script left loaded would outlive Appy
