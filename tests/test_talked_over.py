@@ -636,6 +636,39 @@ class HushedTests(unittest.TestCase):
         main.hushed("Never mind.", mock.Mock())
         self.assertIsNone(then_okay())
 
+    def test_shut_up_over_a_remark_gives_an_hour_of_quiet(self):
+        import main
+        from presence.remarks import LIVELY, Remarks
+        for line, most in (("Shut up.", 1), ("Shh.", 2)):
+            with self.subTest(line=line):
+                now, due = [1000.0], []
+
+                def on_due(kind, place, *_):  # main.py's turn: it's cut off by the hush
+                    due.append(round(now[0] - 1000))
+                    remarks.turn_started()
+                    said = main.got_across("remark", "You have been", line, [Spoken("You have been here a while, sir.", 0.4)])
+                    remarks.appy_spoke("remark")
+                    remarks.turn_done()
+                    remarks.result(said, "You have been")
+                    main.hushed(line, mock.Mock(replied=remarks.replied))
+                remarks = Remarks(on_due, lambda: "banter", LIVELY, clock=lambda: now[0], log=lambda s: None)
+                for place, seconds in (("desk", 300), ("workbench", 1800)):
+                    for _ in range(seconds):
+                        now[0] += 1
+                        remarks.tick(place)
+                self.assertTrue(1 <= len(due) <= most, due)
+
+    def test_what_counts_as_said(self):
+        import main
+        half, most = [Spoken("The print has finished, sir.", 0.4)], [Spoken("The print has finished, sir.", 0.9)]
+        self.assertTrue(main.got_across("printer", None, "", half))  # not cut off at all
+        for hush in ("", "Shh."):
+            self.assertFalse(main.got_across("printer", "The print", hush, half))
+            self.assertTrue(main.got_across("printer", "The print has finished", hush, most))
+            self.assertFalse(main.got_across("presence", "Welcome back", hush, most))  # its news comes after
+        self.assertFalse(main.got_across("remark", "The print", "", half))
+        self.assertTrue(main.got_across("remark", "", "Shh.", []))  # enough of that one, heard or not
+
 
 class DropQueuedTests(unittest.TestCase):
     def test_only_that_source(self):
@@ -697,7 +730,11 @@ class WiringTests(unittest.TestCase):
 
     def test_what_was_cut_off_isnt_told(self):
         src = self.src
-        self.assertIn('told(speaker.said(), lead=1 if source == "presence" else 0)', src)
+        self.assertIn("said = got_across(source, heard, talked_over.hush, speaker.said())", src)
+        self.assertEqual(src.count("result(said, cut=heard is not None, hushed=bool(talked_over.hush))"), 2)
+        self.assertEqual(src.count("hello_result(said, hushed=bool(talked_over.hush))"), 2)
+        own = src[src.index("said, heard = False, None"):]  # the hush's quiet hour comes after what it hushed
+        self.assertLess(own.index("claude_news.hello_result("), own.index("talked_over.turn_over()"))
         self.assertIn('elif source == "startup" and starts and heard is None', src)
         self.assertIn('if heard is None and not his_next_waits(turn_queue, "presence")', src)
 

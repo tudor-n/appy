@@ -165,6 +165,35 @@ class NewsTests(unittest.TestCase):
                 self.news.result(False)  # ...and the model doesn't answer
         self.assertTrue(3 <= tried <= 6, tried)
 
+    def test_talked_over_it_comes_again_and_hushed_five_minutes_later(self):
+        self.prompt()
+        self.wait()
+        self.advance(8)
+        self.news.recheck()
+        self.news.result(False, cut=True)
+        self.advance(1)
+        self.assertEqual(len(self.queued), 2)
+        self.news.recheck()
+        self.news.result(False, cut=True, hushed=True)
+        self.advance(290)
+        self.assertEqual(len(self.queued), 2)
+        self.advance(20)
+        self.assertEqual(len(self.queued), 3)
+
+    def test_what_a_hushed_hello_was_to_tell_waits_too(self):
+        self.prompt()
+        self.present = False
+        self.wait()
+        self.advance(10)
+        self.present = True
+        self.advance(1)
+        self.assertIn("appy-44", self.news.take_kept())
+        self.news.hello_result(False, hushed=True)
+        self.advance(290)
+        self.assertEqual(self.queued, [])
+        self.advance(20)
+        self.assertEqual(len(self.queued), 1)
+
     def test_waits_behind_his_turn(self):
         self.prompt()
         self.wait()
