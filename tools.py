@@ -3011,7 +3011,7 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
-    if answered := yes_call(text):
+    if (answered := yes_call(text)) and _heard_question(last_reply):
         return answered
     if _SEND_AIMED.search(_said_for_now(text)):  # "...and put this on the smartboard": the model's
         return None
@@ -3491,6 +3491,7 @@ _YES_FILLER = re.compile(r"^(?:(?:please|pls|thanks|thank\s+you|bud|buddy|bro|ma
                          r"|yes|yeah|yep|sure)\b\W*)*$", re.I)
 
 
+_YEAH_RIGHT = re.compile(r"^\W*yeah\W+right\b\W*(?:(?:man|bro|dude|sir|h?appy)\W*)?$", re.I)
 _YES_I_DID = re.compile(r"^(?:i\s+(?:did|do|meant?)|it\s+(?:is|was)|that's\s+it)\b(?!\s+not\b)", re.I)
 _YES_VERB = re.compile(r"\b(open|close|delete|remove|make|create|add)\b", re.I)
 # The verbs a yes may repeat, by the first word of the action he was asked about
@@ -3511,7 +3512,7 @@ def says_yes(text: str, action: str | None = None) -> bool:
         # "of course I did, I'm not a panda"; never enough to delete something
         return not (action or "").startswith("delete") and bool(_YES_I_DID.match(rest)) \
             and not re.search(r"\b(?:but|wait|stop|don't)\b", rest, re.I)
-    if said.endswith("?"):  # "right now?", "yeah?"
+    if said.endswith("?") or _YEAH_RIGHT.match(said):  # "right now?", "yeah?"
         return False
     if any(verb.lower() not in _VERBS_FOR.get((action or "").split("_")[0], ()) for verb in _YES_VERB.findall(said)):
         return False
@@ -3537,8 +3538,18 @@ def _said_yes_to(tool: str, args: dict) -> bool:
 def _ask_first(tool: str, args: dict, question: str) -> str:
     """The tool's answer when Tudor must say yes first; his next message can (yes_call)."""
     global _asked
-    _asked = {"tool": tool, "args": dict(args), "at": time.monotonic()}
+    _asked = {"tool": tool, "args": dict(args), "at": time.monotonic(), "question": question}
     return json.dumps({"say": question, "note": NOTHING_DONE})
+
+
+def _heard_question(last_reply: str) -> bool:
+    """Whether what he heard last was that question, maybe in the model's words: a round that failed
+    never asked it, and his "ok" was to something else. "" (not known) counts as heard."""
+    if not last_reply or _yes_to["question"] in last_reply:
+        return True
+    names = " ".join(str(_yes_to["args"].get(k) or "") for k in ("project", "name", "move_to"))
+    return "?" in last_reply and not {*re.findall(r"[a-z0-9]+", names.lower())}.isdisjoint(
+        re.findall(r"[a-z0-9]+", last_reply.lower()))
 
 
 def forget_question() -> None:
