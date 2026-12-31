@@ -43,6 +43,7 @@ HELLO_WAIT_S = 10.0  # back in the room: the hello has this long to take the kep
 IN_FLIGHT_S = 120.0  # a queued line never reported back is free again after this
 BUSY_S = 120.0       # a turn that never ends stops blocking after this
 TICK_S = 0.5
+READ_EVERY_S = 5.0    # how often to look whether he has a finished session in front of him
 MAX_LINES = 5
 
 NEED_WORDS = {"permission_prompt": "needs his permission",
@@ -69,6 +70,7 @@ class Item:
     pct: float = 0.0
     resets_at: int = 0
     away: bool = False        # came up while he was out
+    first: float | None = None  # a repeat: when it was said the first time (clock)
 
 
 def _name(item: Item) -> str:
@@ -78,8 +80,15 @@ def _name(item: Item) -> str:
     return name
 
 
-def _fact(item: Item, you: bool = True) -> str:
-    """One item as a clause: "Claude on appy-44 needs his permission"."""
+def _ago(item: Item, now: float | None) -> str:
+    minutes = 10 if now is None or item.first is None else max(10, round((now - item.first) / 60))
+    return ("ten minutes" if minutes < 15 else f"{minutes} min" if minutes < 90
+            else f"{round(minutes / 60)} h") + " ago"
+
+
+def _fact(item: Item, now: float | None = None) -> str:
+    """One item as a clause: "Claude on appy-44 needs his permission". `now`: the clock, for how
+    long ago a repeat is."""
     if item.kind == "hot":
         from claude_usage import WINDOW_WORDS, when_words
         what = WINDOW_WORDS.get(item.window, item.window)
@@ -92,14 +101,14 @@ def _fact(item: Item, you: bool = True) -> str:
         return f"{who} finished its turn ({item.minutes} min)"
     need = NEED_WORDS.get(item.need, "needs him")
     if item.repeat:
-        return f"{who} is still waiting: it {need}, since about ten minutes ago"
+        return f"{who} is still waiting: it {need}, since about {_ago(item, now)}"
     return f"{who} {need}"
 
 
-def claude_turn(items: list[Item]) -> str:
+def claude_turn(items: list[Item], now: float | None = None) -> str:
     """The self-started turn's prompt."""
     away = any(i.away for i in items)
-    facts = [_fact(i) for i in items[:MAX_LINES]]
+    facts = [_fact(i, now) for i in items[:MAX_LINES]]
     if len(items) > MAX_LINES:
         facts.append(f"and {len(items) - MAX_LINES} more")
     lead = ("Tudor just came back; while he was out: " if away else "Claude Code news for Tudor: ")
@@ -109,9 +118,9 @@ def claude_turn(items: list[Item]) -> str:
     return f"[claude] {lead}" + "; ".join(facts) + f". {how}{naming}; no question, no advice."
 
 
-def kept_line(items: list[Item]) -> str:
+def kept_line(items: list[Item], now: float | None = None) -> str:
     """The kept lines, for the hello ("Also tell him: …")."""
-    return "while he was out, " + "; ".join(_fact(i) for i in items[:MAX_LINES])
+    return "while he was out, " + "; ".join(_fact(i, now) for i in items[:MAX_LINES])
 
 
 class ClaudeNews:
@@ -134,6 +143,7 @@ class ClaudeNews:
         self._quiet_from: float | None = None
         self._busy_since: float | None = None
         self._here_since: float | None = None
+        self._read_at = 0.0
         self._stop = threading.Event()
 
     def start(self) -> None:
@@ -201,8 +211,23 @@ class ClaudeNews:
             return False
 
     # -- the loop ---------------------------------------------------------------------------------
+    def _drop_read(self, now: float) -> None:
+        """A finish held back (focus) that he has had in front of him since is no news."""
+        with self._lock:
+            if now - self._read_at < READ_EVERY_S:
+                return
+            self._read_at = now
+            held = [i for i in self._pending.values() if i.kind == "finished" and not i.away]
+        for item in held:  # outside the lock: reads files
+            row = self._sessions.get(item.key)
+            if row is not None and self._is_looking(row):
+                with self._lock:
+                    if self._pending.get(item.key) is item:
+                        del self._pending[item.key]
+
     def tick(self) -> None:
         now = self._clock()
+        self._drop_read(now)
         with self._lock:
             if not self._present():
                 for item in self._pending.values():
@@ -228,7 +253,7 @@ class ClaudeNews:
                 if not told["repeated"] and now - told["at"] >= REPEAT_S and sid not in self._pending:
                     told["repeated"] = True
                     self._pending[sid] = replace(told["item"], arrived=now, ready_at=now, repeat=True,
-                                                 away=False)
+                                                 away=False, first=told["at"])
             busy = self._busy_since is not None and now - self._busy_since < BUSY_S
             quiet = self._quiet_from is None or now - self._quiet_from >= self._quiet_s
             if self._in_flight or self._hello or busy or not quiet or not self._pending:
@@ -250,7 +275,7 @@ class ClaudeNews:
         items.sort(key=lambda i: ({"needs": 0, "hot": 1, "finished": 2}[i.kind], i.arrived))
         with self._lock:
             self._in_flight = (items, now)
-        self._queue("claude", claude_turn(items))
+        self._queue("claude", claude_turn(items, now))
 
     def _relevant(self, item: Item) -> bool:
         if item.kind == "hot":
@@ -278,7 +303,7 @@ class ClaudeNews:
             if self._in_flight is None or self._in_flight[1] != at:
                 return None
             self._in_flight = (items, at) if items else None
-        return claude_turn(items) if items else None
+        return claude_turn(items, self._clock()) if items else None
 
     def _put_back(self, items: list[Item], now: float) -> None:
         """Caller holds the lock: a line that wasn't said. Needs-you, hot and the while-you-were-
@@ -340,7 +365,7 @@ class ClaudeNews:
             return None
         with self._lock:
             self._hello, self._hello_at = self._hello + kept, self._clock()
-        return kept_line(kept)
+        return kept_line(kept, self._clock())
 
     def hello_result(self, said: bool) -> None:
         now = self._clock()

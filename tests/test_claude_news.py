@@ -179,6 +179,33 @@ class NewsTests(unittest.TestCase):
         self.advance(claude_news.REPEAT_S * 2, step=10)
         self.assertEqual(len(self.queued), 2)
 
+    def test_a_repeat_held_for_hours_says_how_long(self):
+        # "since about ten minutes ago", said three hours later as he came back
+        self.prompt()
+        self.wait()
+        self.advance(8)
+        self.news.result(True)
+        self.present = False
+        self.advance(3 * 3600, step=30)
+        self.present = True
+        self.advance(claude_news.HELLO_WAIT_S + 10)
+        self.assertIn("about 3 h ago", self.queued[-1][1])
+        self.assertIn("about 3 h ago", self.news.recheck())
+
+    def test_a_finish_he_has_read_isnt_news_after_focus(self):
+        self.mode = "focus"
+        self.prompt()
+        self.advance(90, step=5)
+        self.ev("Stop")
+        self.advance(10)
+        self.looking = {"s1"}
+        self.advance(20)
+        self.looking = set()
+        self.advance(3600, step=30)
+        self.mode = "banter"
+        self.advance(20)
+        self.assertEqual(self.queued, [])
+
     def test_no_repeat_once_answered(self):
         self.prompt()
         self.wait()
