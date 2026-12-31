@@ -83,6 +83,9 @@ class FakeUi:
     def response(self, text: str, expression: str = "neutral"):
         self.events.append(("response", text, expression))
 
+    def response_cut(self, text: str, bubbles: int):
+        self.events.append(("response_cut", text, bubbles))
+
     def context(self, tokens: int, limit: int):
         self.contexts.append((tokens, limit))
 
@@ -95,7 +98,7 @@ class RecordingLogger:
 
     def __getattr__(self, name: str):
         if name in ("start", "user", "assistant", "tool_call", "tool_result", "compaction", "turn_error",
-                    "forced_cut_off", "written_call", "claim", "end"):
+                    "forced_cut_off", "written_call", "claim", "cut_off", "end"):
             return lambda **kwargs: self.events.append((name, kwargs))
         raise AttributeError(name)
 

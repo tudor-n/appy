@@ -87,6 +87,11 @@ class SessionLogger:
         will do something (`claim`); None, it wasn't judged (`why` says). `tool`: the one that makes it true, called next. Written after the reply, maybe during the next turn."""
         self._write("claim", user=user, reply=reply, unbacked=unbacked, claim=claim, why=why, tool=tool)
 
+    def cut_off(self, text: str, hush: str = "") -> None:
+        """Tudor talked over him, with `hush` if it was only that: `text` is all that was heard of what
+        he said this turn, whatever its `assistant` events say."""
+        self._write("cut_off", text=text, hush=hush)
+
     def turn_error(self, error: str, reply: str) -> None:
         """The turn failed and was rolled back from the history; `reply` is the
         apology the user saw instead of an answer."""
@@ -149,5 +154,6 @@ class NullLogger:
     def written_call(self, name: str, retried: bool, output: str, ran: bool = False) -> None: ...
     def claim(self, user: str, reply: str, unbacked: bool | None, claim: str, why: str,
               tool: str = "") -> None: ...
+    def cut_off(self, text: str, hush: str = "") -> None: ...
     def turn_error(self, error: str, reply: str) -> None: ...
     def end(self, reason: str) -> None: ...

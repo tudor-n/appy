@@ -15,8 +15,11 @@ from compaction import (
     COMPACT_AT, CONTEXT_TOKENS, PRUNED_TOOL_OUTPUT, SUMMARY_MAX, TAIL_BUDGET, TURN_RESERVE,
     compact, estimate_tokens, split,
 )
+from model_stream import CutOff, until_cut
 from session_log import NullLogger
-from streaming import ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_promises, drop_repeats, is_empty_promise
+from speech_text import Spoken, up_to
+from streaming import (SENTENCE_END, ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_promises,
+                       drop_repeats, is_empty_promise)
 from tools import (TOOL_SCHEMAS, ForcedCall, parse_written_call, run_tool as default_run_tool,
                    written_call_start)
 
@@ -60,6 +63,18 @@ RECORD_NOTE = ("a record of what you and Tudor said there, not a message from hi
                "couldn't do there you may be able to do here")
 NEVER_ANSWERED = "(You were cut off here: he got no answer, and you don't know whether it was done.)"
 RECORD_REPLY = "[neutral] Got it."
+# He was cut off (Agent.cut_short). What was heard of a reply stays in the history as it is, with no
+# mark in it: Gemma repeats what it finds in its own lines. That it was cut off is said in Tudor's
+# next message instead, in brackets, as every other aside.
+CUT_NOTE = "[Tudor talked over you{hush} and heard your reply only up to \"{end}\", nothing after that.{leave}]"
+CUT_UNTOLD = ("[Tudor talked over you{hush} before you had said anything about \"{user}\": what the tools did "
+              "about it is done, but Tudor hasn't been told.{leave}]")
+CUT_UNANSWERED = ("[Just before this Tudor said \"{user}\", and you were cut off{hush} before you answered or did "
+                  "anything about it. {then}]")
+CUT_THEN = "Do that too, unless this replaces it."
+CUT_LEAVE = " Leave it there unless Tudor asks."
+CUT_REPLY = "Go ahead."  # ends a turn whose tools ran but of which nothing was heard: something must
+CUT_END_WORDS = 8  # how many of the last words heard the note repeats
 RECORD_MAX = 4000  # characters: then a new one, so old chat can still be dropped piece by piece
 SKIPPED_FORCED_REPLY = {
     "memory_remember": "That didn't get saved. Tell me again what to remember.",
@@ -91,8 +106,9 @@ RECENT_TURNS = 3
 # Gemma's chat template drops the text of an assistant message that has tool calls, so
 # without this the model can't see it already spoke and repeats itself ("hi there.
 # what's the weather" -> a greeting, then the greeting again with the weather).
+ALREADY_SAID = "\n\n(You already told the user: "
 ALREADY_SAID_NOTE = (
-    '\n\n(You already told the user: "{said}". Continue from there with just the answer. '
+    ALREADY_SAID + '"{said}". Continue from there with just the answer. '
     "Don't greet them or repeat that again.)"
 )
 
@@ -190,6 +206,28 @@ def _accumulate_tool_calls(acc: dict[int, dict], deltas) -> None:
             entry["function"]["arguments"] += tc.function.arguments
 
 
+def _same(text: str) -> str:
+    return " ".join(text.split())
+
+
+def heard_of(content: str, heard: deque[str]) -> str:
+    """How far into `content` he got: `heard` holds the sentences that were heard (the last maybe
+    only in part), oldest first; the ones found are taken off it."""
+    start = kept = 0
+    for end in [m.start() for m in SENTENCE_END.finditer(content)] + [len(content)]:
+        sentence = content[start:end].strip()
+        if sentence:
+            if not heard or not _same(sentence).startswith(_same(heard[0])):
+                break
+            whole = _same(sentence) == _same(heard[0])
+            said = heard.popleft()
+            if not whole:
+                return content[:start] + content[start:end][:-len(content[start:end].lstrip())] + said
+            kept = end
+        start = end
+    return content[:kept]
+
+
 def _is_error(result: str) -> bool:
     try:
         got = json.loads(result)
@@ -257,6 +295,10 @@ class Agent:
         self.on_tool_result = on_tool_result
         self.pinned_expression = pinned_expression
         self.log = log or NullLogger()
+        # Set while the running turn is cut off (talked_over.TalkedOver.cut; main.py): the model is
+        # asked for no more of it, and cut_short puts right what was kept of it
+        self.cut: threading.Event | None = None
+        self._begin_turn(1, "")
         self.stale_tools = stale_tools
         # The newest result of each of these is never pruned (prune_old_tool_outputs)
         self.keep_latest_tools = keep_latest_tools
@@ -314,6 +356,90 @@ class Agent:
         # note_attach.NoteAttacher: puts the memory notes a message names in front of it
         self.note_attacher = note_attacher
 
+    def _begin_turn(self, at: int, user_text: str, in_code: bool = False) -> None:
+        """What cut_short needs to know of the turn: where it begins in the history, what it answers,
+        and whether what it tells of was done in code (record_said)."""
+        self._turn_at, self._turn_text, self._in_code = at, user_text, in_code
+        self._stopped = False  # the model was stopped before its reply was whole
+        self._shown: list[str] = []  # the bubbles of it
+        self._face = "neutral"  # and what face that reply had
+        self._fillers: list[str] = []  # said while a tool ran (meanwhile): in no message
+        self._give_back = lambda: None  # what it carried goes on the next message instead
+
+    @property
+    def _silenced(self) -> bool:
+        return self.cut is not None and self.cut.is_set()
+
+    def _show(self, text: str, expression: str) -> None:
+        """A reply, for the overlay and the log. Cut off already: cut_short shows what was heard."""
+        if self._silenced:
+            self._stopped = True
+            return
+        self._shown.append(text)
+        self.ui.response(text, expression)
+        self.log.assistant(text=text, expression=expression)
+
+    def cut_short(self, spoken: list[Spoken], hush: str = "") -> str | None:
+        """The turn that has just ended was cut off, by `hush` if that was all Tudor said. `spoken`:
+        its lines and how much of each was heard (Speaker.said). The history, the overlay and the log
+        keep only that, and the next message says so. Returns what was heard, or None when he had
+        said it all by then: then nothing changes."""
+        heard = deque(part for s in spoken if (part := up_to(s.text, s.share)))
+        fillers = [h for h in heard if any(f.startswith(h) for f in self._fillers)]
+        for filler in fillers:
+            heard.remove(filler)
+        out_loud = deque(heard)  # the same again, for the bubbles: the history may have merged some
+        turn, parts, trimmed = self.messages[self._turn_at:], [], self._stopped or any(s.share < 1 for s in spoken)
+        ran = any(m.get("tool_calls") for m in turn)
+        for i, msg in enumerate(turn):
+            if msg.get("role") != "assistant" or not isinstance(msg.get("content"), str):
+                continue
+            part = heard_of(msg["content"], heard).strip()
+            if i == len(turn) - 1 and heard:  # said, but not in the message (it was cut off in between)
+                part = " ".join([part, *heard]).strip()
+            changed = part != msg["content"].strip()
+            trimmed = trimmed or changed
+            turn[i] = {**msg, "content": part or None}
+            if part:
+                parts.append(part)
+            if changed:  # the note after its tool result says he said it
+                for j in range(i + 1, len(turn)):
+                    if turn[j].get("role") == "tool":
+                        turn[j] = {**turn[j], "content": turn[j]["content"].split(ALREADY_SAID)[0]}
+        if not trimmed:
+            return None
+        his = bool(self._turn_text) and not self._turn_text.startswith("[")  # not one Appy started
+        by, leave = (f' ("{hush}")', CUT_LEAVE) if hush else ("", "")
+        user, note = _same(self._turn_text), ""
+        text = " ".join([*fillers, *parts])
+        if text:
+            note = CUT_NOTE.format(hush=by, end=" ".join(text.split()[-CUT_END_WORDS:]), leave=leave)
+        elif ran or (self._in_code and his):
+            note = CUT_UNTOLD.format(hush=by, user=user, leave=leave)
+        elif his:
+            note = CUT_UNANSWERED.format(hush=by, user=user, then=leave.strip() or CUT_THEN)
+        if text or ran or (self._in_code and his):
+            if not turn[-1].get("content"):
+                turn[-1] = {"role": "assistant", "content": " ".join(fillers) or CUT_REPLY}
+            self.messages[self._turn_at:] = turn
+        else:  # nothing came of it: as if it hadn't been, but for the note
+            del self.messages[self._turn_at:]
+            self._give_back()
+        if note:
+            with self._memory_lock:
+                self._next_notes.insert(0, note)
+        kept = [heard_of(bubble, out_loud).strip() for bubble in self._shown]
+        right = next((i for i, (was, now) in enumerate(zip(self._shown, kept)) if was != now), len(kept))
+        if right < len(kept):
+            self.ui.response_cut(kept[right], len(kept) - right)
+        if out_loud:  # of the reply he was in the middle of: it has no bubble yet
+            self.ui.response(" ".join(out_loud), self.pinned_expression() or self._face)
+        self.log.cut_off(text=text, hush=hush)
+        if forget := getattr(self.on_no_call, "forget", None):
+            forget()  # what he didn't get to say isn't a claim
+        self.report_context()
+        return text
+
     def last_reply(self) -> str:
         """What Appy said in the last turn (its last text reply), "" if nothing."""
         for m in reversed(self.messages):
@@ -327,11 +453,11 @@ class Agent:
         """A line Appy said without asking the model (presence's ready-made bye): into the
         history, the overlay and the log, so Appy knows it said it. The caller plays it."""
         self._not_quiet()
+        self._begin_turn(len(self.messages), user_text, in_code=True)
         content = f"{stamp} {user_text}" if stamp else user_text
         self.messages.append({"role": "user", "content": content})
         self.messages.append({"role": "assistant", "content": reply})
-        self.ui.response(reply, expression)
-        self.log.assistant(text=reply, expression=expression)
+        self._show(reply, expression)
 
     def take_over(self, entries: list[dict], where: str = "on the lab board or here") -> None:
         """Chat the other Appy had (handover.py: {"who", "at", "text"}, oldest first; it ends with
@@ -388,6 +514,9 @@ class Agent:
                        {"role": "assistant", "content": FACTS_ACK}] if facts else []
 
     def _say(self, text: str) -> None:
+        if self._silenced:
+            self._stopped = True
+            return
         if self.on_first_word:
             told, self.on_first_word = self.on_first_word, None
             try:
@@ -520,6 +649,7 @@ class Agent:
         self._turn_began = time.monotonic()  # waiting for the preheat is part of his wait
         self._preheated.wait(PREHEAT_WAIT_S)
         checkpoint = len(self.messages)
+        self._begin_turn(checkpoint, user_text)
         before = self.last_reply() if self.on_no_call else ""
         with self._memory_lock:
             notes, self._memory_notes = self._memory_notes, []
@@ -539,24 +669,33 @@ class Agent:
         content = "\n\n".join(parts + [user_text] + ([hint] if hint else []))
         if stamp:
             content = f"{stamp} {content}"
+
+        def give_back():  # Appy never saw them: keep them for the next turn
+            with self._memory_lock:
+                self._memory_notes[:0] = notes
+                self._next_notes[:0] = asides
+            if attached:
+                self.note_attacher.release(attached)
+        self._give_back = give_back
         self.messages.append({"role": "user", "content": content})
         self.status.set_phase("thinking")
         self.last_turn_ok = False
         try:
-            self._run_rounds(effort, speak_aloud, force, use_tools=tools, act=act)
+            try:
+                self._run_rounds(effort, speak_aloud, force, use_tools=tools, act=act)
+            except CutOff as cut:
+                print("[cut off]\n")
+                self._stopped = True
+                self.messages.append({"role": "assistant", "content": cut.text or CUT_REPLY})
             self.last_turn_ok = True
-            if act and tools and self.on_no_call and not user_text.startswith("["):
+            if act and tools and self.on_no_call and not user_text.startswith("[") and not self._stopped:
                 self._tell_no_call(user_text, before, checkpoint)
         except Exception as exc:
             # Roll the whole turn back. Keeping the unanswered user message would put two
             # user messages in a row on the next turn, which strict chat templates
             # (e.g. Gemma's) reject, breaking every later request.
             del self.messages[checkpoint:]
-            with self._memory_lock:  # Appy never saw them: keep them for the next turn
-                self._memory_notes[:0] = notes
-                self._next_notes[:0] = asides
-            if attached:
-                self.note_attacher.release(attached)
+            give_back()
             print(f"\n[llm error] {type(exc).__name__}: {exc}\n")
             apology = describe_error(exc)
             self.ui.response(apology, "skeptical")
@@ -806,8 +945,7 @@ class Agent:
             shown = f"{lead} {reply}".strip()
             if tool_calls and allow_tools:
                 if shown:
-                    self.ui.response(shown, expression)
-                    self.log.assistant(text=shown, expression=expression)
+                    self._show(shown, expression)
                 filler = ""  # what he heard while a slow tool ran
                 self.status.set_phase("thinking")
                 self.messages.append(
@@ -840,8 +978,7 @@ class Agent:
                     expression = self.pinned_expression() or "neutral"
                     self._deliver(line, expression, speak_aloud)
                     print("\n")
-                    self.ui.response(line, expression)
-                    self.log.assistant(text=line, expression=expression)
+                    self._show(line, expression)
                     self.messages.append({"role": "assistant", "content": line})
                     return
                 if shown or filler:
@@ -859,8 +996,7 @@ class Agent:
             print("\n")
             shown = f"{lead} {reply}".strip()
             if shown:
-                self.ui.response(shown, expression)
-                self.log.assistant(text=shown, expression=expression)
+                self._show(shown, expression)
                 self.messages.append({"role": "assistant", "content": shown})
             elif said:  # all of it was a repeat: end the exchange on what he did say
                 self.messages.append({"role": "assistant", "content": said})
@@ -881,6 +1017,7 @@ class Agent:
             with lock:  # never after the result, which has its own line
                 if not done.is_set():
                     said.append(line)
+                    self._fillers.append(line)
                     self._say(line)
         timer = threading.Timer(after, speak)
         timer.daemon = True
@@ -1113,7 +1250,7 @@ class Agent:
 
         finish = None
         try:
-            for chunk in self.client.chat.completions.create(**request):
+            for chunk in until_cut(lambda: self.client.chat.completions.create(**request), self.cut):
                 usage = getattr(chunk, "usage", None)
                 if usage:
                     with self._count_lock:
@@ -1137,6 +1274,10 @@ class Agent:
             if not force_tool:
                 raise
             finish = "timeout"  # the caller falls back as for a skipped call
+        except CutOff as cut:
+            self._face = tags.expression
+            cut.text = "" if hold else (self.last_written_prose if self.last_written_call else reply).strip()
+            raise
 
         if misfiled.strip() and not content_seen and not tool_calls:
             # With reasoning off there's no thinking to file: live (12 Dec, after a tool result)
