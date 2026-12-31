@@ -34,7 +34,7 @@ MONO = ("channels=1", "channel_map=mono")
 # the board has a second playback volume, which pactl doesn't show: it was at -20 dB
 HIDDEN_VOLUME = "name='PCM Playback Volume',index=1"
 
-OWN_VOICE_MIN_WORDS = 3  # shorter ("stop", "Dummy, wave") is never taken for his own voice
+OWN_VOICE_MIN_WORDS = 3  # shorter ("stop", "Dummy, wave") is his only as a sentence he said
 OWN_VOICE_AFTER_S = 0.5  # a line begun this soon after his last sound may still be him; one begun
 # later is Tudor, answering an offer in its own words ("Stop the music.")
 STOP_MAX_WORDS = 10  # a stop said among Appy's words is at most this long
@@ -375,14 +375,31 @@ def _his(heard: str, his: list[str]) -> bool:
     return _in_one_run(_words(heard), his) if _long_enough(heard) else _said(heard.split(), his)
 
 
+_PAUSE = re.compile(r"(?<=[,;:\u2014])\s+|\s*\u2014\s*")
+
+
+def _opens(heard: str, spoken: str) -> bool:
+    """Is `heard` one of Appy's sentences word for word, or the start of one up to a pause
+    ("Ready" of "Ready, boss.")?"""
+    words = _words(heard)
+    for sentence in _sentences(spoken):
+        parts = _PAUSE.split(sentence)
+        if any(words == _words(" ".join(parts[:n])) for n in range(1, len(parts) + 1)):
+            return True
+    return False
+
+
 def own_voice(heard: str, spoken: str) -> bool:
     """Is `heard` what Appy just said (`spoken`), and not Tudor? Every sentence of it must be
     his, and one of them at least 3 words long: "Stop the music." after his words is Tudor's.
+    Shorter ones only when each is a sentence of his or the start of one: "Fair enough.", which he
+    answered as if Tudor had said it. A "yes" of his own could even confirm something.
     Or the line as a whole is, and what isn't is one word off a whole sentence of his that the
     line doesn't hold as he said it ("The music was off.")."""
     his, sentences = _words(spoken), _sentences(heard)
     if all(_his(s, his) for s in sentences):
-        return any(map(_long_enough, sentences))
+        return any(map(_long_enough, sentences)) or (
+            bool(sentences) and all(_opens(s, spoken) for s in sentences))
     lines = [_words(s) for s in sentences]
     others = [words for words in map(_words, _sentences(spoken)) if words not in lines]
 

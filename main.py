@@ -511,8 +511,8 @@ def main():
         talking["since"] = time.monotonic()
         turn_started()  # no remark while he's talking
         presence.heard_speech(music_now["playing"])  # the quiet before an opener is over
-        status.heard_speech()
-        ui.wake()
+        if status.heard_speech(over_him=ear.left_open):
+            ui.wake()
         ducker.hold("user")
 
     def on_speech_discarded():

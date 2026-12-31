@@ -72,10 +72,15 @@ class StatusTracker:
             self._heard_reply = False
             self._publish_locked(force=False)
 
-    def heard_speech(self):
-        """The mic heard speech start (the UI was sent "wake" and shows "listening")."""
+    def heard_speech(self, over_him: bool = False) -> bool:
+        """The mic heard speech start: whether to send the UI a "wake" ("listening"). Not
+        while Appy talks with the ear open (`over_him`): it may be his own voice, and his
+        mouth would stop mid-sentence."""
         with self._lock:
+            if over_him and self.state == "speaking":
+                return False
             self._listening = True
+            return True
 
     def speech_discarded(self):
         """That speech turned out to be noise: re-send the real state."""

@@ -529,10 +529,18 @@ class OwnVoiceTests(unittest.TestCase):
         reply = "Yes, sir. The print is done in ten minutes, and the bed is cooling."
         self.assertTrue(own_voice("Yes, sir. The print is done in ten minutes.", reply))
         self.assertTrue(own_voice("The print is done. In ten minutes. Yes, sir.", reply))
-        self.assertFalse(own_voice("Yes, sir.", reply))  # too short on its own
+        self.assertTrue(own_voice("Yes, sir.", reply))
         for tudor in ["Stop the music.", "Don't stop.", "Yes, please.", "What about the bed tomorrow?"]:
             self.assertFalse(own_voice(f"The print is done in ten minutes, and the bed is cooling. {tudor}", reply),
                              tudor)
+
+    def test_a_short_sentence_of_his(self):
+        # live, 31 Dec: he took his own "Fair enough." for Tudor's, and answered it
+        reply = "Fair enough. I'll stay out of the way while you work. Ready, boss, whenever you are."
+        for his in ["Fair enough.", "fair enough", "Fair enough. Ready, boss.", "Ready."]:
+            self.assertTrue(own_voice(his, reply), his)
+        for tudor in ["Enough.", "Work.", "Fair.", "The way.", "Boss.", "Fair enough. Thanks.", "Whenever."]:
+            self.assertFalse(own_voice(tudor, reply), tudor)
 
     def test_a_sentence_of_his_one_word_off(self):
         for heard, reply in [
@@ -831,6 +839,11 @@ class ForwarderTests(unittest.TestCase):
     def test_his_own_words_go_nowhere(self):
         self.assertIsNone(self.sort("It's 4.10pm, sir.", "It's 4 10 pm, sir."))
         self.assertEqual(self.sort("what about tomorrow", "It's 4 10 pm, sir."), "what about tomorrow")
+
+    def test_a_short_answer_after_his_words_gets_through(self):
+        self.assertIsNone(self.sort("Fair enough.", "Fair enough. I'll wait."))  # begun as he said it
+        self.assertEqual(self.sort("Fair enough.", "Fair enough. I'll wait.", began=106.0), "Fair enough.")
+        self.assertEqual(self.sort("Yes.", "Shall I turn the lamp on, yes or no?"), "Yes.")
 
     def test_answering_with_his_words_gets_through(self):
         offer = "Shall I stop the music?"

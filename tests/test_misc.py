@@ -137,6 +137,24 @@ class StatusTrackerTests(unittest.TestCase):
         t.set_audio("silent")
         self.assertEqual(self.sent, ["speaking"])
 
+    def test_a_voice_while_he_talks_with_the_ear_open_keeps_him_talking(self):
+        # live, 31 Dec: the ear heard Appy himself, and his mouth stopped mid-sentence
+        t = self.tracker
+        self.assertTrue(t.heard_speech(over_him=True))  # thinking up an answer: that's Tudor
+        t.begin_turn(queued=False)
+        t.set_audio("playing")
+        self.assertFalse(t.heard_speech(over_him=True))
+        t.set_audio("silent")
+        t.set_phase("idle")
+        self.assertEqual(self.sent, ["thinking", "speaking", "thinking", "idle"])
+        self.assertTrue(t.heard_speech())
+
+    def test_only_a_voice_that_counts_wakes_the_overlay(self):
+        import inspect
+        import main
+        self.assertIn("if status.heard_speech(over_him=ear.left_open):\n            ui.wake()",
+                      inspect.getsource(main.main))
+
     def test_discarded_speech_resends_the_real_state(self):
         t = self.tracker
         t.heard_speech()
