@@ -76,6 +76,21 @@ class StatusTests(unittest.TestCase):
         self.status.set_audio("silent")
         self.assertEqual(self.shown, ["thinking"])
 
+    def test_a_bubble_that_comes_while_hes_paused(self):
+        # the overlay's mouth moves with a reply's bubble, whatever the state was
+        self.status.reply_shown()
+        self.assertEqual(self.shown, [])  # he's speaking: nothing to put right
+        self.status.interrupted()
+        self.status.set_audio("paused")
+        self.status.reply_shown()
+        self.assertEqual(self.shown, ["listening"])
+        self.status.cut_off()
+        self.status.reply_shown()
+        self.assertEqual(self.shown, ["listening"] * 2)
+        self.status.set_audio("silent")
+        self.status.begin_turn(queued=False)
+        self.assertEqual(self.shown[-1], "thinking")
+
     def test_hushed_he_ends_idle(self):
         self.status.interrupted()
         self.status.set_audio("paused")
@@ -165,7 +180,7 @@ class Rig:
 
     def __init__(self, case, words="one two three four"):
         quietly(case)
-        self.shown, self.lost, self.hushes = [], [], 0
+        self.shown, self.lost, self.hushes, self.withdrawn = [], [], 0, []
         self.status = StatusTracker(self.shown.append)
         self.stream = FakeStream()
         self.kokoro = FakeKokoro()
@@ -174,7 +189,8 @@ class Rig:
         self.now, self.talking, self.queued = 100.0, False, []
         self.over = TalkedOver(self.speaker, lambda: self.talking, on_pause=self.paused,
                                on_carry_on=self.status.carry_on, on_cut=self.status.cut_off,
-                               on_hushed=self.hushed, on_lost=self.lost.append, clock=lambda: self.now)
+                               on_hushed=self.hushed, on_lost=self.lost.append,
+                               on_taken_back=self.withdrawn.extend, clock=lambda: self.now)
         self.speaker.on_held = self.over.tick
         self.words = words
 
@@ -182,7 +198,7 @@ class Rig:
         self.status.interrupted()
         self.shown.append("listening")
 
-    def hushed(self):
+    def hushed(self, line):
         self.hushes += 1
         self.status.speech_discarded()
 
@@ -201,6 +217,7 @@ class Rig:
 
     def held(self):
         until(lambda: self.speaker._waiting)
+        until(lambda: self.over._paused_at is None or self.over._talked_at is not None)  # and it's been looked at
 
     def end(self):
         done = threading.Event()
@@ -263,6 +280,37 @@ class TalkedOverTests(unittest.TestCase):
         rig.over.heard(1, "x", lambda: 1 / 0, lambda verdict: rig.queued.append("x"))
         self.assertFalse(rig.end())
         self.assertEqual(rig.queued, ["x"])
+
+    def test_a_long_line_while_he_thinks(self):
+        # nobody looks whether Tudor is still talking until he has something to hold back
+        rig = Rig(self)
+        rig.over.turn_started()
+        rig.status.begin_turn(queued=False)
+        rig.over.over_him(1)
+        rig.talking = True
+        rig.now += 2 * GIVE_UP_S
+        rig.talking = False  # it's over, and with Whisper
+        rig.speaker.speak("one two three")
+        rig.held()
+        time.sleep(0.2)  # a tick or two
+        rig.now += 0.3
+        rig.hear(1, HUSH)
+        self.assertTrue(rig.end())
+        self.assertEqual((rig.stream.total, rig.lost), (0, []))
+
+    def test_a_long_second_line_reaches_into_the_answer_to_the_first(self):
+        rig = Rig(self)
+        rig.start(pause_at=1000)
+        rig.hear(1, HIM, "first")
+        rig.over.speech(2)  # while that turn's tool finishes
+        rig.now += 2 * GIVE_UP_S
+        rig.end()  # it's said, and with Whisper
+        before = rig.stream.total
+        rig.start("the answer to the first")
+        rig.held()
+        self.assertEqual(rig.stream.total, before)
+        rig.hear(2, HIM, "second")
+        self.assertTrue(rig.end())
 
     def test_without_a_signal_nothing_changes(self):
         rig = self.rig
@@ -412,6 +460,43 @@ class TalkedOverTests(unittest.TestCase):
         rig.start()
         self.assertFalse(rig.end())
 
+    def test_never_mind_takes_back_the_line_he_was_cut_off_by(self):
+        for hush, taken_back in (("Never mind.", True), ("Appy, stop.", True), ("Shut up.", True),
+                                 ("Wait.", False), ("Okay, okay.", False), ("Freeze!", False)):
+            with self.subTest(hush=hush):
+                rig = Rig(self)
+                rig.start(pause_at=1000)
+                rig.hear(1, HIM, "turn on the printer light")
+                rig.over.speech(2)  # a tool of the first turn still runs
+                rig.hear(2, HUSH, hush)
+                rig.hear(3, None, "said before he spoke")
+                self.assertTrue(rig.end())
+                self.assertEqual(rig.withdrawn, [1] if taken_back else [])
+                self.assertEqual(rig.over.hush, hush if taken_back else "")
+                self.assertEqual(rig.hushes, int(taken_back))
+                rig.start()  # the next turn's own line isn't this one's to take back
+                rig.end()
+                rig.hear(4, HUSH, "Never mind.")
+                self.assertEqual(rig.withdrawn, [1] if taken_back else [])
+
+    def test_it_takes_back_only_what_was_said_before_it(self):
+        rig = Rig(self)
+        rig.start(pause_at=1000)
+        rig.over.speech(2)
+        rig.hear(2, HIM, "turn on the printer light")
+        rig.hear(1, HUSH, "Never mind.")  # said first, and longer with Whisper
+        self.assertTrue(rig.end())
+        self.assertEqual(rig.withdrawn, [])
+
+    def test_and_just_after_that_turn(self):
+        rig = Rig(self)
+        rig.start(pause_at=1000)
+        rig.hear(1, HIM, "turn on the printer light")
+        rig.over.speech(2)
+        rig.end()
+        rig.hear(2, HUSH, "Never mind.")
+        self.assertEqual(rig.withdrawn, [1])
+
     def test_every_order_of_events_ends_with_nobody_paused(self):
         # a storm of signals, lines and noises from several threads, over many short turns
         rig = self.rig
@@ -471,7 +556,7 @@ class MusicTests(unittest.TestCase):
                 self.over_him.release_user()
         rig.speaker._activity._on_change = on_audio
         rig.over.on_pause = lambda: (self.ducker.hold("user"), rig.paused())
-        rig.over.on_hushed = lambda: None if self.over_him.talking() else self.ducker.release("user")
+        rig.over.on_hushed = lambda line: None if self.over_him.talking() else self.ducker.release("user")
         rig.over.on_lost = self.over_him.settled
 
     def holds(self):
@@ -535,6 +620,18 @@ class WhoForTests(unittest.TestCase):
                               ("Stop the music.", HIM), ("Yes, do that.", HIM)):
             self.assertEqual(self.who_for(line), verdict, line)
 
+    def test_in_focus_a_line_begun_before_his_turn_isnt_an_answer_to_it(self):
+        import main
+        from robots.router import Router
+        now = [100.0]
+        router = Router(lambda: "focus", clock=lambda: now[0])
+        began, now[0] = now[0], 101.0  # to somebody else, and then an alarm goes off
+        router.turn_started()
+        now[0] = 103.0
+        line = "I'll call you back about the parts tomorrow."
+        self.assertEqual(main.who_for(line, "ok", router.peek, 103.0, began), OTHERS)
+        self.assertEqual(main.who_for(line, "ok", router.peek, 103.0, 102.0), HIM)
+
     def test_a_lyric_isnt_his(self):
         self.assertEqual(self.who_for("Stop.", music="drop"), OTHERS)
         self.assertEqual(self.who_for("Baby, come back.", music="drop"), OTHERS)
@@ -545,6 +642,58 @@ class WhoForTests(unittest.TestCase):
         self.assertEqual(self.who_for("Shh.", mode="focus"), HUSH)
 
 
+class HushedTests(unittest.TestCase):
+    """main.hushed: a hush is never a turn, so what Tudor's turns do has to be done for it."""
+
+    def test_a_question_he_was_asking_is_withdrawn(self):
+        import main
+        import tools
+        question = "Delete the whole Gripper project?"
+        self.addCleanup(tools.forget_question)
+
+        def then_okay():
+            tools.new_turn("Okay.")
+            return tools.forced_call("Okay.", frozenset(), last_reply=question)
+        tools._ask_first("desk", {"action": "delete_project", "project": "gripper"}, question)
+        self.assertIsNotNone(then_okay())  # what it would do
+        tools._ask_first("desk", {"action": "delete_project", "project": "gripper"}, question)
+        main.hushed("Never mind.", mock.Mock())
+        self.assertIsNone(then_okay())
+
+    def test_shut_up_over_a_remark_gives_an_hour_of_quiet(self):
+        import main
+        from presence.remarks import LIVELY, Remarks
+        for line, most in (("Shut up.", 1), ("Shh.", 2)):
+            with self.subTest(line=line):
+                now, due = [1000.0], []
+
+                def on_due(kind, place, *_):  # main.py's turn: it's cut off by the hush
+                    due.append(round(now[0] - 1000))
+                    remarks.turn_started()
+                    said = main.got_across("remark", "You have been", line, [Spoken("You have been here a while, sir.", 0.4)])
+                    remarks.appy_spoke("remark")
+                    remarks.turn_done()
+                    remarks.result(said, "You have been")
+                    main.hushed(line, mock.Mock(replied=remarks.replied))
+                remarks = Remarks(on_due, lambda: "banter", LIVELY, clock=lambda: now[0], log=lambda s: None)
+                for place, seconds in (("desk", 300), ("workbench", 1800)):
+                    for _ in range(seconds):
+                        now[0] += 1
+                        remarks.tick(place)
+                self.assertTrue(1 <= len(due) <= most, due)
+
+    def test_what_counts_as_said(self):
+        import main
+        half, most = [Spoken("The print has finished, sir.", 0.4)], [Spoken("The print has finished, sir.", 0.9)]
+        self.assertTrue(main.got_across("printer", None, "", half))  # not cut off at all
+        for hush in ("", "Shh."):
+            self.assertFalse(main.got_across("printer", "The print", hush, half))
+            self.assertTrue(main.got_across("printer", "The print has finished", hush, most))
+            self.assertFalse(main.got_across("presence", "Welcome back", hush, most))  # its news comes after
+        self.assertFalse(main.got_across("remark", "The print", "", half))
+        self.assertTrue(main.got_across("remark", "", "Shh.", []))  # enough of that one, heard or not
+
+
 class DropQueuedTests(unittest.TestCase):
     def test_only_that_source(self):
         import main
@@ -553,6 +702,15 @@ class DropQueuedTests(unittest.TestCase):
             turns.put(item)
         main.drop_queued(turns, "redo")
         self.assertEqual([turns.get_nowait()[1] for _ in range(turns.qsize())], ["b", "d"])
+
+    def test_the_lines_he_took_back_but_never_a_robots_stop(self):
+        import main
+        turns = queue.Queue()
+        for item in (("voice", "lamp on", None, 3), ("voice", "Dummy, stop!", None, 4), ("voice", "and?", None, 5),
+                     ("text", "typed", 1.0), ("voice", "hello", None, 2)):
+            turns.put(item)
+        main.take_back(turns, [3, 4, 5])
+        self.assertEqual([turns.get_nowait()[1] for _ in range(turns.qsize())], ["Dummy, stop!", "typed", "hello"])
 
 
 class WiringTests(unittest.TestCase):
@@ -579,6 +737,7 @@ class WiringTests(unittest.TestCase):
                      "ear.on_over_him = talked_over.over_him", "agent.cut = talked_over.cut",
                      "talked_over.speech(ear.utterance)", "on_part=own_words.part", "quick=fall_silent"):
             self.assertIn(line, self.src)
+        self.assertIn('robots.peek, getattr(spoken, "queued", None), began)', self.src)
 
     def test_one_switch_turns_it_off(self):
         self.assertIn('fall_silent = os.getenv("APPY_FALL_SILENT", "1").strip() != "0"', self.src)
@@ -590,9 +749,16 @@ class WiringTests(unittest.TestCase):
         audio = self.src[self.src.index("def on_audio("):self.src.index("speaker = Speaker(")]
         self.assertIn('elif state != "paused":', audio)
 
+    def test_a_hush_is_seen_to(self):
+        self.assertIn("hushed(line, presence)", self.src[self.src.index("def on_hushed("):self.src.index("talked_over = ")])
+
     def test_what_was_cut_off_isnt_told(self):
         src = self.src
-        self.assertIn('told(speaker.said(), lead=1 if source == "presence" else 0)', src)
+        self.assertIn("said = got_across(source, heard, talked_over.hush, speaker.said())", src)
+        self.assertEqual(src.count("result(said, cut=heard is not None, hushed=bool(talked_over.hush))"), 2)
+        self.assertEqual(src.count("hello_result(said, hushed=bool(talked_over.hush))"), 2)
+        own = src[src.index("said, heard = False, None"):]  # the hush's quiet hour comes after what it hushed
+        self.assertLess(own.index("claude_news.hello_result("), own.index("talked_over.turn_over()"))
         self.assertIn('elif source == "startup" and starts and heard is None', src)
         self.assertIn('if heard is None and not his_next_waits(turn_queue, "presence")', src)
 

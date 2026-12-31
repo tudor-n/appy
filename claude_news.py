@@ -32,6 +32,7 @@ from typing import Callable
 
 from claude_usage import SAME_WINDOW_S
 from clocks import since_boot
+from printer_news import HUSHED_S
 
 SETTLE_S = 5.0       # a "needs you" waits this long first: answered by then, nothing's said
 MERGE_S = 3.0        # lines this close together are one
@@ -331,17 +332,18 @@ class ClaudeNews:
         with self._lock:
             return bool(self._in_flight and any(i.kind == "hot" for i in self._in_flight[0]))
 
-    def result(self, said: bool) -> None:
+    def result(self, said: bool, cut: bool = False, hushed: bool = False) -> None:
         """What main.py did with the queued line: said, dropped (he spoke meanwhile), or tried and
-        failed (the model didn't answer): then it comes again after a pause, as each try shuts his ear."""
+        failed (the model didn't answer): then it comes again after a pause, as each try shuts his ear.
+        `cut`: he talked over it, which is no failure; `hushed`: only to have him quiet."""
         now = self._clock()
         with self._lock:
             flight, self._in_flight = self._in_flight, None
             tried, self._trying = self._trying, False
             if said:
                 self._failed = 0
-            wait = 0.0
-            if tried and not said:
+            wait = HUSHED_S if hushed else 0.0
+            if tried and not said and not cut:
                 wait = RETRY_S[min(self._failed, len(RETRY_S) - 1)]
                 self._failed += 1
             if flight is None:
@@ -380,13 +382,13 @@ class ClaudeNews:
             self._hello, self._hello_at = self._hello + kept, self._clock()
         return kept_line(kept, self._clock())
 
-    def hello_result(self, said: bool) -> None:
+    def hello_result(self, said: bool, hushed: bool = False) -> None:
         now = self._clock()
         with self._lock:
             taken, self._hello = self._hello, []
             if not said:
                 for item in taken:
-                    self._kept.setdefault(item.key, item)
+                    self._kept.setdefault(item.key, replace(item, ready_at=now + HUSHED_S) if hushed else item)
                 return
             self._told_locked(taken, now)
         self._warned(taken)

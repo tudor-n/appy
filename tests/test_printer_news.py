@@ -95,6 +95,55 @@ class NewsTests(unittest.TestCase):
         self.run_for(10)
         self.assertEqual(len(self.queued), 4)
 
+    def test_new_news_doesnt_wait_for_an_older_lines_next_try(self):
+        # a finish that failed three times held back the next print's failure for 15 minutes
+        self.news.event(FINISHED)
+        for _ in range(3):
+            self.run_for(1000)
+            self.news.recheck()
+            self.news.result(False)
+        said = len(self.queued)
+        self.news.event(Event("failed", "J2", "plate", 0, "out of filament"))
+        self.run_for(60)
+        self.assertEqual(len(self.queued), said + 1)
+
+    def test_a_line_he_talked_over_is_no_failure(self):
+        self.news.event(FINISHED)
+        self.run_for(10)
+        self.news.recheck()
+        self.news.result(False, cut=True)
+        self.run_for(20)
+        self.assertEqual(len(self.queued), 2)
+
+    def test_a_line_he_was_told_to_stop_waits_five_minutes(self):
+        self.news.event(FINISHED)
+        self.run_for(10)
+        self.news.recheck()
+        self.news.result(False, cut=True, hushed=True)
+        self.run_for(100)
+        self.news.event(Event("finished", "J9", "other_part", 0, None))  # that one's news, by itself
+        self.run_for(10)
+        self.assertEqual(len(self.queued), 2)
+        self.assertIn("other_part", self.queued[1][1])
+        self.assertNotIn("dummy_gripper_v3", self.queued[1][1])
+        self.news.result(True)
+        self.run_for(180)
+        self.assertEqual(len(self.queued), 2)
+        self.run_for(20)
+        self.assertIn("dummy_gripper_v3", self.queued[2][1])
+
+    def test_so_does_news_in_a_hello_that_was_hushed(self):
+        self.here = False
+        self.news.event(FINISHED)
+        self.run_for(5)
+        self.here = True
+        self.assertIn("dummy_gripper_v3", self.news.take_kept())
+        self.news.hello_result(False, hushed=True)
+        self.run_for(290)
+        self.assertEqual(self.queued, [])
+        self.run_for(20)
+        self.assertEqual(len(self.queued), 1)
+
     def test_the_same_pause_again_at_once_waits_and_is_said_once_more_if_it_lasts(self):
         self.now = {"job": "J1", "state": "paused"}
         self.news.event(PAUSED)

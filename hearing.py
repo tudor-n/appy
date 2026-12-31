@@ -436,7 +436,7 @@ class Ear:
                             self._utterance += 1
                             # when this one began, for Heard
                             self._starts[self._utterance] = time.monotonic()
-                            for old in [u for u in self._starts if u < self._utterance - 20]:
+                            for old in [u for u in list(self._starts) if u < self._utterance - 20]:
                                 del self._starts[old]  # ones never transcribed (too short)
                             self._in_his_turn = self.left_open
                             self._ask_whose("begin")

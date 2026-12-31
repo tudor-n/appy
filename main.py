@@ -254,23 +254,46 @@ class OverHim:
             self.quiet()
 
 
-def who_for(line: str, music: str, peek) -> str:
+def who_for(line: str, music: str, peek, heard_at: float | None = None, began: float | None = None) -> str:
     """A line Tudor said over him, before its turn comes (talked_over.py): for him, a hush, or neither.
-    `music` is hearing_workaround.judge's word on it, `peek` Robots.peek."""
+    `music` is hearing_workaround.judge's word on it, `peek` Robots.peek; the times are Robots.route's:
+    in focus, what was begun before his turn isn't an answer to it."""
     if music == "drop":
         return talked_over_pkg.OTHERS
     if talked_over_pkg.is_hush(line):
         return talked_over_pkg.HUSH
     if stop_target(line):  # a robot's
         return talked_over_pkg.OTHERS
-    return talked_over_pkg.HIM if peek(line, "voice").action in ("turn", "listen") else talked_over_pkg.OTHERS
+    return talked_over_pkg.HIM if peek(line, "voice", heard_at, began).action in (
+        "turn", "listen") else talked_over_pkg.OTHERS
 
 
-def drop_queued(turn_queue: queue.Queue, source: str) -> None:
+def drop_queued(turn_queue: queue.Queue, source: str, which=lambda item: True) -> None:
     with turn_queue.mutex:
-        kept = [item for item in turn_queue.queue if item[0] != source]
+        kept = [item for item in turn_queue.queue if item[0] != source or not which(item)]
         turn_queue.queue.clear()
         turn_queue.queue.extend(kept)
+
+
+def hushed(line: str, presence) -> None:
+    """Tudor only told him to be quiet: no turn comes of it, but this is what one would have done."""
+    presence.heard()
+    presence.replied(line)  # "be quiet": no remarks for an hour
+    presence.not_an_answer()
+    tools.forget_question()
+
+
+def got_across(source: str, heard: str | None, hush: str, lines: list) -> bool:
+    """Was a line of his own told: said to the end (`heard` None), or as good as? A remark that was
+    hushed is, however little of it was heard: it would come again within the minute."""
+    if heard is None or (hush and source in REMARK_LIKE):
+        return True
+    return talked_over_pkg.told(lines, lead=1 if source == "presence" else 0)  # a hello, before the news
+
+
+def take_back(turn_queue: queue.Queue, utterances: list[int]) -> None:
+    """Tudor said a line to him, and then "never mind": it isn't answered. A robot's stop always goes."""
+    drop_queued(turn_queue, "voice", lambda item: item[3] in utterances and not stop_target(item[1]))
 
 
 def each(*steps) -> None:
@@ -677,13 +700,16 @@ def main():
         status.interrupted()
         ui.wake()
 
-    def on_hushed():
+    def on_hushed(line: str):
+        turn_times["user"] = time.monotonic()
+        hushed(line, presence)
         if not over_him.talking():  # nobody has started talking since
             on_speech_discarded()
 
     talked_over = talked_over_pkg.TalkedOver(
         speaker, lambda: ear.speaking, on_pause=on_paused, on_carry_on=status.carry_on,
-        on_cut=status.cut_off, on_hushed=on_hushed, on_lost=over_him.settled)
+        on_cut=status.cut_off, on_hushed=on_hushed, on_lost=over_him.settled,
+        on_taken_back=lambda utterances: take_back(turn_queue, utterances))
     speaker.on_held = talked_over.tick
     ear.on_nothing = talked_over.nothing
     if fall_silent:
@@ -956,7 +982,7 @@ def main():
             name, args, result, tools.turn_text(), tools.current_mode())
     if os.getenv("APPY_MEANWHILE", "1") != "0":  # "Let me look." while a slow tool runs
         agent.meanwhile = quick_say.meanwhile
-    # "Playing it." with no call behind it: judged after the turn, and only logged for now
+    # "Playing it." with no call behind it: judged after the turn, logged, and done after all (redo)
     if os.getenv("APPY_CLAIM_CHECK", "1") != "0":
         agent.on_no_call = ClaimCheck.build(client, model, agent.tools, log)
         if os.getenv("APPY_CLAIM_REDO", "1") != "0":
@@ -1065,7 +1091,7 @@ def main():
                         "voice", music, spoken,
                         None if replied_at is None or began is None else began - replied_at,
                         robots_too=tools.current_mode() == "focus", cancelling=echo_cancel.active()),
-                        robots.peek)
+                        robots.peek, getattr(spoken, "queued", None), began)
 
                 def take(verdict: str | None, spoken=spoken, began=began, count=count) -> None:
                     if verdict == talked_over_pkg.HUSH:
@@ -1369,8 +1395,9 @@ def main():
                                    act=source not in TALK_ONLY)
                     speaker.wait()
                     said = agent.last_turn_ok  # an LLM error rolled it back: not said (review)
-                    if said and (heard := cut_off()) is not None:  # did it get across? (a hello before the news)
-                        said = talked_over_pkg.told(speaker.said(), lead=1 if source == "presence" else 0)
+                    if said:
+                        heard = cut_off()
+                        said = got_across(source, heard, talked_over.hush, speaker.said())
                     if said or heard:
                         presence.appy_spoke(source)  # no opener right after it
                         presence.turn_answered(source, ())  # his next turn isn't to an older opener
@@ -1378,28 +1405,29 @@ def main():
                             replied_at = time.monotonic()  # his answer needs no "Appy"
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
-                    robots.turn_done(agent.last_reply() if said else "")
+                    # (nothing heard: the turn is gone, and the last reply is an older one)
+                    robots.turn_done(agent.last_reply() if said and heard != "" else "")
                     over_him.release_user()  # his voice did it already, unless the model failed
                     over_him.turn_over()  # the remark rules keep quiet for a minute after any turn
-                    talked_over.turn_over()
                     in_turn["owes"] = None  # told right here
                     if source in REMARK_LIKE:  # with his line: a yes to it does what it offered
-                        presence.remark_result(said, agent.last_reply() if said else "")
+                        presence.remark_result(said, agent.last_reply() if said and heard != "" else "")
                     elif source == "printer" and news:
-                        news.result(said)
+                        news.result(said, cut=heard is not None, hushed=bool(talked_over.hush))
                     elif source == "presence" and news:
-                        news.hello_result(said)
+                        news.hello_result(said, hushed=bool(talked_over.hush))
                     elif source == "alarm" and alarms:  # not said: due again (review)
                         alarms.result(said and bool(agent.last_reply()))
                     elif source == "startup" and starts and heard is None \
                             and startup.should_mark(said, agent.last_reply(), start_news):
                         starts.mark_announced(version)  # told: old news from now on
                     if source == "claude" and claude_news:
-                        claude_news.result(said)
+                        claude_news.result(said, cut=heard is not None, hushed=bool(talked_over.hush))
                     elif source == "presence" and claude_news:
-                        claude_news.hello_result(said)
+                        claude_news.hello_result(said, hushed=bool(talked_over.hush))
                     if handover and source in ("printer", "alarm", "presence"):
                         handover.touch()  # what was told goes along with the chat
+                    talked_over.turn_over()  # after those: a hush is about what was just said
                 if heard is None or talked_over.hush:  # else Tudor's next line goes first
                     agent.maybe_compact()
                 return None
@@ -1531,6 +1559,8 @@ def main():
                     effort=effort_state["value"],
                     force=force,
                 )
+                if not agent.last_turn_ok:
+                    tools.forget_question()  # rolled back, and he heard an apology instead
                 if agent.last_turn_ok:  # a failed one was rolled back: his next try counts
                     presence.turn_answered(source, agent.last_turn_tools | ({force.name} if force else set()),
                                            turn_times["user"] if said_at is None else said_at)
