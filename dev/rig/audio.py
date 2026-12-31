@@ -131,7 +131,7 @@ def compare(tape48: np.ndarray, made: list[np.ndarray], start: float = 0.0) -> P
                     lost += len(piece)
                 run = []
             ms = lost * 1000 // RATE
-            if ms <= 30 and new is not None and shift is not None:  # a fade at a hold, or the card ran dry
+            if ms <= (30 if new is not None and shift is not None else 10):  # a fade at a hold, or the card ran dry
                 out.slips += ms > 10
             elif ms:
                 out.lost_ms += ms

@@ -107,6 +107,12 @@ class World:
         for device in ("speakers",) if what == "speakers" else ("mic", "board"):
             run("pactl", "unload-module", self.modules.pop(device))
 
+    def whole(self) -> None:
+        """Everything plugged in."""
+        for what, device in (("speakers", "speakers"), ("respeaker", "mic")):
+            if device not in self.modules:
+                self.plug(what)
+
     def leak(self, *db: float) -> None:
         """What the speakers play into the mic as well, so much quieter on the left and on the right;
         nothing given: no more."""

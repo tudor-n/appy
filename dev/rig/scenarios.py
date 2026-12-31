@@ -767,8 +767,12 @@ def mic_gone(rig: Rig):
 def mic_gone_over(rig: Rig):
     """The ReSpeaker goes while he's held by a line over him: he goes on"""
     a = rig.appy
-    t, sound = over(rig, "Which one is still open?")
-    rig.world.unplug("respeaker")
+    rig.signal(0)
+    t = rig.turn(Reply(LONG))
+    time.sleep(2.5)
+    sound = rig.say(OTHER)
+    a.wait("hold", sound, 5)
+    rig.world.unplug("respeaker")  # before the line is over
     gone = time.monotonic()
     on = a.wait("carry_on", sound, 12)["at"]
     rig.note(f"he goes on {on - gone:.2f} s after it went")
@@ -1180,6 +1184,9 @@ def run_all(chosen: list[str], minutes: float, out: Path, judges: list[str]) -> 
                 rig.check(False, "got to its end", traceback.format_exc())
             finally:
                 rig.private = False
+                rig.world.whole()  # also when it failed halfway
+                if judge == "hook":
+                    rig.world.leak()
             took = time.monotonic() - t
             busy = (pressure() - waits) / took
             rig.note(f"({took:.0f} s{f', THE COMPUTER WAS BUSY for {busy:.0%} of it: times and slips are doubtful' if busy > 0.25 else ''})")
