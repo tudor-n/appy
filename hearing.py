@@ -29,6 +29,7 @@ MIC_CHECK_S = 2.0  # how often to look for a mic that has gone or come back
 MIC_RETRY_S = 1.0  # wait before reopening when parec ends
 MIC_ALIVE_S = 2.0  # audio this recent means the mic is working
 MIC_STALL_S = 5.0  # no audio for this long: the stream is stuck, reopen it
+RIGHT = 1  # the channel of the ReSpeaker that Whisper reads best (docs/hearing-workaround.md)
 ASR_FAILS = 3  # this many failed transcriptions in a row: he's as good as deaf
 
 JUNK_PHRASES = {
@@ -134,13 +135,14 @@ def parec_cmd(mic_device: str | None, channels: int = 1) -> list[str]:
 
 
 def mic_channel() -> int:
-    """MIC_CHANNEL: which of the ReSpeaker's channels to use, 0 if it isn't a number."""
+    """MIC_CHANNEL: which of the ReSpeaker's channels to use, 0 (left) or 1 (right, the default).
+    Over music the board leaves too little of Tudor's voice in the left one."""
     value = os.getenv("MIC_CHANNEL", "").strip()
     try:
-        return int(value or 0)
+        return int(value or RIGHT)
     except ValueError:
-        print(f"[hearing] MIC_CHANNEL={value!r} isn't a number: using 0", flush=True)
-        return 0
+        print(f"[hearing] MIC_CHANNEL={value!r} isn't a number: using {RIGHT}", flush=True)
+        return RIGHT
 
 
 def over_cap(chunks: int, cap_s: float | None) -> bool:

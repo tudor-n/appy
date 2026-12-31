@@ -314,7 +314,8 @@ array), else a Bluetooth mic, else the system default. Unplug the one in use and
 next; plug the ReSpeaker (or `MIC_DEVICE`) back in and he returns to it. A mic that's plugged in but
 sends nothing for 5 s is opened again. If Whisper fails three times in a row, Appy counts as not
 hearing until it works again, so Dummy's own mic takes over. The ReSpeaker records two
-channels that carry different audio, so Whisper gets one of them: `MIC_CHANNEL`, 0 (default) or 1.
+channels that carry different audio, so Whisper gets one of them: `MIC_CHANNEL`, 1
+(right, the default: it keeps your words much better over music) or 0.
 
 **Talking over him** (`APPY_ECHO_CANCEL`). The ReSpeaker can take out of what it hears only what
 it's given to play, and only if it gets it before the speakers' sound reaches it:

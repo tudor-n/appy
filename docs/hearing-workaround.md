@@ -35,6 +35,10 @@ it on too.
 - Whisper on 6 lines over the song, one try each, nothing turned down, exactly right on the right
   channel: 0 without the copy, 2 in stereo, 3 in mono (and the other 3 close). "Dummy, stop!" and
   "Stop!" both came through only in mono.
+- **The right channel is the default since 31 Dec.** Live with Appy on the left one, he hardly heard
+  Tudor over music. The same 6 lines with the copy in mono (`dev/echo_test.py --why`), song at -46 dB
+  (left) and -27 (right): left 0 right, one of them not even detected as a voice; right 5 word for word,
+  and "Appy skipped this song." for "skip". The left has less music, but the board takes the voice with it.
 - The board's `AEC_AECCONVERGED` stays 1 once it has been, also with no copy at all: it can't tell
   whether the cancelling works.
 

@@ -7,6 +7,9 @@ one channel to compare with). --quiet adds a round without music. Each line is s
 few seconds and given to Whisper the way Appy does it, from both of the board's channels.
 Nothing is turned down while you talk, so it's harder than with Appy running. Recordings stay in
 memory, and the sound settings are put back at the end.
+
+--why is one round with the copy in mono, and shows where Appy would lose each line: the voice
+detector, the loudness limit in Ear._recognize, or Whisper.
 """
 import argparse
 import os
@@ -26,6 +29,9 @@ from echo import SETTLE_S, EchoCancel  # noqa: E402
 LINES = ["Dummy, stop!", "Appy, turn the lamp on.", "Appy, what's the weather tomorrow?",
          "Stop!", "Appy, skip this song.", "Appy, how long until the print is done?"]
 RATE, LINE_S = 16000, 4.0
+CHUNK, PRE_ROLL, TAIL = 512, 15, 7  # as in Ear._listen_on
+VOICE, STARTS_AFTER = 0.45, 3
+QUIET = 0.004  # Ear._recognize throws away what is quieter
 
 
 def pactl(*args: str) -> str:
@@ -78,10 +84,27 @@ class Recorder:
         self._proc.wait()
 
 
+def spoken(audio: np.ndarray, voice_at) -> tuple[np.ndarray | None, float]:
+    """What Ear would cut out of one channel (None: it never started), and the surest the voice
+    detector was. voice_at(chunk) -> 0..1. Pauses don't end it: a take is one line."""
+    at = [voice_at(audio[i:i + CHUNK]) for i in range(0, len(audio) - CHUNK + 1, CHUNK)]
+    run, began, ended = 0, None, 0
+    for i, p in enumerate(at):
+        run = run + 1 if p > VOICE else 0
+        if began is None and run >= STARTS_AFTER:
+            began = max(0, i + 1 - PRE_ROLL)
+        if began is not None and run:
+            ended = i
+    if began is None:
+        return None, max(at, default=0.0)
+    return audio[began * CHUNK:(ended + 1 + TAIL) * CHUNK], max(at)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--lines", type=int, default=len(LINES), help="only the first N lines")
     ap.add_argument("--quiet", action="store_true", help="a round without music first")
+    ap.add_argument("--why", action="store_true", help="one round: where does a line get lost?")
     args = ap.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     source = mic.pick(mic.list_sources(), None)
@@ -100,6 +123,21 @@ def main():
                                      log_prob_threshold=-1.0, initial_prompt=WHISPER_PROMPT)
         return filter_transcript(" ".join(s.text.strip() for s in segments)) or "(nothing)"
 
+    if args.why:
+        import torch
+        from silero_vad import load_silero_vad
+        vad = load_silero_vad(onnx=True)
+
+    def why(audio) -> str:
+        vad.reset_states()
+        cut, surest = spoken(np.ascontiguousarray(audio),
+                             lambda c: vad(torch.from_numpy(c.copy()), RATE).item())
+        if cut is None:
+            return f"NOT DETECTED (voice {surest:.2f}, needs {VOICE})"
+        loud = np.abs(cut).mean()
+        lost = "TOO QUIET, thrown away" if loud < QUIET else "passes"
+        return f"voice {surest:.2f}, loudness {loud:.4f} (limit {QUIET}): {lost}; Whisper: {whisper(cut)}"
+
     ear = Recorder(source.device)
 
     def round_(title, settle=1.0):
@@ -115,11 +153,21 @@ def main():
             takes.append(ear.take(LINE_S))
             print("  ...", flush=True)
             time.sleep(0.8)
+        if args.why:
+            for line, take in zip(LINES, takes):
+                print(f"    {line}\n      left   {why(take[:, 0])}\n      right  {why(take[:, 1])}", flush=True)
+            return
         print("  What Whisper heard (left | right):")
         for line, take in zip(LINES, takes):
             print(f"    {line:42} {whisper(take[:, 0])}  |  {whisper(take[:, 1])}", flush=True)
 
     try:
+        if args.why:
+            input("\nPlay a song with singing, as loud as you'd normally have it, and press Enter. "
+                  "Say each line when it shows up. ")
+            with Copy(True):
+                round_("Music with the copy, mono speakers", SETTLE_S)
+            return
         if args.quiet:
             input("\nPause any music, then press Enter. Say each line when it shows up. ")
             round_("No music")
@@ -133,7 +181,7 @@ def main():
                 round_(title, SETTLE_S)
     finally:
         ear.stop()
-    print("\nDone. The sound settings are back as they were.")
+        print("\nDone. The sound settings are back as they were.")
 
 if __name__ == "__main__":
     try:

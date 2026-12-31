@@ -518,8 +518,11 @@ class MicSwitchTests(unittest.TestCase):
         self.ear.running, self.procs = True, []
         self.assertEqual(self.channels_heard("1"), [{2.0}] * 2)
 
-    def test_a_channel_that_is_no_number_is_the_first(self):
-        self.assertEqual(self.channels_heard("left"), [{1.0}] * 2)
+    def test_unset_is_the_right_one_which_keeps_his_words_over_music(self):
+        self.assertEqual(self.channels_heard(""), [{2.0}] * 2)
+
+    def test_a_channel_that_is_no_number_is_the_right_one(self):
+        self.assertEqual(self.channels_heard("left"), [{2.0}] * 2)
 
     def test_an_error_in_the_loop_reopens_the_mic_after_a_moment(self):
         import hearing
