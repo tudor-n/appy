@@ -7,6 +7,7 @@ import random
 import signal
 import threading
 import time
+import traceback
 from datetime import date, datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -243,6 +244,28 @@ class OverHim:
             self.settled(self.ear.utterance)
         if not self.talking():
             self.quiet()
+
+
+def each(*steps) -> None:
+    """Run every step; one that fails is printed and doesn't keep the others from running."""
+    for step in steps:
+        try:
+            step()
+        except Exception:
+            traceback.print_exc()
+
+
+def run_turns(one_turn, recover) -> None:
+    """One turn after another, until one returns "quit". An error in a turn ends that turn, not Appy:
+    `recover()` then clears up what it left."""
+    while True:
+        try:
+            if one_turn() == "quit":
+                return
+        except Exception:
+            print("[turn] failed:", flush=True)
+            traceback.print_exc()
+            each(recover)
 
 
 def his_next_waits(turn_queue: queue.Queue, *also: str) -> bool:
@@ -994,6 +1017,7 @@ def main():
         robots.turn_started(follow=follow)  # Dummy's mic hears Appy now, not Tudor
         # a status turn like any other: takes back a typed message's queue_turn, and a spoken
         # one's "listening"; "idle" at the end, as run_turn's finally does
+        in_turn["typed"] = False
         status.begin_turn(queued=source == "text")
         try:
             print(f"Appy [{expression}]: {line}\n", flush=True)
@@ -1084,6 +1108,38 @@ def main():
     # HEARING-WORKAROUND(respeaker): when Appy last finished replying to a spoken turn
     # that counted on its own ("ok"), on time.monotonic
     replied_at: float | None = None
+    # the item being seen to: whose result is still owed (not_said), was it typed and not begun yet,
+    # and the number of its utterance
+    in_turn: dict = {"owes": None, "typed": False, "count": None}
+
+    def not_said(source: str | None):
+        """A turn of his own that came to nothing: whoever queued it may bring it again."""
+        if source in REMARK_LIKE:
+            presence.remark_result(False)  # still due: it comes in the next quiet minute
+        elif source == "printer" and news:
+            news.result(False)  # comes again once it's quiet
+        elif source == "presence" and news:
+            news.hello_result(False)  # the printer news it took is kept again
+        elif source == "alarm" and alarms:
+            alarms.result(False)
+        if source == "claude" and claude_news:
+            claude_news.result(False)  # needs-you comes again; finished is gone
+        elif source == "presence" and claude_news:
+            claude_news.hello_result(False)
+
+    def recover():
+        """A turn failed, anywhere in it (run_turns): nothing stays held, shut or waited for."""
+        over_him.settled(in_turn["count"])
+        talking["since"] = None
+        each(speaker.wait,  # what he had said of it
+             lambda: in_turn["typed"] and status.begin_turn(queued=True),  # it doesn't wait any more
+             lambda: status.set_phase("idle"),
+             lambda: ear.resume(grace=ECHO_GRACE_S),
+             robots.turn_done,
+             over_him.release_user,
+             over_him.turn_over,
+             lambda: not_said(in_turn["owes"]))
+
     try:
         if activity is not None and activity.start():  # the KWin script; stopped in finally
             print("[activity] watching the active window")
@@ -1094,16 +1150,20 @@ def main():
                 activity.subscribe(behind.window_changed)
             behind.start()
             ui.emit({"type": "backdrop", "light": None})  # connected already: where is he?
-        while True:
+        def one_turn():
+            """Take the next item off the queue and see it through; "quit" when that's what it was."""
+            nonlocal replied_at
             source, user_input, *heard_meta = turn_queue.get()
+            in_turn.update(owes=source, typed=source == "text",
+                           count=heard_meta[1] if source == "voice" else None)
             if source == "compact":  # the UI's compact button; runs between turns
                 agent.maybe_compact(force=True)
                 agent.report_context()  # also when there was nothing to fold
-                continue
+                return None
             if source == "handover":  # the chat the board's lite Appy had; between turns
                 agent.take_over(user_input)
                 agent.maybe_compact()  # a long one on top of a long talk could be too much
-                continue
+                return None
             if source in SELF_STARTED and handover and hold_self_started(
                     handover.first.is_set(), handover.asked, time.monotonic() - ready_at,
                     before=handover.asked_before):
@@ -1111,13 +1171,13 @@ def main():
                 later = threading.Timer(0.25, turn_queue.put, args=((source, user_input, *heard_meta),))
                 later.daemon = True
                 later.start()
-                continue
+                return None
             if handover and source not in SELF_STARTED:  # what he asked the board's one before it was cut off
                 agent.take_over(handover.take_unanswered())
             if source == "bye":  # presence: he just walked out; said at once, no model
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
                 if self_started_is_stale(source, queued_at, turn_times["user"], time.monotonic()):
-                    continue
+                    return None
                 tools.forget_question()  # whatever he was asked, he left
                 if bye_limit.take():  # one lately: he goes quietly, only the board is told
                     turn_started()
@@ -1146,7 +1206,7 @@ def main():
                 presence.turn_answered("bye", ())  # he left: an opener before it wasn't answered
                 if not his_next_waits(turn_queue, "presence"):  # a hello waiting: he's back already
                     farewell.tell_board(lab_hub, "left")
-                continue
+                return None
             if source in SELF_STARTED:
                 queued_at = heard_meta[0] if heard_meta else time.monotonic()
                 with turn_queue.mutex:
@@ -1154,46 +1214,37 @@ def main():
                 if held_back(source, pending, talking["since"], time.monotonic(), queued_at):
                     if source == "redo":  # maybe he's saying the same thing again: his turn does it
                         print("[redo] dropped: he's talking")
-                        continue
+                        return None
                     # behind his turn: back on the queue in a second, its time kept
                     later = threading.Timer(1.0, turn_queue.put, args=((source, user_input, queued_at),))
                     later.daemon = True
                     later.start()
-                    continue
+                    return None
                 if source not in NEVER_STALE and self_started_is_stale(
                         source, queued_at, turn_times["user"], time.monotonic()):
                     print(f"[{source}] dropped: Tudor spoke meanwhile, or it waited too long")
-                    if source in REMARK_LIKE:
-                        presence.remark_result(False)  # still due: it comes in the next quiet minute
-                    elif source == "printer" and news:
-                        news.result(False)  # comes again once it's quiet
-                    elif source == "presence" and news:
-                        news.hello_result(False)  # the printer news it took is kept again
-                    if source == "claude" and claude_news:
-                        claude_news.result(False)  # needs-you comes again; finished is gone
-                    elif source == "presence" and claude_news:
-                        claude_news.hello_result(False)
-                    continue
+                    not_said(source)
+                    return None
                 if source == "printer" and news:
                     user_input = news.recheck()
                     if not user_input:
                         print("[printer] dropped: told meanwhile (by the board's lite Appy)")
-                        continue
+                        return None
                 if source == "alarm" and alarms and not presence.is_present():
                     print("[alarm] held: he left the room; it comes again when he's back")
                     alarms.result(False)
-                    continue
+                    return None
                 if source in REMARK_LIKE and not presence.remark_wanted():
                     # he moved on, spoke, went into focus or on a break since it was queued
                     print(f"[{source}] dropped: no longer fits")
                     presence.remark_result(False)
-                    continue
+                    return None
                 if source == "claude" and claude_news:
                     # answered or moved on since it was queued: that line is withdrawn
                     user_input = claude_news.recheck()
                     if not user_input:
                         print("[claude] dropped: answered meanwhile")
-                        continue
+                        return None
                 turn_started()
                 redo_said, redo_tool = heard_meta[1:3] if source == "redo" else ("", "")
                 tools.new_turn(redo_said, redo=source == "redo")  # the tools' own guards read what he said
@@ -1236,6 +1287,7 @@ def main():
                     robots.turn_done(agent.last_reply() if said else "")
                     over_him.release_user()  # his voice did it already, unless the model failed
                     over_him.turn_over()  # the remark rules keep quiet for a minute after any turn
+                    in_turn["owes"] = None  # told right here
                     if source in REMARK_LIKE:  # with his line: a yes to it does what it offered
                         presence.remark_result(said, agent.last_reply() if said else "")
                     elif source == "printer" and news:
@@ -1254,7 +1306,7 @@ def main():
                     if handover and source in ("printer", "alarm", "presence"):
                         handover.touch()  # what was told goes along with the chat
                 agent.maybe_compact()
-                continue
+                return None
             # HEARING-WORKAROUND(respeaker): while music plays, the song isn't Tudor.
             # Before the quit words, so a lyric can't quit Appy either.
             heard_at = getattr(user_input, "queued", None)  # Appy's mic: when it was heard
@@ -1273,13 +1325,13 @@ def main():
                 talking["since"] = None
                 if count is not None and count == ear.utterance:  # nobody has started talking since
                     on_speech_discarded()
-                continue
+                return None
             # in focus a "quit" without his name waits for the routing: it may not be for him
             if source == "quit" or says_quit(user_input, source, focus):
                 print("\nExiting...")
-                break
+                return "quit"
             if not user_input:
-                continue
+                return None
             # the robots: a stop goes out now; in focus, a line for Dummy or fifi goes to them, and
             # one for nobody here is dropped; a line both mics heard counts once (robots/router.py)
             route = robots.route(user_input, source, heard_at, began)
@@ -1290,7 +1342,7 @@ def main():
                 if source == "dummy_ear" or count == ear.utterance:  # else he's already saying it
                     listen_for_him(on_speech_start, on_speech_discarded,
                                    lambda: ear.utterance + turns["begun"], FOLLOW_UP_S)
-                continue
+                return None
             if route.action != "turn":
                 def settle():
                     if source == "voice" and count is not None and count == ear.utterance:
@@ -1304,10 +1356,10 @@ def main():
                 else:
                     print(f"[robots] {route.note}: {user_input!r}", flush=True)
                     settle()
-                continue
+                return None
             if says_quit(user_input, source, focus, his_turn=True):
                 print("\nExiting...")
-                break
+                return "quit"
             dummys_ear = source == "dummy_ear"  # it may be hearing anybody: never a goodbye
             if dummys_ear:
                 source = "voice"  # from here on, a spoken line like his own ear's
@@ -1326,7 +1378,7 @@ def main():
                 turn_times["user"] = time.monotonic()
                 presence.not_an_answer()
                 say_ready(user_input, *ready, source=source)
-                continue
+                return None
 
             if (about := bug_report.reported(user_input)) is not None:  # "that was a bug": kept, in code
                 try:
@@ -1341,7 +1393,7 @@ def main():
                 turn_times["user"] = time.monotonic()
                 presence.not_an_answer()
                 say_ready(user_input, *ready, source=source)
-                continue
+                return None
 
             turn_times["user"] = time.monotonic()
             turn_started()
@@ -1357,6 +1409,7 @@ def main():
                 threading.Thread(target=memory.activity, daemon=True).start()
             ear.pause()  # don't let Appy hear itself
             robots.turn_started(user_input, source, said_at)  # Dummy's mic hears Appy now, not Tudor
+            in_turn["typed"] = False
             status.begin_turn(queued=source == "text")
             try:
                 force = tools.forced_call(
@@ -1399,6 +1452,9 @@ def main():
             # Between turns, once Appy has finished speaking; anything said meanwhile is
             # queued in turn_queue, not lost
             agent.maybe_compact()
+            return None
+
+        run_turns(one_turn, recover)
     except KeyboardInterrupt:
         print("\nExiting...")
     except Exception:

@@ -680,7 +680,7 @@ class WiringTests(unittest.TestCase):
     def test_every_turn_ending_and_his_voice_starting_mind_tudor(self):
         src = self.src
         self.assertEqual(src.count("over_him.turn_over()"), 4)
-        self.assertEqual(src.count("ear.resume(grace="), 4)
+        self.assertEqual(src.count("ear.resume(grace="), 5)  # and a turn that failed: recover()
         # and before each ending his hold on the music goes: a turn of Appy's own that failed kept it down
         self.assertEqual(src.count("over_him.release_user()"), 5)  # those four, and on_audio
         for ending in src.split("over_him.turn_over()")[:-1]:

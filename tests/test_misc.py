@@ -1,4 +1,6 @@
+import contextlib
 import datetime
+import io
 import json
 import time
 import unittest
@@ -1068,6 +1070,58 @@ class DislikeForcedCallTests(unittest.TestCase):
         names = {s["function"]["name"] for s in tools.TOOL_SCHEMAS}
         self.assertIn("music_dislike", names)
         self.assertIn("music_dislike", tools.TOOL_MAP)
+
+
+class RunTurnsTests(unittest.TestCase):
+    """main.run_turns: one failing turn isn't the end of him."""
+
+    def run_them(self, *turns, recover=lambda: None):
+        import main
+        left = list(turns)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            main.run_turns(lambda: left.pop(0)(), recover)
+        return left, out.getvalue()
+
+    def test_he_carries_on_after_an_error(self):
+        recovered = []
+        left, out = self.run_them(lambda: None, lambda: 1 / 0, lambda: None, lambda: "quit", lambda: self.fail(),
+                                  recover=lambda: recovered.append(1))
+        self.assertEqual((len(left), recovered), (1, [1]))
+        self.assertIn("ZeroDivisionError", out)
+        self.assertIn("test_misc.py", out)  # the traceback: where it was
+
+    def test_so_does_he_when_putting_it_right_fails(self):
+        left, out = self.run_them(lambda: 1 / 0, lambda: "quit", recover=lambda: [][1])
+        self.assertIn("IndexError", out)
+        self.assertEqual(left, [])
+
+    def test_quitting_and_ctrl_c_end_him(self):
+        def ctrl_c():
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_them(ctrl_c, lambda: self.fail())
+
+    def test_every_step_is_tried(self):
+        import main
+        done = []
+        with contextlib.redirect_stderr(io.StringIO()):
+            main.each(lambda: done.append(1), lambda: 1 / 0, lambda: done.append(2))
+        self.assertEqual(done, [1, 2])
+
+    def test_what_a_failed_turn_leaves_is_put_right(self):
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("run_turns(one_turn, recover)", src)
+        recover = src[src.index("def recover():"):src.index("def one_turn():")]
+        for step in ("speaker.wait", "ear.resume(", "robots.turn_done", "over_him.release_user",
+                     "over_him.turn_over", 'status.set_phase("idle")', "not_said("):
+            self.assertIn(step, recover)
+        turn = src[src.index("def one_turn():"):src.index("run_turns(one_turn, recover)")]
+        # told once: an alarm that was said, and then something failed, isn't due again
+        self.assertLess(turn.index('in_turn["owes"] = None'), turn.index("alarms.result(said and"))
 
 
 if __name__ == "__main__":

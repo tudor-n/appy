@@ -28,7 +28,7 @@ class MainWiringTests(unittest.TestCase):
     def test_the_watcher_is_started_and_stopped_where_the_script_cant_be_left_loaded(self):
         import main
         src = inspect.getsource(main.main)
-        loop = src.index("while True:\n            source, user_input")
+        loop = src.index("def one_turn():")
         guard = src.rindex("    try:\n", 0, loop)
         start = src.index("activity.start()")
         self.assertLess(guard, start)  # started inside the try its finally stops it in
