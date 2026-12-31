@@ -201,6 +201,7 @@ class Rig:
 
     def held(self):
         until(lambda: self.speaker._waiting)
+        until(lambda: self.over._paused_at is None or self.over._talked_at is not None)  # and it's been looked at
 
     def end(self):
         done = threading.Event()
@@ -263,6 +264,37 @@ class TalkedOverTests(unittest.TestCase):
         rig.over.heard(1, "x", lambda: 1 / 0, lambda verdict: rig.queued.append("x"))
         self.assertFalse(rig.end())
         self.assertEqual(rig.queued, ["x"])
+
+    def test_a_long_line_while_he_thinks(self):
+        # nobody looks whether Tudor is still talking until he has something to hold back
+        rig = Rig(self)
+        rig.over.turn_started()
+        rig.status.begin_turn(queued=False)
+        rig.over.over_him(1)
+        rig.talking = True
+        rig.now += 2 * GIVE_UP_S
+        rig.talking = False  # it's over, and with Whisper
+        rig.speaker.speak("one two three")
+        rig.held()
+        time.sleep(0.2)  # a tick or two
+        rig.now += 0.3
+        rig.hear(1, HUSH)
+        self.assertTrue(rig.end())
+        self.assertEqual((rig.stream.total, rig.lost), (0, []))
+
+    def test_a_long_second_line_reaches_into_the_answer_to_the_first(self):
+        rig = Rig(self)
+        rig.start(pause_at=1000)
+        rig.hear(1, HIM, "first")
+        rig.over.speech(2)  # while that turn's tool finishes
+        rig.now += 2 * GIVE_UP_S
+        rig.end()  # it's said, and with Whisper
+        before = rig.stream.total
+        rig.start("the answer to the first")
+        rig.held()
+        self.assertEqual(rig.stream.total, before)
+        rig.hear(2, HIM, "second")
+        self.assertTrue(rig.end())
 
     def test_without_a_signal_nothing_changes(self):
         rig = self.rig

@@ -104,7 +104,7 @@ class TalkedOver:
         self._lock = threading.RLock()  # the ear's threads, the speaker's and the main loop
         self._running = False  # a turn of his is
         self._paused_at: float | None = None
-        self._talked_at = 0.0
+        self._talked_at: float | None = None  # Tudor, last seen talking in this pause; None: not looked yet
         self._waiting: dict[int, float] = {}  # utterances over him that aren't settled -> since when
         self._settled: collections.deque[int] = collections.deque(maxlen=32)
 
@@ -116,8 +116,8 @@ class TalkedOver:
             self.hush = ""
             self.speaker.begin()
             self._running = True
-            now, limit = self.clock(), MAX_PAUSE_S if self.talking() else GIVE_UP_S
-            self._waiting = {u: since for u, since in self._waiting.items() if now - since <= limit}
+            now = self.clock()
+            self._waiting = {u: since for u, since in self._waiting.items() if now - since <= MAX_PAUSE_S}
             if self._waiting:  # still talking since the last turn: this one waits for the end of it
                 self._pause()
 
@@ -185,9 +185,11 @@ class TalkedOver:
             if self._paused_at is None:
                 self.speaker.carry_on()
                 return
-            if self.talking():
+            # the first look may come long after the pause, once he has something to say: Tudor may have
+            # talked until just now
+            if self._talked_at is None or self.talking():
                 self._talked_at = now
-            if now - self._paused_at > MAX_PAUSE_S or now - max(self._paused_at, self._talked_at) > GIVE_UP_S:
+            if now - self._paused_at > MAX_PAUSE_S or now - self._talked_at > GIVE_UP_S:
                 print("[talked over] no word from the ear: going on", flush=True)
                 lost, self._waiting = max(self._waiting, default=None), {}
                 if lost is not None:
@@ -200,7 +202,7 @@ class TalkedOver:
         self._settled.append(utterance)
 
     def _pause(self) -> None:
-        self._paused_at = self._talked_at = self.clock()
+        self._paused_at, self._talked_at = self.clock(), None
         self.speaker.hold()
         self.on_pause()
 
