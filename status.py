@@ -112,6 +112,13 @@ class StatusTracker:
             self._interrupted, self._listening, self._cut_off = False, True, True
             self._publish_locked(force=False)
 
+    def reply_shown(self):
+        """A reply's bubble was just sent: the overlay's mouth moves with it. While it's Tudor who's
+        talking, back to "listening"."""
+        with self._lock:
+            if self._listening:
+                self._emit("listening")
+
     def set_audio(self, state: str):
         """The speaker's state: one of AUDIO_STATES (see SpeechActivity)."""
         if state not in AUDIO_STATES:

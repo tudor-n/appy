@@ -413,6 +413,7 @@ class Agent:
             return
         self._shown.append(text)
         self.ui.response(text, expression)
+        self.status.reply_shown()
         self.log.assistant(text=text, expression=expression)
 
     def cut_short(self, spoken: list[Spoken], hush: str = "") -> str | None:
@@ -471,6 +472,7 @@ class Agent:
             self.ui.response_cut(kept[right], len(kept) - right)
         if out_loud:  # of the reply he was in the middle of: it has no bubble yet
             self.ui.response(" ".join(out_loud), self.pinned_expression() or self._face)
+            self.status.reply_shown()
         self.log.cut_off(text=text, hush=hush)
         if forget := getattr(self.on_no_call, "forget", None):
             forget()  # what he didn't get to say isn't a claim

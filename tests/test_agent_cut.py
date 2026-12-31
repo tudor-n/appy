@@ -99,6 +99,28 @@ class CutTurnTests(unittest.TestCase):
         self.assertTrue(note.startswith("[") and note.endswith("]"))
         self.assertNotIn("[", heard)  # nothing in his own words he could learn to say
 
+    def test_a_bubble_while_hes_paused_leaves_him_listening(self):
+        self.agent.status._emit = lambda state: self.ui.events.append(("status", state))
+
+        def words():
+            yield text_chunk("It is sunny and dry. ")
+            until(lambda: self.speaker._waiting)
+            yield text_chunk("Yes.")
+        self.client.responder = lambda kwargs: words()
+        self.over.on_pause = self.agent.status.interrupted
+        self.stream.when(1500, lambda: self.over.over_him(1))
+        shown = []
+
+        def then():
+            until(lambda: self.bubbles())
+            time.sleep(0.05)
+            shown.extend(e for e in self.ui.events if e[0] in ("response", "status"))
+            self.over.heard(1, "x", lambda: HUSH, lambda verdict: None)
+        threading.Thread(target=then, daemon=True).start()
+        self.turn()
+        self.assertEqual([e[0] for e in shown[-2:]], ["response", "status"])
+        self.assertEqual(shown[-1][1], "listening")
+
     def test_the_note_is_said_once(self):
         self.after(2500)
         self.turn([text_chunk("It is sunny and dry.")])

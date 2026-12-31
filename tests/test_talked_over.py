@@ -76,6 +76,21 @@ class StatusTests(unittest.TestCase):
         self.status.set_audio("silent")
         self.assertEqual(self.shown, ["thinking"])
 
+    def test_a_bubble_that_comes_while_hes_paused(self):
+        # the overlay's mouth moves with a reply's bubble, whatever the state was
+        self.status.reply_shown()
+        self.assertEqual(self.shown, [])  # he's speaking: nothing to put right
+        self.status.interrupted()
+        self.status.set_audio("paused")
+        self.status.reply_shown()
+        self.assertEqual(self.shown, ["listening"])
+        self.status.cut_off()
+        self.status.reply_shown()
+        self.assertEqual(self.shown, ["listening"] * 2)
+        self.status.set_audio("silent")
+        self.status.begin_turn(queued=False)
+        self.assertEqual(self.shown[-1], "thinking")
+
     def test_hushed_he_ends_idle(self):
         self.status.interrupted()
         self.status.set_audio("paused")

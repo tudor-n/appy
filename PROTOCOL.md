@@ -52,7 +52,7 @@ actually playing; a reply that's still streaming or being synthesised shows as `
 After a `wake`, the tracker never sends `idle` until the user's turn starts (or the speech is
 discarded as noise), so a late end-of-audio or end-of-compaction can't cancel "listening".
 Talked over, he pauses: a `wake`, and nothing more until he goes on (`speaking` again) or the next turn
-begins.
+begins, but for a `listening` after each `response` that comes meanwhile.
 The bridge replays the last `status` (after `effort`) to every UI that connects, so an overlay
 that connects mid-boot still shows "loading…" and the mascot's loading bar.
 
