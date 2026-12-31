@@ -620,18 +620,45 @@ class OwnVoiceTests(unittest.TestCase):
         self.assertIn("music", said.near(103.0))
         self.assertEqual(said.near(104.2), "")
 
-    def test_the_speaker_says_what_its_given(self):
-        import queue
-        from voice import Speaker
+    def test_the_speaker_tells_it_what_he_says(self):
+        from tests.fakes import FakeStream, make_speaker
         given = []
-        speaker = Speaker.__new__(Speaker)
-        speaker.on_text = given.append
-        speaker._activity = mock.Mock()
-        speaker.speech_queue, speaker.audio_queue = queue.Queue(), queue.Queue()
-        speaker.speak("Hello, sir.")
-        speaker.speak("  ")
-        speaker.play([0.0], "Bye, sir.")
+        with contextlib.redirect_stdout(io.StringIO()):
+            speaker = make_speaker(FakeStream(), on_text=given.append)
+            speaker.speak("Hello, sir.")
+            speaker.speak("  ")
+            speaker.wait()
+            speaker.play([0.0], "Bye, sir.")
+            speaker.wait()
+            speaker.close()
         self.assertEqual(given, ["Hello, sir.", "Bye, sir."])
+
+    def test_paused_only_what_was_heard_is_his(self):
+        now = [100.0]
+        said = Said(lambda: True, lambda: now[0])
+        said.add("Shall I stop the music?")
+        said.audio("playing")
+        now[0] = 101.0
+        said.part("Shall I stop")
+        said.audio("paused")
+        # begun as he talked: his words so far, not the ones he never got to
+        self.assertEqual(said.near(100.9), "Shall I stop")
+        self.assertFalse(own_voice("Stop the music.", said.near(100.9)))
+        self.assertEqual(said.near(101.4), "Shall I stop")  # the room's echo
+        self.assertEqual(said.near(102.0), "")  # he's quiet: it's Tudor, whatever it repeats
+        now[0] = 104.0
+        said.part("Shall I stop the music?")
+        said.audio("playing")
+        self.assertEqual(said.near(103.0), "")
+        self.assertEqual(said.near(104.1), "Shall I stop the music?")
+        self.assertTrue(own_voice("Stop the music.", said.near(104.1)))
+        said.audio("silent")
+        self.assertEqual(said.near(100.9), "Shall I stop the music?")
+
+    def test_a_part_of_nothing(self):
+        said = Said(lambda: True)
+        said.part("Hello")
+        self.assertEqual(said.near(None), "")
 
 
 class WiringTests(unittest.TestCase):

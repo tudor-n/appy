@@ -468,9 +468,16 @@ class Said:
         self._spans: list[tuple[float, float]] = []  # when he was talking with the ear open
 
     def add(self, text: str) -> None:
-        """He's been given `text` to say (Speaker's on_text)."""
+        """He begins to say `text` (Speaker's on_text)."""
         with self._lock:
             self._lines.append((text, math.inf))
+
+    def part(self, text: str) -> None:
+        """What has been heard of that line: he's paused or cut off in it, or goes on with the whole
+        of it (Speaker's on_part)."""
+        with self._lock:
+            if self._lines:
+                self._lines[-1] = (text, self._lines[-1][1])
 
     def audio(self, state: str) -> None:
         """The speaker's state (Speaker's on_audio)."""
@@ -478,6 +485,9 @@ class Said:
         with self._lock:
             if state == "playing" and hearing:
                 self._spans.append((now, math.inf))
+            elif state == "paused":  # he's quiet, though not done with that line
+                end = now + (OWN_VOICE_AFTER_S if hearing else 0)
+                self._spans = [(a, min(b, end)) for a, b in self._spans]
             elif state == "silent":
                 end = now + (OWN_VOICE_AFTER_S if hearing else 0)
                 self._spans = [(a, min(b, end)) for a, b in self._spans if b > now - 60]
