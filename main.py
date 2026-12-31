@@ -77,6 +77,7 @@ from robots import Robots
 from robots.router import FOLLOW_UP_S, stop_target
 from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
+from respeaker import TwoVoices
 from ring import Ring
 from spotify import Spotify
 from spotify_auth import TokenStore
@@ -619,7 +620,7 @@ def main():
     ear.start()
     # The ReSpeaker gets what the speakers play, to cancel it (APPY_ECHO_CANCEL, echo.py): while
     # that works, the ear stays open as Appy talks
-    echo_cancel = EchoCancel(os.getenv("APPY_ECHO_CANCEL", ""), ear.on_respeaker)
+    echo_cancel = EchoCancel(os.getenv("APPY_ECHO_CANCEL", ""), ear.on_respeaker, two_voices=TwoVoices())
     ear.open_while = echo_cancel.active
     atexit.register(echo_cancel.stop)  # also when he ends before the main loop's finally
     # Whose voice the ear hears, by the sound: next to a recording of what's played (APPY_WHOSE)

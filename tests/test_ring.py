@@ -49,6 +49,7 @@ class FakeBoard:
 
     def ctrl_transfer(self, kind, request, value, index, data_or_length, timeout):
         self.transfers.append((kind, request, value, index, timeout))
+        assert ring.USB.locked()  # respeaker.py talks to the same board from another thread
         if self.hang:
             self.hang.wait()
         if self.error:

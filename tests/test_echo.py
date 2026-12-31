@@ -99,13 +99,15 @@ class EchoTests(unittest.TestCase):
         self.pactl = FakePactl()
         self.hears = True  # the ReSpeaker is the mic, with audio arriving
         self.now = 1000.0
+        self.two_voices = mock.Mock()  # the board's setting over USB: tests/test_respeaker.py
         self.out = io.StringIO()
         printed = contextlib.redirect_stdout(self.out)
         printed.__enter__()
         self.addCleanup(printed.__exit__, None, None, None)
 
     def make(self, mode="copy"):
-        return EchoCancel(mode, lambda: self.hears, run=self.pactl, clock=lambda: self.now, card=lambda: "3")
+        return EchoCancel(mode, lambda: self.hears, run=self.pactl, clock=lambda: self.now, card=lambda: "3",
+                          two_voices=self.two_voices)
 
     def settled(self, e):
         """Is it active once the clocks have had their time?"""
@@ -120,6 +122,42 @@ class EchoTests(unittest.TestCase):
         self.assertEqual(board_sink(f"63\t{LAPTOP}\tPipeWire\n484\t{BOARD}\tPipeWire\n"), BOARD)
         self.assertIsNone(board_sink(f"63\t{LAPTOP}\tPipeWire\n"))
         self.assertIsNone(board_sink(""))
+
+    def test_the_boards_setting_goes_with_the_cancelling(self):
+        for mode in ("copy", "board"):
+            self.two_voices.reset_mock()
+            e = self.make(mode)
+            e.start()
+            until = time.monotonic() + 3
+            while not self.two_voices.keep.called and time.monotonic() < until:
+                time.sleep(0.01)
+            self.two_voices.keep.assert_called()
+            self.two_voices.put_back.assert_not_called()
+            e.stop()
+            self.two_voices.put_back.assert_called_once()
+
+    def test_the_boards_setting_is_left_alone_with_nothing_in_place(self):
+        self.off()
+        del self.pactl.sinks[BOARD]
+        e = self.make()
+        with mock.patch.object(echo, "CHECK_S", 0.01):
+            e.start()
+            time.sleep(0.1)
+            e.stop()
+        self.two_voices.keep.assert_not_called()
+
+    def test_a_board_that_does_not_answer_costs_the_checks_nothing(self):
+        self.two_voices.keep.side_effect = lambda: hang.wait(5)
+        hang = threading.Event()
+        self.addCleanup(hang.set)
+        e = self.make()
+        e.start()
+        time.sleep(0.2)
+        started = time.monotonic()
+        e.check()
+        e.stop()
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(self.pactl.copies, {})
 
     LOOK = [["list", "modules", "short"]]  # all that off asks: is any of ours left?
 

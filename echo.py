@@ -82,8 +82,10 @@ class _PactlFailed(Exception):
 
 class EchoCancel:
     def __init__(self, mode: str, on_respeaker: Callable[[], bool], run=subprocess.run,
-                 clock: Callable[[], float] = time.monotonic, card: Callable[[], str | None] = board_card):
-        """`on_respeaker()`: is the ReSpeaker the mic, with audio arriving?"""
+                 clock: Callable[[], float] = time.monotonic, card: Callable[[], str | None] = board_card,
+                 two_voices=None):
+        """`on_respeaker()`: is the ReSpeaker the mic, with audio arriving? `two_voices`: the board's
+        setting for two voices at once (respeaker.TwoVoices), kept while it cancels."""
         self.mode = mode.strip().lower() or "off"
         if self.mode not in MODES:
             print(f"[echo] APPY_ECHO_CANCEL={mode!r} isn't one of {', '.join(MODES)}: off", flush=True)
@@ -92,6 +94,7 @@ class EchoCancel:
         self._run = run
         self._clock = clock
         self._card = card
+        self._two_voices = two_voices
         self._lock = threading.Lock()  # one check or stop at a time
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
@@ -142,6 +145,8 @@ class EchoCancel:
     def _loop(self) -> None:
         while not self._stopped.is_set():
             self.check()
+            if self._two_voices and self._in_place:
+                self._two_voices.keep()  # outside the lock: stop() doesn't wait for USB then
             self._stopped.wait(CHECK_S)
 
     def check(self) -> None:
@@ -167,7 +172,11 @@ class EchoCancel:
         """Take away what we made, and nothing else. No check does anything after this."""
         self._stopped.set()
         self._in_place, self.playing = False, None
-        if not self.on or not self._lock.acquire(timeout=PACTL_TIMEOUT_S + 1):
+        if not self.on:
+            return
+        if self._two_voices:
+            self._two_voices.put_back()
+        if not self._lock.acquire(timeout=PACTL_TIMEOUT_S + 1):
             return
         try:
             if self.mode == "copy" and (self._modules or self._strays):
