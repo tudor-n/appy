@@ -209,6 +209,29 @@ class PauseTests(unittest.TestCase):
         self.speaker.wait()
         self.assertEqual(self.states[-1], "silent")
 
+    def test_closed_he_is_silent_and_done_with_the_sound_card(self):
+        # still writing to it while Python ends PortAudio is a crash (SIGSEGV), and seconds of core dump
+        for held in (False, True):
+            stream = FakeStream()
+            speaker = make_speaker(stream)
+            started = threading.Event()
+
+            def write(samples, write=stream.write):
+                started.set()
+                time.sleep(0.005)
+                write(samples)
+            stream.write = write
+            if held:
+                stream.when(500, speaker.hold)
+            speaker.speak("one two three four five six seven eight nine ten")
+            speaker.speak("and this")
+            self.assertTrue(started.wait(5))
+            if held:
+                until(lambda: speaker._waiting)
+            speaker.close()
+            self.assertTrue(stream.closed, f"held: {held}")
+            self.assertLess(stream.total, 5000)
+
     def test_switched_off_a_line_is_written_whole(self):
         stream = FakeStream()
         speaker = make_speaker(stream, self.kokoro, quick=False)
