@@ -55,7 +55,7 @@ from agent import Agent, model_client
 from claims import REDO, ClaimCheck
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
-from echo import EchoCancel, Said, own_voice, stop_in
+from echo import EchoCancel, Said, own_voice, stop_in, without_his
 from player import BackgroundPlayer
 from hearing import Ear, Heard
 from memory_client import MemoryClient
@@ -203,8 +203,8 @@ def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
     """A line from Appy's mic, the moment it's heard: what to queue, or None if it was only his own
     voice, by the sound (Heard.whose, also for a song) or by the words. A stop for the robots goes out
     here (`heard_now`, Robots.heard_now), and is never taken for his voice; one said among his words is
-    all that's queued of the line. An error here never ends the ear's thread: the line is queued as it
-    was heard."""
+    all that's queued of the line. A line that begins with his words is queued without them. An error
+    here never ends the ear's thread: the line is queued as it was heard."""
     try:
         if heard_now(spoken, "voice"):
             return spoken
@@ -221,6 +221,9 @@ def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
         if own_voice(spoken, said):
             print("[hearing] that was me", flush=True)
             return None
+        if (rest := without_his(spoken, said)) != spoken:
+            print(f"[hearing] it began with me: {spoken!r}", flush=True)
+            return Heard(rest, began, getattr(spoken, "utterance", None), voice)
     except Exception as e:
         print(f"[hearing] sorting {spoken!r} failed: {type(e).__name__}: {e}", flush=True)
     return spoken

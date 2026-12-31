@@ -862,6 +862,21 @@ class ForwarderTests(unittest.TestCase):
             self.assertEqual((line, line.whose), ("Dummy, stop!", whose))
             self.assertEqual(self.stops, ["Dummy, stop!"])
 
+    def test_a_line_that_begins_with_his_voice_is_tudors_part_of_it(self):
+        # the ear had opened on what was left of his voice; so "Shut up." wasn't a hush, and was answered
+        reply = "There are three things open on the rover, the dock, the wiring and the last test drive. Yes, sir."
+        his = "There are three things open on the rover, the dock"
+        for text, want in [
+                (f"{his}. Okay, that's enough.", "Okay, that's enough."), (f"{his}... No, I meant the other project.", "No, I meant the other project."),
+                ("Three things open on the rover. The wiring and the last test drive. What about the lamp?",
+                 "What about the lamp?"),
+                ("Yes, sir. That's enough.",) * 2,  # too short to tell
+                ("No, not the dock. There are three things open on the rover.",) * 2,  # Tudor began it
+                ("What's wrong with the dock? That's enough.",) * 2]:
+            line = self.sort(text, reply, whose="tudor")
+            self.assertEqual((line, line.began, line.utterance, line.whose), (want, 102.0, 7, "tudor"))
+        self.assertEqual(self.sort(f"{his}. Shut up.", reply, spoke=(90.0, 95.0)), f"{his}. Shut up.")  # he was long done
+
     def test_his_words_are_still_his_when_the_sound_cant_say(self):
         reply = "The print is done in ten minutes."
         for whose in (None, "tudor"):  # until the sound has proved itself on the real board
@@ -973,10 +988,10 @@ class ForwarderTests(unittest.TestCase):
                 for his in ["Stop the music.", "Stop the timer.", "Stop the print.", "Can you stop talking?",
                             "No, stop the music.", "Don't stop.", "Please don't ever stop."]:
                     heard = f"{reply} {his}"
-                    self.assertEqual(self.sort(heard, reply), heard)  # queued, not taken for his voice
+                    self.assertEqual(self.sort(heard, reply), his)  # queued, not taken for Appy's voice
                     self.assertEqual(self.stops, [], heard)
         for his in ["Stop the music.", "Don't stop.", "Please don't ever stop."]:
-            self.assertEqual(self.sort(self.DONE + his, self.DONE), self.DONE + his)
+            self.assertEqual(self.sort(self.DONE + his, self.DONE), his)
             self.assertEqual(self.stops, [], his)
         self.assertEqual(self.sort("the bed is cooling don't stop", self.DONE), "the bed is cooling don't stop")
         self.assertEqual(self.stops, [])

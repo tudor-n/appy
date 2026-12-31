@@ -490,6 +490,16 @@ def stop_in(heard: str, spoken: str, is_stop: Callable[[str], object]) -> str | 
     return None
 
 
+def without_his(heard: str, spoken: str) -> str:
+    """`heard` from Tudor's first sentence on, when the ear had opened on what was left of Appy's voice
+    ("The print is done. Shut up."): as it stands, that's no hush. A short one may be anybody's."""
+    his, sentences = _words(spoken), _sentences(heard)
+    for i, sentence in enumerate(sentences):
+        if not (_long_enough(sentence) and _his(sentence, his)):
+            return " ".join(sentences[i:]) if i else heard
+    return heard
+
+
 class Said:
     """What Appy says while his own mic is open, for own_voice."""
 
