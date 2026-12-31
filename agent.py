@@ -387,6 +387,7 @@ class Agent:
         """What cut_short needs to know of the turn: where it begins in the history, what it answers,
         and whether what it tells of was done in code (record_said)."""
         self._turn_at, self._turn_text, self._in_code = at, user_text, in_code
+        self._acts = True  # its tools really run (run_turn's act)
         self._stopped = False  # the model was stopped before its reply was whole
         self._shown: list[str] = []  # the bubbles of it
         self._face = "neutral"  # and what face that reply had
@@ -417,7 +418,8 @@ class Agent:
             heard.remove(filler)
         out_loud = deque(heard)  # the same again, for the bubbles: the history may have merged some
         turn, parts, trimmed = self.messages[self._turn_at:], [], self._stopped or any(s.share < 1 for s in spoken)
-        ran = any(m.get("tool_calls") for m in turn)
+        # did a tool do anything: its call may be out of the history already (stale_tools)
+        ran = bool(self.last_turn_tools) and self._acts and not self._in_code
         for i, msg in enumerate(turn):
             if msg.get("role") != "assistant" or not isinstance(msg.get("content"), str):
                 continue
@@ -677,6 +679,7 @@ class Agent:
         self._preheated.wait(PREHEAT_WAIT_S)
         checkpoint = len(self.messages)
         self._begin_turn(checkpoint, user_text)
+        self._acts = act
         before = self.last_reply() if self.on_no_call else ""
         with self._memory_lock:
             notes, self._memory_notes = self._memory_notes, []

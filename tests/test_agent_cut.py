@@ -192,6 +192,29 @@ class CutTurnTests(unittest.TestCase):
         self.assertEqual(self.bubbles(), [])
         self.assertIn("\"what's the weather\"", self.sent_next())
 
+    def test_what_a_tool_did_is_done_also_when_its_call_leaves_the_history(self):
+        self.agent.stale_tools = frozenset({"music_control"})
+        self.on_tool = lambda: self.over.cut.is_set() or self.talk_over()
+        self.turn([tool_chunk(0, "c1", "music_control", '{"action":"next"}')], text="skip this song")
+        note = self.sent_next()
+        self.assertIn("what the tools did about it is done", note)  # else it's skipped twice
+        self.assertNotIn("Do that too", note)
+
+    def test_a_call_that_was_only_offered_did_nothing(self):  # act=False: a line of his own
+        self.on_tool = self.fail
+        self.agent.stale_tools = frozenset()
+        def words():
+            yield tool_chunk(0, "c1", "music_control", '{"action":"next"}')
+        self.client.responder = lambda kwargs: words() if len(self.client.calls) == 1 else self.cut_now()
+        before = list(self.agent.messages)
+        self.turn(text="[remark] The song's over.", act=False)
+        self.assertEqual(self.agent.messages, before)
+        self.assertEqual(self.agent._next_notes, [])
+
+    def cut_now(self):
+        self.talk_over()
+        return iter([text_chunk("Shall I skip it?")])
+
     def test_the_answer_after_a_tool_is_cut_off(self, history=("Let me check that.", "It is sunny")):
         def answer():
             self.after(2500)
