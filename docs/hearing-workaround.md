@@ -48,11 +48,11 @@ it on too.
 
 - Once the canceller has learned (some 15 s of sound), the best linear filter from what's played takes
   only 1 to 2 dB more out of the right channel: a second canceller in software isn't worth it. Before
-  that Appy comes through 10 dB louder, in both channels.
+  that Appy comes through 10 dB louder on the right, and over 30 on the left.
 - Over a song the voice detector gave some whole lines of Tudor's under 0.2, at full loudness: no line
   began at all. With `whose.py` they begin.
-- `PP_DTSENSITIVE` at 5 and more: Tudor over a song is 17 to 36 dB louder on the left than Appy alone;
-  at 0, up to 7. The values were tried in rising order, so part of it may be the board learning.
+- `PP_DTSENSITIVE` at 5 and more: Tudor over a song is 22 to 36 dB louder on the left than Appy alone;
+  at 0, 3 to 7. The values were tried in rising order, so part of it may be the board learning.
 - `whose.py` finds more on the right channel (49 lines) than on the left (24), at any setting. Whisper
   reads Tudor on the right, and hardly ever on the left.
 

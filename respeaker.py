@@ -14,8 +14,8 @@ from ring import RETRY_BUSY, TIMEOUT_MS, USB, _find
 
 RESID, DTSENSITIVE = 17, 31  # Seeed's PP_DTSENSITIVE, one int32
 VALUES = (*range(0, 6), *range(10, 16))
-# 31 Dec, over a song: Tudor's loudest on the left was -17 to -26 dB more than Appy's alone with 5 and
-# up, and no more than Appy's with 0. 15 wasn't clearly better than 13
+# 31 Dec, over a song: on the left Tudor was 22 to 36 dB louder than Appy alone with 5 and up, 3 to 7
+# with 0. 15 wasn't clearly better than 13
 TWO_VOICES = 13
 WAIT_S = 0.5  # for the ring's thread to be done with the board
 ANSWER_S = 0.5  # how long a busy board is asked again

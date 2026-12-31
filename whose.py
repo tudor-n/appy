@@ -91,7 +91,7 @@ class Limits:
     need_new: int = 8
     # a line that's only the speakers'
     echo_like_reference: float = 0.33  # all of it matches by at least this
-    echo_person_chunks: int = 0  # with never more than this many of a person's in `span`: one that's his
+    echo_person_chunks: int = 1  # with never more than this many of a person's in `span`: one that's his
     # let through is text the word filter looks at, one of Tudor's dropped is gone
     least_chunks: int = 6  # of a voice; shorter is don't know
     known: float = 0.9  # this part of it with a reference and a ceiling
