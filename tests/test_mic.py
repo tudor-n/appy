@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from mic import Mic, better, gone, one_channel, pick
+from mic import Mic, better, gone, one_channel, other_channel, pick
 
 RS = "alsa_input.usb-Seeed_Studio_reSpeaker_XVF3800_4-Mic_Array_1-00.analog-stereo"
 CAM_NAME = "alsa_input.usb-Sonix_Camera-02.analog-stereo"
@@ -69,6 +69,12 @@ class OneChannelTests(unittest.TestCase):
         self.assertEqual(one_channel(raw, 2, 1).tolist(), [2, 4])
         self.assertEqual(one_channel(raw, 1, 1).tolist(), [1, 2, 3, 4])
         self.assertTrue(one_channel(raw, 1, 0).flags.writeable)
+
+    def test_the_other_channel(self):
+        raw = np.array([1, 2, 3, 4], dtype=np.float32).tobytes()
+        self.assertEqual(other_channel(raw, 2, 0).tolist(), [2, 4])
+        self.assertEqual(other_channel(raw, 2, 1).tolist(), [1, 3])
+        self.assertIsNone(other_channel(raw, 1, 1))
 
 
 if __name__ == "__main__":

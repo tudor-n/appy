@@ -71,7 +71,7 @@ class DiscardCallbackTests(unittest.TestCase):
         ear._utterance = 2  # the next one has already begun
         ear._transcribe(None, 1)
         heard = ear.queue.get_nowait()
-        self.assertEqual((heard, heard.began, heard.utterance), ("yes", 12.5, 1))
+        self.assertEqual((heard, heard.began, heard.utterance, heard.whose), ("yes", 12.5, 1, None))
         self.assertEqual(ear.utterance, 2)
         self.assertNotIn(1, ear._starts)  # nothing piles up
 
@@ -279,6 +279,34 @@ class FakeParec:
 
     def wait(self, timeout=None):
         return 0
+
+
+def hearing_threading():
+    import hearing
+    return hearing.threading
+
+
+class FakeWhose:
+    """The judge's answers set by the test: sure a person talks after `sure_after` chunks of a line."""
+
+    def __init__(self, sure_after=None):
+        self.sure_after, self.sure = sure_after, False
+        self.heard_, self.talking, self.restarts, self.chunks = [], [], 0, 0
+
+    def restart(self):
+        self.restarts += 1
+
+    def begin(self):
+        self.sure, self.chunks = False, 0
+
+    def heard(self, right, left, voice, at):
+        self.heard_.append((float(right[0]), None if left is None else float(left[0]), voice))
+        self.chunks += 1
+        self.sure = self.sure or self.chunks == self.sure_after
+
+    def label(self, talking):
+        self.talking.append(talking)
+        return "tudor" if self.sure else "appy" if talking else "speakers"
 
 
 @unittest.skipIf(filter_transcript is None, "hearing deps unavailable")
@@ -578,6 +606,93 @@ class MicSwitchTests(unittest.TestCase):
         self.on_read = talk
         self.run_ear()
         self.assertEqual(seen, [True] * 5 + [False, False, True])
+
+    # ---------- whose voice (whose.py) ----------
+    def judged(self, whose, probs, channels=2, left_open=True, sources=None):
+        """Runs `probs` (the VAD's answers) past an ear with `whose`; what on_over_him was called with,
+        and what each line was labelled."""
+        import queue
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import numpy as np
+        ear, self.sources = self.ear, sources or self.sources
+        ear.whose, ear.queue, ear._starts, ear._labels = whose, queue.Queue(), {}, {}
+        ear.left_open = ear.stayed_open = left_open
+        ear.open_while = lambda: True
+        ear.on_over_him = lambda utterance: over.append(utterance)
+        ear.turn_detector = SimpleNamespace(is_complete=lambda audio: (True, 0.9))
+        ear._recognize = lambda audio: "hello there"
+        over, answers = [], iter(probs)
+        ear.vad = lambda audio, rate: SimpleNamespace(item=lambda: next(answers))
+        frames = np.tile(np.arange(1, channels + 1, dtype=np.float32), 512).tobytes()
+        real = hearing_threading().Thread
+
+        class Now:  # a transcription is done before the ear goes on
+            def __init__(self, target, args=(), daemon=None):
+                self.start = lambda: target(*args)
+        with mock.patch.object(FakeParec, "read", lambda p, size: (
+                p.reads.append(size), frames if len(p.reads) <= len(probs) else b"")[1]), \
+                mock.patch("hearing.threading.Thread", Now), mock.patch.dict("os.environ", {"MIC_CHANNEL": ""}):
+            self.run_ear()
+        self.assertIs(hearing_threading().Thread, real)
+        lines = []
+        while not ear.queue.empty():
+            lines.append(ear.queue.get_nowait().whose)
+        return over, lines
+
+    def test_the_detector_gets_both_channels_and_every_chunk(self):
+        whose = FakeWhose()
+        self.judged(whose, [0.1, 0.9, 0.9, 0.9, 0.1])
+        self.assertEqual(whose.heard_, [(2.0, 1.0, p) for p in (0.1, 0.9, 0.9, 0.9, 0.1)])
+        self.assertEqual(whose.restarts, 1)
+
+    def test_a_mic_with_one_channel_has_no_other(self):
+        whose = FakeWhose()
+        self.judged(whose, [0.1], channels=1, sources=CAM_LINE)
+        self.assertEqual(whose.heard_, [(1.0, None, 0.1)])
+
+    def test_the_detector_hears_with_the_ear_shut_too(self):
+        # else it would lose count of the mic's samples; but nobody asked the VAD
+        whose = FakeWhose()
+        self.ear._deaf_until = float("inf")
+        self.judged(whose, [0.9] * 3)
+        self.assertEqual(whose.heard_, [(2.0, 1.0, None)] * 3)
+
+    def test_talking_over_him_is_told_once_a_line(self):
+        line = [0.9] * 8 + [0.1] * 8
+        whose = FakeWhose(sure_after=5)
+        over, lines = self.judged(whose, line * 2)
+        self.assertEqual(over, [1, 2])
+        self.assertEqual(lines, ["tudor", "tudor"])
+        self.assertEqual(whose.talking, [True, True])
+
+    def test_nobody_is_told_when_he_isnt_talking(self):
+        over, lines = self.judged(FakeWhose(sure_after=5), [0.9] * 8 + [0.1] * 8, left_open=False)
+        self.assertEqual((over, lines), ([], ["tudor"]))
+
+    def test_a_line_of_the_speakers_says_so(self):
+        over, lines = self.judged(FakeWhose(), [0.9] * 8 + [0.1] * 8)
+        self.assertEqual((over, lines), ([], ["appy"]))
+
+    def test_an_error_in_the_detector_costs_only_the_label(self):
+        for broken in ("heard", "begin", "label", "restart"):
+            whose = FakeWhose()
+            setattr(whose, broken, lambda *a, **k: 1 / 0)
+            self.ear.running, self.procs = True, []
+            over, lines = self.judged(whose, [0.9] * 8 + [0.1] * 8)
+            self.assertEqual((over, lines), ([], [None]), broken)
+            self.assertIsNone(self.ear.whose, broken)
+
+    def test_an_error_in_who_is_told_costs_nothing(self):
+        whose = FakeWhose(sure_after=5)
+
+        def listener(utterance):
+            raise RuntimeError("ui gone")
+        self.ear.__class__ = type("Loud", (type(self.ear),), {
+            "on_over_him": property(lambda ear: listener, lambda ear, value: None)})
+        over, lines = self.judged(whose, [0.9] * 8 + [0.1] * 8)
+        self.assertEqual(lines, ["tudor"])
 
     def test_two_channels_are_read_whole(self):
         self.run_ear()

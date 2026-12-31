@@ -6,6 +6,7 @@ import re
 import subprocess
 import threading
 import time
+from typing import Callable
 import numpy as np
 import onnxruntime as ort
 import torch
@@ -151,12 +152,15 @@ def over_cap(chunks: int, cap_s: float | None) -> bool:
 
 
 class Heard(str):
-    """A transcript, plus when its own speech began (time.monotonic, None if unknown) and its
-    utterance number."""
+    """A transcript, plus when its own speech began (time.monotonic, None if unknown), its
+    utterance number, and whose voice it was by the sound (whose.py): "tudor", or only "appy" or
+    "speakers" (a song), None if unknown."""
+    whose: str | None = None
 
-    def __new__(cls, text: str, began: float | None = None, utterance: int | None = None):
+    def __new__(cls, text: str, began: float | None = None, utterance: int | None = None,
+                whose: str | None = None):
         heard = super().__new__(cls, text)
-        heard.began, heard.utterance = began, utterance
+        heard.began, heard.utterance, heard.whose = began, utterance, whose
         return heard
 
 
@@ -173,6 +177,12 @@ class Ear:
     left_open = False  # this turn of Appy's began with the ear open
     stayed_open = False  # the same, kept until the next turn
     _gate = threading.Lock()  # pause, resume and an open turn's shutting
+    whose = None  # whose.Whose: tells Tudor's voice from what the speakers play (main sets it)
+    # Tudor is talking over Appy, for sure: called with the utterance's number, from the ear's
+    # thread, once an utterance
+    on_over_him: Callable[[int], None] | None = None
+    _told_over = None  # the last utterance it was called for
+    _in_his_turn = False  # this utterance began in a turn of Appy's
 
     def __init__(self, on_speech_start=None, on_speech_discarded=None, utterance_cap=None):
         """on_speech_start fires when speech begins; on_speech_discarded fires if that
@@ -198,6 +208,7 @@ class Ear:
 
         self.queue = queue.Queue()
         self._starts: dict[int, float] = {}  # utterance -> began
+        self._labels: dict[int, str | None] = {}  # utterance -> Heard.whose
         # Bumped at each speech start, so a slow transcription of an earlier utterance
         # can tell that the user has started talking again
         self._utterance = 0
@@ -311,6 +322,34 @@ class Ear:
             return  # let him finish the sentence
         proc.terminate()  # the one judged, even if another has been opened since
 
+    def _ask_whose(self, what: str, *args):
+        """`self.whose`'s answer, or None. An error there costs the labels, never his hearing."""
+        if self.whose is None:
+            return None
+        try:
+            return getattr(self.whose, what)(*args)
+        except Exception as e:
+            print(f"[hearing] can't tell whose voice it is any more: {type(e).__name__}: {e}", flush=True)
+            self.whose = None
+            return None
+
+    def _tell_over_him(self):
+        """Tudor is talking while Appy is: say so, once an utterance."""
+        if not (self.whose is not None and self.whose.sure and self.left_open and self.on_over_him
+                and self._told_over != self._utterance):
+            return
+        self._told_over = self._utterance
+        try:
+            self.on_over_him(self._utterance)
+        except Exception as e:
+            print(f"[hearing] on_over_him failed: {type(e).__name__}: {e}", flush=True)
+
+    def _label_line(self):
+        """Whose the utterance that just ended was, for its Heard."""
+        for old in [u for u in list(self._labels) if u < self._utterance - 20]:
+            self._labels.pop(old, None)  # ones never transcribed
+        self._labels[self._utterance] = self._ask_whose("label", self._in_his_turn or self.left_open)
+
     def _listen_on(self, current: mic.Mic):
         """Hear from `current` until its parec ends."""
         ring_buffer = collections.deque(maxlen=15)  # ~480ms pre-roll
@@ -338,6 +377,7 @@ class Ear:
         channel = mic_channel()
         chunk_bytes = CHUNK_SIZE * 4 * current.channels  # 512 float32 samples a channel
         self._heard_at, self._opened_at = -math.inf, time.monotonic()
+        self._ask_whose("restart")
         proc = self._proc = subprocess.Popen(
             parec_cmd(device, current.channels), stdout=subprocess.PIPE)
         try:
@@ -349,7 +389,10 @@ class Ear:
                 if len(raw) < chunk_bytes:
                     break
                 self._heard_at = time.monotonic()
+                audio_np = mic.one_channel(raw, current.channels, channel)
+                other = mic.other_channel(raw, current.channels, channel)
                 if self.is_deaf():
+                    self._ask_whose("heard", audio_np, other, None, self._heard_at)  # it counts samples
                     ring_buffer.clear()  # no pre-roll from before the pause
                     if self.speaking and self.stayed_open and self.on_speech_discarded:
                         self.on_speech_discarded()  # cut off mid-turn: no new turn resets the UI
@@ -360,12 +403,14 @@ class Ear:
                     buffer.clear()
                     continue
 
-                audio_np = mic.one_channel(raw, current.channels, channel)
                 ring_buffer.append(audio_np)
 
                 speech_prob = self.vad(
                     torch.from_numpy(audio_np), SAMPLE_RATE
                 ).item()
+                self._ask_whose("heard", audio_np, other, speech_prob, self._heard_at)
+                if self.speaking:
+                    self._tell_over_him()
 
                 if speech_prob > 0.45:
                     if not self.speaking:
@@ -380,6 +425,8 @@ class Ear:
                             self._starts[self._utterance] = time.monotonic()
                             for old in [u for u in self._starts if u < self._utterance - 20]:
                                 del self._starts[old]  # ones never transcribed (too short)
+                            self._in_his_turn = self.left_open
+                            self._ask_whose("begin")
                             cap = self.utterance_cap() if self.utterance_cap else None
                             if self.on_speech_start:
                                 self.on_speech_start()
@@ -420,6 +467,7 @@ class Ear:
                             checked_pause = False
                             full_audio = np.concatenate(buffer)
                             buffer = []
+                            self._label_line()
                             threading.Thread(
                                 target=self._transcribe,
                                 args=(full_audio, self._utterance),
@@ -435,6 +483,7 @@ class Ear:
                     checked_pause = False
                     full_audio = np.concatenate(buffer)
                     buffer = []
+                    self._label_line()
                     threading.Thread(
                         target=self._transcribe,
                         args=(full_audio, self._utterance),
@@ -464,8 +513,9 @@ class Ear:
             if self._asr_failed == ASR_FAILS:
                 print(f"[hearing] that's {ASR_FAILS} in a row: not hearing until one works", flush=True)
         began = getattr(self, "_starts", {}).pop(utterance, None)
+        whose = getattr(self, "_labels", {}).pop(utterance, None)
         if text is not None:
-            self.queue.put(Heard(text, began, utterance))
+            self.queue.put(Heard(text, began, utterance, whose))
             return
         # Only reset the UI if nobody has started speaking since this utterance;
         # otherwise we'd knock a live "listening" state back to idle.
