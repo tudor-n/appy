@@ -209,6 +209,29 @@ class PauseTests(unittest.TestCase):
         self.speaker.wait()
         self.assertEqual(self.states[-1], "silent")
 
+    def test_closed_he_is_silent_and_done_with_the_sound_card(self):
+        # still writing to it while Python ends PortAudio is a crash (SIGSEGV), and seconds of core dump
+        for held in (False, True):
+            stream = FakeStream()
+            speaker = make_speaker(stream)
+            started = threading.Event()
+
+            def write(samples, write=stream.write):
+                started.set()
+                time.sleep(0.005)
+                write(samples)
+            stream.write = write
+            if held:
+                stream.when(500, speaker.hold)
+            speaker.speak("one two three four five six seven eight nine ten")
+            speaker.speak("and this")
+            self.assertTrue(started.wait(5))
+            if held:
+                until(lambda: speaker._waiting)
+            speaker.close()
+            self.assertTrue(stream.closed, f"held: {held}")
+            self.assertLess(stream.total, 5000)
+
     def test_switched_off_a_line_is_written_whole(self):
         stream = FakeStream()
         speaker = make_speaker(stream, self.kokoro, quick=False)
@@ -303,6 +326,38 @@ class BrokenSoundTests(unittest.TestCase):
         self.wait(speaker)
         self.assertEqual([s.share for s in speaker.said()], [0, 1])
         self.assertEqual(self.states[-1], "silent")
+
+
+class LoadTests(unittest.TestCase):
+    def test_one_espeak_for_every_line(self):
+        # kokoro-onnx loads a new copy of it for each and never lets go: 6 MB a sentence, a gigabyte in 80 turns
+        tokenizer = mock.Mock(normalize_text=str.strip, vocab=set("abc"))
+        kokoro = mock.Mock(tokenizer=tokenizer)
+        kokoro.sess.get_providers.return_value = []
+        made, inside = [], []
+
+        class Espeak:
+            def __init__(self, lang, **_):
+                time.sleep(0.02)
+                made.append(lang)
+
+            def phonemize(self, lines):  # espeak is one set of globals: never two at once
+                inside.append(1)
+                self.most = max(getattr(self, "most", 0), len(inside))
+                time.sleep(0.005)
+                inside.pop()
+                most.append(self.most)
+                return lines
+        most = []
+        with mock.patch.object(voice, "Kokoro", return_value=kokoro), mock.patch.object(voice.ort, "preload_dlls"), \
+                mock.patch("phonemizer.backend.EspeakBackend", Espeak), mock.patch.dict("os.environ", ONNX_PROVIDER=""):
+            loaded = voice.Speaker._load()
+            threads = [threading.Thread(target=lambda: loaded.tokenizer.phonemize("abc", "en-us")) for _ in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(5)
+        self.assertEqual((made, len(most), max(most, default=0)), (["en-us"], 6, 1))
 
 
 class UpToTests(unittest.TestCase):

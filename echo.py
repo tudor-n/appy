@@ -107,6 +107,7 @@ class EchoCancel:
         # copy
         self._modules: list[str] = []  # our output and its two loopbacks
         self._route = None  # the speakers and the board they go to, each with its index
+        self._missed: str | None = None  # the speakers that went away: used again once they're back
         self._strays = True  # there may be some of ours that aren't in _modules
         self._settled = 0.0  # when the clocks agree
         self._hidden: str | None = None  # the board's hidden volume before us
@@ -207,6 +208,12 @@ class EchoCancel:
         index, board = _sinks(sinks), board_sink(sinks)
         # what he picks himself while ours is the default are his new speakers
         speakers = self._route[0] if self._modules and default == SPEAKERS else default
+        if self._modules and default != SPEAKERS:
+            self._missed = None
+        elif self._modules and speakers not in index:
+            self._missed = speakers
+        elif self._missed in index:  # PipeWire's own pick stood in for them
+            speakers, self._missed = self._missed, None
         route = None
         if board and speakers in index and speakers not in (board, SPEAKERS):
             # by index too: replugged, the same name is a new device the old loopback doesn't reach
@@ -481,6 +488,19 @@ def stop_in(heard: str, spoken: str, is_stop: Callable[[str], object]) -> str | 
             if (_long_enough(rest) if step < 0 else not _NOT.search(raw[i - 1])) and _his(rest, his):
                 return stop(raw[i:][::step])
     return None
+
+
+_CUT_OFF = re.compile(r"(?<=[^\W\d_][-\u2013\u2014])\s+")  # "the wi- No, not that one."
+
+
+def without_his(heard: str, spoken: str) -> str:
+    """`heard` from Tudor's first sentence on, when the ear had opened on what was left of Appy's voice
+    ("The print is done. Shut up."): as it stands, that's no hush. A short one may be anybody's."""
+    his, sentences = _words(spoken), [part for s in _sentences(heard) for part in _CUT_OFF.split(s)]
+    for i, sentence in enumerate(sentences):
+        if not (_long_enough(sentence) and _his(sentence, his)):
+            return " ".join(sentences[i:]) if i else heard
+    return heard
 
 
 class Said:

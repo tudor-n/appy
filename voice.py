@@ -10,6 +10,7 @@ import onnxruntime as ort
 import sounddevice as sd
 from kokoro_onnx import Kokoro
 
+from appy_voice.engine import quick_phonemes
 from status import SpeechActivity
 from speech_text import Spoken, speakable, up_to
 
@@ -21,6 +22,7 @@ BLOCK = RATE // 200  # 5 ms: how often he looks whether he's held, and how long 
 HOLD_TICK_S = 0.1  # how often on_held is asked
 HOLD_MAX_S = 60.0  # should whoever held him never let go: he goes on by himself
 LINES_KEPT = 400
+CLOSE_WAIT_S = 2.0  # at the end, for a sentence that's being made or a sound card that's stuck
 REOPEN_S = 0.5  # after the sound card failed, until it's tried again
 
 
@@ -89,7 +91,8 @@ class Speaker:
         self.audio_queue = queue.Queue()
 
         threading.Thread(target=self._synth_worker, daemon=True).start()
-        threading.Thread(target=self._play_worker, daemon=True).start()
+        self._player = threading.Thread(target=self._play_worker, daemon=True)
+        self._player.start()
         if kokoro is None:  # the first line shouldn't wait for the model to warm up
             threading.Thread(
                 target=lambda: self.kokoro.create(
@@ -105,6 +108,7 @@ class Speaker:
         model = os.getenv("KOKORO_MODEL", "kokoro-v1.0.onnx")
         voices = os.getenv("KOKORO_VOICES", "voices-v1.0.bin")
         kokoro = Kokoro(model, voices)
+        kokoro.tokenizer.phonemize = quick_phonemes(kokoro.tokenizer)
         warning = provider_warning(os.getenv("ONNX_PROVIDER"), kokoro.sess.get_providers())
         if warning:
             print(warning, flush=True)
@@ -312,4 +316,8 @@ class Speaker:
         self.audio_queue.join()
 
     def close(self):
+        """Silent, and done with the sound card: PortAudio is ended when Python exits, and a thread
+        still writing to it then crashes the whole program."""
+        self.cut()
         self.speech_queue.put(None)
+        self._player.join(CLOSE_WAIT_S)
