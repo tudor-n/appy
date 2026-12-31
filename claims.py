@@ -130,6 +130,7 @@ class ClaimCheck:
 
     def __init__(self, judge: Judge, log, start: Callable[[Callable[[], None]], None] = _in_background):
         self.judge, self.log, self.start = judge, log, start
+        self._last = self._void = None  # the newest reply, and the one that was cut off (forget)
         self._busy = threading.Lock()  # one at a time: his next turn needs the same model server
 
     @classmethod
@@ -137,21 +138,26 @@ class ClaimCheck:
         from taste.llm import JsonLLM
         return cls(Judge(JsonLLM(client.with_options(max_retries=0), model, max_tokens=MAX_TOKENS), schemas), log)
 
+    def forget(self) -> None:
+        """The newest reply was cut off: maybe before what it claims was heard, so it's not redone."""
+        self._void = self._last
+
     def __call__(self, user: str, reply: str, before: str) -> None:
+        this = self._last = object()
         if not sounds_like_claim(reply):
             return
         if not self._busy.acquire(blocking=False):
             self._no_verdict(user, reply, "another check was running")
             return
         try:
-            self.start(lambda: self._run(user, reply, before))
+            self.start(lambda: self._run(user, reply, before, this))
         except BaseException:
             self._busy.release()
             raise
 
-    def _run(self, user: str, reply: str, before: str) -> None:
+    def _run(self, user: str, reply: str, before: str, this: object) -> None:
         try:
-            self._check(user, reply, before)
+            self._check(user, reply, before, this)
         finally:
             self._busy.release()
 
@@ -159,7 +165,7 @@ class ClaimCheck:
         """Logged too, or the log would count too few."""
         self.log.claim(user=user, reply=reply, unbacked=None, claim="", why=f"not judged: {why}")
 
-    def _check(self, user: str, reply: str, before: str) -> None:
+    def _check(self, user: str, reply: str, before: str, this: object = None) -> None:
         got = self.judge(user, reply, before)
         if got is None:
             self._no_verdict(user, reply, "no answer")
@@ -169,5 +175,6 @@ class ClaimCheck:
         self.log.claim(user=user, reply=reply, **got)
         # "I'll file that under features": a joke would write a note he never asked for
         joke = got["tool"] in _WRITES and _PROMISE.search(got["claim"] or reply)
-        if got["tool"] and self.redo and not joke:
+        cut_off = this is not None and this is self._void
+        if got["tool"] and self.redo and not joke and not cut_off:
             self.redo(user, got["claim"] or reply, got["tool"])

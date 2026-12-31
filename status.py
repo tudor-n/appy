@@ -15,7 +15,7 @@ import threading
 from typing import Callable
 
 PHASES = ("idle", "thinking", "replying", "compacting")
-AUDIO_STATES = ("silent", "queued", "playing")
+AUDIO_STATES = ("silent", "queued", "playing", "paused")
 
 
 class StatusTracker:
@@ -33,11 +33,15 @@ class StatusTracker:
         # "wake" event, not through here). Until their turn starts, don't knock it back
         # to idle: a late end-of-audio or end-of-compaction would otherwise do that.
         self._listening = False
+        self._interrupted = False  # paused, talked over: the UI keeps showing "listening"
+        self._cut_off = False  # this turn's voice was cut off: whatever is left of it isn't "speaking"
         self._last: str | None = None
 
     @property
     def state(self) -> str:
-        if self._audio == "playing" or (self._phase == "replying" and self._heard_reply):
+        if self._cut_off:  # only a tool that's still running shows
+            return self._phase if self._phase in ("thinking", "compacting") else "idle"
+        if self._audio in ("playing", "paused") or (self._phase == "replying" and self._heard_reply):
             return "speaking"
         if self._phase == "compacting":
             return "compacting"
@@ -67,7 +71,7 @@ class StatusTracker:
         with self._lock:
             if queued:
                 self._queued = max(0, self._queued - 1)
-            self._listening = False
+            self._listening = self._cut_off = False
             self._phase = "thinking"
             self._heard_reply = False
             self._publish_locked(force=False)
@@ -87,6 +91,26 @@ class StatusTracker:
         with self._lock:
             self._listening = False
             self._publish_locked(force=True)
+
+    def interrupted(self):
+        """He's paused, talked over (talked_over.py), and the UI is sent a "wake": nothing else
+        shows until carry_on() or cut_off()."""
+        with self._lock:
+            self._interrupted = self._listening = True
+            self._last = None  # what's next is sent, whatever it was before the wake
+
+    def carry_on(self):
+        """It wasn't for him: back to what he was doing."""
+        with self._lock:
+            self._interrupted = self._listening = False
+            self._publish_locked(force=True)
+
+    def cut_off(self):
+        """It was: his turn ends here. Still "listening" until the next one begins, or
+        speech_discarded() when none comes."""
+        with self._lock:
+            self._interrupted, self._listening, self._cut_off = False, True, True
+            self._publish_locked(force=False)
 
     def set_audio(self, state: str):
         """The speaker's state: one of AUDIO_STATES (see SpeechActivity)."""
@@ -118,6 +142,10 @@ class StatusTracker:
 
     def _publish_locked(self, force: bool):
         state = self.state
+        if self._phase == "idle" and self._audio == "silent":
+            self._cut_off = False  # nothing left of it
+        if self._interrupted:
+            return
         if self._listening and state == "idle":
             return  # keep showing "listening" until the user's turn starts
         if force or state != self._last:
@@ -130,7 +158,8 @@ class SpeechActivity:
 
     "queued" from the moment text is queued with nothing else pending, "playing" once
     its audio actually starts (and through the gaps between sentences of the same
-    burst), "silent" once everything queued has played or failed to synthesise.
+    burst), "paused" while he's held mid-line (talked over), "silent" once everything queued has
+    played or failed to synthesise.
     Covering queued-but-not-audible text keeps the status from flashing "idle" before
     the last sentence starts, or staying stuck if synthesis fails.
     """
@@ -156,6 +185,16 @@ class SpeechActivity:
         with self._lock:
             if self._count > 0:
                 self._set_locked("playing")
+
+    def paused(self):
+        """He's been stopped mid-line; playing() again when he goes on."""
+        with self._lock:
+            if self._state == "playing":
+                self._set_locked("paused")
+
+    @property
+    def is_paused(self) -> bool:
+        return self._state == "paused"
 
     def done(self):
         with self._lock:

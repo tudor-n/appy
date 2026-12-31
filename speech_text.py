@@ -10,6 +10,7 @@ The rules run in order: money, temperatures and units keep their decimals for th
 final decimal rule ("$5.5 million" -> "5.5 million dollars" -> "5 point 5 ...").
 """
 import re
+from dataclasses import dataclass
 
 # Words Kokoro's phonemizer guesses wrong, respelled so they come out right. Matched as
 # whole words, case-insensitive, with an optional plural "s" ("drivetrains"); a
@@ -186,3 +187,18 @@ def speakable(text: str) -> str:
     text = TIMES.sub(r"\1 times", text)
 
     return DECIMAL.sub(lambda m: f"{m.group(1)} point {' '.join(m.group(2))}", text)
+
+
+@dataclass
+class Spoken:
+    """A line he was given to say, and how much of it (0 to 1) has been heard."""
+    text: str
+    share: float = 0.0
+
+
+def up_to(text: str, share: float) -> str:
+    """The words of `text` that had begun when `share` of it had been said, going by their length."""
+    if share >= 1:
+        return text
+    begun = [m.end() for m in re.finditer(r"\S+", text) if m.start() < share * len(text)]
+    return text[:begun[-1]] if begun else ""

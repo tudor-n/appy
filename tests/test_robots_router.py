@@ -314,6 +314,20 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(self.r.route("up", "voice").action, "turn")
         self.assertEqual(self.r.route("up", "voice").action, "turn")
 
+    def test_a_look_ahead_changes_nothing(self):
+        # a line said over Appy is judged at once, and routed for real once his turn is over
+        self.r.mode = lambda: "focus"
+        self.r.route("Dummy", "voice")  # just his name: the next line gets it
+        for _ in range(3):
+            peeked = self.r.peek("up a bit", "voice")
+            self.assertEqual((peeked.action, peeked.line), ("robot", "Dummy, up a bit"))
+        self.assertEqual(self.r.peek("Appy, what's the time?", "voice").action, "turn")
+        self.clock.t += 1
+        self.r.turn_started()
+        self.assertEqual(self.r.peek("up a bit", "voice", began=self.clock.t).action, "turn")  # said over him
+        self.assertEqual(self.r.route("up a bit", "voice", began=self.clock.t - 1).line, "Dummy, up a bit")
+        self.assertEqual(self.r.route("up a bit", "dummy_ear", at=self.clock.t - 1).action, "drop")  # seen once
+
     def test_a_queued_line_from_before_appy_spoke_isnt_echo(self):
         heard_at = self.clock.t
         self.clock.t += 1

@@ -53,6 +53,9 @@ def _flat(text, limit: int = 0) -> str:
     return text
 
 
+_HIS_LINE = re.compile(r"\[[\d:-]{5}\] A: ")
+
+
 def render_turns(events: list[dict]) -> list[str]:
     turns: list[list[str]] = []
     for event in events:
@@ -68,6 +71,12 @@ def render_turns(events: list[dict]) -> list[str]:
             continue  # session_start, or anything before the first user turn
         elif kind == "assistant":
             turns[-1].append(f"{at} A: {_flat(event.get('text'))}")
+        elif kind == "cut_off":  # Tudor talked over him: only this was heard, all turn
+            turns[-1] = turns[-1][:1] + [line for line in turns[-1][1:] if not _HIS_LINE.match(line)]
+            heard, hush = _flat(event.get("text")), _flat(event.get("hush"))
+            how = f'({"cut off there" if heard else "cut off before a word"}' + (
+                f': Tudor said "{hush}")' if hush else ")")
+            turns[-1].append(f"{at} A: {heard} {how}".replace("  ", " "))
         elif kind == "tool_call":
             limit = DESK_ADD_CHARS if event.get("name") == "desk_add" else TOOL_CHARS
             turns[-1].append(f"{at} A called {event.get('name')}({_flat(event.get('args'), limit)})")

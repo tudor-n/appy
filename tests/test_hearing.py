@@ -75,6 +75,25 @@ class DiscardCallbackTests(unittest.TestCase):
         self.assertEqual(ear.utterance, 2)
         self.assertNotIn(1, ear._starts)  # nothing piles up
 
+    def test_every_utterance_that_comes_to_nothing_is_told_by_its_number(self):
+        ear = self.make_ear(lambda audio: None)
+        self.assertIsNone(ear.on_nothing)
+        nothing = []
+        ear.on_nothing = nothing.append
+        ear._transcribe(None, 1)
+        ear._utterance = 3
+        ear._transcribe(None, 2)  # also once he's speaking again
+        self.assertEqual((nothing, self.discarded), ([1, 2], 1))
+        ear._recognize = lambda audio: "hello there"
+        ear._transcribe(None, 3)
+        self.assertEqual(nothing, [1, 2])
+
+    def test_whose_voice_a_line_is_in(self):
+        from hearing import Ear, Heard
+        self.assertIsNone(Heard("hi").whose)
+        self.assertEqual(Heard("hi", 1.0, 2, whose="tudor").whose, "tudor")
+        self.assertIsNone(Ear.on_over_him)  # nobody listens until main does
+
 
 @unittest.skipIf(filter_transcript is None, "hearing deps unavailable")
 class SelfHearingTests(unittest.TestCase):
@@ -387,13 +406,19 @@ class MicSwitchTests(unittest.TestCase):
             self.ear._check_mic()  # gone, so it doesn't wait for the sentence to end
 
         self.on_read = cut
+        nothing = []
+        self.ear.on_nothing, self.ear._utterance = nothing.append, 5
         self.run_ear()
+        self.assertEqual(nothing, [5])
         self.assertTrue(self.procs[0].terminated)
         self.assertEqual(self.discarded, 1)
         self.assertFalse(self.ear.speaking)
 
     def shut_mid_sentence(self, cancelling):
         self.ear.open_while = cancelling
+        self.nothing = []
+        self.ear.on_nothing = self.nothing.append
+        self.ear._utterance = 5
 
         def shut(proc):
             if len(proc.reads) == 2:
@@ -408,10 +433,12 @@ class MicSwitchTests(unittest.TestCase):
     def test_a_sentence_cut_by_losing_the_cancelling_is_discarded(self):
         self.shut_mid_sentence(lambda: True)
         self.assertEqual(self.discarded, 1)  # the listening face goes
+        self.assertEqual(self.nothing, [5])
 
     def test_a_sentence_cut_by_a_turn_is_not(self):  # that turn's own status takes over
         self.shut_mid_sentence(lambda: False)
         self.assertEqual(self.discarded, 0)
+        self.assertEqual(self.nothing, [5])
 
     def test_the_mic_going_shuts_an_open_turn(self):
         self.ear.open_while = lambda: self.ear.on_respeaker()

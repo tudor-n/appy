@@ -22,6 +22,8 @@ from collections import deque
 from pathlib import Path
 from typing import Callable
 
+from talked_over import cut_bubbles
+
 FORMAT = 1
 CHAT_KEEP = 40
 TEXT_MAX = 1000
@@ -110,6 +112,11 @@ class Handover:
                 if payload["state"] != self._state:
                     self._state = payload["state"]
                     self._moved()
+            return
+        if kind == "response_cut":
+            with self._cond:
+                cut_bubbles(self._chat, lambda e: e["who"] == "appy", payload["text"][:TEXT_MAX], payload["bubbles"])
+                self._moved()
             return
         if kind == "transcript" and payload.get("is_final", True):
             who = "you"

@@ -6,6 +6,8 @@ import re
 import subprocess
 import threading
 import time
+from typing import Callable
+
 import numpy as np
 import onnxruntime as ort
 import torch
@@ -151,12 +153,14 @@ def over_cap(chunks: int, cap_s: float | None) -> bool:
 
 
 class Heard(str):
-    """A transcript, plus when its own speech began (time.monotonic, None if unknown) and its
-    utterance number."""
+    """A transcript, plus when its own speech began (time.monotonic, None if unknown), its
+    utterance number, and whose voice it is: "tudor", "appy", "speakers" (the music) or None (not
+    known)."""
 
-    def __new__(cls, text: str, began: float | None = None, utterance: int | None = None):
+    def __new__(cls, text: str, began: float | None = None, utterance: int | None = None,
+                whose: str | None = None):
         heard = super().__new__(cls, text)
-        heard.began, heard.utterance = began, utterance
+        heard.began, heard.utterance, heard.whose = began, utterance, whose
         return heard
 
 
@@ -172,6 +176,12 @@ class Ear:
     open_while = staticmethod(lambda: False)
     left_open = False  # this turn of Appy's began with the ear open
     stayed_open = False  # the same, kept until the next turn
+    # Called with the utterance's number, at most once for each, from the ear's thread, the moment
+    # it's sure that Tudor is talking over Appy (main sets it: he pauses, talked_over.py). Only for
+    # what tells Tudor's voice from Appy's own: speech alone doesn't, the ear hears him too
+    on_over_him: Callable[[int], None] | None = None
+    # The same, for each utterance that comes to nothing: no words in it, or cut off
+    on_nothing: Callable[[int], None] | None = None
     _gate = threading.Lock()  # pause, resume and an open turn's shutting
 
     def __init__(self, on_speech_start=None, on_speech_discarded=None, utterance_cap=None):
@@ -351,6 +361,8 @@ class Ear:
                 self._heard_at = time.monotonic()
                 if self.is_deaf():
                     ring_buffer.clear()  # no pre-roll from before the pause
+                    if self.speaking:
+                        self._nothing(self._utterance)
                     if self.speaking and self.stayed_open and self.on_speech_discarded:
                         self.on_speech_discarded()  # cut off mid-turn: no new turn resets the UI
                     self.speaking = False
@@ -451,6 +463,7 @@ class Ear:
                 proc.kill()
             if self.speaking:  # the mic went mid-sentence: throw the half of it away
                 self.speaking = False
+                self._nothing(self._utterance)
                 if self.running and self.on_speech_discarded:
                     self.on_speech_discarded()
 
@@ -467,10 +480,15 @@ class Ear:
         if text is not None:
             self.queue.put(Heard(text, began, utterance))
             return
+        self._nothing(utterance)
         # Only reset the UI if nobody has started speaking since this utterance;
         # otherwise we'd knock a live "listening" state back to idle.
         if utterance == self._utterance and self.on_speech_discarded:
             self.on_speech_discarded()
+
+    def _nothing(self, utterance: int) -> None:
+        if self.on_nothing:
+            self.on_nothing(utterance)
 
     def set_hotwords(self, hotwords: str | None) -> None:
         """Bias Whisper towards these names (comma-separated), e.g. Tudor's artists."""

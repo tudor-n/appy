@@ -15,6 +15,7 @@ Two ears: Dummy's webcam mic forwards what it hears (source "dummy_ear"). A line
 already brought within DEDUPE_S is the same thing said, and is dropped; a line from Dummy's ear
 while Appy is talking (or just after) is Appy's own voice, and is dropped too.
 """
+import copy
 import difflib
 import re
 import time
@@ -177,6 +178,13 @@ class Router:
                 return True
         self.recent.append((norm, source, at))
         return False
+
+    def peek(self, text: str, source: str, at: float | None = None,
+             began: float | None = None) -> Route:
+        """What route() would say of a line now. Nothing is noted, and nobody is stopped."""
+        other = copy.copy(self)
+        other.recent, other.exchanges, other.turns = list(self.recent), list(self.exchanges), list(self.turns)
+        return other.route(text, source, at, began)
 
     def route(self, text: str, source: str, at: float | None = None,
               began: float | None = None) -> Route:
