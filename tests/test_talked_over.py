@@ -8,8 +8,11 @@ import time
 import unittest
 from types import SimpleNamespace
 
+import talked_over
 from speech_text import Spoken
 from status import StatusTracker
+from talked_over import HIM, HUSH, OTHERS, TalkedOver, is_hush, put_next, told
+from tests.fakes import FakeKokoro, FakeStream, make_speaker
 
 
 def quietly(case):
@@ -82,6 +85,364 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(self.shown, ["idle"])
         self.status.set_audio("playing")  # a bye has no begin_turn
         self.assertEqual(self.shown, ["idle", "speaking"])
+
+
+class HushTests(unittest.TestCase):
+    def test_only_a_hush(self):
+        for line in ["Stop.", "stop", "Appy, stop!", "Stop, Appy.", "Stop, stop, stop!", "Shh.", "Shhhh!", "Sh.",
+                     "Quiet.", "Be quiet, please.", "Okay, okay.", "OK OK OK", "Okay, okay, Appy.", "That's enough.",
+                     "That\u2019s enough, Appy.", "Alright, that's enough.", "Enough!", "Shut up.",
+                     "Oh, shut up, Appy.", "Never mind.", "Nevermind.", "Appy, never mind.", "Stop talking.",
+                     "Please stop talking now.", "No, no, stop.", "Wait.", "Wait, wait.", "Hold on a second.",
+                     "Hang on.", "Hush.", "Silence!", "Okay, stop it.", "Happy, stop.", "Everyone, stop!", "Freeze!"]:
+            self.assertTrue(is_hush(line), line)
+
+    def test_a_line_that_says_more_is_a_turn(self):
+        for line in ["", "Appy.", "Okay.", "Stop the music.", "Dummy, stop!", "Fifi, stop.", "Do me stop.",
+                     "Stop, what's the weather?", "Yes, stop.", "Yeah, stop it.", "Never mind the lamp.",
+                     "Quiet the fan.", "Is that enough?", "Stop?", "Wait, what time is it?", "Don't stop.",
+                     "That's enough light.", "Thank you.", "No.", "Skip it.", "Be quieter.", "Enough about Dummy.",
+                     "Stop the robot arm!", "Play Quiet by Lights."]:
+            self.assertFalse(is_hush(line), line)
+
+
+class ToldTests(unittest.TestCase):
+    def test_most_of_its_first_real_sentence(self):
+        def heard(*lines):
+            return [Spoken(text, share) for text, share in lines]
+        alarm = "Time to take the laundry out."
+        self.assertFalse(told([]))
+        self.assertFalse(told(heard((alarm, 0.1))))
+        self.assertFalse(told(heard((alarm, 0.5))))
+        self.assertTrue(told(heard((alarm, 0.8))))
+        self.assertFalse(told(heard(("Sir.", 1), ("Heads up, sir.", 1), (alarm, 0.2))))
+        self.assertTrue(told(heard(("Heads up, sir.", 1), (alarm, 1), ("It's been an hour already.", 0.1))))
+
+    def test_news_that_comes_after_a_hello(self):
+        lines = [Spoken("Welcome back to the lab, sir.", 1), Spoken("The print finished while you were out.", 0.3)]
+        self.assertTrue(told(lines))
+        self.assertFalse(told(lines, lead=1))
+        lines[1].share = 0.9
+        self.assertTrue(told(lines, lead=1))
+
+
+class PutNextTests(unittest.TestCase):
+    def test_his_line_comes_before_what_appy_would_say_by_himself(self):
+        def order(*waiting):
+            q = queue.Queue()
+            for source in waiting:
+                q.put((source, "x"))
+            put_next(q, ("voice", "new"), {"presence", "alarm", "redo"})
+            return [q.get_nowait()[:2] for _ in range(q.qsize())]
+        new = ("voice", "new")
+        self.assertEqual(order(), [new])
+        self.assertEqual(order("presence", "alarm"), [new, ("presence", "x"), ("alarm", "x")])
+        self.assertEqual(order("voice", "redo"), [("voice", "x"), new, ("redo", "x")])  # his own in order
+        self.assertEqual(order("alarm", "text"), [("alarm", "x"), ("text", "x"), new])
+
+    def test_whoever_waits_for_it_wakes_up(self):
+        q, got = queue.Queue(), []
+        t = threading.Thread(target=lambda: got.append(q.get(timeout=5)))
+        t.start()
+        time.sleep(0.02)
+        put_next(q, ("voice", "new"), set())
+        t.join(5)
+        self.assertEqual(got, [("voice", "new")])
+
+
+def until(check, seconds=5.0):
+    end = time.monotonic() + seconds
+    while not check():
+        if time.monotonic() > end:
+            raise AssertionError("it never came")
+        time.sleep(0.002)
+
+
+class Rig:
+    """The real speaker, status and TalkedOver, wired as main.py wires them; the ear, the clock and
+    the sound card are made up."""
+
+    def __init__(self, case, words="one two three four"):
+        quietly(case)
+        self.shown, self.lost, self.hushes = [], [], 0
+        self.status = StatusTracker(self.shown.append)
+        self.stream = FakeStream()
+        self.kokoro = FakeKokoro()
+        self.speaker = make_speaker(self.stream, self.kokoro, on_audio=self.status.set_audio)
+        case.addCleanup(self.speaker.close)
+        self.now, self.talking, self.queued = 100.0, False, []
+        self.over = TalkedOver(self.speaker, lambda: self.talking, on_pause=self.paused,
+                               on_carry_on=self.status.carry_on, on_cut=self.status.cut_off,
+                               on_hushed=self.hushed, on_lost=self.lost.append, clock=lambda: self.now)
+        self.speaker.on_held = self.over.tick
+        self.words = words
+
+    def paused(self):
+        self.status.interrupted()
+        self.shown.append("listening")
+
+    def hushed(self):
+        self.hushes += 1
+        self.status.speech_discarded()
+
+    def start(self, *lines, pause_at=None, utterance=1):
+        """A turn that says `lines` (else four words), talked over after `pause_at` samples."""
+        self.over.turn_started()
+        self.status.begin_turn(queued=False)
+        self.status.set_phase("replying")
+        if pause_at is not None:
+            self.stream.when(self.stream.total + pause_at, lambda: self.over.over_him(utterance))
+        for line in lines or (self.words,):
+            self.speaker.speak(line)
+        self.status.set_phase("idle")
+        if pause_at is not None:
+            self.held()
+
+    def held(self):
+        until(lambda: self.speaker._waiting)
+
+    def end(self):
+        done = threading.Event()
+        threading.Thread(target=lambda: (self.speaker.wait(), done.set()), daemon=True).start()
+        if not done.wait(5):
+            raise AssertionError("the turn never ended")
+        cut = self.over.cut.is_set()
+        self.over.turn_over()
+        return cut
+
+    def hear(self, utterance, verdict, line="x"):
+        self.over.heard(utterance, line, lambda: verdict, lambda: self.queued.append(line))
+
+
+class TalkedOverTests(unittest.TestCase):
+    def setUp(self):
+        self.rig = Rig(self)
+
+    def test_his_line_ends_the_turn_and_is_queued_first(self):
+        rig = self.rig
+        rig.start("one two three four", "five six", pause_at=1500)
+        self.assertEqual(rig.shown[-1], "listening")
+        cut_when_queued = []
+        rig.over.heard(1, "x", lambda: HIM, lambda: cut_when_queued.append(rig.over.cut.is_set()))
+        self.assertEqual(cut_when_queued, [False])  # there before the turn's end looks for it
+        self.assertTrue(rig.end())
+        self.assertLess(rig.stream.total, 1700)
+        self.assertEqual(rig.shown, ["thinking", "speaking", "listening"])  # never idle
+        self.assertEqual(rig.hushes, 0)
+
+    def test_not_for_him_and_he_goes_on(self):
+        for what in ("nothing", OTHERS):
+            rig = Rig(self)
+            rig.start(pause_at=1500)
+            if what == "nothing":
+                rig.over.nothing(1)
+            else:
+                rig.hear(1, OTHERS)
+                self.assertEqual(rig.queued, ["x"])  # for a robot: it's still handled, after the turn
+            self.assertFalse(rig.end())
+            self.assertGreaterEqual(rig.stream.total, 4000)
+            self.assertEqual(rig.shown, ["thinking", "speaking", "listening", "speaking", "idle"])
+
+    def test_a_hush_ends_it_and_isnt_answered(self):
+        rig = self.rig
+        rig.start(pause_at=1500)
+        rig.hear(1, HUSH)
+        self.assertEqual(rig.hushes, 0)
+        self.assertTrue(rig.end())
+        self.assertEqual((rig.queued, rig.hushes), ([], 1))
+        self.assertEqual(rig.shown[-1], "idle")
+        rig.start()  # and only that turn
+        self.assertFalse(rig.end())
+        self.assertEqual(rig.hushes, 1)
+
+    def test_an_error_in_judging_loses_neither_the_line_nor_the_reply(self):
+        rig = self.rig
+        rig.start(pause_at=1500)
+        rig.over.heard(1, "x", lambda: 1 / 0, lambda: rig.queued.append("x"))
+        self.assertFalse(rig.end())
+        self.assertEqual(rig.queued, ["x"])
+
+    def test_without_a_signal_nothing_changes(self):
+        rig = self.rig
+        rig.start()
+        rig.over.speech(1)
+        rig.hear(1, HUSH)  # not even judged: queued as ever
+        rig.over.nothing(2)
+        self.assertFalse(rig.end())
+        self.assertEqual(rig.queued, ["x"])
+        self.assertEqual(rig.shown, ["thinking", "speaking", "idle"])
+
+    def test_no_word_from_the_ear_and_he_goes_on(self):
+        rig = self.rig
+        rig.start(pause_at=1500)
+        time.sleep(0.25)
+        self.assertTrue(rig.speaker._waiting)
+        rig.now += talked_over.GIVE_UP_S + 1
+        self.assertFalse(rig.end())
+        self.assertEqual(rig.lost, [1])
+        rig.hear(1, HIM)  # late, but not lost
+        self.assertEqual(rig.queued, ["x"])
+
+    def test_a_long_sentence_is_waited_for_but_not_for_ever(self):
+        rig = self.rig
+        rig.start(pause_at=1500)
+        rig.talking = True
+        for _ in range(3):
+            rig.now += talked_over.GIVE_UP_S - 0.5
+            time.sleep(0.15)
+        self.assertTrue(rig.speaker._waiting)
+        rig.now += talked_over.MAX_PAUSE_S
+        self.assertFalse(rig.end())
+
+    def test_two_at_once_the_first_still_being_transcribed(self):
+        rig = self.rig
+        rig.start(pause_at=1500)
+        rig.over.speech(2)  # he's paused, so nobody signals this one: it counts all the same
+        rig.over.nothing(1)
+        time.sleep(0.15)
+        self.assertTrue(rig.speaker._waiting)
+        rig.hear(2, HIM)
+        self.assertTrue(rig.end())
+
+    def test_the_second_is_nothing(self):
+        rig = self.rig
+        rig.start(pause_at=1500)
+        rig.over.over_him(2)
+        rig.over.nothing(2)
+        time.sleep(0.15)
+        self.assertTrue(rig.speaker._waiting)
+        rig.over.nothing(1)
+        self.assertFalse(rig.end())
+
+    def test_talked_over_twice_in_one_reply(self):
+        rig = self.rig
+        rig.start("one two three four", pause_at=1000)
+        rig.stream.when(rig.stream.total + 1500, lambda: rig.over.over_him(2))
+        rig.over.nothing(1)
+        until(lambda: rig.stream.total > 2400)
+        rig.held()
+        rig.hear(2, HIM)
+        self.assertTrue(rig.end())
+
+    def test_his_second_line_reaches_into_the_answer_to_the_first(self):
+        rig = self.rig
+        rig.start(pause_at=1000)
+        rig.over.over_him(2)
+        rig.hear(1, HIM, "first")
+        self.assertTrue(rig.end())
+        given = rig.stream.total
+        rig.start("the answer to the first")
+        rig.held()  # Tudor is still talking: it waits
+        self.assertFalse(rig.over.cut.is_set())
+        rig.hear(2, HIM, "second")
+        self.assertTrue(rig.end())
+        self.assertEqual(rig.stream.total, given)
+        self.assertEqual(rig.queued, ["first", "second"])
+
+    def test_paused_while_he_thinks(self):
+        rig = self.rig
+        rig.over.turn_started()
+        rig.status.begin_turn(queued=False)
+        rig.over.over_him(1)
+        rig.speaker.speak("the answer")
+        rig.held()
+        self.assertEqual(rig.stream.total, 0)
+        rig.over.nothing(1)
+        self.assertFalse(rig.end())
+        self.assertEqual(rig.shown[:3], ["thinking", "listening", "thinking"])
+        self.assertEqual(rig.stream.total, 2000)
+
+    def test_in_the_last_moment_of_it(self):
+        rig = self.rig
+        rig.start()
+        rig.speaker.wait()
+        rig.over.over_him(1)  # all of it is out, but the turn isn't over yet
+        self.assertFalse(rig.end())
+        self.assertNotEqual(rig.shown[-1], "idle")  # Tudor is talking
+        rig.hear(1, HIM)
+        self.assertEqual(rig.queued, ["x"])
+        rig.start()
+        self.assertFalse(rig.end())  # not held, nor cut off by a line that's done with
+
+    def test_a_hush_after_he_was_done(self):
+        rig = self.rig
+        rig.start()
+        rig.speaker.wait()
+        rig.over.over_him(1)
+        rig.end()
+        rig.hear(1, HUSH)
+        self.assertEqual((rig.queued, rig.hushes), ([], 1))
+
+    def test_between_turns_nobody_is_paused(self):
+        rig = self.rig
+        rig.over.over_him(1)
+        rig.start()
+        self.assertFalse(rig.end())
+
+    def test_a_signal_after_its_line_is_too_late(self):
+        rig = self.rig
+        rig.start()
+        rig.hear(1, HIM)
+        rig.over.over_him(1)
+        rig.over.nothing(2)
+        rig.over.over_him(2)
+        self.assertFalse(rig.end())
+
+    def test_an_utterance_lost_long_ago_holds_nobody_up(self):
+        rig = self.rig
+        rig.start()
+        rig.speaker.wait()
+        rig.over.over_him(1)
+        rig.end()
+        rig.now += 60
+        rig.start()
+        self.assertFalse(rig.end())
+        self.assertNotIn("listening", rig.shown[-2:])
+
+    def test_a_second_line_while_the_first_ones_turn_winds_down(self):
+        rig = self.rig
+        rig.start(pause_at=1000)
+        rig.hear(1, HIM, "first")
+        rig.over.over_him(2)  # e.g. a tool is still running
+        rig.hear(2, HIM, "second")
+        self.assertTrue(rig.end())
+        self.assertEqual(rig.queued, ["first", "second"])
+        rig.start()
+        self.assertFalse(rig.end())
+
+    def test_every_order_of_events_ends_with_nobody_paused(self):
+        # a storm of signals, lines and noises from several threads, over many short turns
+        rig = self.rig
+        stop = threading.Event()
+        counter = iter(range(1, 10_000_000))
+
+        def ear(n):
+            verdicts = (HIM, HUSH, OTHERS, None)
+            while not stop.is_set():
+                u = next(counter)
+                rig.over.speech(u)
+                if u % 3:
+                    rig.over.over_him(u)
+                time.sleep(0.0005 * (u % 4))
+                verdict = verdicts[(u * 7 + n) % 4]
+                rig.over.nothing(u) if verdict is None else rig.hear(u, verdict)
+        ears = [threading.Thread(target=ear, args=(n,), daemon=True) for n in range(3)]
+        for t in ears:
+            t.start()
+        for _ in range(60):
+            rig.over.turn_started()
+            rig.status.begin_turn(queued=False)
+            for line in ("one two", "three", "four five six"):
+                rig.speaker.speak(line)
+            rig.status.set_phase("idle")
+            rig.end()
+        stop.set()
+        for t in ears:
+            t.join(5)
+        rig.start()
+        self.assertFalse(rig.end())
+        self.assertFalse(rig.speaker._held)
+        self.assertEqual(rig.shown[-1], "idle")
 
 
 if __name__ == "__main__":
