@@ -153,6 +153,18 @@ class NewsTests(unittest.TestCase):
         self.advance(1)
         self.assertEqual(len(self.queued), 2)
 
+    def test_the_tries_are_spaced_out_while_the_model_is_away(self):
+        self.prompt()
+        self.wait()
+        tried = 0
+        for _ in range(3600):  # half an hour
+            self.advance(0.5)
+            if len(self.queued) > tried:
+                tried += 1
+                self.assertTrue(self.news.recheck())  # main.py says it now...
+                self.news.result(False)  # ...and the model doesn't answer
+        self.assertTrue(3 <= tried <= 6, tried)
+
     def test_waits_behind_his_turn(self):
         self.prompt()
         self.wait()

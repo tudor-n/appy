@@ -2,6 +2,7 @@ import contextlib
 import inspect
 import io
 import json
+import socket
 import threading
 import time
 from types import SimpleNamespace
@@ -1776,6 +1777,89 @@ class ModelClientTests(unittest.TestCase):
         self.assertEqual(client.timeout.read, agent_mod.MODEL_IDLE_TIMEOUT_S)
         self.assertLessEqual(agent_mod.MODEL_IDLE_TIMEOUT_S, 120)
         self.assertEqual(str(client.base_url), "http://model:1234/v1/")
+
+    def test_a_server_that_is_away_is_given_up_on_within_seconds(self):
+        client = agent_mod.model_client("http://model:1234/v1", "key")
+        self.assertLessEqual(client.timeout.connect * (client.max_retries + 1), 6)
+
+    def server(self, answer):
+        """A model server on this machine: `answer(connection, its number)` sees to each request."""
+        listening = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listening.close)
+        self.asked = []
+
+        def serve():
+            while True:
+                try:
+                    connection, _ = listening.accept()
+                except OSError:
+                    return
+                self.addCleanup(connection.close)
+                connection.recv(65536)
+                self.asked.append(connection)
+                answer(connection, len(self.asked))
+        threading.Thread(target=serve, daemon=True).start()
+        return agent_mod.model_client(f"http://127.0.0.1:{listening.getsockname()[1]}/v1", "key")
+
+    def test_a_server_that_hangs_is_waited_for_once(self):
+        # the client's own retries asked three times: his ear was shut for 4.5 minutes
+        with mock.patch.object(agent_mod, "FIRST_WORD_S", 0.3):
+            agent, _, speaker, ui = make_agent([], client=self.server(lambda connection, n: None))
+            run_quietly(agent, "hi")
+        self.assertEqual(len(self.asked), 1)
+        self.assertFalse(agent.last_turn_ok)
+        self.assertEqual(speaker.spoken, [agent_mod.NO_MODEL_LINE])
+        self.assertIn("couldn't reach my model", [e for e in ui.events if e[0] == "response"][-1][1])
+
+    def test_a_connection_that_had_gone_stale_is_tried_once_more(self):
+        body = b'{"id":"x","object":"chat.completion","created":1,"model":"m","choices":[]}'
+
+        def answer(connection, n):
+            if n > 1:
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                   + str(len(body)).encode() + b"\r\n\r\n" + body)
+            connection.shutdown(socket.SHUT_RDWR)
+        client = self.server(answer)
+        got = client.chat.completions.create(model="m", messages=[{"role": "user", "content": "hi"}])
+        self.assertEqual((got.id, len(self.asked)), ("x", 2))
+
+    def test_a_turn_leaves_room_for_a_cold_prompt_and_a_summary_for_its_writing(self):
+        agent, client, _, _ = make_agent([[text_chunk("Hi.")]])
+        run_quietly(agent, "hi")
+        self.assertTrue(45 <= client.calls[0]["timeout"].read <= 60)
+
+
+class NoAnswerTests(unittest.TestCase):
+    """He couldn't answer: until 31 Dec that was only shown, and he seemed deaf."""
+
+    def test_he_says_so_once_until_it_works_again(self):
+        agent, _, speaker, _ = make_agent([model_timeout(), model_timeout(), [text_chunk("Hi.")], model_timeout()])
+        run_quietly(agent, "hi")
+        run_quietly(agent, "are you there?")  # maybe his own line, heard: never a loop
+        self.assertEqual(speaker.spoken, [agent_mod.NO_MODEL_LINE])
+        run_quietly(agent, "and now?")
+        run_quietly(agent, "what time is it?")
+        self.assertEqual(speaker.spoken, [agent_mod.NO_MODEL_LINE, "Hi.", agent_mod.NO_MODEL_LINE])
+
+    def test_he_says_so_again_much_later(self):
+        agent, _, speaker, _ = make_agent([model_timeout(), model_timeout()])
+        run_quietly(agent, "hi")
+        agent._no_answer_said -= agent_mod.NO_ANSWER_AGAIN_S
+        run_quietly(agent, "morning")
+        self.assertEqual(speaker.spoken, [agent_mod.NO_MODEL_LINE] * 2)
+
+    def test_another_error_has_its_own_line(self):
+        agent, _, speaker, _ = make_agent([ValueError("x")])
+        run_quietly(agent, "hi")
+        self.assertEqual(speaker.spoken, [agent_mod.NO_ANSWER_LINE])
+
+    def test_a_turn_he_starts_himself_fails_in_silence(self):
+        agent, _, speaker, _ = make_agent([model_timeout(), model_timeout(), model_timeout()])
+        run_quietly(agent, "[presence] Tudor is back.")
+        run_quietly(agent, "[alarm] Reminders are due.")
+        self.assertEqual(speaker.spoken, [])
+        run_quietly(agent, "hi")  # and doesn't use up the line for his
+        self.assertEqual(speaker.spoken, [agent_mod.NO_MODEL_LINE])
 
 
 if __name__ == "__main__":

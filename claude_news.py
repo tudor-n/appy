@@ -35,6 +35,7 @@ from claude_usage import SAME_WINDOW_S
 SETTLE_S = 5.0       # a "needs you" waits this long first: answered by then, nothing's said
 MERGE_S = 3.0        # lines this close together are one
 MERGE_MAX_S = 15.0   # ...but nothing waits longer than this for the merging to stop
+RETRY_S = (60.0, 300.0, 900.0)  # between tries when the model couldn't say it (as printer_news)
 REPEAT_S = 600.0     # still waiting this long after it was said: once more
 # a shorter turn finishing isn't news. It was 60 s: 107 of December's 142 finishes were under 5 min,
 # the same line again and again; APPY_CLAUDE_FINISH_MIN (minutes) changes it
@@ -137,6 +138,8 @@ class ClaudeNews:
         self._pending: dict[str, Item] = {}
         self._kept: dict[str, Item] = {}
         self._in_flight: tuple[list[Item], float] | None = None
+        self._trying = False  # main is saying the queued line (recheck)
+        self._failed = 0      # lines in a row it tried and couldn't say
         self._hello: list[Item] = []
         self._hello_at = 0.0
         self._told: dict[str, dict] = {}  # sid -> {"since", "at", "repeated"}: a said "needs you"
@@ -303,15 +306,16 @@ class ClaudeNews:
             if self._in_flight is None or self._in_flight[1] != at:
                 return None
             self._in_flight = (items, at) if items else None
+            self._trying = bool(items)
         return claude_turn(items, self._clock()) if items else None
 
-    def _put_back(self, items: list[Item], now: float) -> None:
+    def _put_back(self, items: list[Item], ready_at: float) -> None:
         """Caller holds the lock: a line that wasn't said. Needs-you, hot and the while-you-were-
         out summary come again; a plain finished line follows the stale rule (gone)."""
         for item in items:
             if item.kind == "finished" and not item.away:
                 continue
-            self._pending.setdefault(item.key, replace(item, ready_at=now))
+            self._pending.setdefault(item.key, replace(item, ready_at=ready_at))
 
     def turn_started(self) -> None:
         with self._lock:
@@ -327,14 +331,22 @@ class ClaudeNews:
             return bool(self._in_flight and any(i.kind == "hot" for i in self._in_flight[0]))
 
     def result(self, said: bool) -> None:
-        """What main.py did with the queued line: said, or dropped (he spoke meanwhile)."""
+        """What main.py did with the queued line: said, dropped (he spoke meanwhile), or tried and
+        failed (the model didn't answer): then it comes again after a pause, as each try shuts his ear."""
         now = self._clock()
         with self._lock:
             flight, self._in_flight = self._in_flight, None
+            tried, self._trying = self._trying, False
+            if said:
+                self._failed = 0
+            wait = 0.0
+            if tried and not said:
+                wait = RETRY_S[min(self._failed, len(RETRY_S) - 1)]
+                self._failed += 1
             if flight is None:
                 return
             if not said:
-                self._put_back(flight[0], now)
+                self._put_back(flight[0], now + wait)
                 return
             self._told_locked(flight[0], now)
         self._warned(flight[0])

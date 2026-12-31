@@ -2,7 +2,7 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -48,6 +48,40 @@ class AlarmsTests(unittest.TestCase):
         a = self.alarms()
         a.check()
         a.result(False)
+        self.now += timedelta(seconds=alarms.RETRY_S[0])
+        a.check()
+        self.assertEqual(len(self.queued), 2)
+
+    def test_the_tries_are_spaced_out_while_the_model_is_away(self):
+        # each try shuts the ear until the server is given up on: not at every poll
+        self.items = [item("r-1", "call the dentist", "2026-12-12 15:00")]
+        a = self.alarms()
+        for _ in range(120):  # an hour of polls
+            before = len(self.queued)
+            a.check()
+            if len(self.queued) > before:
+                a.result(False)
+            self.now += timedelta(seconds=alarms.POLL_S)
+        self.assertTrue(5 <= len(self.queued) <= 15, len(self.queued))
+
+    def test_another_reminder_does_not_wait_for_the_failed_one(self):
+        self.items = [item("r-1", "call the dentist", "2026-12-12 15:00")]
+        a = self.alarms()
+        a.check()
+        a.result(False)
+        self.items.append(item("r-2", "take the pizza out", "2026-12-12 15:00"))
+        a.check()
+        self.assertEqual(len(self.queued), 2)
+        self.assertIn("pizza", self.queued[1])
+        self.assertNotIn("dentist", self.queued[1])
+
+    def test_put_off_because_he_left_it_comes_as_soon_as_he_is_back(self):
+        self.items = [item("r-1", "call the dentist", "2026-12-12 15:00")]
+        a = self.alarms()
+        a.check()
+        self.present = False
+        a.result(False)  # main.py: he left the room before it was said
+        self.present = True
         a.check()
         self.assertEqual(len(self.queued), 2)
 

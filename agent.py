@@ -44,6 +44,11 @@ WRITTEN_AGAIN_REPLY = "Done."
 # The result of every call on a turn Appy started himself (run_turn's act=False): not made
 NOT_ASKED_RESULT = json.dumps({"error": "Not done: this is a line you started yourself, and "
                                "Tudor hasn't asked. Offer it and wait for his yes."})
+# Said when a turn of Tudor's failed: only shown, it looked as if he hadn't heard. Once, until a turn
+# works again or this long has passed: he may hear himself say it, and that would go round and round
+NO_MODEL_LINE = "Sorry, I can't reach my model right now, so I can't answer."
+NO_ANSWER_LINE = "Sorry, something went wrong on my end, so I can't answer that."
+NO_ANSWER_AGAIN_S = 600.0
 EMPTY_REPLY_FALLBACK = "Sorry, I lost my train of thought there. Say that again?"
 # A skipped guess's answer that says it was filed anyway (desk_spec_call forces because Gemma said
 # "noted" with no call, 3 Dec): retried, then SKIPPED_FORCED_REPLY, as for an ask
@@ -81,6 +86,11 @@ REASONING_HEADROOM = 3000
 # the slowest prompt processing seen (~5.5k uncached tokens, ~15 s; a full 16k context
 # would be ~45 s). The OpenAI client's default was 600 s.
 MODEL_IDLE_TIMEOUT_S = 90
+# ...and in a turn, whose reply is streamed, after this long: his ear is shut meanwhile. A cold
+# prompt takes up to ~25 s after an update, that full context ~45 s
+FIRST_WORD_S = 60
+# A server that's there answers a connection at once; one that's away (the Mac off) never does
+MODEL_CONNECT_S = 3.0
 # A turn waits this long for a running preheat (preheat_async): sent beside it, both read
 # the whole prompt at once on a cold cache (live 11 Dec: the hello took 30 s, ~17 s after it)
 PREHEAT_WAIT_S = 30.0
@@ -156,12 +166,28 @@ def drop_stale_tool_exchanges(messages: list[dict], start: int, stale_tools: fro
     messages[start:] = kept
 
 
+class _AskOnce(openai.DefaultHttpxClient):
+    """The client's one retry is for a connection that failed or had gone stale. A server that took
+    the request and stayed silent isn't asked again: that would double the wait."""
+
+    def send(self, request, **kwargs):
+        try:
+            return super().send(request, **kwargs)
+        except Exception as exc:
+            if type(exc).__name__ != "ReadTimeout":  # by name: httpx's or httpx2's, as openai has it
+                raise
+            raise openai.APITimeoutError(request=request) from exc  # its own errors it doesn't retry
+
+
 def model_client(base_url: str, api_key: str) -> openai.OpenAI:
-    """The OpenAI client for Appy's model: gives up after MODEL_IDLE_TIMEOUT_S of silence."""
+    """The OpenAI client for Appy's model: gives up after MODEL_IDLE_TIMEOUT_S of silence, and within
+    seconds on a server that's away."""
     return openai.OpenAI(
         base_url=base_url,
         api_key=api_key,
-        timeout=openai.Timeout(MODEL_IDLE_TIMEOUT_S, connect=10.0),  # its own: newer ones refuse httpx's
+        timeout=openai.Timeout(MODEL_IDLE_TIMEOUT_S, connect=MODEL_CONNECT_S),  # its own: newer ones refuse httpx's
+        max_retries=1,
+        http_client=_AskOnce(),
     )
 
 
@@ -281,6 +307,7 @@ class Agent:
         self.meanwhile = None
         self.on_preheated = None   # (): the model has read the fixed part
         self.on_first_word = None  # (seconds since that turn began)
+        self._no_answer_said: float | None = None  # when he last said he can't answer (monotonic)
         self._turn_began = 0.0
         # The server's prompt_tokens for the last request that reported one, and our own
         # estimate of what that request sent (completion_tokens is not used: it includes
@@ -561,7 +588,11 @@ class Agent:
             apology = describe_error(exc)
             self.ui.response(apology, "skeptical")
             self.log.turn_error(error=f"{type(exc).__name__}: {exc}", reply=apology)
+            if speak_aloud and not user_text.startswith("["):  # not one Appy started
+                self._say_no_answer(exc)
         finally:
+            if self.last_turn_ok:
+                self._no_answer_said = None
             self.status.set_phase("idle")
             # The seed was for this reply only. Left in the history, a journal seed made Gemma
             # answer a later "journal for fifi: ..." with "I've added that" and no call (mock-
@@ -578,6 +609,12 @@ class Agent:
             drop_stale_tool_exchanges(self.messages, checkpoint, self.stale_tools)
             prune_old_tool_outputs(self.messages, keep_latest=self.keep_latest_tools)
             self.report_context()
+
+    def _say_no_answer(self, exc: Exception) -> None:
+        now = time.monotonic()
+        if self._no_answer_said is None or now - self._no_answer_said >= NO_ANSWER_AGAIN_S:
+            self._no_answer_said = now
+            self._say(NO_MODEL_LINE if isinstance(exc, openai.APIConnectionError) else NO_ANSWER_LINE)
 
     def _tell_no_call(self, user_text: str, before: str, checkpoint: int) -> None:
         """on_no_call, if this turn made none. Its errors never reach the turn."""
@@ -1010,6 +1047,7 @@ class Agent:
             presence_penalty=0.3,
             reasoning_effort=effort,
             stream=True,
+            timeout=openai.Timeout(FIRST_WORD_S, connect=MODEL_CONNECT_S),
             stream_options={"include_usage": True},
             max_tokens=(FORCED_MAX_TOKENS if force_tool else REPLY_MAX_TOKENS)
             + (0 if effort == "none" else REASONING_HEADROOM),
