@@ -1,7 +1,7 @@
 """Runs the real main.py from start to end, in a sandbox with its own sound, home and network, and
 tries on it what no unit test can: talked over, cut off, devices gone, the model failing, killed.
 
-    .venv/bin/python dev/rig/run.py                 # every scenario, about 15 minutes
+    .venv/bin/python dev/rig/run.py                 # every scenario, about 40 minutes
     .venv/bin/python dev/rig/run.py noise stop      # some of them (--list names them)
     .venv/bin/python dev/rig/run.py soak --minutes 10
     .venv/bin/python dev/rig/run.py --out DIR       # keep the recordings and logs there

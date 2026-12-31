@@ -1,4 +1,4 @@
-"""An hour of the mic's clock and the speakers' running apart, for whose.py, in about two minutes: no
+"""An hour of the mic's clock and the speakers' running apart, for whose.py, in about ten minutes a clock: no
 sound is played, the pretend take of dev/whose_sim.py is given to it again and again.
 
     ONNX_PROVIDER=CPUExecutionProvider .venv/bin/python dev/rig/drift.py CACHE_DIR [--ppm 200] [--hours 1]
