@@ -1110,6 +1110,9 @@ class RefreshTests(RunBase):
         done = threading.Event()
 
         class Stub:
+            def stale_slugs(self):
+                return []
+
             def refresh(self, slug):
                 raise RuntimeError("a bug")
 

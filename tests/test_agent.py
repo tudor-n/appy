@@ -1241,8 +1241,10 @@ class ContextSizeTests(unittest.TestCase):
 
     def test_forced_round_counts_every_tool_once(self):
         # A forced request sends every schema, as the next normal one does: none to add back
-        agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(3000, 5)]])
+        agent, client, _, _ = make_agent([[text_chunk("Hi."), usage_chunk(3000, 5)],
+                                          [text_chunk("Mild."), usage_chunk(3000, 5)]])
         run_quietly(agent, "hi", force=ForcedCall("get_weather", {"day": 0}))  # answered with text
+        self.assertTrue(agent.last_turn_ok)
         self.assertEqual(client.calls[0]["tools"], agent.tools)
         self.assertLess(agent.context_tokens() - agent.last_usage,
                         estimate_tokens(agent.tools) // 2)
