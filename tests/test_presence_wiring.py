@@ -538,6 +538,16 @@ class ScreenWiringTests(unittest.TestCase):
         r.result(True, "Fifi again, after five days?")
         self.assertIsNone(r.screen.event())             # told
 
+    def test_a_turn_of_his_ends_the_welcome_backs(self):
+        r = self.remarks()
+        self.watch(r)
+        self.activity.days = {"fifi": 5}
+        self.activity.show("the terminal", "fifi")
+        self.t += 600
+        self.assertIsNotNone(r.screen.event())
+        r.replied("open the fifi file")
+        self.assertIsNone(r.screen.event())
+
     def test_bambu_line_gets_the_printer(self):
         r = self.remarks(state=lambda place: {"printer": lambda: {"state": "idle"},
                                               "led": lambda: False})

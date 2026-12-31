@@ -760,7 +760,7 @@ apps.
   editors, Dummy's app; `APPY_SCREEN_APPS=KiCad,FreeCAD` sets the list, with the names Appy gives
   the apps: its own friendly names in `activity.py`, else the app's menu name;
   `APPY_SCREEN_APPS=none` turns these lines off), and coming
-  back to a Claude Code project after 3+ days away (once he's been on it 5 min). And a `screen`
+  back to a Claude Code project after 3+ days away (once he's been on it 5 min, and only if they haven't talked while he was on it that day). And a `screen`
   opener that takes its turn with the other kinds: what he's on and for how long, or today's
   total for it. Only while the cameras have him settled at the desk, banter only, each thing at
   most once a day (remembered with the greeting seeds, so a restart doesn't repeat it), never on

@@ -141,6 +141,24 @@ class EventTests(ScreenBase):
             self.w.event()
         self.assertEqual(self.a.days_calls, ["fifi", "appy"])  # once per project per day
 
+    def test_no_welcome_back_once_they_have_talked_while_he_was_on_it(self):
+        # live, 31 Dec: "Welcome back to Claude Code", minutes after talking while on it
+        self.a.days = {"appy": 4, "fifi": 5}
+        self.w.talked()                                 # nothing on screen: nothing to remember
+        self.a.show("the terminal", "fifi")
+        self.wait(10)
+        self.a.show("the terminal", "appy")
+        self.wait(60)
+        self.w.talked()
+        self.wait(600)
+        self.assertIsNone(self.w.event())
+        again = ScreenWatch(self.a, fresh=lambda key: key not in self.used,
+                            use=lambda key: self.used.setdefault(key, self.t), today=lambda: self.day)
+        self.assertIsNone(again.event())                # nor after a restart
+        self.a.show("the terminal", "fifi")             # another project: they haven't on that one
+        self.wait(600)
+        self.assertIn("fifi", self.w.event().fact)
+
     def test_never_seen_isnt_back(self):
         self.a.show("the terminal", "newthing")
         self.wait(600)

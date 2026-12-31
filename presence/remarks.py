@@ -516,6 +516,11 @@ class Remarks:
         """A turn of his: the opener clock starts over, and he answered any line waiting."""
         if self.openers is not None:
             self.openers.his_turn()
+        if self.screen is not None:
+            try:
+                self.screen.talked()
+            except Exception as exc:
+                self._log(f"[presence] screen: {type(exc).__name__}: {exc}")
 
     def heard_speech(self, music: bool) -> None:
         """The ear heard speech (main.py's on_speech_start); `music`: music was playing."""
