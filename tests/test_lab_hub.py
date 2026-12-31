@@ -488,6 +488,22 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(kinds[:2], ["transcript", "response"])
         self.assertEqual(kinds[2:], ["effort", "mode", "status", "desk_card_close", "usage_card_close"])
 
+    def test_a_bubble_he_was_cut_off_in(self):
+        self.ui.response("Before.")
+        self.ui.transcript("weather?")
+        self.ui.response("Let me check.")
+        self.ui.response("It is sunny and dry.")
+        seen = self.feed.wait(0, "", 0)
+        self.ui.response_cut("It is", 1)
+        got = self.feed.wait(seen["seq"], seen["boot"], 0)
+        self.assertEqual(got["messages"], [{"type": "response_cut", "text": "It is", "bubbles": 1}])
+
+        def after_a_reload():
+            return [m["text"] for m in self.feed.wait(0, "", 0)["messages"] if "text" in m]
+        self.assertEqual(after_a_reload(), ["Before.", "weather?", "Let me check.", "It is"])
+        self.ui.response_cut("", 2)
+        self.assertEqual(after_a_reload(), ["Before.", "weather?"])
+
     def test_the_other_appys_chat_starts_a_waiting_board_over(self):
         self.ui.response("Newest.", "happy")
         first = self.feed.wait(0, "", 0)

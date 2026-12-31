@@ -147,6 +147,11 @@ pub enum BackendEvent {
         #[serde(default)]
         expression: Expression,
     },
+    /// He was cut off: his last `bubbles` bubbles become one with what was heard (none if empty).
+    ResponseCut {
+        text: String,
+        bubbles: usize,
+    },
     Effort {
         value: Effort,
     },
@@ -733,6 +738,10 @@ mod tests {
                 ..
             }
         ));
+
+        let ev: BackendEvent =
+            serde_json::from_str(r#"{"type":"response_cut","text":"hi","bubbles":2}"#).unwrap();
+        assert!(matches!(ev, BackendEvent::ResponseCut { bubbles: 2, .. }));
 
         let ev: BackendEvent = serde_json::from_str(r#"{"type":"effort","value":"none"}"#).unwrap();
         assert!(matches!(ev, BackendEvent::Effort { value: Effort::Off }));

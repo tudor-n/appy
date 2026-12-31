@@ -46,6 +46,17 @@ class RenderTests(unittest.TestCase):
         self.assertIn("on its own: presence", turns[0])
         self.assertIn("A: Later, bud.", turns[0])
 
+    def test_a_reply_that_was_cut_off_is_only_what_was_heard(self):
+        events = [ev("user", text="hi", source="voice"), ev("assistant", text="Let me look.", expression="happy"),
+                  ev("tool_call", call_id="c1", name="look", args="{}"),
+                  ev("assistant", text="It is an editor, and a terminal.", expression="happy"),
+                  ev("cut_off", text="Let me look. It is an", hush="")]
+        self.assertEqual(render_turns(events), [
+            "[00:13] U: hi\n[00:13] A called look({})\n[00:13] A: Let me look. It is an (cut off there)"])
+        events[-1] = ev("cut_off", text="", hush="Stop.")
+        self.assertEqual(render_turns(events), [
+            "[00:13] U: hi\n[00:13] A called look({})\n[00:13] A: (cut off before a word: Tudor said \"Stop.\")"])
+
     def test_tool_text_is_cut_to_200(self):
         events = [ev("user", text="q", source="text"),
                   ev("tool_call", call_id="c", name="t", args="a" * 300),

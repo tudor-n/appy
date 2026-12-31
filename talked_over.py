@@ -78,6 +78,17 @@ def put_next(turns: queue.Queue, item: tuple, self_started) -> None:
         turns.not_empty.notify()
 
 
+def cut_bubbles(chat: collections.deque, is_his: Callable[[dict], bool], text: str, bubbles: int) -> None:
+    """The overlay's `response_cut` for whoever keeps the chat: his last `bubbles` entries become one
+    with `text`, or none."""
+    for i in sorted((i for i, entry in enumerate(chat) if is_his(entry)), reverse=True)[:bubbles]:
+        bubbles -= 1
+        if text and bubbles == 0:
+            chat[i] = {**chat[i], "text": text}
+        else:
+            del chat[i]
+
+
 class TalkedOver:
     def __init__(self, speaker, talking: Callable[[], bool], on_pause=lambda: None,
                  on_carry_on=lambda: None, on_cut=lambda: None, on_hushed=lambda: None,

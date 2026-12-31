@@ -148,6 +148,16 @@ class ProtocolDriftTests(unittest.TestCase):
         import ui_bridge
         self.assertIn('"usage_card_closed"', inspect.getsource(ui_bridge))
 
+    def test_a_cut_reply_is_known_to_ui(self):
+        from ui_bridge import UiBridge
+
+        sent = []
+        bridge = UiBridge()
+        bridge.emit = sent.append
+        bridge.response_cut("It is", 1)
+        self.assertEqual(sent, [{"type": snake("ResponseCut"), "text": "It is", "bubbles": 1}])
+        self.assertRegex(PROTOCOL_RS.read_text(), r"\n    ResponseCut \{\s+text: String,\s+bubbles: usize,\s+\}")
+
     def test_memory_kinds_and_decisions_match(self):
         kinds = set(rust_enum("MemoryKind").values()) - {"other"}
         self.assertEqual(kinds, set(MEMORY_KINDS))

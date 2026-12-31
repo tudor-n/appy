@@ -64,6 +64,9 @@ impl App {
                 self.ui.chat.push_bubble(&text, false);
                 s.message_count += 1;
             }
+            BackendEvent::ResponseCut { text, bubbles } => {
+                self.ui.chat.cut_bubbles(&text, bubbles);
+            }
             BackendEvent::Effort { value } => {
                 s.effort = value;
                 self.ui.input.effort.show(value);
