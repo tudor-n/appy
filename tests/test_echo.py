@@ -322,6 +322,39 @@ class EchoTests(unittest.TestCase):
         e.check()
         self.assertTrue(self.pactl.loop_to(HDMI))
 
+    def without_the_pebbles(self):
+        """They were the speakers, and went: he plays on the ones PipeWire picked."""
+        self.pactl.sinks[HDMI] = 61
+        self.pactl.sinks[PEBBLES] = 500
+        self.pactl.default = PEBBLES
+        e = self.make()
+        e.check()
+        del self.pactl.sinks[PEBBLES]
+        e.check()
+        return e
+
+    def test_the_real_speakers_back(self):
+        for checks in (0, 2):  # at once, or when others have stood in for a while
+            self.pactl = FakePactl()
+            e = self.without_the_pebbles()
+            for _ in range(checks):
+                e.check()
+            self.pactl.sinks[PEBBLES] = 501
+            e.check()
+            self.assertTrue(self.pactl.loop_to(PEBBLES))
+            self.assertEqual((len(self.pactl.copies), self.pactl.default), (3, SPEAKERS))
+            e.stop()
+            self.assertEqual(self.pactl.default, PEBBLES)
+
+    def test_the_real_speakers_back_when_he_has_picked_others(self):
+        e = self.without_the_pebbles()
+        e.check()
+        self.pactl.default = LAPTOP
+        e.check()
+        self.pactl.sinks[PEBBLES] = 501
+        e.check()
+        self.assertTrue(self.pactl.loop_to(LAPTOP))
+
     def test_the_board_unplugged_and_back(self):
         e = self.make()
         e.check()

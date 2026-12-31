@@ -107,6 +107,7 @@ class EchoCancel:
         # copy
         self._modules: list[str] = []  # our output and its two loopbacks
         self._route = None  # the speakers and the board they go to, each with its index
+        self._missed: str | None = None  # the speakers that went away: used again once they're back
         self._strays = True  # there may be some of ours that aren't in _modules
         self._settled = 0.0  # when the clocks agree
         self._hidden: str | None = None  # the board's hidden volume before us
@@ -207,6 +208,12 @@ class EchoCancel:
         index, board = _sinks(sinks), board_sink(sinks)
         # what he picks himself while ours is the default are his new speakers
         speakers = self._route[0] if self._modules and default == SPEAKERS else default
+        if self._modules and default != SPEAKERS:
+            self._missed = None
+        elif self._modules and speakers not in index:
+            self._missed = speakers
+        elif self._missed in index:  # PipeWire's own pick stood in for them
+            speakers, self._missed = self._missed, None
         route = None
         if board and speakers in index and speakers not in (board, SPEAKERS):
             # by index too: replugged, the same name is a new device the old loopback doesn't reach
