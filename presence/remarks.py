@@ -39,7 +39,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable
 
 ROOM = ("desk", "workbench", "corner", "doorway")
@@ -123,6 +123,7 @@ def is_accept(text: str) -> bool:
 
 
 # He's had enough: nothing unasked but a break or a real event for HUSH_S
+MUSIC_NEWS_S = 1800.0  # music that stopped longer ago than this isn't remarked on
 HUSH_S = 3600.0
 BACK_FRESH_S = 120.0  # at the desk longer than this, "back at the desk" is old news
 _HUSH = re.compile(r"\b(shut up|be quiet|stop (talking|bothering me|bugging me|nagging)|leave me alone"
@@ -262,11 +263,17 @@ class Remarks:
         self._music_on = False
         self._music_stopped_at: float | None = None
         self._late_done: set[str] = set()       # this night's "late" lines: "21", "00"
+        self._kept: tuple | None = None         # where those are saved (remember)
         self._late_wait: dict[str, tuple[float, float]] = {}  # slot: (first seen, its delay)
         self._devices_on: list[str] = []        # Dummy, the USB ports: which are on
         self._devices_since: float | None = None
         self._devices_told = False              # said for this stretch of them being on
         self._bench_at: float | None = None     # when he was last at the workbench
+
+    def remember(self, fresh: Callable[[str], bool], use: Callable[[str], None],
+                 night: Callable[[], str] = lambda: f"{datetime.now() - timedelta(hours=5):%Y-%m-%d}") -> None:
+        """Keep the "late" lines said across restarts (GreetingSeeds.is_fresh and use)."""
+        self._kept = (fresh, use, night)
 
     def tick(self, place: str) -> None:
         with self._lock:
@@ -372,9 +379,12 @@ class Remarks:
         return None
 
     def _event_due(self, now: float, place: str, settled: bool = True) -> str | None:
-        if self._music_stopped_at is not None \
-                and now - self._music_stopped_at >= self._t.music_off_s:
-            return "music_stopped"
+        if self._music_stopped_at is not None:
+            quiet = now - self._music_stopped_at
+            if quiet > MUSIC_NEWS_S:
+                self._music_stopped_at = None  # hours of focus since: nothing to remark on
+            elif quiet >= self._t.music_off_s:
+                return "music_stopped"
         slot = self._late_slot()
         if slot is not None:
             jitter = self._t.late_jitter_s * (1.0 if slot == "21" else 2 / 3)
@@ -409,6 +419,10 @@ class Remarks:
         if 5 <= hour < 21:  # daytime (tick clears the night's marks)
             return None
         slot = "00" if hour < 5 else "21"
+        if self._kept is not None and slot not in self._late_done:
+            fresh, _, night = self._kept
+            if not fresh(f"late:{night()}:{slot}"):  # said before a restart
+                self._late_done.add(slot)
         return None if slot in self._late_done else slot
 
     def _told(self, event: str | None) -> None:
@@ -419,6 +433,8 @@ class Remarks:
             slot = self._late_slot()
             if slot is not None:  # after midnight the evening's one is over too
                 self._late_done.update(("21", "00") if slot == "00" else ("21",))
+                if self._kept is not None:
+                    self._kept[1](f"late:{self._kept[2]()}:{slot}")
         elif event == "devices_idle":
             self._devices_told = True
         elif event == "screen" and self.screen is not None:

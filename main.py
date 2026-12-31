@@ -794,6 +794,7 @@ def main():
     # APPY_SCREEN_REMARKS=0, APPY_ACTIVITY=0 or APPY_OPENERS=0 turn them off). What was said is
     # kept with the greeting seeds' cooldown, so a restart doesn't say it again
     if presence.remarks is not None:
+        presence.remarks.remember(seeds.is_fresh, seeds.use)
         presence.set_screen(screen_pkg.build(activity, fresh=seeds.is_fresh, use=seeds.use))
     looker = look_pkg.build(client, model, activity=activity, store=tablet.store if tablet else None)
     tools.set_look(looker)
