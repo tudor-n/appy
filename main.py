@@ -254,16 +254,18 @@ class OverHim:
             self.quiet()
 
 
-def who_for(line: str, music: str, peek) -> str:
+def who_for(line: str, music: str, peek, heard_at: float | None = None, began: float | None = None) -> str:
     """A line Tudor said over him, before its turn comes (talked_over.py): for him, a hush, or neither.
-    `music` is hearing_workaround.judge's word on it, `peek` Robots.peek."""
+    `music` is hearing_workaround.judge's word on it, `peek` Robots.peek; the times are Robots.route's:
+    in focus, what was begun before his turn isn't an answer to it."""
     if music == "drop":
         return talked_over_pkg.OTHERS
     if talked_over_pkg.is_hush(line):
         return talked_over_pkg.HUSH
     if stop_target(line):  # a robot's
         return talked_over_pkg.OTHERS
-    return talked_over_pkg.HIM if peek(line, "voice").action in ("turn", "listen") else talked_over_pkg.OTHERS
+    return talked_over_pkg.HIM if peek(line, "voice", heard_at, began).action in (
+        "turn", "listen") else talked_over_pkg.OTHERS
 
 
 def drop_queued(turn_queue: queue.Queue, source: str) -> None:
@@ -1065,7 +1067,7 @@ def main():
                         "voice", music, spoken,
                         None if replied_at is None or began is None else began - replied_at,
                         robots_too=tools.current_mode() == "focus", cancelling=echo_cancel.active()),
-                        robots.peek)
+                        robots.peek, getattr(spoken, "queued", None), began)
 
                 def take(verdict: str | None, spoken=spoken, began=began, count=count) -> None:
                     if verdict == talked_over_pkg.HUSH:

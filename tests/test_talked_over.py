@@ -567,6 +567,18 @@ class WhoForTests(unittest.TestCase):
                               ("Stop the music.", HIM), ("Yes, do that.", HIM)):
             self.assertEqual(self.who_for(line), verdict, line)
 
+    def test_in_focus_a_line_begun_before_his_turn_isnt_an_answer_to_it(self):
+        import main
+        from robots.router import Router
+        now = [100.0]
+        router = Router(lambda: "focus", clock=lambda: now[0])
+        began, now[0] = now[0], 101.0  # to somebody else, and then an alarm goes off
+        router.turn_started()
+        now[0] = 103.0
+        line = "I'll call you back about the parts tomorrow."
+        self.assertEqual(main.who_for(line, "ok", router.peek, 103.0, began), OTHERS)
+        self.assertEqual(main.who_for(line, "ok", router.peek, 103.0, 102.0), HIM)
+
     def test_a_lyric_isnt_his(self):
         self.assertEqual(self.who_for("Stop.", music="drop"), OTHERS)
         self.assertEqual(self.who_for("Baby, come back.", music="drop"), OTHERS)
@@ -611,6 +623,7 @@ class WiringTests(unittest.TestCase):
                      "ear.on_over_him = talked_over.over_him", "agent.cut = talked_over.cut",
                      "talked_over.speech(ear.utterance)", "on_part=own_words.part", "quick=fall_silent"):
             self.assertIn(line, self.src)
+        self.assertIn('robots.peek, getattr(spoken, "queued", None), began)', self.src)
 
     def test_one_switch_turns_it_off(self):
         self.assertIn('fall_silent = os.getenv("APPY_FALL_SILENT", "1").strip() != "0"', self.src)
