@@ -40,6 +40,7 @@ import self_block
 import lab_hosts
 import screenshots as shots_pkg
 import tablet as tablet_pkg
+import whose
 from tablet.clipboard import Copyable, Klipper
 from tablet.mermaid import Diagrams, llm_fixer
 from tablet.voice import note_line, request_turn, route as tablet_route
@@ -187,19 +188,24 @@ def listen_for_him(show, end, begun, seconds: float) -> threading.Timer:
 
 
 def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
-    """A line from Appy's mic, the moment it's heard: what to queue, or None if it was only his
-    own voice. A stop for the robots goes out here (`heard_now`, Robots.heard_now), and is never
-    taken for his voice; one said among his words is all that's queued of the line. An error here
-    never ends the ear's thread: the line is queued as it was heard."""
+    """A line from Appy's mic, the moment it's heard: what to queue, or None if it was only his own
+    voice, by the sound (Heard.whose, also for a song) or by the words. A stop for the robots goes out
+    here (`heard_now`, Robots.heard_now), and is never taken for his voice; one said among his words is
+    all that's queued of the line. An error here never ends the ear's thread: the line is queued as it
+    was heard."""
     try:
         if heard_now(spoken, "voice"):
             return spoken
         began = getattr(spoken, "began", None)
         said = own_words.near(began)
         if stop := stop_in(spoken, said, stop_target):
-            stop = Heard(stop, began, getattr(spoken, "utterance", None))
+            stop = Heard(stop, began, getattr(spoken, "utterance", None), getattr(spoken, "whose", None))
             heard_now(stop, "voice")
             return stop
+        if (voice := getattr(spoken, "whose", None)) in ("appy", "speakers"):
+            print(f"[hearing] by the sound, that was {'me' if voice == 'appy' else 'the music'}", flush=True)
+            return None
+        # "tudor" is asked too, until the sound has proved itself on the real board (whose.py)
         if own_voice(spoken, said):
             print("[hearing] that was me", flush=True)
             return None
@@ -616,6 +622,9 @@ def main():
     echo_cancel = EchoCancel(os.getenv("APPY_ECHO_CANCEL", ""), ear.on_respeaker)
     ear.open_while = echo_cancel.active
     atexit.register(echo_cancel.stop)  # also when he ends before the main loop's finally
+    # Whose voice the ear hears, by the sound: next to a recording of what's played (APPY_WHOSE)
+    reference = whose.listen_in(ear, echo_cancel)
+    atexit.register(reference.stop)
     echo_cancel.start()
     led_ring = Ring()  # the ReSpeaker's LEDs follow the voice (APPY_RING, ring.py)
     atexit.register(led_ring.stop)
@@ -1408,6 +1417,7 @@ def main():
             except Exception as exc:
                 print(f"[activity] couldn't stop: {type(exc).__name__}: {exc}")
         background.stop()  # before the slow parts (log upload), so no "Appy" device lingers
+        reference.stop()
         echo_cancel.stop()
         led_ring.stop()
         if alarms:

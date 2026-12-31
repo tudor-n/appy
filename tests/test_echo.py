@@ -444,6 +444,42 @@ class EchoTests(unittest.TestCase):
             self.assertNotIn("isn't the mic in use", self.printed[-1])
         self.assertEqual(len(self.printed), 4)  # each said once
 
+    # ---------- where what's played can be recorded (whose.py) ----------
+    def test_what_is_played_in_copy_mode(self):
+        e = self.make()
+        self.assertIsNone(e.playing)
+        e.check()
+        monitor, first = e.playing
+        self.assertEqual(monitor, f"{SPEAKERS}.monitor")  # also while the clocks still settle
+        self.hears = False  # the mic is opened again: the recording goes on
+        self.assertFalse(e.active())
+        self.hears = True
+        e.check()
+        self.assertEqual(e.playing, (monitor, first))
+        self.pactl.sinks[PEBBLES] = 70
+        self.pactl.default = PEBBLES  # other speakers: our output is made anew
+        e.check()
+        self.assertEqual(e.playing[0], monitor)
+        self.assertNotEqual(e.playing, (monitor, first))
+        self.pactl.broken = subprocess.TimeoutExpired("pactl", 2)  # slow once: nothing has changed
+        e.check()
+        self.assertEqual(e.playing[0], monitor)
+        self.pactl.broken = None
+        e.stop()
+        self.assertIsNone(e.playing)
+
+    def test_what_is_played_without_a_copy(self):
+        for mode in ("board", "copy"):
+            self.pactl.default = BOARD
+            e = self.make(mode)
+            e.check()
+            self.assertEqual(e.playing, (f"{BOARD}.monitor", "484"), mode)
+            self.pactl.muted = {BOARD}
+            e.check()
+            self.assertIsNone(e.playing)
+            self.pactl.muted = set()
+        self.assertIsNone(self.make("off").playing)
+
     # ---------- board mode ----------
     def test_board_mode_restores_the_old_default(self):
         e = self.make("board")
@@ -650,6 +686,12 @@ class WiringTests(unittest.TestCase):
         final = src[src.rindex("    finally:\n"):]
         self.assertLess(final.index("echo_cancel.stop()"), final.index("log.end("))
 
+    def test_what_is_played_is_recorded_from_the_start_and_let_go_first(self):
+        src = self.src
+        self.assertLess(src.index("whose.listen_in(ear, echo_cancel)"), src.index("echo_cancel.start()"))
+        final = src[src.rindex("    finally:\n"):]  # before its output goes
+        self.assertLess(final.index("reference.stop()"), final.index("echo_cancel.stop()"))
+
     def test_every_turn_ending_and_his_voice_starting_mind_tudor(self):
         src = self.src
         self.assertEqual(src.count("over_him.turn_over()"), 4)
@@ -661,7 +703,7 @@ class WiringTests(unittest.TestCase):
 class ForwarderTests(unittest.TestCase):
     """main.sort_heard: what the ear's line becomes before it's queued."""
 
-    def sort(self, text, reply, began=102.0, spoke=(100.0, 105.0), open_ear=True):
+    def sort(self, text, reply, began=102.0, spoke=(100.0, 105.0), open_ear=True, whose=None):
         import main
         from hearing import Heard
         from robots.router import stop_target
@@ -681,7 +723,30 @@ class ForwarderTests(unittest.TestCase):
                 self.stops.append(line)
             return bool(stop_target(line))
         with contextlib.redirect_stdout(io.StringIO()):
-            return main.sort_heard(Heard(text, began, 7), said, heard_now)
+            return main.sort_heard(Heard(text, began, 7, whose), said, heard_now)
+
+    def test_only_the_speakers_by_the_sound_is_dropped_whatever_the_words(self):
+        # live, 31 Dec: his "What's that one for?" came back like this
+        for whose in ("appy", "speakers"):
+            self.assertIsNone(self.sort("We're stopping for it.", "What's that one for?", whose=whose))
+        self.assertIsNone(self.sort("Hold me now.", "", spoke=(10.0, 11.0), whose="speakers"))  # a song
+        for whose in (None, "tudor"):
+            self.assertEqual(self.sort("We're stopping for it.", "What's that one for?", whose=whose),
+                             "We're stopping for it.")
+
+    def test_a_stop_goes_out_whoever_it_sounds_like(self):
+        for whose in ("appy", "speakers", "tudor", None):
+            self.assertEqual(self.sort("Dummy, stop!", "Hello there.", whose=whose), "Dummy, stop!")
+            self.assertEqual(self.stops, ["Dummy, stop!"])
+            line = self.sort("The print is done in ten minutes, and the bed is cooling. Dummy, stop!",
+                             "The print is done in ten minutes, and the bed is cooling.", whose=whose)
+            self.assertEqual((line, line.whose), ("Dummy, stop!", whose))
+            self.assertEqual(self.stops, ["Dummy, stop!"])
+
+    def test_his_words_are_still_his_when_the_sound_cant_say(self):
+        reply = "The print is done in ten minutes."
+        for whose in (None, "tudor"):  # until the sound has proved itself on the real board
+            self.assertIsNone(self.sort(reply, reply, whose=whose))
 
     def test_a_stop_is_never_his_own_voice(self):
         for text, reply in [("Dummy, stop moving.", "Shall I make Dummy stop moving?"),

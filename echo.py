@@ -95,6 +95,10 @@ class EchoCancel:
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
         self._in_place = False  # at the last check
+        # The source that records what's played, for whose.py, and a mark that changes when it's made
+        # anew; None: nothing is cancelled. Also while the clocks settle: a recording begun later
+        # could upset them
+        self.playing: tuple[str, str] | None = None
         self._told = None  # the state last printed
         # copy
         self._modules: list[str] = []  # our output and its two loopbacks
@@ -102,6 +106,7 @@ class EchoCancel:
         self._strays = True  # there may be some of ours that aren't in _modules
         self._settled = 0.0  # when the clocks agree
         self._hidden: str | None = None  # the board's hidden volume before us
+        self._played_on: tuple[str, str] | None = None  # `playing`, once it's in place
         # board
         self._previous: str | None = None  # the default output before us
         self._taken: str | None = None  # the board (its index) we made the default
@@ -139,6 +144,7 @@ class EchoCancel:
                 return
             try:
                 self._in_place, state = self._check_copy() if self.mode == "copy" else self._check_board()
+                self.playing = self._played_on if self._in_place else None
                 detail = ""
                 if self._in_place and not self.on_respeaker():  # active() says no then
                     state += ", but not cancelling: the ReSpeaker isn't the mic in use"
@@ -151,7 +157,7 @@ class EchoCancel:
     def stop(self) -> None:
         """Take away what we made, and nothing else. No check does anything after this."""
         self._stopped.set()
-        self._in_place = False
+        self._in_place, self.playing = False, None
         if not self.on or not self._lock.acquire(timeout=PACTL_TIMEOUT_S + 1):
             return
         try:
@@ -194,6 +200,7 @@ class EchoCancel:
         if not board:
             return False, "not cancelling: the ReSpeaker's output isn't there"
         if speakers == board:  # it plays everything itself already
+            self._played_on = (f"{board}.monitor", index[board])
             return self._unless_muted(board, "the ReSpeaker is the default output: no copy needed")
         if not route:
             return False, "not cancelling: there's no default output to copy"
@@ -202,6 +209,7 @@ class EchoCancel:
             self._route = route
         elif default != SPEAKERS:
             self._pactl("set-default-sink", SPEAKERS)
+        self._played_on = (f"{SPEAKERS}.monitor", self._modules[0])
         return self._unless_muted(board, f"the ReSpeaker gets a copy of what {speakers} plays"
                                          f" (it needs {SETTLE_S:.0f} s to settle)")
 
@@ -267,6 +275,7 @@ class EchoCancel:
         self._taken = index
         if default != board:
             return False, f"not cancelling: the default output is {default}"
+        self._played_on = (f"{board}.monitor", index)
         return self._unless_muted(board, "the ReSpeaker is the default output")
 
     # ---------- pactl ----------
