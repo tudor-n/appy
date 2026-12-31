@@ -621,6 +621,13 @@ class OwnVoiceTests(unittest.TestCase):
         for real in ["stop", "yes", "Dummy, stop", "Appy, what about tomorrow", "Dummy, wave"]:
             self.assertFalse(own_voice(real, reply), real)
 
+    def test_a_long_run_of_his_words_with_another_end(self):
+        reply = "Let me know if she actually hits the target or if it's just a bumpy ride."
+        self.assertTrue(own_voice("Let me know if she actually hits this argument.", reply))
+        for real in ["Let me know if she needs anything else from the shop today", "Let me know when it's done",
+                     "Tell me if she actually hits it", "No, she actually hits the wall every time I try it"]:
+            self.assertFalse(own_voice(real, reply), real)
+
     def test_only_one_run_of_it_in_order(self):
         reply = "I can play some jazz. It rains tomorrow, so take the umbrella with you to work."
         self.assertFalse(own_voice("can you play the umbrella tomorrow", reply))

@@ -403,10 +403,20 @@ def _said(raw: list[str], his: list[str]) -> bool:
     return f" {' '.join(_words(' '.join(raw)))} " in f" {' '.join(his)} "
 
 
+def _begins_as_his(heard: list[str], his: list[str]) -> bool:
+    """Do 6 words or more of his, one after the other, begin `heard`, and make up 70 % of it? What's
+    left of his voice gets less clear towards the end ("...actually hits this argument")."""
+    n = max(6, -(-7 * len(heard) // 10))
+    return len(heard) >= n and f" {' '.join(heard[:n])} " in f" {' '.join(his)} "
+
+
 def _his(heard: str, his: list[str]) -> bool:
     """Is `heard` (a sentence, or a part of one) from Appy's words `his`? 80 % of it in one run
-    of them; under 3 words ("Yes, sir.") only word for word."""
-    return _in_one_run(_words(heard), his) if _long_enough(heard) else _said(heard.split(), his)
+    of them, or a long beginning; under 3 words ("Yes, sir.") only word for word."""
+    if not _long_enough(heard):
+        return _said(heard.split(), his)
+    words = _words(heard)
+    return _in_one_run(words, his) or _begins_as_his(words, his)
 
 
 _PAUSE = re.compile(r"(?<=[,;:\u2014])\s+|\s*\u2014\s*")

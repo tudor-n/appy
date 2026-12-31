@@ -99,6 +99,13 @@ class DiscardCallbackTests(unittest.TestCase):
 class SelfHearingTests(unittest.TestCase):
     """Appy must not hear (and answer) its own voice."""
 
+    def test_one_word_over_and_over(self):
+        from hearing import filter_transcript
+        self.assertIsNone(filter_transcript("Tudor, Tudor, Tudor, Tudor, Tudor."))
+        for real in ["Tudor, Tudor", "No, no, no, no!", "Stop, stop, stop, stop!",
+                     "Stop! Stop! Stop! Stop! Stop! Stop! Stop!", "Dummy, stop, stop, stop, stop, stop, stop"]:
+            self.assertEqual(filter_transcript(real), real)
+
     def test_the_ear_has_its_own_name_for_each_number_of_channels(self):
         """PipeWire keeps volumes by that name: with "parec", another program's mono recording muted the
         right channel, the one he hears words with."""

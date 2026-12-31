@@ -115,8 +115,11 @@ def filter_transcript(text: str) -> str | None:
 
     # Filter repetitive hallucinations
     words = text.lower().replace(".", "").replace(",", "").split()
-    if len(words) > 5 and (len(set(words)) / len(words)) < 0.4:
-        return None
+    if "stop" not in re.findall(r"[a-z]+", text.lower()):  # that one may well be shouted over and over
+        if len(words) > 5 and (len(set(words)) / len(words)) < 0.4:
+            return None
+        if len(words) > 3 and set(words) == {"tudor"}:  # what it makes of a noise: its prompt has the name
+            return None
 
     # Filter classic Whisper silence hallucinations
     if text.lower() in JUNK_PHRASES:
