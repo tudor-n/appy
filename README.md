@@ -338,7 +338,7 @@ over a song with and without it.
 
 Quitting undoes it. If Appy is killed hard, in `board` mode the ReSpeaker stays the default output
 (`pactl set-default-sink <your speakers>` puts it back), and in `copy` mode sound keeps going through
-`appy_speakers` until Appy next starts with `copy`, or you log in again.
+`appy_speakers` until Appy next starts (with any setting), or you log in again.
 
 **The ring.** The ReSpeaker's 12 LEDs stay dim white while Appy runs, and the 3 towards whoever is
 talking are bright. He leaves the ring dim when he quits. Appy saves nothing on the board; the solid

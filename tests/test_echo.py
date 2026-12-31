@@ -121,21 +121,39 @@ class EchoTests(unittest.TestCase):
         self.assertIsNone(board_sink(f"63\t{LAPTOP}\tPipeWire\n"))
         self.assertIsNone(board_sink(""))
 
-    def test_off_runs_nothing(self):
+    LOOK = [["list", "modules", "short"]]  # all that off asks: is any of ours left?
+
+    def off(self, mode="off"):
+        e = self.make(mode)
+        e.start()
+        e._thread.join(timeout=3)
+        e.check()
+        self.assertFalse(e.on or e.active())
+        return e
+
+    def test_off_changes_nothing(self):
         for mode in ("off", "", " OFF "):
-            e = self.make(mode)
-            e.start()
-            e.check()
-            self.assertFalse(e.on or e.active())
-            e.stop()
-        self.assertEqual((self.pactl.calls, self.printed), ([], []))
+            self.pactl.calls = []
+            self.off(mode).stop()
+            self.assertEqual((self.pactl.calls, self.printed), (self.LOOK, []))
+
+    def test_off_clears_away_what_a_killed_appy_left(self):
+        self.make().check()  # killed: no stop()
+        self.assertEqual(self.pactl.default, SPEAKERS)
+        self.pactl.calls = []
+        self.off().stop()
+        self.assertEqual(self.pactl.copies, {})
+        self.assertEqual(self.pactl.default, LAPTOP)
+        self.assertEqual(self.pactl.modules[50], OTHERS_MODULE)
+        self.assertEqual(self.pactl.did("load-module"), [])
+
+    def test_off_with_no_sound_server_is_no_trouble(self):
+        self.pactl.broken = subprocess.TimeoutExpired("pactl", 2)
+        self.off().stop()
 
     def test_an_unknown_mode_is_off(self):
-        e = self.make("loud")
-        e.start()
-        e.check()
-        self.assertFalse(e.active())
-        self.assertEqual(self.pactl.calls, [])
+        self.off("loud")
+        self.assertEqual(self.pactl.calls, self.LOOK)
         self.assertEqual(len(self.printed), 1)
         self.assertIn("loud", self.printed[0])
 

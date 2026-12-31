@@ -1,7 +1,8 @@
 """Gives the ReSpeaker what the speakers play (Appy's voice, the music, any app), so its own echo
 canceller can take that out of what it hears. APPY_ECHO_CANCEL picks how:
 
-- off (the default): nothing is done, and the ear shuts while Appy talks;
+- off (the default): nothing is done, and the ear shuts while Appy talks. Only what a killed Appy left
+  of `copy` is cleared away, once;
 - copy: the speakers are the computer's. Everything plays into an output of ours (SPEAKERS), which
   feeds the board a copy and, LEAD_MS later, the speakers: a sound the board hears before it's been
   given it can't be taken out (measured 28 Dec: 20 ms late, nothing was). The speakers are mono, as
@@ -125,10 +126,18 @@ class EchoCancel:
         return self._clock() >= self._settled
 
     def start(self) -> None:
-        """Set it up and keep it so, on a thread of its own (pactl may hang)."""
-        if self.on:
-            self._thread = threading.Thread(target=self._loop, daemon=True)
-            self._thread.start()
+        """Set it up and keep it so, on a thread of its own (pactl may hang). Off: only clear away what
+        an Appy that was killed left, or the sound keeps going through an output nobody looks after."""
+        self._thread = threading.Thread(target=self._loop if self.on else self._clear_away, daemon=True)
+        self._thread.start()
+
+    def _clear_away(self) -> None:
+        with self._lock:
+            try:
+                self._take_away(self._pactl)
+            except _PactlFailed as e:
+                if not self._stopped.is_set():
+                    print(f"[echo] couldn't look for what an earlier Appy left: {e}", flush=True)
 
     def _loop(self) -> None:
         while not self._stopped.is_set():
