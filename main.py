@@ -1132,6 +1132,7 @@ def main():
                     finally:
                         ear.resume(grace=ECHO_GRACE_S)
                         robots.turn_done()
+                        over_him.release_user()
                         over_him.turn_over()
                 presence.turn_answered("bye", ())  # he left: an opener before it wasn't answered
                 if not his_next_waits(turn_queue, "presence"):  # a hello waiting: he's back already
@@ -1229,6 +1230,7 @@ def main():
                 finally:
                     ear.resume(grace=ECHO_GRACE_S)
                     robots.turn_done(agent.last_reply() if said else "")
+                    over_him.release_user()  # his voice did it already, unless the model failed
                     over_him.turn_over()  # the remark rules keep quiet for a minute after any turn
                     if source in REMARK_LIKE:  # with his line: a yes to it does what it offered
                         presence.remark_result(said, agent.last_reply() if said else "")
