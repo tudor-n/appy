@@ -48,7 +48,7 @@ EDGES = np.unique(np.round(np.geomspace(8, 400, 21)).astype(int))  # the bands: 
 BANDS = len(EDGES) - 1
 VOICED_TOP = 160  # bins looked at for a pitch: up to 2500 Hz
 PITCH = slice(RATE // 400, RATE // 80)  # 80 to 400 Hz, as the lag of a repeat
-LAGS = range(-3, 14)  # how far the mic may be behind the reference, in HOPs: -48 to 208 ms
+LAGS = range(-3, 45)  # how far the mic may be behind the reference, in HOPs: -48 to 704 ms (a TV's speakers)
 KEPT = 256  # reference frames kept: 4 s
 FLOOR = 1e-9  # -90 dB
 
@@ -224,7 +224,7 @@ class Whose:
     def heard(self, right: np.ndarray, left: np.ndarray | None, voice: float | None, at: float) -> None:
         """The mic's next chunk, there at `at`: the channel Appy listens to, the other one (None: there is
         none), and the voice detector's answer (None: it wasn't asked, the ear is shut)."""
-        channels = np.stack([right, left] if left is not None else [right])
+        channels = np.nan_to_num(np.stack([right, left] if left is not None else [right]))
         if self._mic is None or len(self._mic) != len(channels):
             self.restart()
             self._mic = np.zeros((len(channels), FRAME), np.float32)
@@ -268,6 +268,7 @@ class Whose:
                 self._forget_reference()
                 continue
             audio, at = piece
+            audio = np.nan_to_num(audio)  # one would stay for ever
             self._ref_samples += len(audio)
             self._ref_start.seen(at, self._ref_samples)
             self._ref = np.concatenate([self._ref, audio])
@@ -316,11 +317,11 @@ class Whose:
         self._lag_seen += 1
         match = self._lag_sums[0] / np.sqrt(self._lag_sums[1] * self._lag_sums[2] + 1e-6)
         best = int(match.argmax())
-        if match[best] > match[self._lag - LAGS[0]] + 0.02:
-            self._lag = LAGS[best]
+        stands_out = match - np.median(match) >= self.limits.aligned
+        if match[best] > match[self._lag - LAGS[0]] + 0.02 and (stands_out[best] or not self.aligned):
+            self._lag = LAGS[best]  # once it's known, not for the best of nothing: a silent room's
         self.match_at_lag = float(match[self._lag - LAGS[0]])
-        if (self._lag_seen >= self.limits.enough_chunks
-                and self.match_at_lag - np.median(match) >= self.limits.aligned):
+        if self._lag_seen >= self.limits.enough_chunks and stands_out[self._lag - LAGS[0]]:
             self.aligned = True  # and stays so: with the canceller at its best there's nothing to go by
 
     match_at_lag = 0.0

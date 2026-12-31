@@ -259,6 +259,24 @@ class WhoseTests(unittest.TestCase):
             [0.1] * chunks + [0.9] * (len(loud) // CHUNK + 1), left_db=-8, ppm=200))
         self.assertEqual(scene.whose.label(talking=True), "appy")
 
+    def test_speakers_far_behind_are_still_lined_up(self):
+        # a TV's, or a longer APPY_ECHO_LATENCY_MS: his own voice was then taken for a person's
+        played = talk(16.0, 3)
+        scene = Scene()
+        scene.run(played, room(played, -15.0, delay=0.4), True)
+        self.assertTrue(scene.whose.aligned)
+        self.assertAlmostEqual(scene.whose.lag_ms, 400, delta=60)
+
+    def test_one_broken_sample_doesnt_blind_him(self):
+        for broken in ("played", "mic"):
+            played = talk(16.0, 3)
+            mic = room(played, -15.0)
+            (played if broken == "played" else mic)[20000] = np.nan
+            scene = Scene()
+            scene.run(played, mic, True)
+            self.assertTrue(scene.whose.aligned, broken)
+            self.assertTrue(np.isfinite(scene.whose._lag_sums).all() and np.isfinite(scene.whose._echo).all(), broken)
+
     def test_a_mic_with_one_channel(self):
         scene = Scene(left=False).learn()
         scene.whose.begin()
