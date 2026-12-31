@@ -1042,8 +1042,7 @@ def soak(rig: Rig):
         t = time.monotonic()
         a.do("stats")
         return a.wait("stats", t, 10)
-    first, worst = None, 0.0
-    slow: list[float] = []
+    first, memory = None, []
     n = 0
     lines = [s for s in SAID if s not in (STOP, ROBOT_STOP, WEATHER)]
     text = LONG.split("] ")[1].split(". ")
@@ -1095,8 +1094,10 @@ def soak(rig: Rig):
         rig.world.tape.forget(time.monotonic() - 60)
         if a.face() not in ("idle", "listening"):
             rig.check(False, f"idle after turn {n} ({kind})", a.face())
-        if n == 15:
-            first = stats()
+        if n % 5 == 0:
+            now = stats()
+            memory.append(now["rss_mb"])
+            first = now if n == 15 else first
     time.sleep(3)
     last = stats()
     first = first or last
@@ -1107,7 +1108,10 @@ def soak(rig: Rig):
     rig.check(last["threads"] <= first["threads"] + 3, "no threads pile up")
     rig.check(last["fds"] <= first["fds"] + 5, "no open files pile up", f"{first['kinds']} -> {last['kinds']}")
     rig.check(last["children"] <= first["children"], "no programs pile up")
-    rig.check(last["rss_mb"] <= first["rss_mb"] + 150, "memory stays", f"{first['rss_mb']} -> {last['rss_mb']} MB")
+    # Whisper's and the voice's own memory takes some dozen turns to reach its size
+    later = memory[len(memory) // 2:] or [last["rss_mb"]]
+    rig.check(last["rss_mb"] <= later[0] + 100, "memory stays, in the second half",
+              f"every 5 turns: {', '.join(map(str, memory))} MB")
     rig.check(not any(last[q] for q in ("speech_queue", "audio_queue", "ear_queue", "turn_queue")), "the queues are empty")
     failed = [line for _, line in a.out if "Traceback" in line or "Error" in line]
     rig.note(f"errors printed: {collections.Counter(line.split(':')[0][:70] for line in failed).most_common(8)}")
