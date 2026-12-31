@@ -9,6 +9,7 @@ print. Dropped because he spoke, it comes again; said, it's told (printer.Told) 
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 from datetime import datetime
@@ -24,6 +25,10 @@ TICK_S = 0.5
 # a failure or pause waits this long, then is checked against the printer once more: the cancel
 # code can come a report after FAILED, and a pause may be resumed (final review)
 SETTLE_S = 3.0
+# a start held back this long (focus) is no news: the line says it has just started
+START_FRESH_S = 600.0
+# after a line the model couldn't say (its server is down): each try shuts the ear for a while
+RETRY_S = (60.0, 300.0, 900.0)
 TOLD_KINDS = ("started", "finished", "failed")
 FOCUS_KINDS = ("paused", "failed")
 # The same pause again this soon after it was said (it stopped again as he tried to resume it, or the
@@ -64,6 +69,8 @@ class PrinterNews:
         self._kept: dict[str, object] = {}      # job -> the latest event while he was out
         self._in_flight: tuple | None = None    # (event, queued at, asked)
         self._also: list = []                   # other finishes in the queued line
+        self._trying = False                    # main is saying the queued line (recheck)
+        self._failed, self._retry_at = 0, -math.inf  # lines in a row not said, and the next try
         self._line_projects: list[str] | None = None  # what that line may offer to note it in
         self._quiet_from = clock()
         self._busy_since: float | None = None
@@ -149,12 +156,15 @@ class PrinterNews:
                     self._pending.setdefault(e.job, e)
                 self._in_flight, self._also = None, []
             busy = self._busy_since is not None and now - self._busy_since < BUSY_S
-            if self._in_flight or busy or now - self._quiet_from < self._quiet_s:
+            if self._in_flight or busy or now - self._quiet_from < self._quiet_s or now < self._retry_at:
                 return
             focus = self._mode() != "banter"
             event = None
             for e in list(self._pending.values()):
                 if focus and e.kind not in FOCUS_KINDS:
+                    continue
+                if e.kind == "started" and (now - self._seen.get(e.job, now) > START_FRESH_S or self._over(e)):
+                    del self._pending[e.job]
                     continue
                 if e.kind in ("paused", "failed"):
                     if now - self._seen.get(e.job, now) < SETTLE_S:
@@ -221,6 +231,12 @@ class PrinterNews:
         with self._lock:
             flight, self._in_flight = self._in_flight, None
             also, self._also = self._also, []
+            tried, self._trying = self._trying, False
+            if said:
+                self._failed = 0
+            elif tried:
+                self._retry_at = self._clock() + RETRY_S[min(self._failed, len(RETRY_S) - 1)]
+                self._failed += 1
             if flight is None:
                 return
             event, _, asked = flight
@@ -303,6 +319,7 @@ class PrinterNews:
             if self._in_flight is None:
                 return None
             (event, _, asked), also = self._in_flight, [e.file for e in self._also]
+            self._trying = True
         return printer_turn(event, datetime.now().hour, self._line_projects, asked, also)
 
     def waiting(self) -> bool:
