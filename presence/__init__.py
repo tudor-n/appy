@@ -243,7 +243,7 @@ def _start(queue, mode, state, env, data, models_dir, sysfs, without, kept_news=
         state_file=data / "presence_state.json")
     frames = {"laptop": LaptopCamera(cams["laptop"])}
     if "bench" in cams and env.get("APPY_PRESENCE_CAMERAS", "").strip() != "laptop":
-        frames["bench"] = BenchCamera(cams["bench"])
+        frames["bench"] = BenchCamera(cams["bench"], locate=lambda: find_cameras(sysfs, env).get("bench"))
     detector = PersonDetector(models_dir / FILES["yolo"])
     faces = FaceId(models_dir / FILES["yunet"], models_dir / FILES["sface"],
                    config.load_face(data / "face.npy"))
