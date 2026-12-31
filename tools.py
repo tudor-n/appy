@@ -1964,7 +1964,7 @@ _POINTS_BACK = re.compile(r"play\s+(?:it|that|this|them|those|these)(?:\s+(?:one
                           r"play\s+the\s+(?:last|previous)\s+(?:song|track|one)\s+again|queue\s+(?:it|that|this)")
 # "play" that's about a game or a part, not a song
 _NOT_MUSIC = re.compile(
-    r"^queue\s+(?:up\s+)?(?:the|my|a|another)\s+(?:next\s+)?(?:print|plate|print\s+job)$|^play\s+back\b|"
+    r"^queue\s+(?:up\s+)?(?:the|my|a|another)\s+(?:next\s+)?(?:print|plate|print\s+job)$|^play\s+back\s+(?:what|that|this|it|the|my)\b|"
     r"^play\s+(?:the\s+(?:recording|time\s*-?\s*lapse)\b|it\s+by\s+ear$|a\s+prank\b)|"
     r"\bleds\b|\bled\s+(?:strip|lights?)\b|\blight\s+show\b|\btime\s*-?\s*lapse$|\bvideo$|"  # not Led Zeppelin
     r"\band\s+(?:then\s+)?(?:turn|switch|set|make|dim)\s|"  # a second request: the model does both

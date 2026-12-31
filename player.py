@@ -7,6 +7,7 @@ Install: the official "full" release binary from github.com/Spotifyd/spotifyd at
 """
 import ctypes
 import os
+import re
 import signal
 import subprocess
 from pathlib import Path
@@ -16,7 +17,10 @@ DEFAULT_BINARY = Path.home() / ".local" / "bin" / "spotifyd"
 DEFAULT_CACHE = Path.home() / ".cache" / "appy" / "spotifyd"
 DEVICE_NAME = "Appy"
 STOP_TIMEOUT_S = 3.0
-MAX_CACHE_BYTES = 3_000_000_000  # the songs it keeps: without a limit, 6 GB in the first month
+# The songs it keeps (_trim_songs): without a limit, 6 GB in the first month. Not spotifyd's own
+# --max-cache-size: that takes the oldest files of the whole folder, and the login is one of them
+MAX_CACHE_BYTES = 3_000_000_000
+_SONG = re.compile(r"[0-9a-f]{38}")  # in a folder of two more hex digits
 MAX_LOG_BYTES = 2_000_000  # a longer log is set aside (.1) at the next start
 # Where spotifyd's login waits for the browser; its default, 8000, is often taken
 OAUTH_PORT = 8897
@@ -64,7 +68,6 @@ class BackgroundPlayer:
             "--device-name", self.name, "--device-type", "computer",
             *self.output, "--bitrate", "320", "--volume-normalisation",
             "--disable-discovery", "--cache-path", str(self.cache),
-            "--max-cache-size", str(MAX_CACHE_BYTES),
         ]
 
     def _credentials(self) -> Path:
@@ -84,6 +87,7 @@ class BackgroundPlayer:
             return False
         self.cache.mkdir(parents=True, exist_ok=True)
         self._stop_leftover()
+        self._trim_songs()
         log_path = self.cache.parent / "spotifyd.log"
         try:
             if log_path.stat().st_size > MAX_LOG_BYTES:
@@ -102,6 +106,26 @@ class BackgroundPlayer:
         self._pidfile().write_text(str(self._proc.pid))
         self.problem = None
         return True
+
+    def _trim_songs(self) -> None:
+        """Delete the oldest songs over MAX_CACHE_BYTES, and nothing else in the cache."""
+        songs = []
+        for path in self.cache.glob("[0-9a-f][0-9a-f]/*"):
+            try:
+                if _SONG.fullmatch(path.name) and path.is_file() and not path.is_symlink():
+                    stat = path.stat()
+                    songs.append((stat.st_mtime, stat.st_size, path))
+            except OSError:
+                pass  # gone meanwhile
+        over = sum(size for _, size, _ in songs) - MAX_CACHE_BYTES
+        for _, size, path in sorted(songs):
+            if over <= 0:
+                return
+            try:
+                path.unlink()
+                over -= size
+            except OSError:
+                pass
 
     def _pidfile(self) -> Path:
         return self.cache / "spotifyd.pid"

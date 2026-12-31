@@ -2,6 +2,7 @@
 keep of it. The agent, the speaker and TalkedOver are the real ones."""
 import http.server
 import json
+import socket
 import threading
 import time
 import unittest
@@ -98,6 +99,28 @@ class CutTurnTests(unittest.TestCase):
         self.assertTrue(note.startswith("[") and note.endswith("]"))
         self.assertNotIn("[", heard)  # nothing in his own words he could learn to say
 
+    def test_a_bubble_while_hes_paused_leaves_him_listening(self):
+        self.agent.status._emit = lambda state: self.ui.events.append(("status", state))
+
+        def words():
+            yield text_chunk("It is sunny and dry. ")
+            until(lambda: self.speaker._waiting)
+            yield text_chunk("Yes.")
+        self.client.responder = lambda kwargs: words()
+        self.over.on_pause = self.agent.status.interrupted
+        self.stream.when(1500, lambda: self.over.over_him(1))
+        shown = []
+
+        def then():
+            until(lambda: self.bubbles())
+            time.sleep(0.05)
+            shown.extend(e for e in self.ui.events if e[0] in ("response", "status"))
+            self.over.heard(1, "x", lambda: HUSH, lambda verdict: None)
+        threading.Thread(target=then, daemon=True).start()
+        self.turn()
+        self.assertEqual([e[0] for e in shown[-2:]], ["response", "status"])
+        self.assertEqual(shown[-1][1], "listening")
+
     def test_the_note_is_said_once(self):
         self.after(2500)
         self.turn([text_chunk("It is sunny and dry.")])
@@ -191,6 +214,42 @@ class CutTurnTests(unittest.TestCase):
         self.assertEqual(self.agent.messages[-1]["content"], CUT_REPLY)
         self.assertEqual(self.bubbles(), [])
         self.assertIn("\"what's the weather\"", self.sent_next())
+
+    def test_what_a_tool_did_is_done_also_when_its_call_leaves_the_history(self):
+        self.agent.stale_tools = frozenset({"music_control"})
+        self.on_tool = lambda: self.over.cut.is_set() or self.talk_over()
+        self.turn([tool_chunk(0, "c1", "music_control", '{"action":"next"}')], text="skip this song")
+        note = self.sent_next()
+        self.assertIn("what the tools did about it is done", note)  # else it's skipped twice
+        self.assertNotIn("Do that too", note)
+
+    def test_a_call_that_was_only_offered_did_nothing(self):  # act=False: a line of his own
+        self.on_tool = self.fail
+        self.agent.stale_tools = frozenset()
+        def words():
+            yield tool_chunk(0, "c1", "music_control", '{"action":"next"}')
+        self.client.responder = lambda kwargs: words() if len(self.client.calls) == 1 else self.cut_now()
+        before = list(self.agent.messages)
+        self.turn(text="[remark] The song's over.", act=False)
+        self.assertEqual(self.agent.messages, before)
+        self.assertEqual(self.agent._next_notes, [])
+
+    def cut_now(self):
+        self.talk_over()
+        return iter([text_chunk("Shall I skip it?")])
+
+    def test_an_ask_he_still_owes_isnt_lost_to_a_line_made_in_code(self):
+        self.agent.quick_say = lambda name, args, result: "Lamp's on."
+        self.client.responder = lambda kwargs: self.cut_now()
+        self.turn(text="what's the weather tomorrow")
+        self.client.responder = None
+        lamp = [tool_chunk(0, "c1", "lamp", "{}")]
+        self.turn(lamp, [text_chunk("Lamp's on, and it'll be sunny.")], text="turn the lamp on")
+        asked = [m["content"] for m in self.client.calls[-1]["messages"] if m["role"] == "user"][-1]
+        self.assertIn("what's the weather tomorrow", asked)
+        self.assertEqual(self.bubbles()[-1], "Lamp's on, and it'll be sunny.")
+        self.turn(lamp, text="and off again")  # nothing owed: said in code
+        self.assertEqual(self.bubbles()[-1], "Lamp's on.")
 
     def test_the_answer_after_a_tool_is_cut_off(self, history=("Let me check that.", "It is sunny")):
         def answer():
@@ -355,6 +414,77 @@ class UntilCutTests(unittest.TestCase):
                 cut.set()
         self.assertEqual(got, ["hi"])
         self.assertTrue(gone.wait(2))
+
+    def test_it_sees_that_too_while_it_reads_the_prompt(self):
+        """LM Studio sends nothing at all until then, not even the headers. On a new connection and on
+        one that was kept, and it's never asked again."""
+        from agent import model_client
+        listening = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listening.close)
+        body = b'{"id":"x","object":"chat.completion","created":1,"model":"m","choices":[]}'
+        asked, gone = [], []
+
+        def serve(connection):
+            connection.settimeout(5)
+            got = b""
+            while True:
+                try:
+                    more = connection.recv(65536)
+                except OSError:
+                    return
+                if not more:
+                    gone.append(connection)
+                    return
+                got += more
+                if b"}]" not in got:  # its body comes by itself
+                    continue
+                asked.append(connection)
+                if b'"stream":true' not in got.replace(b" ", b""):  # an ordinary request: the connection is kept
+                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                       + str(len(body)).encode() + b"\r\n\r\n" + body)
+                got = b""
+
+        def accept():
+            while True:
+                try:
+                    connection = listening.accept()[0]
+                except OSError:
+                    return
+                self.addCleanup(connection.close)
+                threading.Thread(target=serve, args=(connection,), daemon=True).start()
+        threading.Thread(target=accept, daemon=True).start()
+        client = model_client(f"http://127.0.0.1:{listening.getsockname()[1]}/v1", "key")
+        ask = dict(model="m", messages=[{"role": "user", "content": "x"}])
+        for kept in (False, True):
+            with self.subTest(kept=kept):
+                asked.clear(), gone.clear()
+                if kept:
+                    client.chat.completions.create(**ask)
+                before = len(asked)
+                cut = threading.Event()
+                threading.Thread(target=lambda: (until(lambda: len(asked) > before), cut.set()), daemon=True).start()
+                with self.assertRaises(CutOff):
+                    list(until_cut(lambda: client.chat.completions.create(**ask, stream=True), cut))
+                until(lambda: gone)
+                time.sleep(1.2)  # the client's own retry would have come by now
+                self.assertEqual(len(asked), before + 1)
+                if kept:
+                    self.assertIs(asked[0], asked[1])
+        client.chat.completions.create(**ask)  # and the client still works
+
+    def test_cut_while_it_connects_nothing_is_sent(self):
+        from agent import model_client
+        import model_stream
+        listening = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listening.close)
+        client = model_client(f"http://127.0.0.1:{listening.getsockname()[1]}/v1", "key")
+        line = model_stream.Line()
+        line.hang_up()
+        with model_stream.on(line), self.assertRaises(Exception):
+            client.chat.completions.create(model="m", messages=[{"role": "user", "content": "x"}])
+        connection = listening.accept()[0]
+        connection.settimeout(2)
+        self.assertEqual(connection.recv(100), b"")
 
 
 if __name__ == "__main__":

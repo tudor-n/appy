@@ -56,7 +56,8 @@ impl App {
             BackendEvent::Response { text, expression } => {
                 s.finish_active_status();
                 s.expression = expression;
-                if s.state != AppyState::Speaking {
+                // Not over "listening": he's talked over, and says nothing for now
+                if !matches!(s.state, AppyState::Speaking | AppyState::Listening) {
                     s.state = AppyState::Speaking;
                     s.talk_phase = 0.0;
                     s.speaking_until = Some(now + estimated_speaking_time(&text));

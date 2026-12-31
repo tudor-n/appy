@@ -29,6 +29,8 @@ SETTLE_S = 3.0
 START_FRESH_S = 600.0
 # after a line the model couldn't say (its server is down): each try shuts the ear for a while
 RETRY_S = (60.0, 300.0, 900.0)
+# told to be quiet in the middle of a line: that one isn't said again before this
+HUSHED_S = 300.0
 TOLD_KINDS = ("started", "finished", "failed")
 FOCUS_KINDS = ("paused", "failed")
 # The same pause again this soon after it was said (it stopped again as he tried to resume it, or the
@@ -65,6 +67,7 @@ class PrinterNews:
         self._lock = threading.Lock()
         self._pending: dict[str, object] = {}   # job -> the latest event to say
         self._pause_said: dict[str, tuple] = {}  # job -> (when, reason) of the last pause told
+        self._hushed: dict[str, float] = {}      # job -> its news waits until then
         self._not_before: dict[str, float] = {}  # job -> its pause waits until then
         self._kept: dict[str, object] = {}      # job -> the latest event while he was out
         self._in_flight: tuple | None = None    # (event, queued at, asked)
@@ -96,9 +99,11 @@ class PrinterNews:
             self._kept.pop(event.job, None)
             self._pending.pop(event.job, None)
             self._pending[event.job] = event
+            self._failed, self._retry_at = 0, -math.inf  # an older line's pause isn't this one's
             self._seen[event.job], self._seen_at[event.job] = self._clock(), self._wall()
             at, reason = self._pause_said.get(event.job, (-REMIND_S, None))
             self._not_before.pop(event.job, None)
+            self._hushed.pop(event.job, None)
             if event.kind == "paused" and reason == event.reason and self._clock() - at < SAME_PAUSE_S:
                 self._not_before[event.job] = at + REMIND_S
 
@@ -161,6 +166,8 @@ class PrinterNews:
             focus = self._mode() != "banter"
             event = None
             for e in list(self._pending.values()):
+                if now < self._hushed.get(e.job, now):
+                    continue
                 if focus and e.kind not in FOCUS_KINDS:
                     continue
                 if e.kind == "started" and (now - self._seen.get(e.job, now) > START_FRESH_S or self._over(e)):
@@ -182,7 +189,8 @@ class PrinterNews:
             asked = event.kind == "started" and not self._told.has(event.job, "asked")
             self._in_flight = (event, now, asked)
             # finished while he was out or Appy was off: one line for them all (three in a row, 26 Dec)
-            self._also = [e for e in self._pending.values() if e.kind == event.kind == "finished"]
+            self._also = [e for e in self._pending.values() if e.kind == event.kind == "finished"
+                          and now >= self._hushed.get(e.job, now)]
             for e in self._also:
                 del self._pending[e.job]
             also = [e.file for e in self._also]
@@ -226,21 +234,23 @@ class PrinterNews:
         with self._lock:
             self._quiet_from, self._busy_since = self._clock(), None
 
-    def result(self, said: bool) -> None:
-        """What main.py did with the last queued printer line: said, or dropped (he spoke)."""
+    def result(self, said: bool, cut: bool = False, hushed: bool = False) -> None:
+        """What main.py did with the last queued printer line: said, or dropped (he spoke). `cut`: he
+        talked over it, which is no failure either; `hushed`: only to have him quiet."""
         with self._lock:
             flight, self._in_flight = self._in_flight, None
             also, self._also = self._also, []
             tried, self._trying = self._trying, False
             if said:
                 self._failed = 0
-            elif tried:
+            elif tried and not cut:
                 self._retry_at = self._clock() + RETRY_S[min(self._failed, len(RETRY_S) - 1)]
                 self._failed += 1
             if flight is None:
                 return
             event, _, asked = flight
             if not said:
+                self._hush((event, *also) if hushed else ())
                 for e in (event, *also):
                     self._pending.setdefault(e.job, e)  # a newer event for it wins
                 return
@@ -273,12 +283,17 @@ class PrinterNews:
             self._hello, self._hello_at = self._hello + kept, self._clock()
         return "; ".join(kept_line(e) for e in kept)
 
-    def hello_result(self, said: bool) -> None:
+    def _hush(self, events) -> None:
+        """Caller holds the lock."""
+        self._hushed.update((e.job, self._clock() + HUSHED_S) for e in events)
+
+    def hello_result(self, said: bool, hushed: bool = False) -> None:
         """What main.py did with the hello that took the kept news: said (told), or dropped
         (kept again: said on its own if no other hello takes it). Final review I-1."""
         with self._lock:
             taken, self._hello = self._hello, []
             if not said:
+                self._hush(taken if hushed else ())
                 for e in taken:
                     self._kept.setdefault(e.job, e)
                 return

@@ -121,7 +121,7 @@ class HouseRouterTests(RouterCase):
                      "play a prank on Dummy"):
             self.assertIsNone(self.route(text), text)
         for text in ("queue Fingerprints by Eminem", "queue the printer by nobody", "play pranks by the band",
-                     "play the record by boygenius"):
+                     "play the record by boygenius", "play Back in Black by AC/DC", "play back to black"):
             self.assertEqual(self.name(text)[0], "play_music", text)
 
     def test_a_huge_time_is_no_crash(self):

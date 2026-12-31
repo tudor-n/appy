@@ -15,7 +15,7 @@ from compaction import (
     COMPACT_AT, CONTEXT_TOKENS, PRUNED_TOOL_OUTPUT, SUMMARY_MAX, TAIL_BUDGET, TURN_RESERVE,
     compact, estimate_tokens, split,
 )
-from model_stream import CutOff, until_cut
+from model_stream import CutOff, hung_up, note_sockets, until_cut
 from session_log import NullLogger
 from speech_text import Spoken, up_to
 from streaming import (SENTENCE_END, ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_promises,
@@ -184,12 +184,19 @@ def drop_stale_tool_exchanges(messages: list[dict], start: int, stale_tools: fro
 
 class _AskOnce(openai.DefaultHttpxClient):
     """The client's one retry is for a connection that failed or had gone stale. A server that took
-    the request and stayed silent isn't asked again: that would double the wait."""
+    the request and stayed silent isn't asked again: that would double the wait. Nor is one that Appy
+    hung up on (model_stream.py)."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        note_sockets(self)
 
     def send(self, request, **kwargs):
         try:
             return super().send(request, **kwargs)
         except Exception as exc:
+            if hung_up():
+                raise openai.APIConnectionError(request=request) from exc
             if type(exc).__name__ != "ReadTimeout":  # by name: httpx's or httpx2's, as openai has it
                 raise
             raise openai.APITimeoutError(request=request) from exc  # its own errors it doesn't retry
@@ -387,6 +394,8 @@ class Agent:
         """What cut_short needs to know of the turn: where it begins in the history, what it answers,
         and whether what it tells of was done in code (record_said)."""
         self._turn_at, self._turn_text, self._in_code = at, user_text, in_code
+        self._owes = False  # its message asks for something of an earlier one too (CUT_UNANSWERED)
+        self._acts = True  # its tools really run (run_turn's act)
         self._stopped = False  # the model was stopped before its reply was whole
         self._shown: list[str] = []  # the bubbles of it
         self._face = "neutral"  # and what face that reply had
@@ -404,6 +413,7 @@ class Agent:
             return
         self._shown.append(text)
         self.ui.response(text, expression)
+        self.status.reply_shown()
         self.log.assistant(text=text, expression=expression)
 
     def cut_short(self, spoken: list[Spoken], hush: str = "") -> str | None:
@@ -417,7 +427,8 @@ class Agent:
             heard.remove(filler)
         out_loud = deque(heard)  # the same again, for the bubbles: the history may have merged some
         turn, parts, trimmed = self.messages[self._turn_at:], [], self._stopped or any(s.share < 1 for s in spoken)
-        ran = any(m.get("tool_calls") for m in turn)
+        # did a tool do anything: its call may be out of the history already (stale_tools)
+        ran = bool(self.last_turn_tools) and self._acts and not self._in_code
         for i, msg in enumerate(turn):
             if msg.get("role") != "assistant" or not isinstance(msg.get("content"), str):
                 continue
@@ -461,6 +472,7 @@ class Agent:
             self.ui.response_cut(kept[right], len(kept) - right)
         if out_loud:  # of the reply he was in the middle of: it has no bubble yet
             self.ui.response(" ".join(out_loud), self.pinned_expression() or self._face)
+            self.status.reply_shown()
         self.log.cut_off(text=text, hush=hush)
         if forget := getattr(self.on_no_call, "forget", None):
             forget()  # what he didn't get to say isn't a claim
@@ -677,6 +689,7 @@ class Agent:
         self._preheated.wait(PREHEAT_WAIT_S)
         checkpoint = len(self.messages)
         self._begin_turn(checkpoint, user_text)
+        self._acts = act
         before = self.last_reply() if self.on_no_call else ""
         with self._memory_lock:
             notes, self._memory_notes = self._memory_notes, []
@@ -691,6 +704,7 @@ class Agent:
         if notes:
             parts.append(f"[Memory changed since your last reply: {' | '.join(notes)}]")
         parts.extend(asides)
+        self._owes = any(CUT_THEN in aside for aside in asides)
         if attached_block:
             parts.append(attached_block)
         content = "\n\n".join(parts + [user_text] + ([hint] if hint else []))
@@ -1071,7 +1085,7 @@ class Agent:
         return result, "".join(said)
 
     def _quick_line(self, call: dict, result: str) -> str | None:
-        if self.quick_say is None:
+        if self.quick_say is None or self._owes:  # the model has more to answer than this call
             return None
         try:
             return self.quick_say(call["name"], call["arguments"], result)

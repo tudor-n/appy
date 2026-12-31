@@ -37,7 +37,7 @@ It only looks. A remark it missed goes in `tests/test_song_note.py`'s `ABOUT_IT`
 
 ## Claims without a call
 
-`claims.py` (`ClaimCheck`, the agent's `on_no_call`): after a turn of Tudor's with no tool call, a reply that sounds like "I did / I'll do it" is judged by the model in a side call on a background thread. One check at a time. It only logs for now (`claim` in the session log; `unbacked: null` is one that wasn't judged); `APPY_CLAIM_CHECK=0` turns it off. Only `main.py` wires it, not `lite.py`. A phrase it missed goes in `tests/test_claims.py`'s `LIVE` first.
+`claims.py` (`ClaimCheck`, the agent's `on_no_call`): after a turn of Tudor's with no tool call, a reply that sounds like "I did / I'll do it" is judged by the model in a side call on a background thread. One check at a time. It logs (`claim` in the session log; `unbacked: null` is one that wasn't judged), and what was only claimed is done after all (`redo`, `APPY_CLAIM_REDO=0` turns it off); `APPY_CLAIM_CHECK=0` turns it off. Only `main.py` wires it, not `lite.py`. A phrase it missed goes in `tests/test_claims.py`'s `LIVE` first.
 
 ## The prompt's order
 

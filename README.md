@@ -340,7 +340,9 @@ Talk over him and he falls silent (`talked_over.py`), once the ear is sure it's 
 - something for him: the rest of his reply is dropped, and he answers that instead. He knows how far he
   got, and a reminder or printer news he hadn't got out yet comes again;
 - only "stop", "shh", "that's enough" or the like: he's quiet, and the music plays on. Say it again to
-  stop the music. The robots stop at the first one, as always;
+  stop the music. The robots stop at the first one, as always. "Be quiet" and "shut up" also mean no
+  remarks for an hour, and news he was hushed in waits five minutes. "Never mind" right after you've
+  talked over him takes that line back too;
 - noise, a lyric, or a line for a robot: he goes on from where he was. So he does when nothing comes of
   it within 4 s.
 
