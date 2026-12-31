@@ -21,12 +21,27 @@ BLOCK = RATE // 200  # 5 ms: how often he looks whether he's held, and how long 
 HOLD_TICK_S = 0.1  # how often on_held is asked
 HOLD_MAX_S = 60.0  # should whoever held him never let go: he goes on by himself
 LINES_KEPT = 400
+REOPEN_S = 0.5  # after the sound card failed, until it's tried again
 
 
 @dataclass
 class _Line(Spoken):
     clean: str = ""  # as the voice gets it (speech_text.speakable)
     reply: int = 0  # which cut() ends it
+    at: int = 0  # how many of its samples have been played
+
+
+def _guarded(told):
+    """`told` (or None), whose errors never reach the voice's threads: a turn waits for them."""
+    if told is None:
+        return None
+
+    def call(*args):
+        try:
+            told(*args)
+        except Exception as e:
+            print(f"[voice] {type(e).__name__}: {e}", flush=True)
+    return call
 
 
 def provider_warning(requested: str | None, active: list[str]) -> str | None:
@@ -53,12 +68,13 @@ class Speaker:
         heard of that line when he's held or cut off in it, and the whole of it when he goes on.
         `quick`: he can be silenced within a line (APPY_FALL_SILENT). `kokoro` and `open_stream`
         are for tests."""
-        self._activity = SpeechActivity(on_audio)
-        self.on_text, self.on_part = on_text, on_part
+        self._activity = SpeechActivity(_guarded(on_audio))
+        self.on_text, self.on_part = _guarded(on_text), _guarded(on_part)
         self.on_held = None  # (): asked every HOLD_TICK_S while he's held, from his own thread
         self.hold_max_s = HOLD_MAX_S
         self._quick = quick
         self._open_stream = open_stream or self._sound_card
+        self._retry_at = 0.0  # the sound card failed: not opened again before this
         self._cond = threading.Condition()
         self._held = False
         self._waiting = False  # he's in the middle of being held (for tests)
@@ -96,7 +112,14 @@ class Speaker:
 
     def _sound_card(self):
         asked = {"latency": OUTPUT_LATENCY_S} if self._quick else {}
-        return sd.OutputStream(samplerate=RATE, channels=1, dtype="float32", **asked)
+        try:
+            stream = sd.OutputStream(samplerate=RATE, channels=1, dtype="float32", **asked)
+            stream.start()
+            return stream
+        except Exception:  # PortAudio looks for sound cards only once: have it look again
+            sd._terminate()
+            sd._initialize()
+            raise
 
     def _synth_worker(self):
         while True:
@@ -119,30 +142,60 @@ class Speaker:
             finally:
                 self.speech_queue.task_done()
 
-    def _play_worker(self):
-        with self._open_stream() as stream:
+    def _opened(self):
+        """The sound card, or None when it can't be opened (now, or a moment ago)."""
+        if time.monotonic() < self._retry_at:
+            return None
+        try:
+            stream = self._open_stream()
             print(f"[voice] the sound card keeps {stream.write_available * 1000 / RATE:.0f} ms "
                   f"(latency {stream.latency * 1000:.0f} ms)", flush=True)
-            while True:
-                item = self.audio_queue.get()
+            return stream
+        except Exception as e:
+            print(f"[voice] no sound: {type(e).__name__}: {e}", flush=True)
+            self._retry_at = time.monotonic() + REOPEN_S
+            return None
+
+    def _play_worker(self):
+        """Never ends on an error, and every line is marked done: wait() is waiting for that."""
+        stream = self._opened()
+        while True:
+            item = self.audio_queue.get()
+            try:
                 if item is None:
-                    self.audio_queue.task_done()
-                    break
-                try:
-                    self._play(stream, *item)
-                except Exception as e:  # this thread must live: wait() is waiting for it
-                    print(f"[voice] couldn't play a line: {type(e).__name__}: {e}", flush=True)
-                finally:
+                    if stream:
+                        stream.close()
+                    return
+                for _ in range(2):  # once more, from where it was, if the sound card fails in it
+                    if (stream := stream or self._opened()) is None:
+                        break
+                    try:
+                        self._play(stream, *item)
+                        break
+                    except Exception as e:
+                        print(f"[voice] the sound stopped: {type(e).__name__}: {e}", flush=True)
+                        stream = self._closed(stream)
+                        time.sleep(REOPEN_S)
+            finally:
+                if item is not None:
                     self._activity.done()
-                    self.audio_queue.task_done()
+                self.audio_queue.task_done()
+
+    @staticmethod
+    def _closed(stream) -> None:
+        try:
+            stream.close()
+        except Exception as e:
+            print(f"[voice] closing it failed too: {e}", flush=True)
 
     def _play(self, stream, line: _Line, samples) -> None:
         """One line, until it's over or cut off. Held, he fades out within a block, and goes on from
         where that block began."""
-        total, at = len(samples), 0
+        total = len(samples)
         size = BLOCK if self._quick else max(1, total)
         sounding, gaps = False, 0
-        while at < total:
+        while line.at < total:
+            at = line.at
             # read before `held`: he's only marked paused once held, so paused but not held is over
             was_paused = self._activity.is_paused
             with self._cond:
@@ -167,8 +220,8 @@ class Speaker:
             ran_dry = stream.write(piece * ramp if at and not sounding else piece)
             gaps += bool(ran_dry and sounding)  # it always has before a line's first block
             sounding = True
-            at += len(piece)
-            line.share = at / total
+            line.at = at + len(piece)
+            line.share = line.at / total
         if gaps:  # often: OUTPUT_LATENCY_S is too short for this computer
             print(f"[voice] {gaps} gaps in that line", flush=True)
 

@@ -4,6 +4,7 @@ import io
 import threading
 import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -208,14 +209,6 @@ class PauseTests(unittest.TestCase):
         self.speaker.wait()
         self.assertEqual(self.states[-1], "silent")
 
-    def test_a_sound_card_that_fails_never_leaves_the_turn_waiting(self):
-        self.at(500, lambda: 1 / 0)
-        self.speaker.speak("one two")
-        self.speaker.wait()
-        self.speaker.speak("three")
-        self.speaker.wait()
-        self.assertEqual(self.texts[-1], "three")
-
     def test_switched_off_a_line_is_written_whole(self):
         stream = FakeStream()
         speaker = make_speaker(stream, self.kokoro, quick=False)
@@ -223,6 +216,93 @@ class PauseTests(unittest.TestCase):
         speaker.speak("one two three")
         speaker.wait()
         self.assertEqual(len(stream.writes), 1)
+
+
+class BrokenSoundTests(unittest.TestCase):
+    """The sound card goes, or isn't there: he's quiet for as long as that lasts, and no turn hangs."""
+
+    def setUp(self):
+        self.out = quietly(self)
+        self.streams, self.states = [], []
+        self.missing = 0  # how many more times it doesn't open
+        patched = mock.patch("voice.REOPEN_S", 0.02)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def open(self):
+        if self.missing:
+            self.missing -= 1
+            raise OSError("no output device")
+        self.streams.append(FakeStream())
+        return self.streams[-1]
+
+    def speaker(self, **kwargs):
+        from voice import Speaker
+        speaker = Speaker(kokoro=FakeKokoro(), open_stream=self.open, on_audio=self.states.append, **kwargs)
+        self.addCleanup(speaker.close)
+        return speaker
+
+    def wait(self, speaker):
+        done = threading.Event()
+        threading.Thread(target=lambda: (speaker.wait(), done.set()), daemon=True).start()
+        self.assertTrue(done.wait(5), "wait() hangs")
+
+    def test_it_goes_in_the_middle_of_a_line(self):
+        speaker = self.speaker()
+        until(lambda: self.streams)
+        self.streams[0].when(1000, lambda: 1 / 0)
+        speaker.speak("one two three")
+        speaker.speak("four")
+        self.wait(speaker)
+        first, second = self.streams
+        self.assertTrue(first.closed)
+        self.assertEqual(second.total, 4000 - first.total + voice.BLOCK)  # on from there: none of it lost
+        self.assertEqual(self.states[-1], "silent")
+        self.assertEqual(speaker.said()[1].share, 1)
+
+    def test_none_at_the_start_and_one_later(self):
+        self.missing = 1
+        speaker = self.speaker()
+        until(lambda: not self.missing)
+        time.sleep(0.05)
+        speaker.speak("one two")
+        self.wait(speaker)
+        self.assertEqual(self.streams[0].total, 2000)
+
+    def test_none_at_all(self):
+        self.missing = 10**6
+        speaker = self.speaker()
+        for _ in range(2):
+            speaker.speak("one two")
+            speaker.speak("three")
+            self.wait(speaker)
+            self.assertEqual(self.states[-1], "silent")
+        self.assertIn("no output device", self.out.getvalue())
+        self.missing = 0
+        time.sleep(0.05)
+        speaker.speak("back again")
+        self.wait(speaker)
+        self.assertEqual(self.streams[0].total, 2000)
+
+    def test_a_broken_listener_costs_neither_the_voice_nor_the_turn(self):
+        def broken(*_):
+            raise RuntimeError("the overlay is gone")
+        from voice import Speaker
+        speaker = Speaker(kokoro=FakeKokoro(), open_stream=self.open, on_audio=broken, on_text=broken, on_part=broken)
+        self.addCleanup(speaker.close)
+        for _ in range(2):
+            speaker.speak("one two")
+            self.wait(speaker)
+        self.assertEqual(self.streams[0].total, 4000)
+
+    def test_a_line_that_cant_be_made(self):
+        speaker = self.speaker()
+        speaker.kokoro.before = lambda text: 1 / 0 if text == "bad" else None
+        speaker.speak("bad")
+        speaker.speak("good")
+        self.wait(speaker)
+        self.assertEqual([s.share for s in speaker.said()], [0, 1])
+        self.assertEqual(self.states[-1], "silent")
 
 
 class UpToTests(unittest.TestCase):

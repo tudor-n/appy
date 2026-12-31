@@ -329,12 +329,10 @@ class FakeStream:
         self.writes: list[np.ndarray] = []
         self.total = 0
         self._when: list[tuple] = []
+        self.closed = False
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
+    def close(self) -> None:
+        self.closed = True
 
     def when(self, samples: int, do) -> None:
         self._when.append((samples, do))
