@@ -618,6 +618,25 @@ class WhoForTests(unittest.TestCase):
         self.assertEqual(self.who_for("Shh.", mode="focus"), HUSH)
 
 
+class HushedTests(unittest.TestCase):
+    """main.hushed: a hush is never a turn, so what Tudor's turns do has to be done for it."""
+
+    def test_a_question_he_was_asking_is_withdrawn(self):
+        import main
+        import tools
+        question = "Delete the whole Gripper project?"
+        self.addCleanup(tools.forget_question)
+
+        def then_okay():
+            tools.new_turn("Okay.")
+            return tools.forced_call("Okay.", frozenset(), last_reply=question)
+        tools._ask_first("desk", {"action": "delete_project", "project": "gripper"}, question)
+        self.assertIsNotNone(then_okay())  # what it would do
+        tools._ask_first("desk", {"action": "delete_project", "project": "gripper"}, question)
+        main.hushed("Never mind.", mock.Mock())
+        self.assertIsNone(then_okay())
+
+
 class DropQueuedTests(unittest.TestCase):
     def test_only_that_source(self):
         import main
@@ -672,6 +691,9 @@ class WiringTests(unittest.TestCase):
     def test_paused_the_music_stays_down(self):
         audio = self.src[self.src.index("def on_audio("):self.src.index("speaker = Speaker(")]
         self.assertIn('elif state != "paused":', audio)
+
+    def test_a_hush_is_seen_to(self):
+        self.assertIn("hushed(line, presence)", self.src[self.src.index("def on_hushed("):self.src.index("talked_over = ")])
 
     def test_what_was_cut_off_isnt_told(self):
         src = self.src

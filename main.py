@@ -275,6 +275,11 @@ def drop_queued(turn_queue: queue.Queue, source: str, which=lambda item: True) -
         turn_queue.queue.extend(kept)
 
 
+def hushed(line: str, presence) -> None:
+    """Tudor only told him to be quiet: no turn comes of it, but this is what one would have done."""
+    tools.forget_question()
+
+
 def take_back(turn_queue: queue.Queue, utterances: list[int]) -> None:
     """Tudor said a line to him, and then "never mind": it isn't answered. A robot's stop always goes."""
     drop_queued(turn_queue, "voice", lambda item: item[3] in utterances and not stop_target(item[1]))
@@ -685,6 +690,7 @@ def main():
         ui.wake()
 
     def on_hushed(line: str):
+        hushed(line, presence)
         if not over_him.talking():  # nobody has started talking since
             on_speech_discarded()
 
