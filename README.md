@@ -330,8 +330,18 @@ it's given to play, and only if it gets it before the speakers' sound reaches it
   sound only; not tried yet).
 
 It starts working 25 s after a start or a change of speakers. Then Appy keeps listening as he talks.
-A line that only repeats what he's saying is dropped, and a "stop" among his words still goes out. He
-doesn't fall silent when you talk over him: he takes your line next. You don't need
+A line that only repeats what he's saying is dropped, and a "stop" among his words still goes out.
+
+Talk over him and he falls silent (`talked_over.py`), once the ear is sure it's you:
+
+- something for him: the rest of his reply is dropped, and he answers that instead. He knows how far he
+  got, and a reminder or printer news he hadn't got out yet comes again;
+- only "stop", "shh", "that's enough" or the like: he's quiet, and the music plays on. Say it again to
+  stop the music. The robots stop at the first one, as always;
+- noise, a lyric, or a line for a robot: he goes on from where he was. So he does when nothing comes of
+  it within 4 s.
+
+`APPY_FALL_SILENT=0` turns it off: he finishes first, and takes your line next. You don't need
 to say his name over music then, except in those first 25 s (`APPY_MUSIC_NEEDS_NAME=1` keeps that rule). If the ReSpeaker goes, or its output is muted (Appy doesn't unmute it), it all goes
 back by itself; the log's `[echo]` lines say how it is. `dev/echo_test.py` shows what Whisper hears
 over a song with and without it.

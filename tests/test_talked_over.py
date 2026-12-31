@@ -6,12 +6,13 @@ import queue
 import threading
 import time
 import unittest
+from unittest import mock
 from types import SimpleNamespace
 
 import talked_over
 from speech_text import Spoken
 from status import StatusTracker
-from talked_over import HIM, HUSH, OTHERS, TalkedOver, is_hush, put_next, told
+from talked_over import GIVE_UP_S, HIM, HUSH, OTHERS, TalkedOver, is_hush, put_next, told
 from tests.fakes import FakeKokoro, FakeStream, make_speaker
 
 
@@ -444,6 +445,80 @@ class TalkedOverTests(unittest.TestCase):
         self.assertFalse(rig.end())
         self.assertFalse(rig.speaker._held)
         self.assertEqual(rig.shown[-1], "idle")
+
+
+class MusicTests(unittest.TestCase):
+    """The music's holds, with the real Ducker and OverHim: whatever comes of it, none is left."""
+
+    def setUp(self):
+        import main
+        from dj import Ducker
+
+        class Ear:
+            left_open = stayed_open = False
+            utterance = 0
+        self.rig, self.ear = Rig(self), Ear()
+        self.ducker = Ducker(mock.Mock(players=[]))
+        self.over_him = main.OverHim(self.ear, lambda: self.ducker.release("user"), lambda: None)
+        rig, status_audio = self.rig, self.rig.status.set_audio
+
+        def on_audio(state):  # as main.py's
+            status_audio(state)
+            if state == "silent":
+                self.ducker.release("appy")
+            elif state != "paused":
+                self.ducker.hold("appy")
+                self.over_him.release_user()
+        rig.speaker._activity._on_change = on_audio
+        rig.over.on_pause = lambda: (self.ducker.hold("user"), rig.paused())
+        rig.over.on_hushed = lambda: None if self.over_him.talking() else self.ducker.release("user")
+        rig.over.on_lost = self.over_him.settled
+
+    def holds(self):
+        self.ducker.flush()
+        return set(self.ducker._reasons)
+
+    def talked_over(self):
+        self.ear.left_open = self.ear.stayed_open = True
+        self.ear.utterance = 1
+        self.rig.start(pause_at=1500)
+        self.assertEqual(self.holds(), {"appy", "user"})
+
+    def end(self):
+        self.rig.end()
+        self.ear.left_open = False
+        self.over_him.release_user()
+
+    def test_noise(self):
+        self.talked_over()
+        self.over_him.settled(1)
+        self.ducker.release("user")  # the ear's on_speech_discarded
+        self.rig.over.nothing(1)
+        self.end()
+        self.assertEqual(self.holds(), set())
+
+    def test_no_word_from_the_ear(self):
+        self.talked_over()
+        self.rig.now += GIVE_UP_S + 1
+        self.end()
+        self.assertEqual(self.holds(), set())
+
+    def test_a_hush(self):
+        self.talked_over()
+        self.over_him.settled(1)
+        self.rig.hear(1, HUSH)
+        self.end()
+        self.assertEqual(self.holds(), set())
+
+    def test_his_line_keeps_it_down_until_its_own_turn_is_over(self):
+        self.talked_over()
+        self.rig.hear(1, HIM)
+        self.end()
+        self.assertEqual(self.holds(), {"user"})
+        self.over_him.settled(1)  # taken off the queue
+        self.rig.start("the answer")
+        self.end()
+        self.assertEqual(self.holds(), set())
 
 
 class WhoForTests(unittest.TestCase):
