@@ -32,7 +32,8 @@ One ear for Appy, Dummy and fifi; `hearing.py` knows nothing of robots or routin
 `dj.py` wires them into the music tools.
 The auto-DJ's songs never reach the conversation: `tools.song_note` looks the song up for a turn
 that talks about the one playing without naming it, as that turn's `hint` (`main.py` and `lite.py`).
-It only looks. A remark it missed goes in `tests/test_song_note.py`'s `ABOUT_IT` first.
+"What's this song called?" as his whole message forces the look-up (`_WHAT_SONG`, in `_MUSIC_CONTROLS`); a looser question or a short answer ("the current one") gets the hint (`_SONG_ASKED`), also that nothing is on.
+It only looks. A remark it missed goes in `tests/test_song_note.py`'s `ABOUT_IT` first, a question in `ASKED` or `POINTED`.
 
 ## Claims without a call
 
