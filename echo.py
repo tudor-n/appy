@@ -604,3 +604,16 @@ class Said:
             last = (_words(heard) or [""])[-1]
             return " ".join(f"{text} {last}" if len(last) > 1 and "".join(_words(cut)).startswith(last) else text
                             for text, until, cut in self._lines if until >= began)
+
+    def stopped_in(self, began: float | None, heard: str) -> bool:
+        """Is `heard` the start of the sentence that he was stopped in, and begun while he was talking? His
+        own voice may be what stopped him ("Sounds like", in "Sounds like the mechanical keyboard"). Not a
+        yes or no: that may be an answer."""
+        began, words = self._clock() if began is None else began, _words(heard)
+        if not words or _ANSWERS.issuperset(words):
+            return False
+        with self._lock:
+            if not any(a <= began <= b for a, b in self._spans):
+                return False
+            stopped = [f"{text} {cut}" for text, until, cut in self._lines if cut and until >= began]
+        return any(_words(sentence)[:len(words)] == words for line in stopped for sentence in _sentences(line)[-1:])
