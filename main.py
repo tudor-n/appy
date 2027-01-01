@@ -823,6 +823,7 @@ def main():
     if desk_client:
         def on_projects(projects):
             tools.set_desk_projects(projects)
+            ear.set_projects([str(p.get("title") or "") for p in projects])
             if spec_box["attacher"]:
                 spec_box["attacher"].refresh()
         desk_view = DeskView(desk_client, ui, on_projects=on_projects)

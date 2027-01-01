@@ -25,6 +25,16 @@ APPY = re.compile(
     re.IGNORECASE,
 )
 
+# "Appy, play something from the eighties" heard as "Happy place, something from the 80s." (1 Jan 2027,
+# three times, each with the comma). Only first, with that comma and something after it: "happy place
+# to be", "my happy place, really" and "Happy place." are English
+_HAPPY_PLACE = re.compile(rf"(?P<lead>{_LEAD})happy\s+place,\s*(?=\w)", re.IGNORECASE)
+
+
+def as_meant(text: str) -> str:
+    """`text` with what's only ever a misheard "Appy, play" put right."""
+    return _HAPPY_PLACE.sub(lambda m: f"{m['lead']}Appy, play ", text)
+
 
 ROBOT_NAMES = {
     "dummy": r"dummy|dummie|dumm(?:e|y)|dumby|dumbie|domi|dami",

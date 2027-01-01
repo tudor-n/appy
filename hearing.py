@@ -11,12 +11,13 @@ from typing import Callable
 import numpy as np
 import onnxruntime as ort
 import torch
-from faster_whisper import WhisperModel
 from huggingface_hub import hf_hub_download
 from silero_vad import load_silero_vad
 from transformers import WhisperFeatureExtractor
 
+import asr
 import mic
+import names
 from squeak import is_fifi
 
 os.environ["KMP_DUPLICATE_LIB_OK"] = "True"
@@ -204,6 +205,8 @@ class Ear:
     _told_over = None  # the last utterance it was called for
     _in_his_turn = False  # this utterance began in a turn of Appy's
 
+    _projects: list[str] | tuple = ()  # set_projects
+
     def __init__(self, on_speech_start=None, on_speech_discarded=None, utterance_cap=None):
         """on_speech_start fires when speech begins; on_speech_discarded fires if that
         speech is then thrown away (too quiet, or filtered as a hallucination).
@@ -220,11 +223,7 @@ class Ear:
         print("[hearing] Loading Smart Turn v3.2 (CPU)...", flush=True)
         self.turn_detector = SmartTurnDetector()
 
-        model_size = os.getenv("WHISPER_MODEL", "turbo")
-        device = os.getenv("WHISPER_DEVICE", "cuda")
-        compute = os.getenv("WHISPER_COMPUTE", "float16")
-        print(f"[hearing] Loading Whisper ({model_size}) on {device}...", flush=True)
-        self.asr = WhisperModel(model_size, device=device, compute_type=compute)
+        self.asr = asr.load()
 
         self.queue = queue.Queue()
         self._starts: dict[int, float] = {}  # utterance -> began
@@ -552,11 +551,21 @@ class Ear:
         """Bias Whisper towards these names (comma-separated), e.g. Tudor's artists."""
         self.hotwords = hotwords or None
 
+    def set_projects(self, projects: list[str]) -> None:
+        """The titles of Tudor's projects, for a recogniser that gains by them; they'd make Whisper
+        worse. "Shaky: the robot arm" is called Shaky."""
+        short = (re.split(r"\s*[:(,\u2013\u2014]|\s-\s", title)[0].strip() for title in projects)
+        self._projects = [name for name in short if name]
+
     def _recognize(self, audio_array: np.ndarray) -> str | None:
         if np.abs(audio_array).mean() < 0.004:
             return None
 
         t0 = time.monotonic()
+        prompted = getattr(self.asr, "prompted", True)  # Whisper, and not Cohere (asr.py)
+        expected = [self.hotwords] if self.hotwords else []
+        if not prompted:
+            expected += self._projects
         segments, _ = self.asr.transcribe(
             audio_array,
             language="en",
@@ -565,11 +574,12 @@ class Ear:
             no_speech_threshold=0.6,
             log_prob_threshold=-1.0,
             initial_prompt=WHISPER_PROMPT,
-            hotwords=self.hotwords,
+            hotwords=", ".join(expected) or None,
         )
         text = filter_transcript(" ".join(s.text.strip() for s in segments))
         self._asr_failed = 0
-        if text is not None and is_prompt_echo(text, WHISPER_PROMPT, self.hotwords):
+        if (text is not None and prompted
+                and is_prompt_echo(text, WHISPER_PROMPT, self.hotwords)):
             print(f"[hearing] dropped a prompt echo: {text!r}", flush=True)
             text = None
         # after Whisper, not before: a "stop" is never thrown away, whatever it sounds like
@@ -578,6 +588,7 @@ class Ear:
             text = None
         dt_ms = (time.monotonic() - t0) * 1000
         if text is not None:
+            text = names.as_meant(text)
             print(f"[stt: {dt_ms:.0f}ms]")
         return text
 

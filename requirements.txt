@@ -19,7 +19,7 @@ numpy
 torch
 silero-vad
 faster-whisper
-transformers
+transformers>=5.27  # Cohere Transcribe 2 (asr.py)
 huggingface_hub
 
 # Presence (cameras): capture, YuNet/SFace faces, the setup window

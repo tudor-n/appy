@@ -1,6 +1,6 @@
 import unittest
 
-from names import addressed
+from names import addressed, as_meant
 
 CASES = [
     ("Dummy, wave", ("dummy", "Dummy, wave", False)),
@@ -73,6 +73,24 @@ class AddressedTests(unittest.TestCase):
         for text in NOBODY:
             with self.subTest(text=text):
                 self.assertIsNone(addressed(text))
+
+
+class AsMeantTests(unittest.TestCase):
+    def test_happy_place_is_appy_play(self):
+        for heard, meant in (
+                ("Happy place, something from the 80s.", "Appy, play something from the 80s."),
+                ("happy place, some Plini", "Appy, play some Plini"),
+                ("Hey, happy place, Kiss.", "Hey, Appy, play Kiss.")):
+            with self.subTest(heard=heard):
+                self.assertEqual(as_meant(heard), meant)
+                self.assertEqual(addressed(as_meant(heard)).who, "appy")
+
+    def test_what_he_may_really_say_stays(self):
+        for text in ("Happy place.", "Happy place to be", "Happy place is the workshop", "Happy places, all of them",
+                     "This is my happy place, really", "Unhappy place, that", "Happy, play something",
+                     "I meant the disc.", ""):
+            with self.subTest(text=text):
+                self.assertEqual(as_meant(text), text)
 
 
 if __name__ == "__main__":

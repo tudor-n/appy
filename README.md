@@ -13,7 +13,7 @@ stays in terse focus mode until you tell him to relax.
 ```
 
 - **Brain** (Python): `hearing.py` does voice detection (Silero), end-of-turn detection
-  (Smart Turn) and speech-to-text (faster-whisper). `agent.py` streams replies from any
+  (Smart Turn) and speech-to-text (Cohere Transcribe 2, or faster-whisper). `agent.py` streams replies from any
   OpenAI-compatible server (LM Studio, Ollama, …) and runs tools from `tools.py`.
   `voice.py` speaks sentence by sentence with Kokoro, so speech starts before the
   reply finishes.
@@ -308,6 +308,11 @@ the music (below).
 
 Appy is the one ear for himself and the robots: each line is transcribed once and sent to whoever
 it's for (see "Robots"). Design: `docs/superpowers/specs/2026-12-23-one-ear-design.md`.
+
+What turns speech into words is in `asr.py`: Cohere Transcribe 2, on the graphics card (about 4.7 GB), or
+Whisper with `APPY_ASR=whisper` and when Cohere can't load. Cohere is leaned towards the words it will hear
+here: Appy's, Dummy's and Fifi's names, his commands, the desk's projects and the music library's artists.
+`dev/my_words.py` records you reading 36 lines and scores both on them; "Whisper" below is whichever runs.
 
 **Which mic.** `MIC_DEVICE` if it's set and plugged in, else the ReSpeaker XVF3800 (the lab's mic
 array), else a Bluetooth mic, else the system default. Unplug the one in use and Appy moves to the
