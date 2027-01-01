@@ -35,6 +35,8 @@ def script_text(name: str, **values) -> str:
         text = text.replace(f"__{key}__", json.dumps(value))
     return text
 
+RECONNECT_S = 5.0  # after the bus is lost, how often to try again
+
 
 class KWinScripts:
     """Load, run and unload KWin scripts. `connect` makes a session-bus connection (tests: a fake)."""
@@ -111,21 +113,27 @@ class ActivityService:
     def start(self) -> bool:
         """Own the name and start listening. False when the bus can't be reached or another
         process (a second Appy) owns the name."""
+        self._conn = self._claim()
+        if self._conn is None:
+            return False
+        self._thread = threading.Thread(target=self._loop, name="activity-dbus", daemon=True)
+        self._thread.start()
+        return True
+
+    def _claim(self):
+        """A connection that owns the name, or None."""
         from jeepney.bus_messages import message_bus
         try:
             conn = self._connect()
             reply = conn.send_and_get_reply(message_bus.RequestName(SERVICE, 4), timeout=TIMEOUT_S)
         except Exception as exc:
             print(f"[activity] no session bus: {type(exc).__name__}: {exc}")
-            return False
+            return None
         if not reply.body or reply.body[0] != 1:  # 1: the primary owner
             print(f"[activity] {SERVICE} is taken (another Appy?): no window watcher")
             conn.close()
-            return False
-        self._conn = conn
-        self._thread = threading.Thread(target=self._loop, name="activity-dbus", daemon=True)
-        self._thread.start()
-        return True
+            return None
+        return conn
 
     def stop(self) -> None:
         self._stop.set()
@@ -139,17 +147,25 @@ class ActivityService:
             self._conn = None
 
     def _loop(self) -> None:
-        conn = self._conn
         while not self._stop.is_set():
+            conn = self._conn
+            if conn is None:  # lost: the watcher script finds him again by the name
+                if not self._stop.wait(RECONNECT_S):
+                    self._conn = self._claim()
+                continue
             try:
-                msg = conn.receive(timeout=0.5)
+                self._handle(conn, conn.receive(timeout=0.5))
             except TimeoutError:
                 continue
             except Exception as exc:
-                if not self._stop.is_set():
-                    print(f"[activity] D-Bus connection lost: {type(exc).__name__}: {exc}")
-                return
-            self._handle(conn, msg)
+                if self._stop.is_set():
+                    return
+                print(f"[activity] D-Bus connection lost: {type(exc).__name__}: {exc}")
+                self._conn = None
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def _handle(self, conn, msg) -> None:
         from jeepney import MessageType, new_error, new_method_return

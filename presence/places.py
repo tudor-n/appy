@@ -16,11 +16,11 @@ from __future__ import annotations
 import json
 import os
 import threading
-import time
 from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
+from clocks import since_boot
 from presence.tracker import Box, inside
 
 LEAVE_AFTER_S = 2.0    # unseen this long after a doorway sighting: he's out of the room. Short,
@@ -53,7 +53,7 @@ SEEN_PLACES = ("desk", "workbench", "doorway")
 class Places:
     def __init__(self, door: Box | None, on_arrive: Callable[[float | None, bool, str], None],
                  on_leave: Callable[[], None], state_file: Path,
-                 clock: Callable[[], float] = time.monotonic,
+                 clock: Callable[[], float] = since_boot,
                  today: Callable[[], date] = date.today,
                  wall: Callable[[], datetime] = datetime.now,
                  log: Callable[[str], None] = print):

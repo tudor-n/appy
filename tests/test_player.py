@@ -1,10 +1,13 @@
 """Appy's background player (spotifyd): command line, start/stop, login."""
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import player
 from player import BackgroundPlayer
 
 
@@ -58,6 +61,47 @@ class BackgroundPlayerTests(unittest.TestCase):
             "--device-type", "computer", "--backend", "pulseaudio", "--bitrate", "320",
             "--volume-normalisation", "--disable-discovery", "--cache-path", str(self.cache),
         ])
+
+    def song(self, name, size, mtime):
+        path = self.cache / name[:2] / name[2:]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * size)
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def test_only_the_oldest_songs_go_when_the_cache_is_full(self):
+        # spotifyd's own --max-cache-size counts the login and the volume too, and they're the oldest
+        # files there: the first to go
+        self.login()
+        login = self.cache / "oauth" / "credentials.json"
+        volume, other = self.cache / "volume", self.cache / "ab" / "notes.txt"
+        old, mid, new = (self.song("ab" + c * 38, 100, t) for c, t in (("1", 1000), ("2", 2000), ("3", 3000)))
+        for path in (volume, other):
+            path.write_bytes(b"x" * 100)
+        for path in (login, volume, other):
+            os.utime(path, (1, 1))
+        with mock.patch.object(player, "MAX_CACHE_BYTES", 250):
+            self.assertTrue(self.player().start())
+        self.assertEqual([p.exists() for p in (login, volume, other, old, mid, new)],
+                         [True, True, True, False, True, True])
+
+    def test_a_song_that_cant_be_deleted_doesnt_stop_the_music(self):
+        self.login()
+        self.song("ab" + "1" * 38, 100, 1000)
+        with mock.patch.object(player, "MAX_CACHE_BYTES", 10), \
+                mock.patch.object(player.Path, "unlink", side_effect=PermissionError):
+            self.player()._trim_songs()  # no error
+
+    def test_a_long_log_is_set_aside_at_the_start(self):
+        # 11 MB in its first month, and nothing ever took any of it away
+        self.login()
+        log, old = self.dir / "spotifyd.log", self.dir / "spotifyd.log.1"
+        log.write_bytes(b"x" * 100)
+        self.player().start()
+        self.assertEqual((log.stat().st_size, old.exists()), (100, False))
+        log.write_bytes(b"x" * 3_000_000)
+        self.player().start()
+        self.assertEqual((log.stat().st_size, old.stat().st_size), (0, 3_000_000))
 
     def test_starts_when_installed_and_logged_in(self):
         self.login()

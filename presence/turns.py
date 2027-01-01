@@ -5,9 +5,10 @@ import os
 import random
 import re
 import threading
-import time
 from dataclasses import dataclass
 from typing import Callable
+
+from clocks import since_boot
 
 # Back in under this: "a quick trip" rather than "after 0 min". Every return gets a hello
 # (Tudor, 2026-12-04: the 10-minute rule went; "we can tune it later on if it gets annoying")
@@ -23,7 +24,7 @@ SHORT_TRIP_S = 600.0  # away longer than this, he's always greeted
 class TimeLimit:
     """Something said at most once in a while. APPY_GREET_EVERY_MIN=0: every time, as before."""
 
-    def __init__(self, env=os.environ, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, env=os.environ, clock: Callable[[], float] = since_boot):
         try:
             minutes = float(env.get("APPY_GREET_EVERY_MIN", ""))
         except ValueError:

@@ -71,14 +71,47 @@ class DiscardCallbackTests(unittest.TestCase):
         ear._utterance = 2  # the next one has already begun
         ear._transcribe(None, 1)
         heard = ear.queue.get_nowait()
-        self.assertEqual((heard, heard.began, heard.utterance), ("yes", 12.5, 1))
+        self.assertEqual((heard, heard.began, heard.utterance, heard.whose), ("yes", 12.5, 1, None))
         self.assertEqual(ear.utterance, 2)
         self.assertNotIn(1, ear._starts)  # nothing piles up
+
+    def test_every_utterance_that_comes_to_nothing_is_told_by_its_number(self):
+        ear = self.make_ear(lambda audio: None)
+        self.assertIsNone(ear.on_nothing)
+        nothing = []
+        ear.on_nothing = nothing.append
+        ear._transcribe(None, 1)
+        ear._utterance = 3
+        ear._transcribe(None, 2)  # also once he's speaking again
+        self.assertEqual((nothing, self.discarded), ([1, 2], 1))
+        ear._recognize = lambda audio: "hello there"
+        ear._transcribe(None, 3)
+        self.assertEqual(nothing, [1, 2])
+
+    def test_whose_voice_a_line_is_in(self):
+        from hearing import Ear, Heard
+        self.assertIsNone(Heard("hi").whose)
+        self.assertEqual(Heard("hi", 1.0, 2, whose="tudor").whose, "tudor")
+        self.assertIsNone(Ear.on_over_him)  # nobody listens until main does
 
 
 @unittest.skipIf(filter_transcript is None, "hearing deps unavailable")
 class SelfHearingTests(unittest.TestCase):
     """Appy must not hear (and answer) its own voice."""
+
+    def test_one_word_over_and_over(self):
+        from hearing import filter_transcript
+        self.assertIsNone(filter_transcript("Tudor, Tudor, Tudor, Tudor, Tudor."))
+        for real in ["Tudor, Tudor", "No, no, no, no!", "Stop, stop, stop, stop!",
+                     "Stop! Stop! Stop! Stop! Stop! Stop! Stop!", "Dummy, stop, stop, stop, stop, stop, stop"]:
+            self.assertEqual(filter_transcript(real), real)
+
+    def test_the_ear_has_its_own_name_for_each_number_of_channels(self):
+        """PipeWire keeps volumes by that name: with "parec", another program's mono recording muted the
+        right channel, the one he hears words with."""
+        from hearing import parec_cmd
+        names = [next(a for a in parec_cmd(None, n) if a.startswith("--client-name=")) for n in (1, 2)]
+        self.assertEqual(names, ["--client-name=appy-ear-1", "--client-name=appy-ear-2"])
 
     def test_parec_asks_for_low_latency(self):
         # parec's default buffer runs ~2s behind, so after Appy stops talking the pipe
@@ -281,6 +314,41 @@ class FakeParec:
         return 0
 
 
+def hearing_threading():
+    import hearing
+    return hearing.threading
+
+
+class FakeWhose:
+    """The judge's answers set by the test: sure a person talks after `sure_after` chunks of a line."""
+
+    def __init__(self, sure_after=None, sees=()):
+        self.sure_after, self.sure = sure_after, False
+        self.sees = sees  # the chunks (from 1) in which it sees a person
+        self.heard_, self.labels, self.restarts, self.chunks = [], [], 0, 0
+
+    def restart(self):
+        self.restarts += 1
+
+    def begin(self):
+        self.sure, self.chunks = False, 0
+
+    def heard(self, right, left, voice, at):
+        self.heard_.append((float(right[0]), None if left is None else float(left[0]), voice))
+        self.chunks += 1
+        self.sure = self.sure or self.chunks == self.sure_after
+
+    @property
+    def person(self):
+        return len(self.heard_) in self.sees
+
+    talking = person
+
+    def label(self, talking):
+        self.labels.append(talking)
+        return "tudor" if self.sure else "appy" if talking else "speakers"
+
+
 @unittest.skipIf(filter_transcript is None, "hearing deps unavailable")
 class MicSwitchTests(unittest.TestCase):
     """The ear's mic loop with a fake parec, source list and VAD: no real audio, no pactl."""
@@ -387,13 +455,19 @@ class MicSwitchTests(unittest.TestCase):
             self.ear._check_mic()  # gone, so it doesn't wait for the sentence to end
 
         self.on_read = cut
+        nothing = []
+        self.ear.on_nothing, self.ear._utterance = nothing.append, 5
         self.run_ear()
+        self.assertEqual(nothing, [5])
         self.assertTrue(self.procs[0].terminated)
         self.assertEqual(self.discarded, 1)
         self.assertFalse(self.ear.speaking)
 
     def shut_mid_sentence(self, cancelling):
         self.ear.open_while = cancelling
+        self.nothing = []
+        self.ear.on_nothing = self.nothing.append
+        self.ear._utterance = 5
 
         def shut(proc):
             if len(proc.reads) == 2:
@@ -408,10 +482,12 @@ class MicSwitchTests(unittest.TestCase):
     def test_a_sentence_cut_by_losing_the_cancelling_is_discarded(self):
         self.shut_mid_sentence(lambda: True)
         self.assertEqual(self.discarded, 1)  # the listening face goes
+        self.assertEqual(self.nothing, [5])
 
     def test_a_sentence_cut_by_a_turn_is_not(self):  # that turn's own status takes over
         self.shut_mid_sentence(lambda: False)
         self.assertEqual(self.discarded, 0)
+        self.assertEqual(self.nothing, [5])
 
     def test_the_mic_going_shuts_an_open_turn(self):
         self.ear.open_while = lambda: self.ear.on_respeaker()
@@ -518,8 +594,11 @@ class MicSwitchTests(unittest.TestCase):
         self.ear.running, self.procs = True, []
         self.assertEqual(self.channels_heard("1"), [{2.0}] * 2)
 
-    def test_a_channel_that_is_no_number_is_the_first(self):
-        self.assertEqual(self.channels_heard("left"), [{1.0}] * 2)
+    def test_unset_is_the_right_one_which_keeps_his_words_over_music(self):
+        self.assertEqual(self.channels_heard(""), [{2.0}] * 2)
+
+    def test_a_channel_that_is_no_number_is_the_right_one(self):
+        self.assertEqual(self.channels_heard("left"), [{2.0}] * 2)
 
     def test_an_error_in_the_loop_reopens_the_mic_after_a_moment(self):
         import hearing
@@ -545,6 +624,51 @@ class MicSwitchTests(unittest.TestCase):
         self.ear.left_open = True
         self.run_ear()
         self.assertTrue(self.procs[0].terminated)
+
+    def hung_pactl(self):
+        """Every pactl call hangs until its timeout; without one it would hang for good."""
+        import subprocess
+        asked = []
+
+        def hang(cmd, **kwargs):
+            asked.append(cmd[1])
+            if not kwargs.get("timeout"):
+                self.ear.running = False
+                raise AssertionError(f"{cmd[:2]} has no timeout: he'd be deaf")
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        import hearing
+        hearing.subprocess.run = hearing.subprocess.check_output = hang  # patched in setUp, put back after
+        return asked
+
+    def test_a_hung_pactl_doesnt_make_him_deaf(self):
+        asked = self.hung_pactl()
+        self.run_ear()
+        self.assertEqual(asked, ["set-source-mute"])
+        self.assertEqual(len(self.samples), 4)
+
+    def test_nor_does_one_on_a_headset(self):
+        asked = self.hung_pactl()
+        self.sources = "90\tbluez_input.7D_DB\tPipeWire\ts16le 1ch 16000Hz\tIDLE"
+        self.run_ear()
+        self.assertEqual(asked, ["set-source-mute", "list"])
+        self.assertEqual(len(self.samples), 4)
+
+    def test_nor_leaving_one(self):
+        asked = self.hung_pactl()
+        self.ear._bt_card = "bluez_card.7D_DB"
+        self.run_ear()
+        self.assertEqual(asked, ["set-card-profile", "set-source-mute"])
+        self.assertEqual(len(self.samples), 4)
+        self.assertIsNone(self.ear._bt_card)
+
+    def test_a_headset_whose_switch_hung_still_gets_its_sound_back(self):
+        import subprocess
+        from unittest import mock
+
+        import hearing
+        hearing.subprocess.check_output = lambda cmd, **kwargs: "7\tbluez_card.7D_DB\tmodule-bluez5-device.c"
+        hearing.subprocess.run = mock.Mock(side_effect=subprocess.TimeoutExpired("pactl", 5))
+        self.assertEqual(self.ear._set_bt_profile("headset-head-unit"), "bluez_card.7D_DB")
 
     def test_whisper_failing_three_times_is_no_ear(self):
         import numpy as np
@@ -575,6 +699,105 @@ class MicSwitchTests(unittest.TestCase):
         self.on_read = talk
         self.run_ear()
         self.assertEqual(seen, [True] * 5 + [False, False, True])
+
+    # ---------- whose voice (whose.py) ----------
+    def judged(self, whose, probs, channels=2, left_open=True, sources=None):
+        """Runs `probs` (the VAD's answers) past an ear with `whose`; what on_over_him was called with,
+        and what each line was labelled."""
+        import queue
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import numpy as np
+        ear, self.sources = self.ear, sources or self.sources
+        ear.whose, ear.queue, ear._starts, ear._labels = whose, queue.Queue(), {}, {}
+        ear.left_open = ear.stayed_open = left_open
+        ear.open_while = lambda: True
+        ear.on_over_him = lambda utterance: over.append(utterance)
+        ear.turn_detector = SimpleNamespace(is_complete=lambda audio: (True, 0.9))
+        self.audio = []
+        ear._recognize = lambda audio: self.audio.append(len(audio)) or "hello there"
+        over, answers = [], iter(probs)
+        ear.vad = lambda audio, rate: SimpleNamespace(item=lambda: next(answers))
+        frames = np.tile(np.arange(1, channels + 1, dtype=np.float32), 512).tobytes()
+        real = hearing_threading().Thread
+
+        class Now:  # a transcription is done before the ear goes on
+            def __init__(self, target, args=(), daemon=None):
+                self.start = lambda: target(*args)
+        with mock.patch.object(FakeParec, "read", lambda p, size: (
+                p.reads.append(size), frames if len(p.reads) <= len(probs) else b"")[1]), \
+                mock.patch("hearing.threading.Thread", Now), mock.patch.dict("os.environ", {"MIC_CHANNEL": ""}):
+            self.run_ear()
+        self.assertIs(hearing_threading().Thread, real)
+        lines = []
+        while not ear.queue.empty():
+            lines.append(ear.queue.get_nowait().whose)
+        return over, lines
+
+    def test_the_detector_gets_both_channels_and_every_chunk(self):
+        whose = FakeWhose()
+        self.judged(whose, [0.1, 0.9, 0.9, 0.9, 0.1])
+        self.assertEqual(whose.heard_, [(2.0, 1.0, p) for p in (0.1, 0.9, 0.9, 0.9, 0.1)])
+        self.assertEqual(whose.restarts, 1)
+
+    def test_a_mic_with_one_channel_has_no_other(self):
+        whose = FakeWhose()
+        self.judged(whose, [0.1], channels=1, sources=CAM_LINE)
+        self.assertEqual(whose.heard_, [(1.0, None, 0.1)])
+
+    def test_the_detector_hears_with_the_ear_shut_too(self):
+        # else it would lose count of the mic's samples; but nobody asked the VAD
+        whose = FakeWhose()
+        self.ear._deaf_until = float("inf")
+        self.judged(whose, [0.9] * 3)
+        self.assertEqual(whose.heard_, [(2.0, 1.0, None)] * 3)
+
+    def test_talking_over_him_is_told_once_a_line(self):
+        line = [0.9] * 8 + [0.1] * 8
+        whose = FakeWhose(sure_after=5)
+        over, lines = self.judged(whose, line * 2)
+        self.assertEqual(over, [1, 2])
+        self.assertEqual(lines, ["tudor", "tudor"])
+        self.assertEqual(whose.labels, [True, True])
+
+    def test_nobody_is_told_when_he_isnt_talking(self):
+        over, lines = self.judged(FakeWhose(sure_after=5), [0.9] * 8 + [0.1] * 8, left_open=False)
+        self.assertEqual((over, lines), ([], ["tudor"]))
+
+    def test_a_line_of_the_speakers_says_so(self):
+        over, lines = self.judged(FakeWhose(), [0.9] * 8 + [0.1] * 8)
+        self.assertEqual((over, lines), ([], ["appy"]))
+
+    def test_a_line_the_voice_detector_misses_begins_on_the_detectors_word(self):
+        # live over a song: Tudor at full loudness, and the VAD said 0.1 all along
+        whose = FakeWhose(sees=range(4, 12))
+        over, lines = self.judged(whose, [0.1] * 24)
+        self.assertEqual(lines, ["appy"])
+        self.assertEqual(self.ear._utterance, 1)
+        self.assertEqual(self.audio, [(3 + 1 + 7 + 6) * 512])  # with what came just before it
+
+    def test_no_line_begins_on_nothing(self):
+        self.assertEqual(self.judged(FakeWhose(), [0.1] * 24), ([], []))
+
+    def test_an_error_in_the_detector_costs_only_the_label(self):
+        for broken in ("heard", "begin", "label", "restart"):
+            whose = FakeWhose()
+            setattr(whose, broken, lambda *a, **k: 1 / 0)
+            self.ear.running, self.procs = True, []
+            over, lines = self.judged(whose, [0.9] * 8 + [0.1] * 8)
+            self.assertEqual((over, lines), ([], [None]), broken)
+            self.assertIsNone(self.ear.whose, broken)
+
+    def test_an_error_in_who_is_told_costs_nothing(self):
+        whose = FakeWhose(sure_after=5)
+
+        def listener(utterance):
+            raise RuntimeError("ui gone")
+        self.ear.__class__ = type("Loud", (type(self.ear),), {
+            "on_over_him": property(lambda ear: listener, lambda ear, value: None)})
+        over, lines = self.judged(whose, [0.9] * 8 + [0.1] * 8)
+        self.assertEqual(lines, ["tudor"])
 
     def test_two_channels_are_read_whole(self):
         self.run_ear()

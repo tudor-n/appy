@@ -12,6 +12,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 from claude_server import serve
 
@@ -101,8 +102,9 @@ class HookTests(unittest.TestCase):
     def test_bad_input_still_exits_0(self):
         for argv in (["event"], ["statusline", "--port", "x"], [], ["nonsense"]):
             out = Stdout()
-            self.assertEqual(self.mod.main(argv, stdin=Stdin(b"{not json"), stdout=out,
-                                           stderr=Stdout()), 0)
+            with mock.patch.dict(os.environ, APPY_CLAUDE_PORT=str(free_port())):  # never the real one
+                self.assertEqual(self.mod.main(argv, stdin=Stdin(b"{not json"), stdout=out,
+                                               stderr=Stdout()), 0)
 
     def test_statusline_prints_with_appy_down(self):
         out = Stdout()

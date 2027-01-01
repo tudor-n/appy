@@ -785,9 +785,10 @@ class ThreadTests(Bench):
         printer = mock.Mock()
         printer.summary.return_value = {"state": "printing", "file": "a", "job": "7", "percent": 3}
         printer.detail.return_value = {"plate": 2}
-        models = bambu_model.from_env({}, printer)
-        self.assertEqual(models.job(), {"state": "printing", "file": "a", "job": "7", "plate": 2})
-        self.assertIsNone(bambu_model.from_env({}, None).job())
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bambu_model, "CACHE", Path(tmp)):  # not his
+            models = bambu_model.from_env({}, printer)
+            self.assertEqual(models.job(), {"state": "printing", "file": "a", "job": "7", "plate": 2})
+            self.assertIsNone(bambu_model.from_env({}, None).job())
 
 
 if __name__ == "__main__":

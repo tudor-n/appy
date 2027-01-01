@@ -9,7 +9,9 @@ Events, each one real fact:
   it; only time at the desk counts), once per stretch, and not about a place another event
   already had today;
 - a notable app just opened (NOTABLE, or APPY_SCREEN_APPS) and in front now;
-- back on a Claude Code project after AWAY_DAYS (3) days away, once settled on it (5 min).
+- back on a Claude Code project after AWAY_DAYS (3) days away, once settled on it (5 min), unless
+  they've talked that day while he was on it (Tudor, 31 Dec: "why does he keep saying welcome
+  back").
 The `screen` opener: what he's on now, for how long (or today's total, when that's the bigger
 fact), from 10 min to an hour in it (past that the place is the stretch line's, which then comes
 half an hour after the opener at the least), not about a place an event already had today.
@@ -107,7 +109,7 @@ class ScreenWatch:
                 or place != f"Claude Code on {project}" or mark in self._said:
             return None
         key = f"screen-back:{day}:{project}"
-        if not self._fresh(key):
+        if not self._fresh(key) or not self._fresh(f"screen-talked:{day}:{project}"):
             return None
         if (day, project) not in self._away:  # it reads files: once per project a day
             self._away[(day, project)] = self.activity.days_away(project)
@@ -140,6 +142,14 @@ class ScreenWatch:
             return None
         return ScreenEvent("stretch", place, f"he's been in {place} for {span(seconds)} straight",
                            (key,), (mark,))
+
+    def talked(self) -> None:
+        """A turn of his: no "welcome back" that day to the project he's on now."""
+        with self._lock:
+            project = ((self.activity.on_screen() or {}).get("current") or {}).get("project")
+            key = f"screen-talked:{self._today().isoformat()}:{project}"
+            if project and self._fresh(key):  # it's saved: once a day
+                self._use(key)
 
     def told(self, ev: ScreenEvent | None) -> None:
         """A screen event line was said."""

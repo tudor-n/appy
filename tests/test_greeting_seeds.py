@@ -118,14 +118,14 @@ class SourceTests(unittest.TestCase):
         self.assertGreater(journal.weight, seeds[0].weight)  # progress before open to-dos
 
     def test_his_private_life_is_never_small_talk(self):
-        found = gs.memory_seeds({"core": "- Tudor's girlfriend, Maria, has been with him for two years.\n"
-                                         "- Maria likes sushi.\n- He drives a W124.\n- His father had surgery.",
-                                 "index": "maria | Maria | birthday ideas | 2026\ncar | Car | a W124 | 2026"})
+        found = gs.memory_seeds({"core": "- Tudor's girlfriend, Zelda, is learning the harp.\n"
+                                         "- Zelda likes sushi.\n- He drives a W124.\n- His uncle had surgery.",
+                                 "index": "zelda | Zelda | birthday ideas | 2026\ncar | Car | a W124 | 2026"})
         self.assertEqual([s.key for s in found], ["memory:he drives a w124.", "note:car"])
 
     def test_whoever_he_loves_is_private_on_every_line(self):
-        for line in ("Maria is Tudor's girlfriend.", "Girlfriend: Maria", "His girlfriend's name is Maria"):
-            found = gs.memory_seeds({"core": f"- {line}\n- maria likes sushi.\n- He drives a W124.", "index": ""})
+        for line in ("Zelda is Tudor's girlfriend.", "Girlfriend: Zelda", "His girlfriend's name is Zelda"):
+            found = gs.memory_seeds({"core": f"- {line}\n- zelda likes sushi.\n- He drives a W124.", "index": ""})
             self.assertEqual([s.key for s in found], ["memory:he drives a w124."], line)
         found = gs.memory_seeds({"core": "- He is in love.\n- Went to the hospital.\n- His grandpa passed away.", "index": ""})
         self.assertEqual(found, [])
@@ -188,10 +188,10 @@ class PickTests(unittest.TestCase):
         self.assertIn(self.seeds(static(A, B)).pick(), (A.text, B.text))
 
     def test_the_state_file_keeps_no_text(self):
-        secret = gs.Seed("memory:tudor's girlfriend maria", "Maria, 2.5 years", 1)
+        secret = gs.Seed("memory:tudor's girlfriend zelda", "Zelda, the harp", 1)
         self.seeds(static(secret)).pick()
         saved = self.state.read_text()
-        self.assertNotIn("maria", saved.lower())
+        self.assertNotIn("zelda", saved.lower())
         self.assertEqual(len(json.loads(saved)), 1)
         self.assertEqual([p.name for p in self.dir.iterdir()], ["greeting_seeds.json"])  # no temp left
 

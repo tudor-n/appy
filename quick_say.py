@@ -105,6 +105,11 @@ def line(name: str, arguments: str, result: str, said: str, mode: str,
 _WORKED = re.compile(
     r"\b(?:i(?:'ve| have)|it(?:'s| is)|that(?:'s| is)|they(?:'re| are)|the\s+\w+(?:'s|\s+is|\s+are))\s+(?:\w+\s+)?"
     r"(?:already\s+)?(?:on|off|sent|done|there|open|closed|playing|added|saved|gone|set|filed|updated|removed|deleted|up)\b"
+    r"|\b(?:\w+(?:'s|\s+is|\s+are)\s+(?:now\s+|already\s+)?(?:on|off|set|added|sent|saved|gone|updated)|reminder\s+set"
+    r"|i\s+(?:just\s+|already\s+)?(?:turned|switched|added|sent|set|saved|deleted|removed|filed|updated|opened"
+    r"|closed|paused|queued)\s+(?:it|that|this|them|the\s+\w+)(?:\s+(?:on|off|up|down))?)"
+    r"(?=\s*(?:[,.!;]|$|now\b|sir\b|boss\b|for\b|to\b))"
+    r"|^\W*(?:turning|switching|adding|sending|opening|closing|setting)\s+(?:it|that|them|the\s+\w+)\s+(?:\w+\s+)?now\b"
     r"|^\W*(?:done|sent|added|removed|deleted|updated|noted|closed|opened|saved|filed|playing|queued|opening|skipped)\b", re.I)
 _ADMITS = re.compile(
     r"n't\b|\bnot\b|\bcannot\b|\bno\b|\bnothing\b|\bfail|\bsorry\b|\bunable\b|\bwrong\b|\berror\b|\bproblem\b"

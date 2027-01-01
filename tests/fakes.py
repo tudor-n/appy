@@ -3,6 +3,8 @@ import contextlib
 import io
 from types import SimpleNamespace
 
+import numpy as np
+
 
 def capture_stdout(case) -> io.StringIO:
     """What `case` prints ([music] lines and the like) goes to the returned buffer until the
@@ -81,6 +83,9 @@ class FakeUi:
     def response(self, text: str, expression: str = "neutral"):
         self.events.append(("response", text, expression))
 
+    def response_cut(self, text: str, bubbles: int):
+        self.events.append(("response_cut", text, bubbles))
+
     def context(self, tokens: int, limit: int):
         self.contexts.append((tokens, limit))
 
@@ -93,7 +98,7 @@ class RecordingLogger:
 
     def __getattr__(self, name: str):
         if name in ("start", "user", "assistant", "tool_call", "tool_result", "compaction", "turn_error",
-                    "forced_cut_off", "written_call", "claim", "end"):
+                    "forced_cut_off", "written_call", "claim", "cut_off", "end"):
             return lambda **kwargs: self.events.append((name, kwargs))
         raise AttributeError(name)
 
@@ -312,3 +317,56 @@ class FakeActivity:
         return {"date": self.day, "apps": dict(self.totals["apps"]),
                 "projects": dict(self.totals["projects"]), "switches": self.switches,
                 "opened": {}}
+
+
+class FakeStream:
+    """A sound card that takes everything at once and keeps it; `when(n, do)`: call `do` (on the
+    speaker's own thread) as soon as it has been given `n` samples in all."""
+    latency = 0.0
+    write_available = 0
+
+    def __init__(self):
+        self.writes: list[np.ndarray] = []
+        self.total = 0
+        self._when: list[tuple] = []
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+    def when(self, samples: int, do) -> None:
+        self._when.append((samples, do))
+
+    def write(self, samples) -> None:
+        self.writes.append(np.array(samples))
+        self.total += len(samples)
+        for item in [w for w in self._when if self.total >= w[0]]:
+            self._when.remove(item)
+            item[1]()
+
+    def sound(self):
+        return np.concatenate(self.writes)
+
+
+class FakeKokoro:
+    """A voice that takes 1000 samples a word."""
+
+    def __init__(self):
+        self.made: list[str] = []
+        self.before = None
+
+    def audio(self, text: str):
+        n = 1000 * len(text.split())
+        return (0.5 + 0.4 * np.sin(np.arange(n) / 7)).astype(np.float32)
+
+    def create(self, text, **kwargs):
+        if self.before:
+            self.before(text)
+        self.made.append(text)
+        return self.audio(text), 24000
+
+
+def make_speaker(stream, kokoro=None, **kwargs):
+    """The real voice.Speaker, with its threads, on made-up hardware."""
+    from voice import Speaker
+    return Speaker(kokoro=kokoro or FakeKokoro(), open_stream=lambda: stream, **kwargs)

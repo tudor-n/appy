@@ -268,6 +268,11 @@ class UiBridge:
     def response(self, text: str, expression: str = "neutral"):
         self.emit({"type": "response", "text": text, "expression": expression})
 
+    def response_cut(self, text: str, bubbles: int):
+        """He was cut off: his last `bubbles` bubbles become one with `text`, what was heard of them
+        (none when that's nothing)."""
+        self.emit({"type": "response_cut", "text": text, "bubbles": bubbles})
+
     def context(self, tokens: int, limit: int):
         """How full the conversation is: `tokens` leaves out the fixed system prompt and
         tool schemas, and `limit` is the room it has before it's compacted automatically

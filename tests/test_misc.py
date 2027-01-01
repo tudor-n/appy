@@ -1,10 +1,12 @@
+import contextlib
 import datetime
+import io
 import json
-import time
 import unittest
 from unittest import mock
 
 import tools
+from clocks import since_boot
 from status import SpeechActivity, StatusTracker
 
 
@@ -137,6 +139,24 @@ class StatusTrackerTests(unittest.TestCase):
         t.set_audio("silent")
         self.assertEqual(self.sent, ["speaking"])
 
+    def test_a_voice_while_he_talks_with_the_ear_open_keeps_him_talking(self):
+        # live, 31 Dec: the ear heard Appy himself, and his mouth stopped mid-sentence
+        t = self.tracker
+        self.assertTrue(t.heard_speech(over_him=True))  # thinking up an answer: that's Tudor
+        t.begin_turn(queued=False)
+        t.set_audio("playing")
+        self.assertFalse(t.heard_speech(over_him=True))
+        t.set_audio("silent")
+        t.set_phase("idle")
+        self.assertEqual(self.sent, ["thinking", "speaking", "thinking", "idle"])
+        self.assertTrue(t.heard_speech())
+
+    def test_only_a_voice_that_counts_wakes_the_overlay(self):
+        import inspect
+        import main
+        self.assertIn("if status.heard_speech(over_him=ear.left_open):\n            ui.wake()",
+                      inspect.getsource(main.main))
+
     def test_discarded_speech_resends_the_real_state(self):
         t = self.tracker
         t.heard_speech()
@@ -221,7 +241,7 @@ FAKE_OPEN_METEO = {
 class WeatherToolTests(unittest.TestCase):
     def setUp(self):
         self._cache = dict(tools._weather_cache)
-        tools._weather_cache.update(data=FAKE_OPEN_METEO, ts=time.monotonic())
+        tools._weather_cache.update(data=FAKE_OPEN_METEO, ts=since_boot())
 
     def tearDown(self):
         tools._weather_cache.clear()
@@ -272,7 +292,7 @@ class WeatherClockTests(unittest.TestCase):
             def now(cls, tz=None):
                 return local.astimezone(tz) if tz else local.replace(tzinfo=None)
 
-        with mock.patch.dict(tools._weather_cache, data=self.data(**data), ts=time.monotonic()), \
+        with mock.patch.dict(tools._weather_cache, data=self.data(**data), ts=since_boot()), \
                 mock.patch.object(datetime, "datetime", Clock):
             return json.loads(tools.get_weather())
 
@@ -495,6 +515,10 @@ class MusicForcedCallTests(unittest.TestCase):
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(self.forced(text), expected)
+        # his own words again, please: it looped the song and said "It's on loop."
+        for text in ("repeat that", "Appy, can you repeat that?", "could you repeat that please", "can you repeat it?"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.forced(text))
         tools.set_dj(StateDJ("closed"))
         for text in cases:
             with self.subTest(closed=text):
@@ -1050,6 +1074,58 @@ class DislikeForcedCallTests(unittest.TestCase):
         names = {s["function"]["name"] for s in tools.TOOL_SCHEMAS}
         self.assertIn("music_dislike", names)
         self.assertIn("music_dislike", tools.TOOL_MAP)
+
+
+class RunTurnsTests(unittest.TestCase):
+    """main.run_turns: one failing turn isn't the end of him."""
+
+    def run_them(self, *turns, recover=lambda: None):
+        import main
+        left = list(turns)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            main.run_turns(lambda: left.pop(0)(), recover)
+        return left, out.getvalue()
+
+    def test_he_carries_on_after_an_error(self):
+        recovered = []
+        left, out = self.run_them(lambda: None, lambda: 1 / 0, lambda: None, lambda: "quit", lambda: self.fail(),
+                                  recover=lambda: recovered.append(1))
+        self.assertEqual((len(left), recovered), (1, [1]))
+        self.assertIn("ZeroDivisionError", out)
+        self.assertIn("test_misc.py", out)  # the traceback: where it was
+
+    def test_so_does_he_when_putting_it_right_fails(self):
+        left, out = self.run_them(lambda: 1 / 0, lambda: "quit", recover=lambda: [][1])
+        self.assertIn("IndexError", out)
+        self.assertEqual(left, [])
+
+    def test_quitting_and_ctrl_c_end_him(self):
+        def ctrl_c():
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_them(ctrl_c, lambda: self.fail())
+
+    def test_every_step_is_tried(self):
+        import main
+        done = []
+        with contextlib.redirect_stderr(io.StringIO()):
+            main.each(lambda: done.append(1), lambda: 1 / 0, lambda: done.append(2))
+        self.assertEqual(done, [1, 2])
+
+    def test_what_a_failed_turn_leaves_is_put_right(self):
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("run_turns(one_turn, recover)", src)
+        recover = src[src.index("def recover():"):src.index("def one_turn():")]
+        for step in ("speaker.wait", "ear.resume(", "robots.turn_done", "over_him.release_user",
+                     "over_him.turn_over", 'status.set_phase("idle")', "not_said("):
+            self.assertIn(step, recover)
+        turn = src[src.index("def one_turn():"):src.index("run_turns(one_turn, recover)")]
+        # told once: an alarm that was said, and then something failed, isn't due again
+        self.assertLess(turn.index('in_turn["owes"] = None'), turn.index("alarms.result(said and"))
 
 
 if __name__ == "__main__":

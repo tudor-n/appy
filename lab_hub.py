@@ -43,6 +43,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Callable
 
+from talked_over import cut_bubbles
+
 CHAT_LINES = 6          # Appy's chat bubble on the board shows the last few lines
 TEXT_MAX = 400          # a line longer than this is cut
 REFRESH_S = 5.0         # the default for a source; the slow ones ask for more
@@ -117,6 +119,8 @@ class UiFeed:
             self.seq += 1
             self._items.append((self.seq, payload))
             kind = payload["type"]
+            if kind == "response_cut":
+                cut_bubbles(self._history, lambda m: m["type"] == "response", payload["text"], payload["bubbles"])
             if kind in CHAT_KINDS and not (kind == "transcript" and payload.get("is_final") is False):
                 # stamped, so a board that loads later shows each bubble's own time
                 self._history.append({**payload, "_at": time.strftime("%H:%M"), "_ts": time.time()})
@@ -270,6 +274,10 @@ class LabHub:
             self._line("you", payload.get("text"))
         elif kind == "response":
             self._line("appy", payload.get("text"))
+        elif kind == "response_cut":
+            with self._cond:
+                cut_bubbles(self._lines, lambda e: e["who"] == "appy", _cut(payload["text"]), payload["bubbles"])
+                self._changed()
         elif kind == "desk_committed":
             # a tick, an add, an undo: the TO DO and PROJECTS cards are read again right away
             for src in self._sources:

@@ -45,6 +45,14 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(len({e["id"] for e in doc["chat"]}), 2)
         self.assertEqual((doc["format"], doc["ready"], doc["bye"]), (1, False, False))
 
+    def test_what_he_was_cut_off_in(self):
+        h = make()
+        says(h, "weather?", "It is sunny and dry.")
+        h.on_ui({"type": "response_cut", "text": "It is", "bubbles": 1})
+        self.assertEqual([e["text"] for e in h.export()["chat"]], ["weather?", "It is"])
+        h.on_ui({"type": "response_cut", "text": "", "bubbles": 1})
+        self.assertEqual([e["text"] for e in h.export()["chat"]], ["weather?"])
+
     def test_long_non_ascii_chat_fits_and_keeps_the_newest(self):
         h = make()
         for i in range(45):

@@ -41,13 +41,6 @@ class HearingWorkaroundTests(unittest.TestCase):
         with self.env("1"):
             self.assertFalse(hearing_workaround.strict_music("text", FakeRiff(True)))
 
-    def test_rules_off_while_cancelling(self):
-        with self.env("1"), mock.patch.object(hearing_workaround, "cancelling", lambda: True):
-            self.assertFalse(hearing_workaround.enabled())
-            self.assertEqual(hearing_workaround.judge("voice", FakeRiff(True), "skip", None), "ok")
-            self.assertIsNone(hearing_workaround.utterance_cap(FakeRiff(True)))
-            self.assertFalse(hearing_workaround.strict_music("voice", FakeRiff(True)))
-
 
 if __name__ == "__main__":
     unittest.main()
@@ -95,6 +88,22 @@ class NameWhileMusicTests(unittest.TestCase):
             self.assertEqual(self.judge("yes", after_reply=-0.5), "follow_up")  # right as he stopped
             self.assertEqual(self.judge("yes", after_reply=hearing_workaround.FOLLOW_UP_S + 1), "drop")
             self.assertEqual(self.judge("Appy, yes", after_reply=3.0), "ok")
+
+    def test_no_name_needed_while_the_board_cancels_the_music(self):
+        # live, 31 Dec: with the cancelling on, a song never started the ear
+        def judge(source, cancelling):
+            return hearing_workaround.judge(source, FakeRiff(True), "skip this one", None,
+                                            cancelling=cancelling)
+        with self.env(APPY_MIC_HEARS_MUSIC="1"):
+            self.assertEqual(judge("voice", True), "ok")
+            self.assertEqual(judge("voice", False), "drop")  # its first 25 s, or the board is gone
+        with self.env(APPY_MIC_HEARS_MUSIC="1", APPY_MUSIC_NEEDS_NAME="1"):
+            self.assertEqual(judge("voice", True), "drop")
+
+    def test_only_his_own_ear_is_cancelled(self):  # Dummy's mic hears the song as ever
+        import inspect
+        import main
+        self.assertIn('cancelling=source == "voice" and echo_cancel.active()', inspect.getsource(main.main))
 
     def test_only_spoken_turns_while_music_plays_with_the_flag(self):
         with self.env(APPY_MIC_HEARS_MUSIC="1"):

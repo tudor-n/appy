@@ -487,6 +487,10 @@ class Robots:
             self.stop(r.stop, at if began is None else began)
         return r
 
+    def peek(self, text: str, source: str, at: float | None = None, began: float | None = None) -> Route:
+        """Who a line is for, asked ahead of its turn: nothing is noted, and nobody is stopped."""
+        return self.router.peek(text, source, at, began)
+
     def hears_appy(self) -> bool:
         """Whether Dummy's mic is hearing Appy talk right now (or just did): what it brings then
         isn't Tudor."""

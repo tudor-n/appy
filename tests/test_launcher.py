@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -200,6 +201,30 @@ class LauncherUpdateTests(unittest.TestCase):
         # The follow-ups still see everything the update brought in
         self.assertTrue(any(c.startswith("cargo build") for c in self.tool_calls()))
 
+
+    @unittest.skipIf(shutil.which("flock") is None, "flock not installed")
+    def test_a_second_start_before_the_first_has_its_ports_is_refused(self):
+        # the ports open some seconds in: until then a second start got a second Appy, without an
+        # overlay, on the same mic, and it stopped the first one's music player
+        started = self.tmp / "started"
+        self.write(self.app, ".venv/bin/python", f"#!/bin/sh\necho x >> '{started}'\nexec sleep 3\n", executable=True)
+        self.write(self.app, "appy-ui/target/release/appy-ui", "#!/bin/sh\nexec sleep 3\n", executable=True)
+        self.write(self.app, ".env", "")
+        self.write(self.tmp, "path/ss", "#!/bin/sh\n", executable=True)  # nobody has the ports yet
+        env = dict(os.environ, XDG_CACHE_HOME=str(self.tmp / "cache"), PATH=f"{self.tmp / 'path'}:{os.environ['PATH']}")
+        cmd = [str(self.app / "bin" / "appy"), "--no-build", "--no-update"]
+        first = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            while not started.exists() and first.poll() is None:
+                time.sleep(0.02)
+            second = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+        finally:
+            first.communicate(timeout=30)
+        self.assertEqual(second.returncode, 1, second.stdout)
+        self.assertIn("already", second.stderr)
+        self.assertEqual(started.read_text(), "x\n")
+        third = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)  # it's free again
+        self.assertEqual(third.returncode, 0, third.stderr)
 
     def test_spotify_login_runs_the_login_script(self):
         # A stand-in venv python that records what it was asked to run

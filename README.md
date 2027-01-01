@@ -314,27 +314,49 @@ array), else a Bluetooth mic, else the system default. Unplug the one in use and
 next; plug the ReSpeaker (or `MIC_DEVICE`) back in and he returns to it. A mic that's plugged in but
 sends nothing for 5 s is opened again. If Whisper fails three times in a row, Appy counts as not
 hearing until it works again, so Dummy's own mic takes over. The ReSpeaker records two
-channels that carry different audio, so Whisper gets one of them: `MIC_CHANNEL`, 0 (default) or 1.
+channels that carry different audio, so Whisper gets one of them: `MIC_CHANNEL`, 1
+(right, the default: it keeps your words much better over music) or 0.
 
-**Talking over him** (`APPY_ECHO_CANCEL`, for when the Pebble V3s arrive; not tried on real audio
-yet). The ReSpeaker can take out of what it hears only what it's given to play:
+**Talking over him** (`APPY_ECHO_CANCEL`). The ReSpeaker can take out of what it hears only what
+it's given to play, and only if it gets it before the speakers' sound reaches it:
 
 - `off` (default): nothing is cancelled, and Appy doesn't listen while he talks;
-- `copy`: the speakers stay on the PC, and the ReSpeaker gets a silent copy of what they play
-  (`APPY_ECHO_LATENCY_MS`, default 20, is how far the copy runs behind);
+- `copy`: the speakers stay on the PC, by cable (not Bluetooth: its delay changes). Everything plays
+  into an output called `appy_speakers`, which feeds the ReSpeaker (`APPY_ECHO_LATENCY_MS`, default
+  20) and, 20 ms later, the speakers. They play in mono, as the board has one channel to compare
+  with; `APPY_ECHO_STEREO=1` keeps stereo and cancels less. Pick other speakers in the system
+  settings and Appy moves over to them;
 - `board`: the speakers are on the ReSpeaker's own jack, which is made the default output (16 kHz
-  sound only).
+  sound only; not tried yet).
 
-While it works, Appy keeps listening as he talks and the music workaround is off. A line that only
-repeats what he's saying is dropped, and a "stop" among his words still goes out. He doesn't fall
-silent when you talk over him: he takes your line next. If the ReSpeaker or the copy goes, or the
-ReSpeaker's output is muted (Appy doesn't unmute it), the usual rules come back by themselves; the
-log's `[echo]` lines say which it is.
+It starts working 25 s after a start or a change of speakers. Then Appy keeps listening as he talks.
+A line that only repeats what he's saying is dropped, and so is one that by its sound is only what the
+speakers play, whatever Whisper made of it (`whose.py` compares the mic with a recording of what's
+played; `APPY_WHOSE=0` turns that off). When the sound can't say, the words decide. A "stop" among his
+words still goes out, whatever it sounds like.
+
+Talk over him and he falls silent (`talked_over.py`), once the ear is sure it's you:
+
+- something for him: the rest of his reply is dropped, and he answers that instead. He knows how far he
+  got, and a reminder or printer news he hadn't got out yet comes again;
+- only "stop", "shh", "that's enough" or the like: he's quiet, and the music plays on. Say it again to
+  stop the music. The robots stop at the first one, as always. "Be quiet" and "shut up" also mean no
+  remarks for an hour, and news he was hushed in waits five minutes. "Never mind" right after you've
+  talked over him takes that line back too;
+- noise, a lyric, or a line for a robot: he goes on from where he was. So he does when nothing comes of
+  it within 4 s.
+
+`APPY_FALL_SILENT=0` turns it off: he finishes first, and takes your line next. You don't need
+to say his name over music then, except in those first 25 s (`APPY_MUSIC_NEEDS_NAME=1` keeps that rule). If the ReSpeaker goes, or its output is muted (Appy doesn't unmute it), it all goes
+back by itself; the log's `[echo]` lines say how it is. Meanwhile the ReSpeaker also gets a setting that
+lets more of your voice through while the speakers play (`APPY_ECHO_TWO_VOICES`, default 13, `off`
+leaves it alone; USB access as for the ring, below). It isn't saved on the board, and quitting puts the
+old value back; after a hard kill it stays until the ReSpeaker is unplugged. `dev/echo_test.py` shows what Whisper hears
+over a song with and without it.
 
 Quitting undoes it. If Appy is killed hard, in `board` mode the ReSpeaker stays the default output
-(`pactl set-default-sink <your speakers>` puts it back), and in `copy` mode the copy stays until
-Appy next starts with `copy`, or `pactl unload-module <id>` (the id: `pactl list modules short`, the
-line with `appy-echo`).
+(`pactl set-default-sink <your speakers>` puts it back), and in `copy` mode sound keeps going through
+`appy_speakers` until Appy next starts (with any setting), or you log in again.
 
 **The ring.** The ReSpeaker's 12 LEDs stay dim white while Appy runs, and the 3 towards whoever is
 talking are bright. He leaves the ring dim when he quits. Appy saves nothing on the board; the solid
@@ -756,7 +778,7 @@ apps.
   editors, Dummy's app; `APPY_SCREEN_APPS=KiCad,FreeCAD` sets the list, with the names Appy gives
   the apps: its own friendly names in `activity.py`, else the app's menu name;
   `APPY_SCREEN_APPS=none` turns these lines off), and coming
-  back to a Claude Code project after 3+ days away (once he's been on it 5 min). And a `screen`
+  back to a Claude Code project after 3+ days away (once he's been on it 5 min, and only if they haven't talked while he was on it that day). And a `screen`
   opener that takes its turn with the other kinds: what he's on and for how long, or today's
   total for it. Only while the cameras have him settled at the desk, banter only, each thing at
   most once a day (remembered with the greeting seeds, so a restart doesn't repeat it), never on

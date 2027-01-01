@@ -39,8 +39,10 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable
+
+from clocks import asleep
 
 ROOM = ("desk", "workbench", "corner", "doorway")
 SPOTS = ("desk", "workbench", "corner")  # the places a remark can be about
@@ -123,7 +125,9 @@ def is_accept(text: str) -> bool:
 
 
 # He's had enough: nothing unasked but a break or a real event for HUSH_S
+MUSIC_NEWS_S = 1800.0  # music that stopped longer ago than this isn't remarked on
 HUSH_S = 3600.0
+SLEPT_S = 600.0  # the laptop slept this long: he's been away from it
 BACK_FRESH_S = 120.0  # at the desk longer than this, "back at the desk" is old news
 _HUSH = re.compile(r"\b(shut up|be quiet|stop (talking|bothering me|bugging me|nagging)|leave me alone"
                    r"|quit (talking|nagging|bugging me)|you'?re (being )?annoying|you talk too much"
@@ -236,6 +240,7 @@ class Remarks:
         self._screen_err: str | None = None     # the last failure reading it (logged once)
         self._on_result = on_result  # told what became of each due line, and the line
         self._lock = threading.Lock()
+        self._slept = asleep()                 # how long the laptop had slept at the last tick
         self._place: str | None = None
         self._since = 0.0
         self._arriving = True                  # the next place to settle is where he arrived
@@ -262,15 +267,24 @@ class Remarks:
         self._music_on = False
         self._music_stopped_at: float | None = None
         self._late_done: set[str] = set()       # this night's "late" lines: "21", "00"
+        self._kept: tuple | None = None         # where those are saved (remember)
         self._late_wait: dict[str, tuple[float, float]] = {}  # slot: (first seen, its delay)
         self._devices_on: list[str] = []        # Dummy, the USB ports: which are on
         self._devices_since: float | None = None
         self._devices_told = False              # said for this stretch of them being on
         self._bench_at: float | None = None     # when he was last at the workbench
 
+    def remember(self, fresh: Callable[[str], bool], use: Callable[[str], None],
+                 night: Callable[[], str] = lambda: f"{datetime.now() - timedelta(hours=5):%Y-%m-%d}") -> None:
+        """Keep the "late" lines said across restarts (GreetingSeeds.is_fresh and use)."""
+        self._kept = (fresh, use, night)
+
     def tick(self, place: str) -> None:
         with self._lock:
             now = self._clock()
+            before, self._slept = self._slept, asleep()
+            if self._slept - before >= SLEPT_S:
+                self._woke(now)
             if self.screen is not None:  # a stretch only counts time at the desk (4.5 PR 5)
                 try:
                     self.screen.where(place, now)
@@ -309,6 +323,15 @@ class Remarks:
                       if due[0] == "back" else f"[presence] event due: {due[3]}"
                       if due[0] == "event" else f"[presence] {due[0]} due: {due[1]}")
             self._on_due(*due)
+
+    def _woke(self, now: float) -> None:
+        """The laptop slept for a while with him in the room: as if he comes in now. No "break after
+        an hour" with the night in between, and nothing about last night's music."""
+        self._room_since, self._on_break, self._arriving, self._since = None, False, True, now
+        self._forget_trip()
+        self._music_on, self._music_stopped_at = False, None
+        if self.openers is not None:
+            self.openers.left()
 
     def _trip(self, place: str, now: float) -> None:
         """He moved: keep track of the trip away from the desk."""
@@ -372,9 +395,12 @@ class Remarks:
         return None
 
     def _event_due(self, now: float, place: str, settled: bool = True) -> str | None:
-        if self._music_stopped_at is not None \
-                and now - self._music_stopped_at >= self._t.music_off_s:
-            return "music_stopped"
+        if self._music_stopped_at is not None:
+            quiet = now - self._music_stopped_at
+            if quiet > MUSIC_NEWS_S:
+                self._music_stopped_at = None  # hours of focus since: nothing to remark on
+            elif quiet >= self._t.music_off_s:
+                return "music_stopped"
         slot = self._late_slot()
         if slot is not None:
             jitter = self._t.late_jitter_s * (1.0 if slot == "21" else 2 / 3)
@@ -409,6 +435,10 @@ class Remarks:
         if 5 <= hour < 21:  # daytime (tick clears the night's marks)
             return None
         slot = "00" if hour < 5 else "21"
+        if self._kept is not None and slot not in self._late_done:
+            fresh, _, night = self._kept
+            if not fresh(f"late:{night()}:{slot}"):  # said before a restart
+                self._late_done.add(slot)
         return None if slot in self._late_done else slot
 
     def _told(self, event: str | None) -> None:
@@ -419,6 +449,8 @@ class Remarks:
             slot = self._late_slot()
             if slot is not None:  # after midnight the evening's one is over too
                 self._late_done.update(("21", "00") if slot == "00" else ("21",))
+                if self._kept is not None:
+                    self._kept[1](f"late:{self._kept[2]()}:{slot}")
         elif event == "devices_idle":
             self._devices_told = True
         elif event == "screen" and self.screen is not None:
@@ -516,6 +548,11 @@ class Remarks:
         """A turn of his: the opener clock starts over, and he answered any line waiting."""
         if self.openers is not None:
             self.openers.his_turn()
+        if self.screen is not None:
+            try:
+                self.screen.talked()
+            except Exception as exc:
+                self._log(f"[presence] screen: {type(exc).__name__}: {exc}")
 
     def heard_speech(self, music: bool) -> None:
         """The ear heard speech (main.py's on_speech_start); `music`: music was playing."""

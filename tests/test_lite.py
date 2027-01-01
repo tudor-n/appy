@@ -38,6 +38,9 @@ class FakePrinter:
         return {"state": self.state, "job": "J1", "file": "gripper_v3", "percent": 100, "minutes_left": 0,
                 "layer": 1, "layers": 1, "error": None}
 
+    def status_json(self):
+        return json.dumps(self.summary())
+
     def schemas(self):
         return [{"type": "function", "function": {"name": "printer_status", "description": "",
                                                   "parameters": {"type": "object", "properties": {}}}}]
@@ -247,6 +250,8 @@ class ActiveTests(LiteCase):
                 self.type("go on")
                 self.run_for(1)
             self.assertEqual(self.client.calls[before].get("tool_choice") == "required", forced, name)
+        result = [m for m in self.client.calls[-1]["messages"] if m["role"] == "tool"][-1]["content"]
+        self.assertIn("gripper_v3", result)  # the real read, not an error the model papers over
 
     def test_a_question_back_about_his_own_weather_is_forced(self):
         self.role()

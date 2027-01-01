@@ -153,6 +153,47 @@ class NewsTests(unittest.TestCase):
         self.advance(1)
         self.assertEqual(len(self.queued), 2)
 
+    def test_the_tries_are_spaced_out_while_the_model_is_away(self):
+        self.prompt()
+        self.wait()
+        tried = 0
+        for _ in range(3600):  # half an hour
+            self.advance(0.5)
+            if len(self.queued) > tried:
+                tried += 1
+                self.assertTrue(self.news.recheck())  # main.py says it now...
+                self.news.result(False)  # ...and the model doesn't answer
+        self.assertTrue(3 <= tried <= 6, tried)
+
+    def test_talked_over_it_comes_again_and_hushed_five_minutes_later(self):
+        self.prompt()
+        self.wait()
+        self.advance(8)
+        self.news.recheck()
+        self.news.result(False, cut=True)
+        self.advance(1)
+        self.assertEqual(len(self.queued), 2)
+        self.news.recheck()
+        self.news.result(False, cut=True, hushed=True)
+        self.advance(290)
+        self.assertEqual(len(self.queued), 2)
+        self.advance(20)
+        self.assertEqual(len(self.queued), 3)
+
+    def test_what_a_hushed_hello_was_to_tell_waits_too(self):
+        self.prompt()
+        self.present = False
+        self.wait()
+        self.advance(10)
+        self.present = True
+        self.advance(1)
+        self.assertIn("appy-44", self.news.take_kept())
+        self.news.hello_result(False, hushed=True)
+        self.advance(290)
+        self.assertEqual(self.queued, [])
+        self.advance(20)
+        self.assertEqual(len(self.queued), 1)
+
     def test_waits_behind_his_turn(self):
         self.prompt()
         self.wait()
@@ -178,6 +219,33 @@ class NewsTests(unittest.TestCase):
         self.news.result(True)
         self.advance(claude_news.REPEAT_S * 2, step=10)
         self.assertEqual(len(self.queued), 2)
+
+    def test_a_repeat_held_for_hours_says_how_long(self):
+        # "since about ten minutes ago", said three hours later as he came back
+        self.prompt()
+        self.wait()
+        self.advance(8)
+        self.news.result(True)
+        self.present = False
+        self.advance(3 * 3600, step=30)
+        self.present = True
+        self.advance(claude_news.HELLO_WAIT_S + 10)
+        self.assertIn("about 3 h ago", self.queued[-1][1])
+        self.assertIn("about 3 h ago", self.news.recheck())
+
+    def test_a_finish_he_has_read_isnt_news_after_focus(self):
+        self.mode = "focus"
+        self.prompt()
+        self.advance(90, step=5)
+        self.ev("Stop")
+        self.advance(10)
+        self.looking = {"s1"}
+        self.advance(20)
+        self.looking = set()
+        self.advance(3600, step=30)
+        self.mode = "banter"
+        self.advance(20)
+        self.assertEqual(self.queued, [])
 
     def test_no_repeat_once_answered(self):
         self.prompt()

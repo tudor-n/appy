@@ -18,6 +18,8 @@ use crate::state::{FRAME_SECS, per_frame};
 /// Oldest entries are dropped beyond this many, to bound memory and layout cost.
 const MAX_ENTRIES: usize = 500;
 const LOG_WIDTH: i32 = 290;
+/// How many of Appy's bubbles can still be cut (a turn has at most one per tool round).
+const MAX_CUTTABLE: usize = 8;
 /// How tall the log grows while you're reading back through the history (it's as tall
 /// as the mascot column otherwise).
 const LOG_EXPANDED_HEIGHT: f64 = 440.0;
@@ -73,6 +75,8 @@ pub struct ChatLog {
     /// a desk Undo never take each other's changes.
     desk_undo_buttons: RefCell<Vec<Button>>,
     desk: RefCell<Option<OpenPill<DeskBurst>>>,
+    /// Appy's newest bubbles and their text, which `cut_bubbles` may still change.
+    replies: RefCell<Vec<(GtkBox, Label)>>,
 }
 
 impl ChatLog {
@@ -104,6 +108,7 @@ impl ChatLog {
             memory: RefCell::new(None),
             desk_undo_buttons: RefCell::new(Vec::new()),
             desk: RefCell::new(None),
+            replies: RefCell::new(Vec::new()),
         }
     }
 
@@ -138,6 +143,13 @@ impl ChatLog {
         bubble.append(&msg_label);
         bubble.append(&time_label);
         self.push(&bubble);
+        if !from_user {
+            let mut replies = self.replies.borrow_mut();
+            replies.push((bubble, msg_label));
+            if replies.len() > MAX_CUTTABLE {
+                replies.remove(0);
+            }
+        }
     }
 
     /// A note typed on the workbench tablet: a bubble on Appy's side headed "from the tablet",
@@ -360,6 +372,20 @@ impl ChatLog {
         label.add_css_class("status-pill-text");
         pill.append(&label);
         self.push(&pill);
+    }
+
+    /// He was cut off: his last `count` bubbles become one that says `text`, or none if it's empty.
+    pub fn cut_bubbles(&self, text: &str, count: usize) {
+        let mut replies = self.replies.borrow_mut();
+        let first = replies.len().saturating_sub(count);
+        for (i, (bubble, label)) in replies.split_off(first).into_iter().enumerate() {
+            if i == 0 && !text.is_empty() {
+                label.set_label(text);
+                replies.push((bubble, label));
+            } else if bubble.parent().as_ref() == Some(self.entries.upcast_ref()) {
+                self.entries.remove(&bubble);
+            }
+        }
     }
 
     fn push(&self, entry: &GtkBox) {

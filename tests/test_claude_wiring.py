@@ -431,8 +431,8 @@ class MainWiringTests(unittest.TestCase):
         self.assertIn("claude.tool_card()", src)
         self.assertIn("claude.hint(user_input)", src)  # old numbers: the turn's hint says so
         self.assertIn("claude_news.result(False)", src)
-        self.assertIn("claude_news.result(said)", src)
-        self.assertIn("claude_news.hello_result(said)", src)
+        self.assertIn("claude_news.result(said, ", src)
+        self.assertIn("claude_news.hello_result(said, ", src)
         self.assertIn("claude_news.hello_result(False)", src)
         self.assertIn("claude.show_hot_card()", src)
         self.assertIn("claude_news.recheck()", src)  # answered meanwhile: withdrawn

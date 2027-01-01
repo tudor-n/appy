@@ -34,6 +34,35 @@ NOT_ABOUT_IT = (
     "print this one", "he slaps the table", "what a day", "good tracking on the camera",
 )
 
+# Which song is on, asked in his whole message: the look-up is forced (live 31 Dec: the first got
+# neither a call nor the hint, and he named the song from minutes before)
+ASKED = (
+    "what's this song called?", "whats this song called", "What is this song called?", "appy, what's this song called?",
+    "wait, what's this song called?", "what was this song called again?", "what's that song called?",
+    "what's the song called", "what's the name of this song?", "name of this song?", "song name?", "what's the song name?",
+    "what's the title of this track?", "what song is this, appy?", "which song is this?", "what song is it?",
+    "what song is that?", "what song is on right now?", "which song is playing?", "what track is this?",
+    "what music is this?", "what's the current song?", "current song?", "what's the song that's playing?",
+    "do you know what song this is?", "can you tell me what this song is called?", "tell me what's playing",
+    "any idea what song this is?", "what's currently playing?", "what's playing on spotify?", "what are you playing?",
+    "what am I listening to?", "no, the one playing right now", "I mean the song that's playing",
+    "what was the previous song called?", "what was the song before this one?",
+)
+# Asked in words that could be about something else, or answered in short: the hint
+POINTED = (
+    "the current one", "no, the current one", "I mean the current one", "this one", "the one that's on",
+    "what about now?", "and this one?", "what's it called?", "what's this one called?", "cool song, what's it called?",
+    "who's this song by?", "who's the artist?", "who is singing this?", "what band is this?",
+    "what album is this from?", "what song did you put on?", "is this the same song?", "is this still Old Harbour?",
+    "I like it a lot, by the way, what song is this?",
+)
+NOT_ASKED = (
+    "what's playing at the cinema?", "what are you playing at?", "name of the song from Frozen?", "what's on today?",
+    "what's that song called from the film?", "what's the name of this project?", "what's the title of the book?",
+    "what's the current draw?", "the current project", "the one that's on the bench", "now", "now turn on the lamp",
+    "what's it called when a bearing seizes?", "who's playing tonight?", "what's this one for?", "what now?",
+)
+
 
 class SongNoteCase(unittest.TestCase):
     def setUp(self):
@@ -87,6 +116,32 @@ class SongNoteTests(SongNoteCase):
         self.assertEqual(tools.song_note("that's my jam"), "")
         tools.set_dj(None)
         self.assertEqual(tools.song_note("that's my jam"), "")
+
+    def test_asking_which_song_is_on_looks_it_up(self):
+        for text in ASKED:
+            with self.subTest(text):
+                self.assertEqual(tools.forced_call(text, frozenset({"play_music"}), last_reply="Playing Old Harbour."),
+                                 ForcedCall("music_control", {"action": "now_playing"}))
+
+    def test_a_short_answer_or_a_looser_question_gets_the_song(self):
+        for text in POINTED:
+            with self.subTest(text):
+                force = tools.forced_call(text, frozenset({"play_music"}), last_reply="It's Old Harbour by The Lanterns.")
+                self.assertIsNone(force)
+                self.assertIn("Paper Comets by Mira Vale", tools.song_note(text, force))
+
+    def test_a_question_about_something_else_isnt_about_the_song(self):
+        for text in NOT_ASKED:
+            with self.subTest(text):
+                force = tools.forced_call(text, frozenset({"play_music"}))
+                self.assertNotIn(force and force.name, tools.MUSIC_CALLS)
+                self.assertEqual(tools.song_note(text, force), "")
+
+    def test_asked_with_nothing_on_it_says_so(self):
+        self.own.now, self.spotify.now = None, None
+        self.assertIn("nothing is", tools.song_note("the current one"))
+        tools.set_dj(DJ(FakeRiff(now=NOW, status="Paused"), None, sleep=lambda s: None))
+        self.assertIn("paused, looked up for you (Tudor didn't say it): Paper Comets", tools.song_note("the current one"))
 
     def test_paused_is_nothing(self):
         tools.set_dj(DJ(FakeRiff(now=NOW, status="Paused"), None, sleep=lambda s: None))

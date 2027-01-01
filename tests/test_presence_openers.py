@@ -222,7 +222,7 @@ class ScreenAfternoonTests(unittest.TestCase):
             def kinds(self):
                 return ["moment", "idea"]
 
-            def pick(self, kind):
+            def pick(self, kind, *_):
                 return Topic(f"{kind}:{t[0]}", kind, f"the {kind} thing")
 
             def render(self, topic):
@@ -290,8 +290,9 @@ class ScreenAfternoonTests(unittest.TestCase):
             lines, switches = self.run_afternoon(seed, lambda what: True)
             got = self.proactive(lines)
             screen = [what for _, what, _ in got if what.startswith("screen")]
-            for what in ("screen:opened:Bambu Studio", "screen:back:Claude Code on fifi"):
-                self.assertEqual(screen.count(what), 1, (seed, got))
+            self.assertEqual(screen.count("screen:opened:Bambu Studio"), 1, (seed, got))
+            # he answers the break line 40 s after he opens fifi: no "welcome back" minutes later
+            self.assertEqual(screen.count("screen:back:Claude Code on fifi"), 0, (seed, got))
             # the stretch line still comes when an opener had appy first, half an hour after it
             # at the least (review: the opener said "for the last 50 min", then the 90-min
             # line came minutes later), and nothing about a place after its event line
