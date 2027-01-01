@@ -235,7 +235,7 @@ def cost(tallies) -> float:
     for t in tallies:
         total += COST["missed"] * t["missed"] + COST["false"] * sum(t["false"].values()) + COST["seconds"] * sum(t["took"])
         for (who, label), n in t["lines"].items():
-            if label in ("appy", "speakers"):
+            if label in ("appy", "speakers", "appy?"):
                 total += COST["lost"] * n * (who == "tudor")
             else:
                 total += COST["through"] * n * (who in ("appy", "nobody"))
@@ -256,16 +256,16 @@ def show(rounds: dict[str, dict], found: bool) -> None:
         false = ", ".join(f"{who} {t['false'][who]} ({t['false'][who] / s * 60:.1f})" for who, s in t["seconds"].items() if s)
         more = f"   [{t['unfound']} voice(s) not found]" if t.get("unfound") else ""
         print(f"{name[:35]:36}{len(t['took']) or '':>7}{t['missed'] or '':>7}{took[0]:>8}{took[1]:>8}   {false}{more}")
-    print(f"\n{'the lines, at their end':36}{'was':9}{'tudor':>7}{'appy':>7}{'speakers':>9}{'unknown':>8}")
+    print(f"\n{'the lines, at their end':36}{'was':9}{'tudor':>7}{'appy':>7}{'speakers':>9}{'appy?':>7}{'unknown':>8}")
     total = Counter()
     for name, t in [*rounds.items(), ("ALL", {"lines": total})]:
         if name != "ALL":
             total += t["lines"]
         for who in ("tudor", "appy", "nobody", "noise"):
-            n = {label: t["lines"][who, label] for label in ("tudor", "appy", "speakers", None)}
+            n = {label: t["lines"][who, label] for label in ("tudor", "appy", "speakers", "appy?", None)}
             if any(n.values()):
-                wrong = "   <- LOST" if who == "tudor" and n["appy"] + n["speakers"] else ""
-                print(f"{name[:35]:36}{who:9}{n['tudor'] or '':>7}{n['appy'] or '':>7}{n['speakers'] or '':>9}{n[None] or '':>8}{wrong}")
+                wrong = "   <- LOST" if who == "tudor" and n["appy"] + n["speakers"] + n["appy?"] else ""
+                print(f"{name[:35]:36}{who:9}{n['tudor'] or '':>7}{n['appy'] or '':>7}{n['speakers'] or '':>9}{n['appy?'] or '':>7}{n[None] or '':>8}{wrong}")
 
 
 def why(take, ear, trace) -> None:

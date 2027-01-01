@@ -205,13 +205,14 @@ def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
     voice, by the sound (Heard.whose, also for a song) or by the words. A stop for the robots goes out
     here (`heard_now`, Robots.heard_now), and is never taken for his voice; one said among his words is
     all that's queued of the line. A line that begins with his words is queued without them. An error
-    here never ends the ear's thread: the line is queued as it was heard."""
+    here never ends the ear's thread: the line is queued as it was heard. While he talks, a line with
+    nobody else in it by the sound ("appy?") is his too, unless it's a hush: one too many does no harm."""
     before, own_words.before = own_words.before, ""
     try:
         if heard_now(spoken, "voice"):
             return spoken
         began = getattr(spoken, "began", None)
-        said = own_words.near(began)
+        said = own_words.near(began, spoken)
         if stop := stop_in(spoken, said, stop_target):
             stop = Heard(stop, began, getattr(spoken, "utterance", None), getattr(spoken, "whose", None))
             heard_now(stop, "voice")
@@ -228,6 +229,10 @@ def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
         if (rest := without_his(spoken, said)) != spoken:
             print(f"[hearing] it began with me: {spoken!r}", flush=True)
             return Heard(rest, began, getattr(spoken, "utterance", None), voice)
+        if said and voice == "appy?" and not talked_over_pkg.is_hush(spoken):
+            print("[hearing] nobody else in that, so it was me", flush=True)
+            own_words.before = spoken
+            return None
         if said:  # for when it was him after all
             print(f"[hearing] over me, and by the sound {'Tudor' if voice == 'tudor' else 'I am not sure who'}", flush=True)
     except Exception as e:

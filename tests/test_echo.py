@@ -804,6 +804,33 @@ class OwnVoiceTests(unittest.TestCase):
         said.audio("silent")
         self.assertEqual(said.near(100.9), "Shall I stop the music?")
 
+    def test_the_word_he_was_cut_off_in_is_his(self):
+        # live, 1 Jan: paused in "Spotify" by his own voice, he answered "Darvis was a glorified spot."
+        import main
+        from hearing import Heard
+        reply = "Jarvis was a glorified Spotify widget with a task list."
+
+        def sort(text, part="Jarvis was a glorified", more=()):
+            now = [100.0]
+            said = Said(lambda: True, lambda: now[0])
+            said.add(reply)
+            said.audio("playing")
+            now[0] = 101.5
+            said.part(part)
+            said.audio("paused")
+            for line in more:
+                said.add(line)
+            with contextlib.redirect_stdout(io.StringIO()):
+                return main.sort_heard(Heard(text, 100.1, 7, "tudor"), said, lambda *_: False)
+        for heard in ("Darvis was a glorified spot.", "Jarvis was a glorified Spotify.", "Jarvis was a glorified spot"):
+            self.assertIsNone(sort(heard), heard)
+        self.assertIsNone(sort("Darvis was a glorified spot.", more=["Anyway."]))  # he has gone on to another line
+        for tudor in ("Spot.", "Spotify.", "Play it on Spotify.", "Darvis was a glorified mess.",
+                      "Jarvis was a great app, stop.", "Was it a glorified widget?"):
+            self.assertEqual(sort(tudor), tudor)
+        whole = sort("Jarvis was a glorified Spotify widget. What about the task list?")
+        self.assertTrue(whole.endswith("What about the task list?"))
+
     def test_a_part_of_nothing(self):
         said = Said(lambda: True)
         said.part("Hello")
@@ -876,6 +903,26 @@ class ForwarderTests(unittest.TestCase):
         for whose in (None, "tudor"):
             self.assertEqual(self.sort("We're stopping for it.", "What's that one for?", whose=whose),
                              "We're stopping for it.")
+
+    def test_nobody_else_in_it_while_he_talks_is_his(self):
+        # live, 1 Jan, all over music: he answered each of these, and skipped a song
+        tonight = [("I have 10 and a low around zero.", "It's looking foggy tomorrow with a high of 10 and a low around zero."),
+                   ("Music's on.", "Music's off."), ("Skip.", "It's skipped. I've added it to your dislikes."),
+                   ("Keep the observation.", "I'll keep the observations to a minimum then."),
+                   ("specific.", "You're going to have to be a bit more specific than that, boss."),
+                   ("Another job.", "Take Me is on now, sir.")]
+        for text, reply in tonight:
+            self.assertIsNone(self.sort(text, reply, whose="appy?"), text)
+            for whose in (None, "tudor"):  # somebody else may be in it, or is
+                self.assertEqual(self.sort(text, reply, whose=whose), text)
+            self.assertEqual(self.sort(text, reply, spoke=(90.0, 95.0), whose="appy?"), text)  # he was long done
+
+    def test_what_is_kept_though_it_may_be_his(self):
+        reply = "The print is done in ten minutes, and the bed is cooling."
+        for hush in ("Stop.", "Shh.", "Wait, wait, wait."):
+            self.assertEqual(self.sort(hush, reply, whose="appy?"), hush)
+        self.assertEqual(self.sort("Dummy, stop!", reply, whose="appy?"), "Dummy, stop!")
+        self.assertEqual(self.sort(f"{reply} Both of them.", reply, whose="appy?"), "Both of them.")
 
     def test_a_stop_goes_out_whoever_it_sounds_like(self):
         for whose in ("appy", "speakers", "tudor", None):

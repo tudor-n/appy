@@ -15,7 +15,10 @@ sound can, next to a recording of what was played (the reference). Every 32 ms, 
 A voice that is louder than the ceiling, and not the reference's, for long enough is a person: `sure`.
 At the end of a line, `label` says whose it was, or None when it can't tell: no reference, nothing
 learned yet, too short, or in between. A line of Tudor's lost is worse than an echo let through, so
-"it's the speakers'" needs the reference's lines in it, not just little excess.
+"it's the speakers'" needs the reference's lines in it, not just little excess. While Appy talks there's
+one more answer, "appy?": too little of the reference's lines to say it's him, but hardly a moment of
+anybody else. On 31 Dec no line of Tudor's over him was one; on 1 Jan he answered himself six times in
+two hours, each time when this couldn't tell.
 
 Both channels are asked, each with a ceiling of its own. The right one (the canceller's own output,
 which Whisper gets) finds most of it: alone 49 of the 55 lines recorded on 31 Dec, the left one (echo
@@ -94,6 +97,8 @@ class Limits:
     echo_person_chunks: int = 1  # with never more than this many of a person's in `span`: one that's his
     # let through is text the word filter looks at, one of Tudor's dropped is gone
     least_chunks: int = 6  # of a voice; shorter is don't know
+    maybe_person_chunks: int = 2  # "appy?" with never more than this many of a person's in `span`: of the 53
+    # lines with Tudor in them on 31 Dec one had 3, one 5, all the others 6 or more
     known: float = 0.9  # this part of it with a reference and a ceiling
     # lining up
     late_chunks: int = 8  # a reference further behind than this isn't waited for
@@ -219,6 +224,7 @@ class Whose:
         """A line begins: the last chunks count too, since the ear needs three to notice one."""
         self.sure = False  # it's a person, in this line
         self._voiced = self._known = self._most = 0
+        self._chunks = self._compared = 0  # all of them, and those with a reference
         self._match = np.zeros(3)
 
     def heard(self, right: np.ndarray, left: np.ndarray | None, voice: float | None, at: float) -> None:
@@ -389,6 +395,8 @@ class Whose:
         self.person = person
         self._persons.append(person)
         self._most = max(self._most, sum(self._persons))
+        self._chunks += 1
+        self._compared += known
         self.talking = sum(self._persons) >= self.need
         self.sure = self.sure or self.talking
         if voice >= limits.voice:
@@ -441,15 +449,25 @@ class Whose:
     # ---------- the line ----------
     def label(self, talking: bool) -> str | None:
         """Whose the line since begin() was: "tudor", or, with nobody's but the speakers' in it, "appy"
-        (`talking`: he was) or "speakers"; None: can't tell."""
+        (`talking`: he was) or "speakers"; "appy?": while he was, with nothing to say it's anybody else;
+        None: can't tell."""
         limits = self.limits
         if self.sure:
             return "tudor"
         if (self._voiced < limits.least_chunks or self._known < limits.known * self._voiced
                 or self._most > limits.echo_person_chunks
                 or _matched(self._match) < limits.echo_like_reference):
-            return None
+            nobody_else = self._most <= limits.maybe_person_chunks and \
+                self._compared >= limits.known * self._chunks > 0
+            return "appy?" if talking and nobody_else else None
         return "appy" if talking else "speakers"
+
+    @property
+    def why(self) -> str:
+        """What label() went by, for the log."""
+        return (f"{self._voiced} chunks of a voice, a person's in {self._most} of {self.limits.span} ({self.need} is "
+                f"sure), like what's played {_matched(self._match):.2f}, "
+                f"compared {100 * self._compared // max(1, self._chunks)} %")
 
 
 def _matched(sums: np.ndarray) -> float:
