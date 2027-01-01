@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.5
+- The music goes down and comes back in one step again when someone talks. The smooth fade sent Spotify so many requests that it began refusing them, and a song you started sometimes didn't play.
+- When a song fails to start, you no longer say it's playing.
+
 ## jv4.8.4
 - While Tudor talks or you do, the music fades to about a quarter as loud and comes back up gently afterwards. It used to drop almost to silence at once.
 - The microphone's ring of lights only reacts to voices now: typing and knocks no longer light it up.

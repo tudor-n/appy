@@ -4,7 +4,7 @@ import time
 import unittest
 
 from dj import DJ, Ducker
-from riff import RiffError, RiffNotRunning
+from riff import Riff, RiffError, RiffNotRunning, SpotifydPlayer
 from spotify import SpotifyError
 from spotify_auth import SpotifyAuthError
 from tests.fakes import capture_stdout
@@ -1333,6 +1333,18 @@ class DuckerTests(unittest.TestCase):
         self.step()
         self.riff.running = False
         self.assertFalse(self.step())
+        self.assertIsNone(ducker.saved_volume())
+
+    def test_spotify_players_get_one_volume_each_way(self):
+        # live, 1 Jan: each of a fade's 50 steps is a request to Spotify there. It refused them (429),
+        # and the next play left the old song on
+        self.assertFalse(SpotifydPlayer.fades or Riff.fades)
+        self.riff.fades = False
+        ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn(), fader=at_once)
+        ducker.hold("appy")
+        ducker.release("appy")
+        self.fire_last()
+        self.assertEqual([round(v, 3) for v in self.volumes()], [0.6, 0.8])
         self.assertIsNone(ducker.saved_volume())
 
     def test_the_default_fader_takes_its_time(self):

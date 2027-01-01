@@ -1333,7 +1333,8 @@ class Ducker:
     """Turns the music down while someone talks: Tudor (from the moment the mic hears
     him until his turn is over) or Appy (while his voice is queued or playing).
 
-    Every player that's playing gets its volume saved and fades down by a step (deeper
+    Every player that's playing gets its volume saved and fades down by a step (at once where
+    each volume is a request to Spotify: `fades` False, so Riff and spotifyd; deeper
     while Tudor talks, unless `mic_is_clean()`: the mic doesn't hear the music); once the
     last reason is gone, each saved volume fades back `restore_delay` seconds later,
     unless it was changed by hand meanwhile. Its record stays until it's all the way up,
@@ -1480,8 +1481,9 @@ class Ducker:
                 if fade.at == fade.goal:
                     continue
                 try:
-                    player.set_volume(fade.next())
-                    fade.at = fade.next()
+                    to = fade.next() if getattr(player, "fades", True) else fade.goal
+                    player.set_volume(to)
+                    fade.at = to
                 except RiffNotRunning:  # closed meanwhile: nothing to give back
                     del self._ducked[player]
                     self._save_state()
