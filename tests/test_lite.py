@@ -15,6 +15,7 @@ from unittest import mock
 
 import lite as lite_mod
 import printer_news
+import startup
 import tools
 from compaction import SUMMARY_ACK, SUMMARY_PREFIX
 from handover import Handover
@@ -22,6 +23,7 @@ from lite import KEEP_DUMMY_ON, LEASE_S, QUIET_S, GuardedStrip, Lite
 from power_strip import PowerStrip
 from printer import Event, Told
 from printer_news import PrinterNews
+from self_block import self_block
 from tests.fakes import FakeClient, capture_stdout, text_chunk
 
 FINISHED = Event("finished", "J1", "gripper_v3", 0, None)
@@ -504,6 +506,18 @@ class TellingTests(LiteCase):
 
 class StintTests(LiteCase):
     """What must hold over weeks: one stint after another."""
+
+    def test_he_is_told_what_he_is_and_where_he_runs(self):
+        self.role()
+        self.run_for(1)
+        self.type("hi")
+        self.run_for(1)
+        system = self.client.calls[0]["messages"][0]["content"]
+        said = self_block(lite=True, board=True, presence=False, openers=False, alarms=True, printer=True,
+                          claude=False, handwriting=True, lite_ready=False)
+        self.assertIn(said, system)
+        self.assertLess(system.index(startup.version_line(self.lite.version)), system.index(said))
+        self.assertLess(system.index(said), system.index("[Right now]"))
 
     def test_the_latest_journal_news_is_in_his_prompt(self):
         answer, reads = self.http._answer, []

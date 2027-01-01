@@ -620,7 +620,7 @@ class RunTests(unittest.TestCase):
         self.run_it(rows, *part)
         self.assertEqual(self.header["commit"], git(self.now, "rev-parse", "HEAD"))
         self.assertEqual((self.header["arm"], self.header["model"], self.header["temperature"],
-                          self.header["features"]), ("base", "fake", 0.1, ["news"]))
+                          self.header["features"]), ("base", "fake", 0.1, ["self_block", "news"]))
         self.run_it(rows, *part, MODEL="other", refused="another model")
         self.run_it(rows, *part, TEMPERATURE="0.9", refused="another temperature")
         self.run_it([reply("a#1", "hello")], *part, refused="another dataset")
@@ -637,9 +637,9 @@ class RunTests(unittest.TestCase):
         (there / ".env").write_text("A=1\n")
         (there / "prompt.txt").symlink_to(self.tmp / "prompt.txt")
         self.run_it(rows, *part, checkout=there)
-        (there / "self_block.py").write_text("def self_block(**on):\n    return ''\n")
+        (there / "extra.py").write_text("X = 1\n")
         self.run_it(rows, *part, checkout=there, arm="b", refused="1 uncommitted change")
-        (there / "self_block.py").unlink()
+        (there / "extra.py").unlink()
         with open(there / "desk_view.py", "a") as f:
             f.write("\n")
         self.run_it(rows, *part, checkout=there, arm="b", refused="1 uncommitted change")

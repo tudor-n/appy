@@ -92,6 +92,23 @@ running a dev copy doesn't use up the news. `APPY_OWN_STARTS=1` / `0` overrides 
 `APPY_STARTS_FILE` moves the state file (test runs). `dev/check_startup.py` checks the greeting
 against the real model.
 
+## What he knows about himself
+
+`self_block.py` adds a short `[You, right now]` block to the system prompt, after the version: the
+places he runs, what he does without being asked, and that all of it is finished. It's built once
+at start from what's switched on, so a part that's off isn't mentioned (`APPY_LAB_HUB`,
+`APPY_TABLET`, the cameras running, `APPY_OPENERS`, `APPY_ALARMS`, the printer,
+`APPY_CLAUDE_WATCH`; "a lite you takes over" once a board that hands over has asked for him, so
+not on the very first run). The lite Appy builds his own from his own parts.
+
+One line of `prompt.txt` has to be changed by hand, as it's gitignored: the one saying he has no
+body or senses (it denies that he ever saw anything, though he has cameras and can look at the
+screen). Replace that whole line with:
+
+```
+- You have no body: never claim a song is stuck in your head, that you're tired, cold or hungry, or that you smelled something. You do see through the lab's cameras and his screen, but only say you saw something when a tool or a note this turn told you.
+```
+
 ## Spoken reminders
 
 `alarms.py`: every 30 s Appy reads the desk's agenda and says the items whose `remind` time has
