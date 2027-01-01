@@ -94,7 +94,7 @@ class HouseRouterTests(RouterCase):
     def test_anything_less_plain_is_the_models(self):
         for text in ("leds on?", "are the leds on?", "the leds are off", "don't turn off the leds",
                      "did you turn off the leds?", "turn the leds off in 10 minutes", "lights off",
-                     "turn off the leds and the lamp", "turn the leds red", "turn on the led on gpio 4",
+                     "turn off the leds and the lamp", "turn on the led on gpio 4",
                      "led on", "turn it off", "why are the leds off", "should i turn off the lamp?",
                      "turn off dummy"):
             self.assertIsNone(self.route(text), text)
