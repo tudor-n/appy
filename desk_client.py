@@ -39,8 +39,13 @@ def is_outage(data) -> bool:
             or int(data.get("status") or 0) >= 500)
 
 
-def projects_block(projects: list[dict]) -> str:
-    lines = [f"{p['slug']} | {p.get('title') or p['slug']}" for p in projects]
+def projects_block(projects: list[dict], news: Optional[dict[str, list[str]]] = None) -> str:
+    """The prompt's project list and the desk's rules; `news` (DeskView.news) puts each
+    project's newest journal entries under it."""
+    lines = []
+    for p in projects:
+        lines.append(f"{p['slug']} | {p.get('title') or p['slug']}")
+        lines += [f"  latest: {entry}" for entry in (news or {}).get(p["slug"], ())]
     return "[Projects]\n" + ("\n".join(lines) if lines else "(none yet)") + "\n\n" + DESK_RULES
 
 

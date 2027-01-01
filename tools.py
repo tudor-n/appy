@@ -823,6 +823,8 @@ def desk(action: str, project=None, query=None, part=None, id=None, due=None, re
          prio=None, text=None, move_to=None) -> str:
     if not _desk:
         return _NO_DESK
+    if action == "read" and not part:  # left out, it would silently be the spec
+        part = named_part(turn_text())
     return _desk.run(action, project=project, query=query, part=part, id=id, due=due,
                      remind=remind, prio=prio, text=text, move_to=move_to)
 
@@ -2453,6 +2455,12 @@ _DESK_PARTS = (("spec", re.compile(r"\bspecs?\b", re.IGNORECASE)),
                ("tasks", re.compile(r"\b(?:tasks|to-?dos)\b", re.IGNORECASE)),
                ("journal", re.compile(r"\bjournal\b", re.IGNORECASE)),
                ("notes", re.compile(r"\bnotes\b", re.IGNORECASE)))
+
+
+def named_part(text: str) -> str | None:
+    """The one part of a desk project `text` names ("read the journal"), None for none or several."""
+    named = [name for name, rx in _DESK_PARTS if rx.search(text)]
+    return named[0] if len(named) == 1 else None
 
 
 _DESK_FILLER_END = re.compile(r"(?:[\s.!?,]+(?:please|pls|bud|buddy|appy))*[\s.!?]*$", re.IGNORECASE)

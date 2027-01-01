@@ -11,9 +11,11 @@ import json
 import queue
 import re
 import threading
+from datetime import date
 from typing import Callable, Optional
 
 import desk_tidy
+import greeting_seeds
 from desk_client import UNREACHABLE, is_outage
 from desk_tidy import ABOUT_KEYS
 
@@ -34,6 +36,13 @@ MATCHES_LISTED = 8  # candidates named when query words match several items
 OVERVIEW_FACTS = 4
 OVERVIEW_NEXT = 3
 OVERVIEW_LATEST = 2
+# The prompt's journal news (news()): how far back, how many a project, how long each
+NEWS_DAYS = 14
+NEWS_ENTRIES = 2
+NEWS_CHARS = 160
+# Said with a read that named no part: else what the spec lacks is taken as not on the desk
+SPEC_ONLY = ("This is only the spec. The journal, notes and tasks are separate parts: read them "
+             "before saying something isn't there.")
 # Words in a query that don't pick out an item ("tick off the servo task")
 _QUERY_FILLER = frozenset({"the", "a", "an", "my", "to", "of", "for", "on", "in", "task",
                            "reminder", "item", "todo"})
@@ -104,6 +113,11 @@ def _several(raws: list) -> str:
                        "summary": "; ".join(str(d.get("summary") or "") for d in done)})
 
 
+def _cut(entry: str) -> str:
+    entry = " ".join(entry.split())
+    return entry if len(entry) <= NEWS_CHARS else entry[:NEWS_CHARS - 1].rstrip() + "…"
+
+
 def _agenda_line(item: dict) -> str:
     """"Buy filament (Fri) #t-1a2b": the id lets the model tick it off or change it."""
     label = f" ({item['label']})" if item.get("label") else ""
@@ -141,6 +155,32 @@ class DeskView:
 
     def projects(self) -> list:
         return list(self._projects)
+
+    def news(self, today: date) -> dict[str, list[str]]:
+        """Each project's newest journal entries of the last NEWS_DAYS, newest first, for the
+        prompt ("22 Dec: Pump replaced."). Only projects changed since then are read; once the
+        desk is unreachable no more are tried."""
+        news = {}
+        for project in self.projects():
+            slug = project.get("slug")
+            try:
+                changed = date.fromisoformat(str(project.get("changed"))[:10])
+            except ValueError:
+                changed = today  # not known: its journal says
+            if not slug or (today - changed).days > NEWS_DAYS:
+                continue
+            data = json.loads(self.client.read(slug, "journal"))
+            if is_outage(data):
+                break
+            recent = [(day, entry) for day, entry in
+                      greeting_seeds.journal_entries(str(data.get("text") or ""))
+                      if (today - day).days <= NEWS_DAYS and not entry.lower().startswith("spec:")]
+            # the desk lists a day's later entry first, and the sort keeps that order
+            recent.sort(key=lambda found: found[0], reverse=True)
+            if recent:
+                news[slug] = [f"{day.day} {day:%b}: {_cut(entry)}"
+                              for day, entry in recent[:NEWS_ENTRIES]]
+        return news
 
     def refresh_projects(self) -> bool:
         """Reads the project list; False when the desk can't be reached."""
@@ -216,9 +256,8 @@ class DeskView:
     def _run(self, action: str, args: dict) -> str:
         if action == "search":
             return self.client.search(args.get("query", ""), args.get("project"))
-        if action == "read":  # (the overview is only a card: its text is the spec's)
-            part = args.get("part") or "spec"
-            return self.client.read(args.get("project", ""), "spec" if part == "overview" else part)
+        if action == "read":
+            return self._read(args.get("project", ""), args.get("part"))
         if action == "close":
             with self._lock:
                 self._open, self._payload = False, None
@@ -241,6 +280,20 @@ class DeskView:
         if action == "remove_spec":
             return self._remove_spec(args)
         return _err(f"unknown desk action {action}")
+
+    def _read(self, project: str, part: Optional[str]) -> str:
+        """A part's text. No part, or the overview (only a card: its text is the spec's),
+        reads the spec and says that's all it is."""
+        if part and part != "overview":
+            return self.client.read(project, part)
+        raw = self.client.read(project, "spec")
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return raw
+        if not isinstance(data, dict) or "error" in data:
+            return raw
+        return json.dumps({**data, "only": SPEC_ONLY})
 
     def _rename(self, args: dict) -> str:
         """rename: project + text (the new name). Its pill is a "change" one (Undo works)."""

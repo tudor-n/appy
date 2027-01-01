@@ -88,16 +88,8 @@ def _journal(desk, today: date):
     """(slug, title, day, entry) for each recent journal line that isn't a to-do or a spec
     change."""
     for slug, title in _projects(desk, today):
-        day = None
-        for line in _part(desk, slug, "journal").splitlines():
-            if line.startswith("## "):
-                try:
-                    day = date.fromisoformat(line[3:].strip())
-                except ValueError:
-                    day = None
-                continue
-            entry = line[2:].strip() if line.startswith("- ") else ""
-            if (entry and day is not None and (today - day).days <= JOURNAL_DAYS
+        for day, entry in gs.journal_entries(_part(desk, slug, "journal")):
+            if ((today - day).days <= JOURNAL_DAYS
                     and not entry.lower().startswith("spec:") and not gs._TODO.search(entry)):
                 yield slug, title, day, entry
 

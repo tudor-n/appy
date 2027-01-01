@@ -56,6 +56,38 @@ class DeskToolTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(self.forced(text), ForcedCall("desk_add", None))
 
+    def test_named_part(self):
+        for text, part in (("read the fifi journal", "journal"),
+                           ("what's in his notes", "notes"),
+                           ("open tasks on fifi", "tasks"),
+                           ("her specs", "spec"),
+                           ("the journal, yes, the fifi journal", "journal"),
+                           ("read the journal and the tasks", None),
+                           ("how's fifi", None),
+                           ("note that fifi multitasks, respectfully", None),
+                           ("", None)):
+            with self.subTest(text):
+                self.assertEqual(tools.named_part(text), part)
+
+    def test_a_read_without_a_part_takes_the_one_he_named(self):
+        tools.new_turn("read the fifi journal")
+        tools.desk("read", project="fifi")
+        self.assertEqual(self.view.calls[-1][2]["part"], "journal")
+        for given in ("spec", "overview"):  # a given part is never replaced
+            with self.subTest(given):
+                tools.desk("read", project="fifi", part=given)
+                self.assertEqual(self.view.calls[-1][2]["part"], given)
+
+    def test_only_a_read_takes_the_named_part(self):
+        tools.new_turn("read the fifi journal")
+        for action in ("open", "search", "agenda"):
+            with self.subTest(action):
+                tools.desk(action, project="fifi")
+                self.assertIsNone(self.view.calls[-1][2]["part"])
+        tools.new_turn("how's fifi")
+        tools.desk("read", project="fifi")
+        self.assertIsNone(self.view.calls[-1][2]["part"])
+
     def test_forced_agenda_and_projects(self):
         for text in ("show my tasks", "what do I need to look into?", "what's on my plate",
                      "bring up my to-do list", "what do I need to do today?",

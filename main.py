@@ -593,7 +593,7 @@ def main():
         tools.set_desk(desk_view)
         desk_view.refresh_projects()
         # Only at startup: the prompt stays fixed (KV cache). New projects arrive in tool results.
-        prompt += "\n\n" + projects_block(desk_view.projects())
+        prompt += "\n\n" + projects_block(desk_view.projects(), desk_view.news(date.today()))
         spec_attacher = spec_box["attacher"] = SpecAttacher(desk_view)
     else:
         tools.set_desk(None)

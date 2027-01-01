@@ -505,6 +505,26 @@ class TellingTests(LiteCase):
 class StintTests(LiteCase):
     """What must hold over weeks: one stint after another."""
 
+    def test_the_latest_journal_news_is_in_his_prompt(self):
+        answer, reads = self.http._answer, []
+
+        def desk(method, path, **kw):
+            body = {"/desk/projects": {"projects": [{"slug": "arm", "title": "Robot arm"}]},
+                    "/desk/read": {"text": "## 2026-12-21\n- Pump replaced."}}.get(path)
+            if body is None:
+                return answer(method, path, **kw)
+            reads.append(path)
+            return SimpleNamespace(status_code=200, json=lambda: body)
+        self.http._answer = desk
+        self.role()
+        self.run_for(1)
+        self.type("hi")
+        self.run_for(1)
+        self.assertIn("arm | Robot arm\n  latest: 21 Dec: Pump replaced.\n",
+                      self.client.calls[0]["messages"][0]["content"])
+        self.run_for(200)  # not read again while the stint lasts
+        self.assertEqual(reads.count("/desk/read"), 1)
+
     def test_the_mac_away_at_the_takeover_is_asked_again(self):
         self.http.down = True
         self.role()

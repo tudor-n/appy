@@ -164,6 +164,17 @@ class DeskClientTests(unittest.TestCase):
         self.assertIn("arm | Robot arm", full)
         self.assertTrue(full.endswith(DESK_RULES))
 
+    def test_projects_block_with_news(self):
+        ps = [{"slug": "arm", "title": "Robot arm"}, {"slug": "cart", "title": "Cart"}]
+        full = projects_block(ps, {"arm": ["22 Dec: Pump replaced.", "20 Dec: Hose cut."]})
+        self.assertIn("arm | Robot arm\n  latest: 22 Dec: Pump replaced.\n"
+                      "  latest: 20 Dec: Hose cut.\ncart | Cart\n\n", full)
+        self.assertTrue(full.endswith(DESK_RULES))
+        plain = "[Projects]\narm | Robot arm\ncart | Cart\n\n" + DESK_RULES
+        for news in (None, {}, {"gone": ["22 Dec: x"]}):
+            self.assertEqual(projects_block(ps, news), plain)
+        self.assertEqual(projects_block(ps), plain)
+
 
 if __name__ == "__main__":
     unittest.main()
