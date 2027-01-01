@@ -261,10 +261,15 @@ class Rig:
         self.world.leak(*(db - his for db in ECHO_DB))
 
     def mumble(self, seconds: float = 0.9) -> float:
-        """Sound with a voice's shape, too quiet for words: an utterance that comes to nothing."""
+        """Sound with a voice's shape and no words: an utterance that comes to nothing. For whose.py it's as
+        loud as the owner (a cough, a hum): far under what's left of Appy it isn't to be noticed."""
         t = time.monotonic()
         line = self.voice[OTHER][::-1][:int(seconds * MIC_RATE)]
-        self.world.say(line / np.abs(line).mean() * 0.003)
+        if self.judge == "whose":
+            line = np.stack([line * 10 ** ((db - audio.level(line)) / 20) for db in OWNER_DB], 1)
+        else:
+            line = line / np.abs(line).mean() * 0.003
+        self.world.say(line)
         return t
 
     def real_takes(self) -> list[tuple[str, np.ndarray]]:
@@ -1172,6 +1177,7 @@ def run_all(chosen: list[str], minutes: float, out: Path, judges: list[str]) -> 
                 if fn.fresh:
                     rig.end_appy()
                     shared = None
+                    rig.world.leak()  # whose.py's scenarios left his voice in the mic: he'd be held by himself
                 elif shared is None or rig.appy.proc.poll() is not None:
                     shared = rig.ready()
                     if judge == "whose":
