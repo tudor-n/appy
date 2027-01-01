@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.1
+- You understand Tudor's words better: a new speech recogniser that also expects your name, Dummy's and fifi's, his projects and his artists. "Desk" no longer turns into "disc". It's quicker too.
+- "Appy, play ..." is understood when it sounds like "Happy place".
+
 ## jv4.8.0
 - You hear through the ReSpeaker now, the microphone array in the lab. If it's unplugged you use another mic, and go back to it when it returns.
 - In focus mode you, Dummy and fifi each answer to your own name, and a line that names nobody is ignored. For 8 seconds after you've answered, Tudor can go on without your name.

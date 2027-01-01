@@ -11,9 +11,9 @@ you.", Cohere nothing. The 40 names from the music library made Whisper worse he
 
 Cohere takes no prompt, so on its own it hears "Happy" for Appy. Nudge leans it towards the words it will
 hear here. 1 Jan 2027, 36 lines Tudor read out with nothing playing: Whisper 20 right, Cohere 24, Cohere
-with Nudge 31 (some of its words were picked after seeing the misses), in about 125 ms; the 55 older lines and 60 spoken by a voice model ("I'm happy with...",
-"The disc is full") were no worse for it. Its prompt has a place for context, but the model wasn't made for
-it: with a long list there it wrote nonsense.
+with Nudge 31 (some of its words were picked after seeing the misses), in about 125 ms. The 55 older lines
+and 60 spoken by a voice model ("I'm happy with...", "The disc is full") were no worse for it. Its prompt
+has a place for context, but the model wasn't made for it: with a long list there it wrote nonsense.
 """
 import os
 import threading
