@@ -84,6 +84,7 @@ from ring import Ring
 from spotify import Spotify
 from spotify_auth import TokenStore
 from session_log import SessionLogger, default_logs_dir
+from sound_stream import SoundStream
 from status import StatusTracker
 from taste.autodj import AutoDJ
 from taste.discovery import Discovery
@@ -562,6 +563,7 @@ def main():
     music_now: dict = {"playing": False, "hub": None}  # "hub": presence, once it's made
 
     def on_player_tick():
+        ducker.tick()
         own, riffs = appy_player.is_playing(), riff.is_playing()
         if auto_dj is not None:  # the pause and moved-to-Riff stop rules
             auto_dj.tick(own_playing=own, riff_playing=riffs)
@@ -570,15 +572,16 @@ def main():
         if music_now["hub"] is not None:  # a stop right after a turn of his was his own
             music_now["hub"].music(own or riffs, by_him=time.monotonic() - turn_times["user"] < 20)
 
-    # so "resume" follows what Tudor last played (also by hand in Riff), and for the auto-DJ
-    music.watch(on_track_change=on_track_change, on_tick=on_player_tick)
     # Riff goes quiet while Tudor talks to Appy and while Appy answers
     # The saved volumes live on disk while ducked, so a crash can't leave the music down
     # The ReSpeaker takes the music out of what it hears: no need to go nearly silent for Tudor then
     ducker = Ducker(music, state_file=Path.home() / ".cache" / "appy" / "ducked.json",
-                    mic_is_clean=lambda: echo_cancel.active())  # made further down, before the ear starts
+                    mic_is_clean=lambda: echo_cancel.active(),  # made further down, before the ear starts
+                    streams={appy_player: SoundStream(background.pid)})  # his fades never reach Spotify
     ducker.recover()
     dj.set_volume_hook(ducker.on_volume_change, ducker.saved_volume)
+    # so "resume" follows what Tudor last played (also by hand in Riff), and for the auto-DJ
+    music.watch(on_track_change=on_track_change, on_tick=on_player_tick)
     print(f"[music] Riff + background player via MPRIS; Spotify "
           f"{'on' if spotify else 'off (SPOTIFY_CLIENT_ID not set)'}")
 

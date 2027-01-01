@@ -7,6 +7,7 @@ from dj import DJ, Ducker
 from riff import Riff, RiffError, RiffNotRunning, SpotifydPlayer
 from spotify import SpotifyError
 from spotify_auth import SpotifyAuthError
+from sound_stream import StreamGone
 from tests.fakes import capture_stdout
 
 
@@ -1356,6 +1357,147 @@ class DuckerTests(unittest.TestCase):
             time.sleep(0.005)
         self.assertAlmostEqual(self.riff._volume, 0.6)
         self.assertGreater(time.monotonic() - began, 0.2)
+
+class FakeStream:
+    """sound_stream.SoundStream: the player's stream on this computer."""
+    fades = True
+
+    def __init__(self, level=1.0, open=True):
+        self.level, self.open, self.levels = level, open, []
+
+    def there(self):
+        return self.open
+
+    def volume(self):
+        if not self.open:
+            raise StreamGone("no stream")
+        return self.level
+
+    def set_volume(self, v):
+        self.volume()
+        self.level = v
+        self.levels.append(v)
+
+
+class StreamDuckerTests(unittest.TestCase):
+    """The player's stream goes down, so Spotify hears nothing of it."""
+
+    def setUp(self):
+        capture_stdout(self)
+        FakeTimer.made = []
+        self.player, self.stream = FakeRiff(volume=0.9), FakeStream()
+        self.player.fades = False  # as every Spotify player
+        self.ducker = self.make()
+
+    def make(self, **kw) -> Ducker:
+        return Ducker(self.player, streams={self.player: self.stream}, timer=FakeTimer,
+                      run=lambda fn: fn(), **{"fader": at_once, "mic_is_clean": lambda: True, **kw})
+
+    def sent(self) -> list:
+        """What reached the player's own volume: each one is a request to Spotify."""
+        return [call for call in self.player.calls if call[0] == "set_volume"]
+
+    def up(self):
+        self.ducker.release("appy")
+        self.ducker.release("user")
+        FakeTimer.made[-1].fire()
+
+    def test_a_long_talk_over_music_sends_spotify_nothing(self):
+        for _ in range(30):
+            self.ducker.hold("user")
+            self.ducker.hold("appy")
+            self.assertAlmostEqual(self.stream.level, 0.8)
+            self.up()
+            self.assertAlmostEqual(self.stream.level, 1.0)
+        self.assertEqual(self.sent(), [])
+        self.assertGreater(len(self.stream.levels), 30 * 20)  # and it was a fade
+        steps = [abs(b - a) for a, b in zip([1.0, *self.stream.levels], self.stream.levels)]
+        self.assertLess(max(steps), 0.03)
+
+    def test_without_a_stream_it_is_one_volume_each_way(self):
+        self.stream.open = False
+        self.ducker.hold("appy")
+        self.stream.open = True  # it opens while he talks: the way back is the way it came
+        self.ducker.hold("user")
+        self.up()
+        self.assertEqual([round(v, 3) for _, v in self.sent()], [0.7, 0.9])
+        self.assertEqual(self.stream.levels, [])
+
+    def test_a_volume_command_goes_to_the_player(self):
+        self.ducker.hold("user")
+        self.assertIsNone(self.ducker.saved_volume())
+        self.assertFalse(self.ducker.on_volume_change(0.5))  # the DJ sets it itself then
+        self.up()
+        self.assertAlmostEqual(self.stream.level, 1.0)
+
+    def test_paused_while_ducked_it_is_put_back_when_it_plays_again(self):
+        # "pause": the stream goes, and a new one opens at the level the old one had
+        self.ducker.hold("user")
+        self.player._status, self.stream.open = "Paused", False
+        self.ducker.hold("appy")
+        self.up()
+        self.ducker.tick()
+        self.assertAlmostEqual(self.stream.level, 0.8)
+        self.player._status, self.stream.open = "Playing", True
+        self.ducker.tick()
+        self.assertAlmostEqual(self.stream.level, 1.0)
+        count = len(self.stream.levels)
+        self.ducker.tick()
+        self.assertEqual(len(self.stream.levels), count)
+
+    def test_talking_again_before_that_keeps_the_right_level(self):
+        self.ducker.hold("user")
+        self.stream.open = False
+        self.up()
+        self.stream.open = True
+        self.ducker.hold("user")
+        self.assertAlmostEqual(self.stream.level, 0.8)  # not lower still
+        self.ducker.tick()
+        self.assertAlmostEqual(self.stream.level, 0.8)  # and not up while he talks
+        self.up()
+        self.assertAlmostEqual(self.stream.level, 1.0)
+
+    def test_it_goes_halfway_down(self):
+        ducker = self.ducker = self.make(fader=lambda step: setattr(self, "step", step))
+        ducker.hold("appy")
+        self.step()
+        self.stream.open = False
+        self.assertFalse(self.step())
+        self.stream.open = True
+        self.up()
+        at_once(self.step)
+        self.assertAlmostEqual(self.stream.level, 1.0)
+
+    def test_killed_while_ducked_the_next_start_puts_it_back(self):
+        import tempfile
+        from pathlib import Path
+
+        state = Path(tempfile.mkdtemp()) / "ducked.json"
+        self.make(state_file=state).hold("user")
+        self.assertTrue(state.exists())  # killed here; the next song opens at the remembered level
+        self.stream.open = False
+        ducker = self.make(state_file=state)
+        ducker.recover()
+        ducker.tick()
+        self.assertTrue(state.exists())  # not put back yet
+        self.stream.open = True
+        ducker.tick()
+        self.assertAlmostEqual(self.stream.level, 1.0)
+        self.assertFalse(state.exists())
+        self.assertEqual(self.sent(), [])
+
+    def test_quitting_puts_it_back_at_once(self):
+        self.ducker.hold("user")
+        self.ducker.close()
+        self.assertEqual(self.stream.levels[-1], 1.0)
+        self.assertAlmostEqual(self.stream.levels[-2], 0.8)
+
+    def test_the_mixer_moved_by_hand_is_kept(self):
+        self.ducker.hold("appy")
+        self.stream.level = 0.5
+        self.up()
+        self.assertAlmostEqual(self.stream.level, 0.5)
+
 
 class FakeMemory:
     def __init__(self, reply=None):

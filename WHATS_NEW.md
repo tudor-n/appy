@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.6
+- The music fades down and back up again while Tudor or you talk. It's done on the computer now, so Spotify isn't flooded with volume changes as it was with the first fade. In Riff and on the lab board it still changes in one step.
+
 ## jv4.8.5
 - The music goes down and comes back in one step again when someone talks. The smooth fade sent Spotify so many requests that it began refusing them, and a song you started sometimes didn't play.
 - When a song fails to start, you no longer say it's playing.

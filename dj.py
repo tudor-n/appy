@@ -21,6 +21,7 @@ from typing import Callable
 
 from player import DEVICE_NAME
 from riff import Riff, RiffError, RiffNotRunning
+from sound_stream import StreamGone
 from spotify import Spotify, SpotifyError, rate_limited
 from spotify_auth import NOT_LOGGED_IN, SpotifyAuthError
 from taste.library import Track
@@ -1315,8 +1316,9 @@ class DJ:
 class _Fade:
     """One ducked player: the volume it goes back to, where it is, and where it's going."""
 
-    def __init__(self, saved: float):
+    def __init__(self, saved: float, owed: bool = False):
         self.saved = self.at = self.goal = saved
+        self.owed = owed  # its stream went away while it was down: put back once there's one again
         self._by = 0.0  # each tick
 
     def go(self, goal: float) -> None:
@@ -1340,7 +1342,11 @@ class Ducker:
     unless it was changed by hand meanwhile. Its record stays until it's all the way up,
     so talking again halfway never saves a level in between. A player
     that stops playing while ducked (playback moved to the other one) gets its volume
-    back right away. MPRIS only.
+    back right away.
+
+    `streams`: player -> its SoundStream. With one open, that's turned down instead of the
+    player's volume, and Spotify hears nothing of it. The system remembers a stream's level,
+    so one that closes while it's down is owed its own back: tick() sees to that.
 
     hold/release are called from the mic and speaker threads, so their D-Bus work runs
     on a worker thread (`run`), and no error ever escapes: a hiccup talking to a player
@@ -1356,12 +1362,14 @@ class Ducker:
                  listen_step: float = LISTEN_DUCK_STEP, restore_delay: float = 0.5,
                  timer=threading.Timer, run: Callable[[Callable[[], None]], None] | None = None,
                  state_file=None, mic_is_clean: Callable[[], bool] = lambda: False,
-                 fader: Callable[[Callable[[], bool]], None] | None = None):
+                 fader: Callable[[Callable[[], bool]], None] | None = None,
+                 streams: dict | None = None):
         self.riff = riff
         self.step = step  # while Appy talks
         self.listen_step = listen_step  # while Tudor talks
         self.restore_delay = restore_delay
         self.mic_is_clean = mic_is_clean
+        self.streams = streams or {}
         self._timer_cls = timer
         self._state_file = state_file
         self._lock = threading.RLock()
@@ -1422,6 +1430,14 @@ class Ducker:
     def _players(self) -> list:
         return list(getattr(self.riff, "players", [self.riff]))
 
+    def _knob(self, player):
+        """What to turn down for this player: its stream, or itself. The way back up is the
+        way it went down."""
+        stream = self.streams.get(player)
+        if stream is None or player in self._ducked:
+            return player
+        return stream if stream in self._ducked or stream.there() else player
+
     def _is_playing(self, player) -> bool:
         try:
             return player.is_playing()
@@ -1435,18 +1451,17 @@ class Ducker:
             self._cancel_pending()
             self._reasons.add(reason)
             for player in self._players():
-                playing = self._is_playing(player)
-                if player in self._ducked:
+                playing, knob = self._is_playing(player), self._knob(player)
+                if knob in self._ducked:
                     if playing:
-                        self._relevel(player)
+                        self._relevel(knob)
                     else:
                         # Playback moved off it (Appy started a song over Riff): give it
                         # its volume back now
-                        self._restore_player(player, forget_on_error=True)
+                        self._restore_player(knob, forget_on_error=True)
                 elif playing:
-                    saved = player.volume()
-                    self._ducked[player] = _Fade(saved)
-                    self._relevel(player)
+                    self._ducked[knob] = _Fade(knob.volume())
+                    self._relevel(knob)
             self._save_state()  # before the first step down
             self._fader(self._step)
 
@@ -1472,6 +1487,12 @@ class Ducker:
     def _relevel(self, player) -> None:
         """Send a ducked player to the depth the current reasons call for."""
         fade = self._ducked[player]
+        if fade.owed:
+            try:
+                fade.at = fade.goal = player.volume()
+                fade.owed = False
+            except RiffError:
+                return
         fade.go(self._depth(fade.saved))
 
     def _step(self) -> bool:
@@ -1487,6 +1508,8 @@ class Ducker:
                 except RiffNotRunning:  # closed meanwhile: nothing to give back
                     del self._ducked[player]
                     self._save_state()
+                except StreamGone:
+                    fade.goal, fade.owed = fade.at, True
                 except Exception as e:
                     print(f"[music] fading failed: {type(e).__name__}: {e}", flush=True)
                     fade.goal = fade.at  # stays there until the next hold, release or retry
@@ -1498,7 +1521,7 @@ class Ducker:
 
     def _let_go_restored(self) -> None:
         """Forget the players that are back at their own volume."""
-        back = [p for p, fade in self._ducked.items() if fade.at == fade.goal == fade.saved]
+        back = [p for p, fade in self._ducked.items() if fade.at == fade.goal == fade.saved and not fade.owed]
         for player in back:
             del self._ducked[player]
         if back:
@@ -1515,8 +1538,9 @@ class Ducker:
 
     def _volume_target(self):
         """The ducked player a volume command means: the one playing, else any."""
-        playing = [p for p in self._ducked if self._is_playing(p)]
-        return (playing or list(self._ducked) or [None])[0]
+        ducked = [p for p in self._ducked if p not in self.streams.values()]  # a stream isn't its volume
+        playing = [p for p in ducked if self._is_playing(p)]
+        return (playing or ducked or [None])[0]
 
     def saved_volume(self) -> float | None:
         """The volume the playing player goes back to, while ducked; else None."""
@@ -1577,7 +1601,7 @@ class Ducker:
             for player in list(self._ducked):
                 if at_once:
                     self._restore_player(player)
-                elif not self._changed_by_hand(player):
+                elif not self._nothing_to_raise(player):
                     self._ducked[player].go(self._ducked[player].saved)
             self._save_state()
             if at_once and self._ducked:
@@ -1585,15 +1609,33 @@ class Ducker:
             elif not at_once:
                 self._fader(self._step)
 
-    def _changed_by_hand(self, player) -> bool:
+    def tick(self) -> None:
+        """Every few seconds: a stream that's owed its level gets it once it's open again."""
+        if any(fade.owed for fade in list(self._ducked.values())):
+            self._run(lambda: self._safely(self._give_back))
+
+    def _give_back(self) -> None:
+        with self._lock:
+            if not self._reasons and self._pending is None:
+                self._restore()
+
+    def _nothing_to_raise(self, player) -> bool:
         """Was its volume changed by somebody else while ducked? Then it's let go. Not asked
-        during a fade: a player may answer with the step before."""
+        during a fade: a player may answer with the step before. A stream that's gone stays
+        owed its level."""
         fade = self._ducked[player]
         try:
+            if fade.owed:
+                fade.at = fade.goal = player.volume()
+                fade.owed = False
+                return False
             if fade.at != fade.goal or abs(player.volume() - fade.at) <= self.TOLERANCE:
                 return False
         except RiffNotRunning:
             pass  # closed meanwhile: nothing to give back
+        except StreamGone:
+            fade.goal, fade.owed = fade.at, True
+            return True
         except RiffError:
             return False
         del self._ducked[player]
@@ -1602,12 +1644,15 @@ class Ducker:
     def _restore_player(self, player, forget_on_error: bool = False) -> None:
         """Give a player its volume back at once, unless it was changed by hand. On no answer
         its record is kept (to retry), unless `forget_on_error`."""
-        if self._changed_by_hand(player):
+        if self._nothing_to_raise(player):
             return
         try:
             player.set_volume(self._ducked[player].saved)
         except RiffNotRunning:
             pass
+        except StreamGone:
+            self._ducked[player].owed = True
+            return
         except RiffError:
             if not forget_on_error:
                 return
@@ -1646,4 +1691,8 @@ class Ducker:
                     print(f"[music] put {type(player).__name__}'s volume back after a crash")
             except Exception:
                 pass
-        self._state_file.unlink(missing_ok=True)
+        for stream in self.streams.values():  # none is open yet: tick() puts it back
+            if (saved := state.get(type(stream).__name__)) is not None:
+                self._ducked[stream] = _Fade(saved, owed=True)
+        if not self._ducked:
+            self._state_file.unlink(missing_ok=True)

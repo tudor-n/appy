@@ -907,6 +907,8 @@ class MainShutdownTests(unittest.TestCase):
 
         src = (Path(__file__).resolve().parent.parent / "main.py").read_text()
         self.assertIn("dj.set_volume_hook(ducker.on_volume_change, ducker.saved_volume)", src)
+        # the fades stay on this computer: on the player's own volume each step is a request to Spotify
+        self.assertIn("streams={appy_player: SoundStream(background.pid)}", src)
 
 
 class DJToolTests(unittest.TestCase):

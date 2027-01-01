@@ -30,6 +30,10 @@ One ear for Appy, Dummy and fifi; `hearing.py` knows nothing of robots or routin
 `playlists.py` and `radio.py` (playlists, Appy Radio), `autodj.py` (keeps songs lined up),
 `note.py` (the `music` memory note, Dislike lines), `discovery.py` (new songs), `history.py`.
 `dj.py` wires them into the music tools.
+**Never set a Spotify player's MPRIS volume many times in a row:** each one is a request to Spotify, which
+then refuses everything, plays too (429, 1 Jan 2027). `dj.Ducker` fades the player's sound stream
+instead (`sound_stream.py`, `pactl`), and sets the volume once each way where there's no stream.
+PipeWire remembers a lowered stream after it closes, so the ducker puts it back (`tick`, `recover`).
 The auto-DJ's songs never reach the conversation: `tools.song_note` looks the song up for a turn
 that talks about the one playing without naming it, as that turn's `hint` (`main.py` and `lite.py`).
 "What's this song called?" as his whole message forces the look-up (`_WHAT_SONG`, in `_MUSIC_CONTROLS`); a looser question or a short answer ("the current one") gets the hint (`_SONG_ASKED`), also that nothing is on.
