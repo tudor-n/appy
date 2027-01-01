@@ -122,6 +122,9 @@ class MprisPlayer:
 
     BUS_NAME: str | None = None
     NOT_RUNNING = "My music player isn't open."
+    # Not to be given many volumes in a row (dj.Ducker): both send Spotify a request at each one
+    # (librespot's Spirc), and after a few fades it refuses them all
+    fades = False
 
     def __init__(self, bus=None):
         self._bus = bus if bus is not None else JeepneyBus(self.BUS_NAME or "")

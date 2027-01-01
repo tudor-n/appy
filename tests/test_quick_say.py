@@ -58,6 +58,16 @@ class HidesFailureTests(unittest.TestCase):
                       "It's not on the smartboard yet.", "The strip isn't answering."):
             self.assertFalse(quick_say.hides_failure(reply), reply)
 
+    def test_a_song_by_its_name_is_a_claim_too(self):
+        # live, 1 Jan: another song was on, and the call had said so
+        why = ['{"error": "Spotify hasn\'t confirmed Call My Name by Prince started: my player showed another song instead."}']
+        for reply in ("Call My Name is playing. A classic choice to get things moving.", "Call My Name's playing, sir.",
+                      "Now playing Call My Name.", "Call My Name is now playing."):
+            self.assertTrue(quick_say.hides_failure(reply, why), reply)
+        for reply in ("Another song is still playing, sir.", "Call My Name isn't playing.", "Spotify is playing up, sir.",
+                      "Spotify is playing tricks on me."):
+            self.assertFalse(quick_say.hides_failure(reply, why), reply)
+
     def test_the_reason_it_failed_is_no_claim(self):
         why = ['{"error": "the printer is off or unreachable"}']
         self.assertFalse(quick_say.hides_failure("The printer's off, sir.", why))

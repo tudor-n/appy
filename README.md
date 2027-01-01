@@ -294,7 +294,7 @@ repeats the Web API approval in the browser (the background player stays logged 
 Spotify-made playlists (Discover Weekly, Daily Mixes, ...) can't be played: Spotify doesn't
 give new apps access to them.
 
-The music fades down to a quarter as loud while you talk to Appy and while he answers, and fades
+The music goes down to a quarter as loud while you talk to Appy and while he answers, and comes
 back up after. Without echo cancelling (`APPY_ECHO_CANCEL`) it goes nearly silent while you talk, or
 the mic would hear it over you. Add these
 to `prompt.txt` (it's gitignored, so it isn't in the repo):

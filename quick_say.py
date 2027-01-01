@@ -112,6 +112,7 @@ _WORKED = re.compile(
     r"|i\s+(?:just\s+|already\s+)?(?:turned|switched|added|sent|set|saved|deleted|removed|filed|updated|opened"
     r"|closed|paused|queued)\s+(?:it|that|this|them|the\s+\w+)(?:\s+(?:on|off|up|down))?)"
     r"(?=\s*(?:[,.!;]|$|now\b|sir\b|boss\b|for\b|to\b))"
+    r"|\b\w+(?:'s|\s+is)\s+(?:now\s+)?playing(?=\s*(?:[,.!;]|$|now\b|sir\b|boss\b|for\b))|^\W*now\s+playing\b"
     r"|^\W*(?:turning|switching|adding|sending|opening|closing|setting)\s+(?:it|that|them|the\s+\w+)\s+(?:\w+\s+)?now\b"
     r"|^\W*(?:done|sent|added|removed|deleted|updated|noted|closed|opened|saved|filed|playing|queued|opening|skipped)\b", re.I)
 _ADMITS = re.compile(
