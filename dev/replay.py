@@ -172,7 +172,7 @@ def arrange(world: World) -> list[dict]:
                                    is_open=lambda name, strong=False: False))
     return (tools.TOOL_SCHEMAS + tools.MEMORY_TOOL_SCHEMAS + tools.DESK_TOOL_SCHEMAS + power.schemas()
             + led.schemas() + tools.SCREENSHOT_TOOL_SCHEMAS + tools.LOOK_TOOL_SCHEMAS
-            + tools.APPS_TOOL_SCHEMAS + tools.CLAUDE_TOOL_SCHEMAS)
+            + tools.APPS_TOOL_SCHEMAS + tools.CLAUDE_TOOL_SCHEMAS + tools.COLORS_TOOL_SCHEMAS)
 
 
 PRETEND = {  # tools whose own code would reach out, or need more than the world above

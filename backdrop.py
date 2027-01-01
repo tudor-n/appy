@@ -7,9 +7,12 @@ himself, his chat and his cards are left out. It looks when he settles somewhere
 after the window in front changes on his monitor; never on a timer.
 
 APPY_BACKDROP: "auto" (the default), "light" or "dark" to say what's behind him, "0" for off.
+Asked for ("dark mode", tools.set_colors), his colours are dark, light or auto until he's asked
+again, also after a restart: that choice is kept in STORE and wins over APPY_BACKDROP.
 """
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import threading
@@ -29,6 +32,9 @@ WINDOW_SETTLES_S = 0.8  # KDE's own window animations are over by then
 # Between pictures when windows change (a move is looked at right away): Spectacle takes about 3 s
 # of CPU to start (0.6 s on the clock), whatever the format
 MIN_GAP_S = 10.0
+STORE = Path.home() / ".local/share/appy/colors.json"
+# What he's asked to be -> is it light behind him: on white he's dark, so "dark" is as if on white
+COLORS = {"dark": True, "light": False, "auto": None}
 
 
 def lightness(img, body, avoid=(), size=None) -> float | None:
@@ -74,9 +80,11 @@ class Backdrop:
 
     def __init__(self, tell: Callable[[bool], None], capture=look.spectacle, screens=look.read_kscreen,
                  forced: bool | None = None, clock=time.monotonic,
-                 active_output: Callable[[], str | None] = lambda: None):
+                 active_output: Callable[[], str | None] = lambda: None, off: bool = False,
+                 store: Path | None = None):
         self._tell, self._capture, self._screens, self._clock = tell, capture, screens, clock
         self._forced, self._active_output = forced, active_output
+        self._off, self._store = off, store  # off: he keeps his colours until he's asked
         self.light = forced
         self._spot: dict | None = None
         self._due: float | None = None
@@ -104,10 +112,32 @@ class Backdrop:
             self._due = due if self._due is None else max(self._due, due)
             self._cond.notify()
 
+    def choose(self, colors: str) -> None:
+        """His colours as asked for: "dark", "light", or "auto" by what's behind him. Kept."""
+        with self._cond:
+            self._forced, self._off = COLORS[colors], False
+            if self._forced is not None:
+                self.light = self._forced
+                self._tell(self._forced)
+            elif self._spot is not None:
+                self._due = self._clock()  # look now
+                self._cond.notify()
+        if self._store is None:
+            return
+        try:
+            self._store.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._store.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"colors": colors}))
+            os.replace(tmp, self._store)
+        except OSError as exc:  # they're right now, and after a restart as before
+            print(f"[backdrop] couldn't keep his colours: {exc}", flush=True)
+
     def look(self) -> None:
         """Take the picture, read the brightness, and tell if it turned over."""
         with self._cond:
             spot, self._due, self._looked = self._spot, None, self._clock()
+        if self._off:
+            return
         if self._forced is not None:
             self._tell(self._forced)
             return
@@ -127,8 +157,10 @@ class Backdrop:
                           (screen["w"], screen["h"]))
         if value is None:
             return
-        light = is_light(value, self.light)
-        if light != self.light:
+        with self._cond:
+            light = is_light(value, self.light)
+            if self._forced is not None or light == self.light:  # asked for during the picture
+                return
             print(f"[backdrop] {'light' if light else 'dark'} behind him ({value:.0f})", flush=True)
             self.light = light
             self._tell(light)
@@ -147,8 +179,19 @@ class Backdrop:
                 print(f"[backdrop] couldn't look: {type(exc).__name__}: {exc}", flush=True)
 
 
-def build(tell: Callable[[bool], None], active_output=lambda: None, env=os.environ) -> Backdrop | None:
-    want = (env.get("APPY_BACKDROP") or "auto").strip().lower()
-    if want in ("0", "off", "no"):
+def _kept(store: Path) -> str | None:
+    """The colours he was last asked for, or None."""
+    try:
+        colors = json.loads(store.read_text()).get("colors")
+    except (OSError, ValueError, AttributeError):
         return None
-    return Backdrop(tell, active_output=active_output, forced={"light": True, "dark": False}.get(want))
+    return colors if isinstance(colors, str) and colors in COLORS else None
+
+
+def build(tell: Callable[[bool], None], active_output=lambda: None, env=os.environ,
+          store: Path = STORE) -> Backdrop:
+    want = (env.get("APPY_BACKDROP") or "auto").strip().lower()
+    forced, off = {"light": True, "dark": False}.get(want), want in ("0", "off", "no")
+    if kept := _kept(store):
+        forced, off = COLORS[kept], False
+    return Backdrop(tell, active_output=active_output, forced=forced, off=off, store=store)

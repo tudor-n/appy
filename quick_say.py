@@ -69,6 +69,9 @@ def _confirm(name: str, args: dict, result: dict) -> tuple[str, ...]:
         return ("It's open.", "It's up.")
     if name == "apps" and args.get("action") == "open" and result.get("opening"):
         return (f"Opening {_spoken(result['opening'])}.",)
+    if name == "set_colors":
+        return {"dark": ("Dark it is.", "I'm dark now."), "light": ("Light it is.", "I'm light now."),
+                "auto": ("Back to automatic.", "I'll go by what's behind me.")}.get(result.get("colors"), ())
     if name == "set_mode" and result.get("mode") == "focus":
         return ("Understood.",)
     return ()
