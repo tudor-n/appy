@@ -831,6 +831,41 @@ class OwnVoiceTests(unittest.TestCase):
         whole = sort("Jarvis was a glorified Spotify widget. What about the task list?")
         self.assertTrue(whole.endswith("What about the task list?"))
 
+    def test_the_start_of_what_he_was_stopped_in_is_his(self):
+        # live, 1 Jan: his own "Sounds like" paused him, and he answered it
+        import main
+        from hearing import Heard
+        reply = "Sounds like the mechanical keyboard is putting in some work. What's on the menu for tonight?"
+
+        def sort(text, part="Sounds like the", began=100.1, reply=reply, goes_on=False):
+            now = [100.0]
+            said = Said(lambda: True, lambda: now[0])
+            said.add(reply)
+            said.audio("playing")
+            now[0] = 101.5
+            said.part(part)
+            said.audio("paused")
+            if goes_on:
+                said.part(reply)
+                said.audio("playing")
+            with contextlib.redirect_stdout(io.StringIO()):
+                return main.sort_heard(Heard(text, began, 7, "tudor"), said, lambda *_: False)
+        first = "Sounds like the mechanical keyboard is putting in some work."
+        for text, part in [("Sounds like.", "Sounds like the"), ("Sounds.", "Sounds like the"),
+                           ("Sounds like.", "Sounds"),  # with the word he was stopped in
+                           ("Sounds.", ""), ("What's on.", f"{first} What's on the"),
+                           ("What's.", first)]:  # stopped as the next one began
+            self.assertIsNone(sort(text, part), (text, part))
+        for text, part in [("Like the.", "Sounds like the"), ("Sounds good.", "Sounds like the"),
+                           ("Sounds like.", f"{first} What's on the")]:  # he was long past that
+            self.assertEqual(sort(text, part), text)
+        self.assertEqual(sort("Sounds like.", began=103.0), "Sounds like.")  # he was quiet by then
+        self.assertEqual(sort("Sounds like.", goes_on=True), "Sounds like.")  # not stopped any more
+        for text, part, reply_ in [("No.", "No worries", "No worries, sir."), ("Okay.", "Okay I", "Okay I see it."),
+                                   ("Stop.", "Stop the", "Stop the print first."),
+                                   ("Wait.", "Wait for", "Wait for the bed to cool.")]:
+            self.assertEqual(sort(text, part, reply=reply_), text)  # an answer or a hush may be Tudor's
+
     def test_a_part_of_nothing(self):
         said = Said(lambda: True)
         said.part("Hello")

@@ -222,7 +222,8 @@ def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
             own_words.before = spoken if voice == "appy" else ""
             return None
         # "tudor" is asked too, until the sound has proved itself on the real board (whose.py)
-        if own_voice(spoken, said) or rest_of_his(before, spoken, said):
+        if own_voice(spoken, said) or rest_of_his(before, spoken, said) or (
+                own_words.stopped_in(began, spoken) and not talked_over_pkg.is_hush(spoken)):
             print("[hearing] that was me", flush=True)
             own_words.before = spoken
             return None
