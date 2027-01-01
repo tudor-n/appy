@@ -114,6 +114,36 @@ class WhoseTests(unittest.TestCase):
             self.assertLess(sure, 0.8, seed)
             self.assertEqual(scene.whose.label(talking=True), "tudor", seed)
 
+    def test_too_short_to_tell_but_nobody_else_in_it(self):
+        # live, 1 Jan: "Skip." of his "It's skipped.", too little of it to match, skipped a song
+        def line(person=0, reference=True, own=None):
+            scene = Scene().learn()
+            scene.whose.begin()
+            played = talk(0.5, 2)
+            voiced = [0.9] * 4 + [0.1] * 20
+            scene.run(played, room(played, -15), voiced, reference=reference, own=own)
+            scene.whose._most = max(scene.whose._most, person)
+            return scene.whose
+        self.assertEqual(line().label(talking=True), "appy?")
+        self.assertIsNone(line().label(talking=False))  # nobody asks that of a song's
+        most = Limits().maybe_person_chunks
+        self.assertEqual(line(person=most).label(talking=True), "appy?")
+        self.assertIsNone(line(person=most + 1).label(talking=True))  # Tudor's had 3 or more, 31 Dec
+        self.assertIsNone(line(reference=False).label(talking=True))  # nothing to compare with
+        self.assertNotIn(line(own=talk(0.5, 60, pitch=150)).label(talking=True), ("appy", "appy?"))
+
+    def test_not_even_maybe_his_before_anything_was_compared(self):
+        whose = Whose()
+        self.assertIsNone(whose.label(talking=True))
+
+    def test_why_it_cant_say(self):
+        scene = Scene().learn()
+        scene.whose.begin()
+        played = talk(0.5, 2)
+        scene.run(played, room(played, -15), [0.9] * 4 + [0.1] * 20)
+        self.assertRegex(scene.whose.why, r"^4 chunks of a voice, a person's in 0 of 9 \(\d is sure\), like what's "
+                                          r"played -?\d\.\d\d, compared 100 %$")
+
     def test_tudor_the_voice_detector_hardly_notices(self):
         # live over a song it answers 0.1 or 0.2 to Tudor at full loudness, and 0 to the song
         for voice, there in ((0.15, True), (0.0, False)):

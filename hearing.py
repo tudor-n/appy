@@ -172,7 +172,7 @@ def over_cap(chunks: int, cap_s: float | None) -> bool:
 class Heard(str):
     """A transcript, plus when its own speech began (time.monotonic, None if unknown), its
     utterance number, and whose voice it was by the sound (whose.py): "tudor", or only "appy" or
-    "speakers" (a song), None if unknown."""
+    "speakers" (a song), "appy?" if it can't tell but hears nobody else, None if unknown."""
     whose: str | None = None
 
     def __new__(cls, text: str, began: float | None = None, utterance: int | None = None,
@@ -355,6 +355,10 @@ class Ear:
         self._told_over = self._utterance
         try:
             self.on_over_him(self._utterance)
+            # what made it sure, for when it was his own voice after all
+            _, voice, excess, match, pitch, _ = self.whose.seen
+            print(f"[whose] over me: voice {voice:.2f}, {excess:.1f} dB more than what's played, like it {match:.2f}, "
+                  f"pitch {pitch:.2f}", flush=True)
         except Exception as e:
             print(f"[hearing] on_over_him failed: {type(e).__name__}: {e}", flush=True)
 
@@ -367,7 +371,10 @@ class Ear:
         """Whose the utterance that just ended was, for its Heard."""
         for old in [u for u in list(self._labels) if u < self._utterance - 20]:
             self._labels.pop(old, None)  # ones never transcribed
-        self._labels[self._utterance] = self._ask_whose("label", self._in_his_turn or self.left_open)
+        talking = self._in_his_turn or self.left_open
+        label = self._labels[self._utterance] = self._ask_whose("label", talking)
+        if talking and label in (None, "appy?") and (why := getattr(self.whose, "why", None)):
+            print(f"[whose] not sure{' (nobody else, though)' if label else ''}: {why}", flush=True)
 
     def _listen_on(self, current: mic.Mic):
         """Hear from `current` until its parec ends."""

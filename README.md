@@ -342,8 +342,10 @@ it's given to play, and only if it gets it before the speakers' sound reaches it
 It starts working 25 s after a start or a change of speakers. Then Appy keeps listening as he talks.
 A line that only repeats what he's saying is dropped, and so is one that by its sound is only what the
 speakers play, whatever Whisper made of it (`whose.py` compares the mic with a recording of what's
-played; `APPY_WHOSE=0` turns that off). When the sound can't say, the words decide. A "stop" among his
-words still goes out, whatever it sounds like.
+played; `APPY_WHOSE=0` turns that off). When the sound can't say, the words decide, except
+that a line with no sign of anybody else in it is his while he talks (the log says `nobody else in that`,
+and `[whose] not sure` gives the numbers). Say it again if it was you. A "stop" among his words still
+goes out, whatever it sounds like.
 
 Talk over him and he falls silent (`talked_over.py`), once the ear is sure it's you:
 

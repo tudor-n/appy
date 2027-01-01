@@ -559,21 +559,25 @@ class Said:
         self._hearing = hearing
         self._clock = clock
         self._lock = threading.Lock()
-        self._lines: list[tuple[str, float]] = []  # (text, until when it may be heard)
+        # (text, until when it may be heard, the word he was stopped in or before)
+        self._lines: list[tuple[str, float, str]] = []
+        self._whole = ""  # the last of them, as it was to be said
         self._spans: list[tuple[float, float]] = []  # when he was talking with the ear open
         self.before = ""  # the line just before this one, if that was his own voice
 
     def add(self, text: str) -> None:
         """He begins to say `text` (Speaker's on_text)."""
         with self._lock:
-            self._lines.append((text, math.inf))
+            self._lines.append((text, math.inf, ""))
+            self._whole = text
 
     def part(self, text: str) -> None:
         """What has been heard of that line: he's paused or cut off in it, or goes on with the whole
         of it (Speaker's on_part)."""
         with self._lock:
             if self._lines:
-                self._lines[-1] = (text, self._lines[-1][1])
+                rest = self._whole[len(text):].split() if self._whole.startswith(text) else []
+                self._lines[-1] = (text, self._lines[-1][1], rest[0] if rest else "")
 
     def audio(self, state: str) -> None:
         """The speaker's state (Speaker's on_audio)."""
@@ -587,13 +591,16 @@ class Said:
             elif state == "silent":
                 end = now + (OWN_VOICE_AFTER_S if hearing else 0)
                 self._spans = [(a, min(b, end)) for a, b in self._spans if b > now - 60]
-                self._lines = [(text, min(until, end)) for text, until in self._lines if until > now - 60]
+                self._lines = [(text, min(until, end), cut) for text, until, cut in self._lines if until > now - 60]
 
-    def near(self, began: float | None) -> str:
+    def near(self, began: float | None, heard: str = "") -> str:
         """All that a line begun at `began` (None: just now) may be repeating: "" if he wasn't
-        talking then, or the ear was shut."""
+        talking then, or the ear was shut. `heard`, that line: if it ends in the beginning of the word he
+        was stopped in ("spot" of "Spotify"), that's his too."""
         began = self._clock() if began is None else began
         with self._lock:
             if not any(a <= began <= b for a, b in self._spans):
                 return ""
-            return " ".join(text for text, until in self._lines if until >= began)
+            last = (_words(heard) or [""])[-1]
+            return " ".join(f"{text} {last}" if len(last) > 1 and "".join(_words(cut)).startswith(last) else text
+                            for text, until, cut in self._lines if until >= began)
