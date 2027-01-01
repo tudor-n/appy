@@ -653,6 +653,23 @@ class OwnVoiceTests(unittest.TestCase):
             for line in heard:
                 self.assertTrue(own_voice(line, speakable(reply)), line)
 
+    def test_a_version_in_one_piece(self):
+        # live, 1 Jan: he answered his own version number
+        from speech_text import speakable
+        for reply, heard in [("I'm running jv4.8.1.", ["I'm running JV481.", "I'm running JV 4.8.1.", "I'm running jv4.81."]),
+                             ("It's 4:10 PM, sir.", ["It's 410 PM, sir."])]:
+            for line in heard:
+                self.assertTrue(own_voice(line, speakable(reply)), line)
+        for tudor in ["I'm running JV480.", "Are you running JV481?", "What about 481?"]:
+            self.assertFalse(own_voice(tudor, speakable("I'm running jv4.8.1.")), tudor)
+
+    def test_a_short_sentence_with_a_word_that_sounds_like_his(self):
+        reply = "The floor is yours. Loud and clear. Turn the light off? Stop the print."
+        self.assertTrue(own_voice("Cloud and Clear.", reply))  # live, 31 Dec
+        for tudor in ["Loud and boring.", "Turn the light on.", "Start the print.", "Cloud and clean.", "Clouds.",
+                      "Cloud and clear, right?"]:
+            self.assertFalse(own_voice(tudor, reply), tudor)
+
     def test_short_is_by_the_words_as_heard(self):
         for line in ["4.10pm", "4:10 p.m.", "21\u00b0C, sir", "forty-five percent"]:
             self.assertFalse(own_voice(line, "It's 4 10 pm, sir, 21 degrees Celsius, sir, and 45%."), line)
@@ -895,6 +912,29 @@ class ForwarderTests(unittest.TestCase):
                             ("Stop the arm.", "I can stop the arm if you like.")]:
             self.assertEqual(self.sort(text, reply), text)
             self.assertEqual(self.stops, [text])
+
+    def test_the_rest_of_a_sentence_of_his_heard_in_two_pieces(self):
+        # live, 1 Jan: "journal entry added to the" was known as his, and he answered "project."
+        import main
+        from hearing import Heard
+        reply = "Journal entry added to the Feefee project. Want the lamp on? Just say yes."
+        first = "journal entry added to the"
+
+        def sort(*lines):
+            said = Said(lambda: True, lambda: 100.0)
+            said.add(reply)
+            said.audio("playing")
+            with contextlib.redirect_stdout(io.StringIO()):
+                return [main.sort_heard(Heard(text, 101.0 + n, n, whose), said, lambda *_: False)
+                        for n, (text, whose) in enumerate(lines)]
+        for whose in ("appy", None):  # known by the sound, or by the words
+            for rest in ("project.", "Feefee project."):
+                self.assertEqual(sort((first, whose), (rest, None)), [None, None])
+        for lines in [[("project.", None)],  # nothing of his before it
+                      [(first, None), ("What's that?", "tudor"), ("project.", None)],  # not right after it
+                      [(first, None), ("Which project?", None)], [(first, None), ("lamp", None)],
+                      [("Just say", "appy"), ("Yes.", None)]]:  # a yes may be an answer
+            self.assertEqual(sort(*lines)[-1], lines[-1][0])
 
     def test_an_error_in_the_sorting_loses_nothing(self):
         with mock.patch("main.own_voice", side_effect=RuntimeError("bad")), \

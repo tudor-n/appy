@@ -17,6 +17,7 @@ import re
 import subprocess
 import threading
 import time
+from difflib import SequenceMatcher
 from itertools import accumulate
 from pathlib import Path
 from typing import Callable
@@ -360,9 +361,17 @@ def _words(text: str) -> list[str]:
             words.append(str(number))
         after_tens = word in _TENS
     # "4 oh 5" is how speakable has 4:05 said; "2 point 5" when Whisper spells it out
-    return [w for i, w in enumerate(words)
-            if not (w in ("oh", "point") and 0 < i < len(words) - 1
-                    and words[i - 1].isdecimal() and words[i + 1].isdecimal())]
+    words = [w for i, w in enumerate(words)
+             if not (w in ("oh", "point") and 0 < i < len(words) - 1
+                     and words[i - 1].isdecimal() and words[i + 1].isdecimal())]
+    # "jv4.8.1" comes back as "JV481": numbers in a row are one
+    joined: list[str] = []
+    for word in words:
+        if joined and word.isdecimal() and joined[-1].isdecimal():
+            joined[-1] += word
+        else:
+            joined.append(word)
+    return joined
 
 
 def _in_order(a: list[str], b: list[str]) -> int:
@@ -433,6 +442,33 @@ def _opens(heard: str, spoken: str) -> bool:
     return False
 
 
+def _sounds_like(heard: list[str], his: list[str]) -> bool:
+    """Is a sentence of 3 words or more his, but for one longer word that's nearly the same ("Cloud and
+    clear." of "Loud and clear.")? "On" for "off", or "start" for "stop", is Tudor's."""
+    if len(heard) != len(his) or len(heard) < OWN_VOICE_MIN_WORDS:
+        return False
+    other = [(a, b) for a, b in zip(heard, his) if a != b]
+    return len(other) == 1 and min(map(len, other[0])) >= 4 and not any(w.isdecimal() for w in other[0]) and \
+        SequenceMatcher(None, *other[0]).ratio() > 0.85
+
+
+_ANSWERS = {"yes", "yeah", "yep", "no", "nope", "ok", "okay", "sure", "please"}
+
+
+def rest_of_his(before: str, heard: str, spoken: str) -> bool:
+    """Is `heard` the end of the sentence of Appy's that `before`, the line just before it, was the
+    beginning of? At a pause the ear makes two lines of one ("Journal entry added to the", "project."), and
+    the second is too short to tell by itself. Up to two words between them may be lost."""
+    last, words = _words(before)[-3:], _words(heard)
+    if len(last) < 2 or not words or _ANSWERS.issuperset(words):
+        return False
+    for sentence in map(_words, _sentences(spoken)):
+        for i in range(len(last), len(sentence)):
+            if sentence[i - len(last):i] == last and words in (sentence[i:], sentence[i + 1:], sentence[i + 2:]):
+                return True
+    return False
+
+
 def own_voice(heard: str, spoken: str) -> bool:
     """Is `heard` what Appy just said (`spoken`), and not Tudor? Every sentence of it must be
     his, and one of them at least 3 words long: "Stop the music." after his words is Tudor's.
@@ -441,6 +477,8 @@ def own_voice(heard: str, spoken: str) -> bool:
     Or the line as a whole is, and what isn't is one word off a whole sentence of his that the
     line doesn't hold as he said it ("The music was off.")."""
     his, sentences = _words(spoken), _sentences(heard)
+    if len(sentences) == 1 and any(_sounds_like(_words(heard), _words(s)) for s in _sentences(spoken)):
+        return True
     if all(_his(s, his) for s in sentences):
         return any(map(_long_enough, sentences)) or (
             bool(sentences) and all(_opens(s, spoken) for s in sentences))
@@ -523,6 +561,7 @@ class Said:
         self._lock = threading.Lock()
         self._lines: list[tuple[str, float]] = []  # (text, until when it may be heard)
         self._spans: list[tuple[float, float]] = []  # when he was talking with the ear open
+        self.before = ""  # the line just before this one, if that was his own voice
 
     def add(self, text: str) -> None:
         """He begins to say `text` (Speaker's on_text)."""
