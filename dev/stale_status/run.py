@@ -190,17 +190,18 @@ def keys_of(topic) -> tuple[str, ...]:
 
 
 def replay(seeds, clock: dict, topics: list, said: list[dict], row: dict, state) -> None:
-    """Marks what of `topics` was said, and answered, before the row. As live, an idea is one thing
-    and the same line as a journal or note topic another (their keys differ)."""
+    """Marks what of `topics` was said, and answered, before the row, under all of a topic's keys,
+    as live. An idea said marks only ideas, anything else only other topics: whether the two share a
+    line's key is up to the checkout."""
     for s in said:
         if s["at"] >= state.at.timestamp() or s["id"] == row["id"]:
             continue
         for topic in topics:
             if not same_line(topic.render(state.today), s["thing"]):
                 continue
+            if (getattr(topic, "kind", None) == "idea") != (s["kind"] == "idea"):
+                continue
             for key in keys_of(topic):
-                if key.startswith("idea:") != (s["kind"] == "idea"):
-                    continue
                 clock["now"] = s["at"]
                 seeds.use(key)
                 if s["answered"] and s["kind"] != "greeting" and hasattr(seeds, "rest"):

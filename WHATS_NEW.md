@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.7.26
+- Before you bring something up, it's checked whether a later note or a release already finished it. If so, you leave it alone.
+- Something Tudor has answered rests for 30 days instead of 3.
+
 ## jv4.7.25
 - You know what you are and where you run: the workstation, the Mac mini and the lab board, and what you do without being asked. You no longer call finished parts of yourself plans. The lite you knows it too.
 

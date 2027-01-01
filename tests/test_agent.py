@@ -351,9 +351,12 @@ class AgentTurnTests(unittest.TestCase):
             [[tool_chunk(0, "c1", "get_weather", "{}")], [text_chunk("Rain.")]]
             + [[text_chunk("Sure.")]] * agent_mod.RECENT_TURNS
         )
+        self.assertEqual(agent.last_turn_tools, frozenset())
         run_quietly(agent, "weather?")
+        self.assertEqual(agent.last_turn_tools, frozenset({"get_weather"}))
         for _ in range(agent_mod.RECENT_TURNS - 1):
             run_quietly(agent, "thanks!")
+            self.assertEqual(agent.last_turn_tools, frozenset())
             self.assertEqual(agent.recent_tools, frozenset({"get_weather"}))
         run_quietly(agent, "ok")
         self.assertEqual(agent.recent_tools, frozenset())

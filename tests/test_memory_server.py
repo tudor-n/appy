@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from appy_memory import server
 from appy_memory.desk import Desk
 from appy_memory.server import create_app
+from appy_memory.threads import Threads
 from appy_memory.vault import Vault
 
 TOKEN = "t0k"
@@ -339,6 +340,60 @@ class DecisionTests(unittest.TestCase):
         anon = TestClient(self.app)
         for path in ("/docs", "/redoc", "/openapi.json"):
             self.assertEqual(anon.get(path).status_code, 404, path)
+
+class ReleasesRouteTests(unittest.TestCase):
+    """POST /desk/releases, and the settled lines GET /desk/threads serves."""
+
+    NOTES = "## jv1.2.0\n- The wall screen has a drawing board now.\n"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        desk = Desk(root / "desk").open()
+        self.threads = Threads(desk, None, root / "threads.json", idle_seconds=0,
+                               last_activity=lambda: 0.0)
+        self.app = create_app(Vault(root / "vault").open(), TOKEN, desk=desk, threads=self.threads)
+        self.http = TestClient(self.app, headers=AUTH)
+
+    def post(self, version, text):
+        return self.http.post("/desk/releases", json={"version": version, "text": text})
+
+    def test_requires_token(self):
+        r = TestClient(self.app).post("/desk/releases", json={"version": "jv1.2.0", "text": self.NOTES})
+        self.assertEqual(r.status_code, 401)
+
+    def test_a_newer_version_is_stored_the_same_isnt(self):
+        self.assertEqual(self.post("jv1.2.0", self.NOTES).json(), {"stored": True, "version": "jv1.2.0"})
+        again = self.post("jv1.2.0", self.NOTES)
+        self.assertEqual((again.status_code, again.json()), (200, {"stored": False, "version": "jv1.2.0"}))
+        older = self.post("jv1.1.0", "## jv1.1.0\n- Old.\n")
+        self.assertEqual(older.json(), {"stored": False, "version": "jv1.2.0"})
+
+    def test_bad_input_is_a_400(self):
+        for version, text in (("", self.NOTES), ("latest", self.NOTES), ("jv1.2.0", ""),
+                              ("jv1.2.0", "   \n"), ("jv1.2.0", "no versions in here"),
+                              ("jv1.1.0", self.NOTES), ("jv" + "1" * 5000, self.NOTES),
+                              (12, self.NOTES), ("jv1.2.0", ["x"]), (None, None)):
+            r = self.post(version, text)
+            self.assertEqual(r.status_code, 400, (version, text))
+            self.assertIn("error", r.json())
+        self.assertEqual(self.http.post("/desk/releases", json={}).status_code, 400)
+
+    def test_too_much_text_is_refused(self):
+        self.assertEqual(self.post("jv1.2.0", self.NOTES + "x" * server.RELEASES_MAX).status_code, 413)
+
+    def test_without_the_pass(self):
+        self.app.state.threads = None
+        self.assertEqual(self.post("jv1.2.0", self.NOTES).status_code, 404)
+        self.assertEqual(self.http.get("/desk/threads").json(), {"threads": [], "settled": []})
+
+    def test_settled_lines_come_with_the_threads(self):
+        line = {"project": "rover", "source": "note", "line": "a", "evidence": "b",
+                "evidence_source": "journal"}
+        with mock.patch.object(self.threads, "settled", return_value=[line]):
+            self.assertEqual(self.http.get("/desk/threads").json(), {"threads": [], "settled": [line]})
+
 
 class DeskRouteTests(unittest.TestCase):
     def setUp(self):

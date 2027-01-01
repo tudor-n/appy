@@ -74,12 +74,14 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
 
     marks: list[tuple[str, str]] = []  # what the queued corner remark told about the printer
     asked: list[dict] = []  # the loose end the queued opener asks about (4.4 PR 4)
+    about: list = []  # the queued opener's topic, for presence.topics.Answered
 
     def say(kind: str, place: str, minutes: int, came_from: str | None = None) -> None:
         try:
             hour = datetime.now().hour
             marks.clear()
             asked.clear()
+            about.clear()
             if kind in ("opener", "event", "backoff"):
                 text = proactive(kind, place, hour, came_from)
                 if text:
@@ -146,6 +148,7 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             return room_turn(place, hour, now, offer, skip)
         if kind == "loose_end" and topic.data:
             asked.append(topic.data)
+        about.append(topic)
         return opener_turn(kind, topics.render(topic), place, hour)
 
     def screen_line(place: str, hour: int) -> str | None:
@@ -172,10 +175,14 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
             print(f"[presence] screen: {type(exc).__name__}: {exc}")
             return None
 
-    def on_result(said: bool) -> None:  # a said corner remark told the printer's news
+    def on_result(said: bool, line: str) -> None:  # a said corner remark told the printer's news
         done, marks[:] = list(marks), []
         threads, asked[:] = list(asked), []
-        if said and remarks.loose is not None:  # a loose-end question was said
+        topics, about[:] = list(about), []
+        if said and line and remarks.answered is not None:  # his next turn may answer it
+            for topic in topics:
+                remarks.answered.said(topic)
+        if said and line and remarks.loose is not None:  # a loose-end question was said
             for thread in threads:
                 try:
                     remarks.loose.said(thread)

@@ -96,6 +96,14 @@ class SourceTests(unittest.TestCase):
         self.assertGreater(weights["Health check passed; no damage detected from the fall"],
                            weights["Moved the sensor to the left arch"])  # wins first
 
+    def test_a_settled_journal_line_is_no_seed(self):
+        key = "journal:fifi:moved the sensor to the left arch."
+        everything = gs.journal_seeds(Desk(), TODAY)
+        self.assertIn(key, [s.key for s in everything])
+        self.assertEqual(gs.journal_seeds(Desk(), TODAY, frozenset({key})),
+                         [s for s in everything if s.key != key])
+        self.assertEqual(gs.journal_seeds(Desk(), TODAY, frozenset()), everything)
+
     def test_tasks_are_rare_and_never_reminders(self):
         seeds = gs.task_seeds(Desk())  # no agenda: read each project's tasks
         self.assertEqual(len(seeds), 1)
@@ -188,6 +196,74 @@ class PickTests(unittest.TestCase):
         self.state.write_text("{not json")
         self.assertEqual(self.seeds(static(A)).pick(), A.text)
 
+    def test_a_rest_is_30_days_for_greetings_and_openers(self):
+        s = self.seeds(static(A))
+        s.rest("a")
+        self.t += 29 * 86400
+        self.assertFalse(s.is_fresh("a"))
+        self.assertIsNone(s.pick())
+        self.assertTrue(s.is_fresh("b"))
+        self.t += 2 * 86400
+        self.assertTrue(s.is_fresh("a"))
+        self.assertEqual(s.pick(), A.text)
+
+    def test_a_rest_survives_a_restart_and_the_3_day_pruning(self):
+        s = self.seeds(static(A, B))
+        s.rest("a")
+        self.t += 5 * 86400
+        s.use("c")
+        self.assertEqual(s.pick(), B.text)
+        self.t += 86400
+        again = self.seeds(static(A))
+        self.assertFalse(again.is_fresh("a"))
+        self.assertIsNone(again.pick())
+        self.assertFalse(again.is_fresh("b"))  # the cooldown is kept beside it
+        self.t += 25 * 86400
+        again.use("c")
+        self.assertNotIn("rest", json.loads(self.state.read_text()))  # over: not kept for ever
+
+    def test_an_old_state_file_has_no_rest(self):
+        self.state.write_text(json.dumps({gs._hash("a"): self.t - 86400}))
+        s = self.seeds(static(A, B))
+        self.assertFalse(s.is_fresh("a"))
+        self.assertTrue(s.is_fresh("b"))
+        s.rest("b")
+        self.assertFalse(self.seeds().is_fresh("a"))
+        self.assertFalse(self.seeds().is_fresh("b"))
+
+    def test_a_broken_rest_costs_only_itself(self):
+        a, b, c = (gs._hash(k) for k in "abc")
+        for rest in ({a: "soon", b: None, c: self.t}, {a: [1], b: float("nan"), c: self.t}):
+            self.state.write_text(json.dumps({c: self.t, "rest": rest}))
+            s = self.seeds()
+            self.assertEqual([s.is_fresh(k) for k in "abc"], [True, True, False])
+        for rest in (None, [], "x", 5):
+            self.state.write_text(json.dumps({c: self.t, "rest": rest}))
+            s = self.seeds()
+            self.assertEqual([s.is_fresh(k) for k in "abc"], [True, True, False])
+
+    def test_a_clock_set_back_never_rests_for_ever(self):
+        s = self.seeds()
+        s.rest("a")
+        self.t -= 3600
+        self.assertFalse(s.is_fresh("a"))  # a small step back loses nothing
+        self.t -= 365 * 86400              # it was a year ahead when he answered
+        self.assertTrue(s.is_fresh("a"))
+        s.use("b")
+        self.t -= 365 * 86400
+        self.assertTrue(s.is_fresh("b"))
+
+    def test_rests_from_many_threads_are_all_saved(self):
+        s = self.seeds()
+        threads = [threading.Thread(target=(s.rest if n % 2 else s.use), args=(f"k{n}",))
+                   for n in range(40)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        again = self.seeds()
+        self.assertEqual([n for n in range(40) if again.is_fresh(f"k{n}")], [])
+
     def test_a_pick_never_waits_for_the_sources(self):
         gate = threading.Event()
 
@@ -272,6 +348,35 @@ class PickTests(unittest.TestCase):
         for said in ("Hey Appy, turn off the lights", "hey, what's the weather?", "morning, play some jazz",
                      "turn on the lamp", "", "good", "hey what time is it", "evening plans?"):
             self.assertFalse(gs.is_greeting(said), said)
+
+
+class StartTests(unittest.TestCase):
+    """What main.py starts asks which lines are settled once per gathering."""
+
+    def gather(self, desk, settled):
+        capture_stdout(self)
+        self.addCleanup(gs.install, None)
+        s = gs.start(desk, None, lambda: json.dumps(CALM), Path(tempfile.mkdtemp()) / "s.json",
+                     today=lambda: TODAY, settled=settled)
+        self.addCleanup(s.stop)
+        self.assertTrue(s.wait_refreshed(5))
+        return {x.key for x in s._seeds}
+
+    def test_settled_lines_are_left_out(self):
+        key, asked = "journal:fifi:moved the sensor to the left arch.", []
+        self.assertIn(key, self.gather(Desk(), None))
+        got = self.gather(Desk(), lambda: asked.append(1) or frozenset({key}))
+        self.assertNotIn(key, got)
+        self.assertIn("journal:fifi:health check passed; no damage detected from the fall.", got)
+        self.assertEqual(len(asked), 1)
+
+    def test_no_desk_or_no_projects_yet_asks_nothing(self):
+        # the Mac's away: his first hello doesn't wait for one more call to time out
+        empty, asked = Desk(), []
+        empty.projects = lambda: []
+        for desk in (None, empty):
+            self.gather(desk, lambda: asked.append(1) or frozenset())
+        self.assertEqual(asked, [])
 
 
 class HelloTests(unittest.TestCase):

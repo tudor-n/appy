@@ -18,7 +18,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import uvicorn
 from dotenv import load_dotenv
@@ -31,8 +31,10 @@ from starlette.concurrency import run_in_threadpool
 from .desk import Desk
 from .consolidator import Consolidator, Worker
 from .llm import LLM
-from .threads import Threads
+from .threads import Threads, parse_releases, parse_version
 from .vault import NoteFormatError, Vault, VaultError, check_note
+
+RELEASES_MAX = 200_000  # characters of release notes a request may bring, all of them kept
 
 
 class RememberBody(BaseModel):
@@ -105,6 +107,11 @@ class DeskRemoveSpecBody(BaseModel):
 
 class ThreadBody(BaseModel):
     action: str  # asked | dismiss
+
+
+class ReleasesBody(BaseModel):
+    version: Any = ""  # a wrong type is a 400 here, like a bad version
+    text: Any = ""  # WHATS_NEW.md
 
 
 class DeskUndoBody(BaseModel):
@@ -362,7 +369,28 @@ def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = Non
     @app.get("/desk/threads", dependencies=guarded)
     def desk_threads():
         found = app.state.threads
-        return {"threads": found.threads() if found else []}
+        return {"threads": found.threads() if found else [],
+                "settled": found.settled() if found else []}
+
+    @app.post("/desk/releases", dependencies=guarded)
+    def desk_releases(body: ReleasesBody):
+        """Appy's release notes, for the pass to know what was built. Not stored: it has them,
+        or newer ones (`version`: what it holds now)."""
+        found = app.state.threads
+        if found is None:
+            raise VaultError(404, "no loose-end pass on this service")
+        if not isinstance(body.version, str) or not isinstance(body.text, str):
+            raise VaultError(400, "version and text must be text")
+        if len(body.text) > RELEASES_MAX:
+            raise VaultError(413, "the release notes are too long")
+        if parse_version(body.version) is None:
+            raise VaultError(400, "version must be like jv1.2.3")
+        if not parse_releases(body.text, body.version):
+            raise VaultError(400, "no release notes in the text")
+        stored = found.set_releases(body.version, body.text)
+        held = found.releases_version()
+        _say(f"desk releases {body.version.strip()}: {'new' if stored else f'not newer than {held}'}")
+        return {"stored": stored, "version": held}
 
     @app.post("/desk/threads/{thread_id}", dependencies=guarded)
     def desk_thread(thread_id: str, body: ThreadBody):

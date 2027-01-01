@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -284,9 +286,42 @@ class WiringTests(unittest.TestCase):
 
         import main
         src = inspect.getsource(main.main)
-        self.assertIn('"loose_end": lambda: loose_end_topics(desk_client, date.today())', src)
-        self.assertIn("presence.set_topics(topics, loose)", src)
+        self.assertIn("opener_topics.build(seeds, desk_view, desk_client, memory.context if memory", src)
+        # and what's settled is no greeting seed either
+        self.assertIn("settled=lambda: opener_topics.settled_keys(desk_client))", src)
+        self.assertIn("presence.set_topics(topics, loose, opener_topics.Answered(seeds))", src)
         self.assertIn("loose.replied(user_input) if loose else", src)
+
+    def test_main_tells_when_an_opener_was_answered(self):
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        # a line of Appy's own in between: before remark_result says the next opener was said
+        between = src.index("presence.turn_answered(source, ())")
+        self.assertLess(src.index("said = agent.last_turn_ok"), between)
+        self.assertLess(between, src.index("presence.remark_result(said, agent.last_reply()"))
+        self.assertIn('presence.turn_answered("bye", ())', src)
+        # his turn: only one that didn't fail, with the tool code forced, called or not
+        self.assertIn("if agent.last_turn_ok:  # a failed one was rolled back: his next try counts\n"
+                      "                    presence.turn_answered(source, agent.last_turn_tools | "
+                      "({force.name} if force else set()),\n"
+                      "                                           "
+                      "turn_times[\"user\"] if came_in is None else came_in)", src)
+        # typed while the opener was being made or said, handled after it: when it was typed
+        self.assertIn('turn_queue.put(("text", text, time.monotonic()))', src)
+        self.assertIn("came_in = heard_at if began is None else began", src)
+        # done in code, or for a robot: a command
+        self.assertEqual(src.count("presence.not_an_answer()"), 2)
+
+    def test_main_sends_the_release_notes_in_the_background(self):
+        import inspect
+
+        import main
+        src = inspect.getsource(main.main)
+        self.assertIn("if starts and desk_client:", src)  # a dev run's notes aren't released yet
+        self.assertIn("threading.Thread(target=startup.send_releases, args=(desk_client, version),\n"
+                      "                         daemon=True).start()", src)
 
     def test_main_reports_an_alarm_said_only_with_a_reply(self):
         import inspect
@@ -322,11 +357,67 @@ class WiringTests(unittest.TestCase):
         import main
         source = inspect.getsource(main.main)
         for wiring in ("presence.heard_speech(", "presence.set_topics(", '["hub"].music(',
-                       "presence.devices(", "set_usb_things(", "OpenerTopics("):
+                       "presence.devices(", "set_usb_things(", "opener_topics.build("):
             self.assertIn(wiring, source)
         # a proactive line is reported back like a remark, with what Appy said
         self.assertIn('if source in REMARK_LIKE:', source)
         self.assertEqual(main.REMARK_LIKE, ("remark", "proactive"))
+
+
+class SendReleasesTests(unittest.TestCase):
+    """The release notes go to the Mac at start; nothing about it may show or fail."""
+
+    TEXT = "# What's new\n\n## jv1.2.0\n- A secret-looking line.\n"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.desk = mock.Mock()
+        self.desk.send_releases.return_value = {"stored": True}
+
+    def send(self, version="jv1.2.0"):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            startup.send_releases(self.desk, version, self.root)
+        self.assertNotIn("secret-looking", out.getvalue())
+        return out.getvalue()
+
+    def test_sends_the_file_and_its_version(self):
+        (self.root / "WHATS_NEW.md").write_text(self.TEXT, encoding="utf-8")
+        self.assertIn("jv1.2.0", self.send())
+        self.desk.send_releases.assert_called_once_with("jv1.2.0", self.TEXT)
+        self.desk.send_releases.return_value = {"stored": False, "version": "jv1.2.0"}
+        self.assertEqual(self.send(), "")  # it had them: nothing to say
+        self.desk.send_releases.return_value = {"stored": False, "version": "jv1.3.0"}
+        said = self.send()                 # a renumbering shows
+        self.assertIn("jv1.3.0", said)
+        self.assertIn("jv1.2.0", said)
+
+    def test_the_mac_reads_versions_and_headings_the_same(self):
+        # appy_memory is deployed without startup.py, so it has its own
+        from appy_memory import threads as th
+        for v in ("jv1.2.3", "jv1.10", " jv1.2.3\n", "jv2", "", None, "1.2.3", "jv", "jv1.", "jv1.x", "JV1.2"):
+            self.assertEqual(th.parse_version(v), startup.parse_version(v), v)
+        text = ("# What's new\n\nIntro.\n\n## jv1.10.0\n- One.\n\n##  jv1.9.0  \n- Two.\n"
+                "## Notes\n- Not a release.\n### jv1.8.0\n- No.\n##jv1.7.0\n- No.\n## jv1.6.0 beta\n- No.\n  ## jv1.5.0\n- No.\n")
+        for sample in (text, (startup.ROOT / "WHATS_NEW.md").read_text(encoding="utf-8")):
+            (self.root / "WHATS_NEW.md").write_text(sample, encoding="utf-8")
+            theirs = {v for v in startup.whats_new(self.root) if startup.parse_version(v)}
+            self.assertEqual({v for v, _ in th.parse_releases(sample)}, theirs)
+
+    def test_nothing_to_send(self):
+        self.send()          # no file
+        (self.root / "WHATS_NEW.md").write_text(self.TEXT, encoding="utf-8")
+        self.send(None)      # no version
+        self.desk.send_releases.assert_not_called()
+
+    def test_the_mac_away_or_a_crash_never_raises(self):
+        (self.root / "WHATS_NEW.md").write_text(self.TEXT, encoding="utf-8")
+        self.desk.send_releases.return_value = None
+        self.assertIn("next start", self.send())
+        self.desk.send_releases.side_effect = RuntimeError(self.TEXT)
+        self.assertIn("RuntimeError", self.send())
 
 
 if __name__ == "__main__":

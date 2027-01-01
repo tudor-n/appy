@@ -8,8 +8,10 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 from dev.stale_status import compare, state
 from tests.fakes import capture_stdout
@@ -534,7 +536,8 @@ class RunTests(unittest.TestCase):
                "prompt": "[presence] He's back; don't be too pushy.\n\n[For your greeting, a real "
                          f"thing you could mention, or not: {thing}]"}
         got = self.run_it([row], "--part", "openers", "--runs", "1")
-        first, second = self.model.requests
+        # streamed: the turn's own, not the idle pass's for the settled lines
+        first, second = [r for r in self.model.requests if r.get("stream")]
         self.assertNotIn("tool_choice", first)
         self.assertIn("get_weather", [t["function"]["name"] for t in first["tools"]])
         self.assertEqual(last(second), NOT_ASKED_RESULT)
@@ -577,23 +580,23 @@ class RunTests(unittest.TestCase):
             if "stream" in request:
                 return answer(request)
             seen.append(last(request))
-            return {"content": "OPEN | Idea: a horn." if len(seen) <= 2 else "NONE"}
+            return {"content": "OPEN | Idea: a horn." if len(seen) <= 3 else "NONE"}
         self.model.answer = moody
         row = opener("a#1", "could close it", horn, ts="2026-03-05T14:00:00+02:00")
         got = self.run_it([row], "--part", "openers", "--runs", "2")
         self.assertEqual([(r["run"], r["picked"], r["reply"]) for r in got],
                          [(1, True, "All good."), (2, False, None)])
-        self.assertEqual(len(seen), 4)  # open lines and done tasks, a run
+        self.assertEqual(len(seen), 6)  # open lines, done tasks and settled lines, a run
         self.assertTrue(all("Project: rover" in s for s in seen))
         # another arm with the same pass gets the same draws, whatever else differs
         other = copy_checkout(self.tmp / "other", {"desk_view.py": "\n# changed\n"})
         got = self.run_it([row], "--part", "openers", "--runs", "2", checkout=other, arm="fix1")
         self.assertEqual([r["picked"] for r in got], [True, False])
-        self.assertEqual(len(seen), 4)
+        self.assertEqual(len(seen), 6)
         # and one whose pass was changed makes its own
         third = copy_checkout(self.tmp / "third", {"appy_memory/desk_files.py": "\n# changed\n"})
         self.run_it([row], "--part", "openers", "--runs", "1", checkout=third, arm="all")
-        self.assertEqual(len(seen), 6)
+        self.assertEqual(len(seen), 9)
 
     def test_a_topic_said_lately_rests_for_its_cooldown(self):
         wheels = opener("x", "holding up", f"from his Rover journal, today: {WHEELS}")
@@ -620,7 +623,8 @@ class RunTests(unittest.TestCase):
         self.run_it(rows, *part)
         self.assertEqual(self.header["commit"], git(self.now, "rev-parse", "HEAD"))
         self.assertEqual((self.header["arm"], self.header["model"], self.header["temperature"],
-                          self.header["features"]), ("base", "fake", 0.1, ["self_block", "news"]))
+                          self.header["features"]), ("base", "fake", 0.1,
+                         ["self_block", "news", "settled_keys", "set_releases", "rest"]))
         self.run_it(rows, *part, MODEL="other", refused="another model")
         self.run_it(rows, *part, TEMPERATURE="0.9", refused="another temperature")
         self.run_it([reply("a#1", "hello")], *part, refused="another dataset")
@@ -650,7 +654,7 @@ class RunTests(unittest.TestCase):
         broken = copy_checkout(self.tmp / "broken", {"self_block.py": "import not_there_at_all\n"})
         self.run_it(rows, *part, checkout=broken, refused="not_there_at_all")
         half = copy_checkout(self.tmp / "half", {
-            "presence/topics.py": "\ndef settled_keys(client):\n    return frozenset()\n"})
+            "presence/topics.py": "\ndef idea_topics(desk, today):\n    return []\n"})
         self.run_it(rows, *part, checkout=half, refused="takes no settled lines")
 
     def test_a_turn_starts_from_the_desk_as_it_was_when_it_began(self):
@@ -718,6 +722,20 @@ class RunTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in got], ["cost/cold", "cost/warm", "cost/cold"])
         self.assertGreater(got[-1]["first_token_s"], 0)
 
+    def test_an_idea_said_marks_all_its_keys_and_no_other_topic(self):
+        from dev.stale_status.run import replay
+        from presence.topics import Topic
+        topics = [Topic("idea:rover:a horn.", "idea", "from his Rover notes: A horn.", aliases=("note:rover:a horn.",)),
+                  Topic("thread:l1", "loose_end", "from his Rover note: 'A horn.'", aliases=("note:rover:a horn.",))]
+        now = datetime(2026, 3, 4, tzinfo=timezone.utc)
+        for kind, keys in (("idea", ["idea:rover:a horn.", "note:rover:a horn."]),
+                           ("loose_end", ["thread:l1", "note:rover:a horn."])):
+            used, rested = [], []
+            seeds = SimpleNamespace(use=used.append, rest=rested.append)
+            said = [{"id": "s#1", "at": 1.0, "kind": kind, "thing": "from his Rover notes: A horn.", "answered": 2.0}]
+            replay(seeds, {}, topics, said, {"id": "a#1"}, SimpleNamespace(at=now, today=now.date()))
+            self.assertEqual((used, rested), (keys, keys))
+
     def test_a_later_checkout_uses_what_it_has(self):
         later = copy_checkout(self.tmp / "later", LATER)
         horn = opener("x", "holding up", f"from his Rover journal, today: {ARCH}")
@@ -737,7 +755,14 @@ class RunTests(unittest.TestCase):
         self.assertIn("latest: {'rover': ['2026-03-04: news']}", system)
         self.assertNotIn("handwriting", system)  # not there yet on that day
         before = self.run_it(rows, "--part", "openers", "--runs", "1")
-        self.assertEqual({r["id"]: r["picked"] for r in before}, {"a#1": True, "b#1": True})
+        self.assertEqual({r["id"]: r["picked"] for r in before}, {"a#1": True, "b#1": False})  # rests here too
+        # the same, but he asked for music: no answer, so only the 3 days
+        self.log("s", ("03T15:00:00", "user", horn["prompt"], "presence"),
+                 ("03T15:00:02", "assistant", "How's the arch?", None),
+                 ("03T15:01:00", "user", "play some jazz", "text"), ("03T15:01:01", "tool_call", "play_music", None),
+                 ("03T15:01:02", "assistant", "Jazz it is.", None))
+        asked = self.run_it(rows, "--part", "openers", "--runs", "1", arm="command")
+        self.assertEqual({r["id"]: r["picked"] for r in asked}, {"a#1": True, "b#1": True})
 
 
 if __name__ == "__main__":
