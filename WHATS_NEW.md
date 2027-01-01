@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.8
+- When your own voice stops you in the middle of a sentence, you know it was you and go on with it. Before, you heard your own "Sounds like" and answered it. You may still pause for a moment.
+
 ## jv4.8.7
 - You answer yourself less, mostly over music: while you talk, a line with no sign of anybody else's voice in it is taken for your own. Once you heard "Skip." in your own "It's skipped." and skipped a song. If Tudor says something very short or quiet over you, he may have to say it again.
 
