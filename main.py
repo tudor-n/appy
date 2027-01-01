@@ -569,7 +569,9 @@ def main():
     music.watch(on_track_change=on_track_change, on_tick=on_player_tick)
     # Riff goes quiet while Tudor talks to Appy and while Appy answers
     # The saved volumes live on disk while ducked, so a crash can't leave the music down
-    ducker = Ducker(music, state_file=Path.home() / ".cache" / "appy" / "ducked.json")
+    # The ReSpeaker takes the music out of what it hears: no need to go nearly silent for Tudor then
+    ducker = Ducker(music, state_file=Path.home() / ".cache" / "appy" / "ducked.json",
+                    mic_is_clean=lambda: echo_cancel.active())  # made further down, before the ear starts
     ducker.recover()
     dj.set_volume_hook(ducker.on_volume_change, ducker.saved_volume)
     print(f"[music] Riff + background player via MPRIS; Spotify "
@@ -728,7 +730,7 @@ def main():
     reference = whose.listen_in(ear, echo_cancel)
     atexit.register(reference.stop)
     echo_cancel.start()
-    led_ring = Ring()  # the ReSpeaker's LEDs follow the voice (APPY_RING, ring.py)
+    led_ring = Ring(talking=lambda: ear.speaking)  # the ReSpeaker's LEDs follow the voice (APPY_RING, ring.py)
     atexit.register(led_ring.stop)
     led_ring.start()
 
