@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.7
+- You answer yourself less, mostly over music: while you talk, a line with no sign of anybody else's voice in it is taken for your own. Once you heard "Skip." in your own "It's skipped." and skipped a song. If Tudor says something very short or quiet over you, he may have to say it again.
+
 ## jv4.8.6
 - The music fades down and back up again while Tudor or you talk. It's done on the computer now, so Spotify isn't flooded with volume changes as it was with the first fade. In Riff and on the lab board it still changes in one step.
 
