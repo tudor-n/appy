@@ -956,7 +956,7 @@ def main():
                + (tools.TABLET_TOOL_SCHEMAS if tablet else [])
                + (tools.SCREENSHOT_TOOL_SCHEMAS if shots else [])
                + (tools.LOOK_TOOL_SCHEMAS if looker else []) + tools.APPS_TOOL_SCHEMAS
-               + tools.CLAUDE_TOOL_SCHEMAS
+               + tools.CLAUDE_TOOL_SCHEMAS + tools.COLORS_TOOL_SCHEMAS
                + (tools.WHITEBOARD_TOOL_SCHEMAS if board_job else []),
                varying=(tools.PRESENCE_TOOL_SCHEMAS if presence.remarks is not None else [])
                + robots.schemas()),
@@ -1259,13 +1259,14 @@ def main():
     try:
         if activity is not None and activity.start():  # the KWin script; stopped in finally
             print("[activity] watching the active window")
-        if behind := backdrop.build(  # dark on a light desktop, light on a dark one
-                ui.backdrop, activity.active_output if activity is not None else lambda: None):
-            ui.on_placed = behind.placed
-            if activity is not None:
-                activity.subscribe(behind.window_changed)
-            behind.start()
-            ui.emit({"type": "backdrop", "light": None})  # connected already: where is he?
+        behind = backdrop.build(  # dark on a light desktop, light on a dark one, or as he's asked
+            ui.backdrop, activity.active_output if activity is not None else lambda: None)
+        ui.on_placed = behind.placed
+        if activity is not None:
+            activity.subscribe(behind.window_changed)
+        behind.start()
+        tools.set_backdrop(behind)
+        ui.emit({"type": "backdrop", "light": None})  # connected already: where is he?
         def one_turn():
             """Take the next item off the queue and see it through; "quit" when that's what it was."""
             nonlocal replied_at
