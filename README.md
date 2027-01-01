@@ -294,7 +294,9 @@ repeats the Web API approval in the browser (the background player stays logged 
 Spotify-made playlists (Discover Weekly, Daily Mixes, ...) can't be played: Spotify doesn't
 give new apps access to them.
 
-The music is turned down to a quarter while you talk to Appy and while he answers. Add these
+The music fades down to a quarter as loud while you talk to Appy and while he answers, and fades
+back up after. Without echo cancelling (`APPY_ECHO_CANCEL`) it goes nearly silent while you talk, or
+the mic would hear it over you. Add these
 to `prompt.txt` (it's gitignored, so it isn't in the repo):
 
 ```
@@ -366,7 +368,8 @@ Quitting undoes it. If Appy is killed hard, in `board` mode the ReSpeaker stays 
 `appy_speakers` until Appy next starts (with any setting), or you log in again.
 
 **The ring.** The ReSpeaker's 12 LEDs stay dim white while Appy runs, and the 3 towards whoever is
-talking are bright. He leaves the ring dim when he quits. Appy saves nothing on the board; the solid
+talking are bright (a voice only: typing and knocks don't light them). He leaves the ring dim when
+he quits. Appy saves nothing on the board; the solid
 dim white was saved on this board by hand with Seeed's `xvf_host.py` (`LED_EFFECT --values 5`,
 `LED_RING_COLOR --values` with 0x606060 twelve times, `SAVE_CONFIGURATION --values 1`), so it's
 there with Appy closed too.

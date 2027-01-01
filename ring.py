@@ -1,6 +1,7 @@
 """The ReSpeaker XVF3800's ring of 12 LEDs: always dim white while Appy runs, and the 3 towards
-whoever is talking bright. The board says where the voice is; nothing is saved on it. A thread of
-its own talks to it over USB, so hearing never depends on it. APPY_RING=off leaves it alone.
+whoever is talking bright. The board says where the sound is, the ear whether it's a voice (the
+board's own flag is up for typing and knocks too); nothing is saved on the board. A thread of its
+own talks to it over USB, so hearing never depends on it. APPY_RING=off leaves it alone.
 """
 import os
 import struct
@@ -60,9 +61,10 @@ def _colours(spot: int | None) -> bytes:
 
 
 class Ring:
-    def __init__(self, find=_find):
-        """`find()`: the USB device, or None."""
+    def __init__(self, find=_find, talking=lambda: True):
+        """`find()`: the USB device, or None. `talking()`: does the ear hear a voice?"""
         self._find = find
+        self._talking = talking
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
         self._told = None  # the state last printed
@@ -110,7 +112,7 @@ class Ring:
             if look is None:
                 return
             self._say("the ring follows your voice")  # only once a look works too
-            led = spot.look(look[0], bool(look[1]), time.monotonic())
+            led = spot.look(look[0], bool(look[1]) and self._talking(), time.monotonic())
             if led != shown:
                 self._show(dev, led)
                 shown = led

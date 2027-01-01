@@ -994,12 +994,27 @@ class FakeTimer:
             self.fn()
 
 
+def at_once(step):
+    """The ducker's fades, without the waiting."""
+    while step():
+        pass
+
+
 class DuckerTests(unittest.TestCase):
     def setUp(self):
         self.printed = capture_stdout(self)  # "[music] ducking failed: ..." and the like
         FakeTimer.made = []
         self.riff = FakeRiff(volume=0.8)
-        self.ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn())
+        self.ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn(), fader=at_once)
+        self.step = None
+
+    def by_hand(self, step):
+        """A fader that waits: self.step() is its next step."""
+        self.step = step
+
+    def volumes(self) -> list:
+        """Every volume the player was given."""
+        return [call[1] for call in self.riff.calls if call[0] == "set_volume"]
 
     def fire_last(self):
         FakeTimer.made[-1].fire()
@@ -1010,18 +1025,35 @@ class DuckerTests(unittest.TestCase):
         self.assertAlmostEqual(self.riff._volume, 0.05)
         self.ducker.hold("appy")
         self.ducker.release("user")  # Appy started answering: back to the gentle level
-        self.assertAlmostEqual(self.riff._volume, 0.5)
+        self.assertAlmostEqual(self.riff._volume, 0.6)
         self.ducker.release("appy")
         self.fire_last()
         self.assertAlmostEqual(self.riff._volume, 0.8)
 
+    def test_still_heard_while_he_talks_when_the_mic_does_not_hear_it(self):
+        # The ReSpeaker takes the music out of what it hears: no need for silence, and Appy's own
+        # voice (which the open ear takes for Tudor at first) doesn't push it down further
+        clean = [True]
+        ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn(), fader=at_once,
+                        mic_is_clean=lambda: clean[0])
+        ducker.hold("user")
+        self.assertAlmostEqual(self.riff._volume, 0.6)
+        ducker.hold("appy")
+        ducker.release("user")
+        self.assertAlmostEqual(self.riff._volume, 0.6)
+        self.assertGreater(min(self.volumes()), 0.6 - 1e-9)
+        clean[0] = False
+        ducker.hold("user")
+        self.assertAlmostEqual(self.riff._volume, 0.05)
+
     def test_ducks_by_a_fixed_step_on_the_log_volume_scale(self):
         # Riff and spotifyd map volume logarithmically (~60 dB range): a quarter of the
-        # volume is ~45 dB down, i.e. silent (seen live). A 0.3 step is ~18 dB down.
-        for saved, ducked in ((0.9, 0.6), (0.5, 0.2), (0.2, 0.0)):
+        # volume is ~45 dB down, i.e. silent (seen live). A 0.2 step is ~12 dB down. Quiet
+        # music only goes to half of it: a step would leave silence.
+        for saved, ducked in ((0.9, 0.7), (0.5, 0.3), (0.2, 0.1)):
             with self.subTest(saved=saved):
                 riff = FakeRiff(volume=saved)
-                Ducker(riff, timer=FakeTimer, run=lambda fn: fn()).hold("appy")
+                Ducker(riff, timer=FakeTimer, run=lambda fn: fn(), fader=at_once).hold("appy")
                 self.assertAlmostEqual(riff._volume, ducked)
 
     def test_ducks_and_restores_after_both_release(self):
@@ -1049,7 +1081,7 @@ class DuckerTests(unittest.TestCase):
         self.ducker.hold("appy")
         self.assertTrue(pending.cancelled)
         pending.fire()
-        self.assertAlmostEqual(self.riff._volume, 0.5)
+        self.assertAlmostEqual(self.riff._volume, 0.6)
 
     def test_manual_change_while_ducked_is_kept(self):
         self.ducker.hold("appy")
@@ -1061,7 +1093,7 @@ class DuckerTests(unittest.TestCase):
     def test_volume_command_while_ducked_updates_saved(self):
         self.ducker.hold("appy")
         self.assertTrue(self.ducker.on_volume_change(0.6))
-        self.assertAlmostEqual(self.riff._volume, 0.3)
+        self.assertAlmostEqual(self.riff._volume, 0.4)
         self.ducker.release("appy")
         self.fire_last()
         self.assertAlmostEqual(self.riff._volume, 0.6)
@@ -1076,7 +1108,7 @@ class DuckerTests(unittest.TestCase):
         self.ducker.restore_now()
         self.assertAlmostEqual(self.riff._volume, 0.8)
         self.ducker.hold("appy")  # and it ducks again afterwards
-        self.assertAlmostEqual(self.riff._volume, 0.5)
+        self.assertAlmostEqual(self.riff._volume, 0.6)
 
     def test_release_without_hold_is_harmless(self):
         self.ducker.release("user")
@@ -1102,7 +1134,7 @@ class DuckerTests(unittest.TestCase):
             def volume(self):
                 raise RuntimeError("bus exploded")
 
-        ducker = Ducker(Exploding(), timer=FakeTimer, run=lambda fn: fn())
+        ducker = Ducker(Exploding(), timer=FakeTimer, run=lambda fn: fn(), fader=at_once)
         ducker.hold("user")  # must not raise on the mic thread
         ducker.release("user")
         ducker.restore_now()
@@ -1110,31 +1142,31 @@ class DuckerTests(unittest.TestCase):
 
     def test_hold_and_release_run_on_the_worker(self):
         queued = []
-        ducker = Ducker(self.riff, timer=FakeTimer, run=queued.append)
+        ducker = Ducker(self.riff, timer=FakeTimer, run=queued.append, fader=at_once)
         ducker.hold("appy")  # returns at once: no D-Bus on the caller's thread
         self.assertEqual(self.riff.calls, [])
         for fn in queued:
             fn()
-        self.assertAlmostEqual(self.riff._volume, 0.5)
+        self.assertAlmostEqual(self.riff._volume, 0.6)
 
     def test_default_worker_processes_in_order(self):
-        ducker = Ducker(self.riff, timer=FakeTimer)
+        ducker = Ducker(self.riff, timer=FakeTimer, fader=at_once)
         ducker.hold("appy")
         ducker.flush()
-        self.assertAlmostEqual(self.riff._volume, 0.5)
+        self.assertAlmostEqual(self.riff._volume, 0.6)
 
     def test_follows_the_player_that_takes_over(self):
         from riff import ActivePlayer
 
         riff, appy = FakeRiff(volume=0.8), FakeRiff(status="Paused", volume=0.6)
-        ducker = Ducker(ActivePlayer([appy, riff]), timer=FakeTimer, run=lambda fn: fn())
+        ducker = Ducker(ActivePlayer([appy, riff]), timer=FakeTimer, run=lambda fn: fn(), fader=at_once)
         ducker.hold("user")  # Tudor: "play Karma Police" over Riff
         self.assertAlmostEqual(riff._volume, 0.05)
         riff._status, appy._status = "Paused", "Playing"  # Spotify moved playback to Appy
         ducker.hold("appy")  # Appy answers over his own player
         ducker.release("user")  # (main releases Tudor's hold as Appy starts talking)
         self.assertAlmostEqual(riff._volume, 0.8)  # Riff is back where it was
-        self.assertAlmostEqual(appy._volume, 0.3)
+        self.assertAlmostEqual(appy._volume, 0.4)
         ducker.release("appy")
         ducker.release("user")
         self.fire_last()
@@ -1146,7 +1178,7 @@ class DuckerTests(unittest.TestCase):
         from riff import RiffError
 
         class Flaky(FakeRiff):
-            fail = True
+            fail = False
 
             def set_volume(self, v):
                 if v > 0.6 and self.fail:
@@ -1155,11 +1187,12 @@ class DuckerTests(unittest.TestCase):
                 super().set_volume(v)
 
         riff = Flaky(volume=0.8)
-        ducker = Ducker(riff, timer=FakeTimer, run=lambda fn: fn())
+        ducker = Ducker(riff, timer=FakeTimer, run=lambda fn: fn(), fader=at_once)
         ducker.hold("appy")
+        riff.fail = True
         ducker.release("appy")
         FakeTimer.made[-1].fire()  # fails
-        self.assertAlmostEqual(riff._volume, 0.5)
+        self.assertAlmostEqual(riff._volume, 0.6)
         self.assertAlmostEqual(ducker.saved_volume(), 0.8)
         FakeTimer.made[-1].fire()  # the retry
         self.assertAlmostEqual(riff._volume, 0.8)
@@ -1176,10 +1209,10 @@ class DuckerTests(unittest.TestCase):
         from riff import ActivePlayer
 
         riff, appy = FakeRiff(volume=0.8), FakeRiff(volume=0.6)
-        ducker = Ducker(ActivePlayer([appy, riff]), timer=FakeTimer, run=lambda fn: fn())
+        ducker = Ducker(ActivePlayer([appy, riff]), timer=FakeTimer, run=lambda fn: fn(), fader=at_once)
         ducker.hold("appy")
-        self.assertAlmostEqual(appy._volume, 0.3)
-        self.assertAlmostEqual(riff._volume, 0.5)
+        self.assertAlmostEqual(appy._volume, 0.4)
+        self.assertAlmostEqual(riff._volume, 0.6)
         ducker.release("appy")
         self.fire_last()
         self.assertAlmostEqual(appy._volume, 0.6)
@@ -1191,13 +1224,13 @@ class DuckerTests(unittest.TestCase):
 
         riff, appy = FakeRiff(volume=0.8), FakeRiff(status="Paused", volume=0.6)
         active = ActivePlayer([appy, riff])
-        ducker = Ducker(active, timer=FakeTimer, run=lambda fn: fn())
+        ducker = Ducker(active, timer=FakeTimer, run=lambda fn: fn(), fader=at_once)
         ducker.hold("appy")
         riff._status, appy._status = "Paused", "Playing"
         ducker.hold("appy")  # Appy talks on over his own player
         self.assertAlmostEqual(ducker.saved_volume(), 0.6)
         self.assertTrue(ducker.on_volume_change(0.9))
-        self.assertAlmostEqual(appy._volume, 0.6)
+        self.assertAlmostEqual(appy._volume, 0.7)
         self.assertAlmostEqual(riff._volume, 0.8)  # untouched, back where it was
 
     def test_crash_while_ducked_is_undone_at_the_next_start(self):
@@ -1206,11 +1239,11 @@ class DuckerTests(unittest.TestCase):
 
         state = Path(tempfile.mkdtemp()) / "ducked.json"
         riff = FakeRiff(volume=0.8)
-        Ducker(riff, timer=FakeTimer, run=lambda fn: fn(), state_file=state).hold("user")
+        Ducker(riff, timer=FakeTimer, run=lambda fn: fn(), fader=at_once, state_file=state).hold("user")
         self.assertAlmostEqual(riff._volume, 0.05)
         self.assertTrue(state.exists())  # ...and Appy dies here
         riff._status = "Paused"
-        Ducker(riff, timer=FakeTimer, run=lambda fn: fn(), state_file=state).recover()
+        Ducker(riff, timer=FakeTimer, run=lambda fn: fn(), fader=at_once, state_file=state).recover()
         self.assertAlmostEqual(riff._volume, 0.8)
         self.assertFalse(state.exists())
 
@@ -1219,7 +1252,7 @@ class DuckerTests(unittest.TestCase):
         from pathlib import Path
 
         state = Path(tempfile.mkdtemp()) / "ducked.json"
-        ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn(), state_file=state)
+        ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn(), fader=at_once, state_file=state)
         ducker.hold("appy")
         ducker.release("appy")
         self.fire_last()
@@ -1234,6 +1267,83 @@ class DuckerTests(unittest.TestCase):
         self.ducker.hold("user")
         self.assertFalse(self.ducker.on_volume_change(0.3))
 
+    def assert_ramp(self, volumes, start, end, biggest):
+        self.assertAlmostEqual(volumes[-1], end)
+        moves = [b - a for a, b in zip([start, *volumes], volumes)]
+        self.assertTrue(all(move * (end - start) > 0 for move in moves), moves)
+        self.assertLess(max(map(abs, moves)), biggest)
+
+    def test_it_goes_down_and_comes_back_on_a_ramp(self):
+        self.ducker.hold("appy")
+        down = self.volumes()
+        self.assert_ramp(down, 0.8, 0.6, 0.03)
+        self.ducker.release("appy")
+        self.assertEqual(self.volumes(), down)  # not before the pause is over
+        self.fire_last()
+        up = self.volumes()[len(down):]
+        self.assert_ramp(up, 0.6, 0.8, 0.01)
+        self.assertGreater(len(up), 2 * len(down))  # slower than it went down
+
+    def test_talking_again_while_it_comes_back(self):
+        # the level halfway up must not become the one it goes back to
+        ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn(), fader=self.by_hand)
+        ducker.hold("appy")
+        at_once(self.step)
+        ducker.release("appy")
+        self.fire_last()
+        for _ in range(5):
+            self.step()
+        halfway = self.riff._volume
+        self.assertTrue(0.6 < halfway < 0.8)
+        self.assertAlmostEqual(ducker.saved_volume(), 0.8)
+        before = len(self.volumes())
+        ducker.hold("appy")
+        at_once(self.step)
+        self.assert_ramp(self.volumes()[before:], halfway, 0.6, 0.03)
+        ducker.release("appy")
+        self.fire_last()
+        at_once(self.step)
+        self.assertAlmostEqual(self.riff._volume, 0.8)
+        self.assertIsNone(ducker.saved_volume())
+
+    def test_a_volume_command_on_the_way_back_up(self):
+        ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn(), fader=self.by_hand)
+        ducker.hold("appy")
+        at_once(self.step)
+        ducker.release("appy")
+        self.fire_last()
+        self.step()
+        self.assertTrue(ducker.on_volume_change(0.4))
+        at_once(self.step)
+        self.assertAlmostEqual(self.riff._volume, 0.4)
+        self.assertIsNone(ducker.saved_volume())
+
+    def test_quitting_halfway_down_puts_it_back_at_once(self):
+        ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn(), fader=self.by_hand)
+        ducker.hold("appy")
+        self.step()
+        ducker.close()
+        self.assertAlmostEqual(self.riff._volume, 0.8)
+        self.assertFalse(self.step())
+        self.assertAlmostEqual(self.riff._volume, 0.8)
+
+    def test_a_player_closed_halfway_is_let_go(self):
+        ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn(), fader=self.by_hand)
+        ducker.hold("appy")
+        self.step()
+        self.riff.running = False
+        self.assertFalse(self.step())
+        self.assertIsNone(ducker.saved_volume())
+
+    def test_the_default_fader_takes_its_time(self):
+        ducker = Ducker(self.riff, timer=FakeTimer, run=lambda fn: fn())
+        began = time.monotonic()
+        ducker.hold("appy")
+        self.assertLess(time.monotonic() - began, 0.1)  # the mic's thread isn't kept waiting
+        while self.riff._volume > 0.6 + 1e-9 and time.monotonic() - began < 3:
+            time.sleep(0.005)
+        self.assertAlmostEqual(self.riff._volume, 0.6)
+        self.assertGreater(time.monotonic() - began, 0.2)
 
 class FakeMemory:
     def __init__(self, reply=None):
