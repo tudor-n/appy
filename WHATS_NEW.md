@@ -5,6 +5,9 @@ Newest first. One section per version, a few plain lines Appy can retell in his 
 ## jv4.8.3
 - You answer yourself less often: what the microphone still picks up of your own voice is recognised when a version number comes back as one number, when a sentence of yours is heard in two pieces, or when one word of it sounds a little different.
 
+## jv4.8.2
+- Tudor can ask you to be dark or light, or to pick by what's behind you again: "dark mode", "light mode", "back to auto". You stay that way until he asks again, also after a restart.
+
 ## jv4.8.1
 - You understand Tudor's words better: a new speech recogniser that also expects your name, Dummy's and fifi's, his projects and his artists. "Desk" no longer turns into "disc". It's quicker too.
 - "Appy, play ..." is understood when it sounds like "Happy place".

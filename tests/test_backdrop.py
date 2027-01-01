@@ -1,11 +1,15 @@
 """backdrop.py: how light it is behind Appy, from a fake picture (never the real screen)."""
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import cv2
 import numpy as np
 
 import backdrop
+import quick_say
+import tools
 from backdrop import DARK, LIGHT, Backdrop, is_light, lightness
 from ui_bridge import UiBridge
 
@@ -95,10 +99,112 @@ class BackdropTests(unittest.TestCase):
         b.look()
         self.assertEqual((self.shots, self.told), ([], [True]))
 
+    def build(self, setting=None):
+        env = {} if setting is None else {"APPY_BACKDROP": setting}
+        return backdrop.build(self.told.append, env=env, store=self.store)
+
+    def keep_somewhere(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = Path(folder.name) / "appy" / "colors.json"
+
     def test_build_reads_the_setting(self):
-        self.assertIsNone(backdrop.build(self.told.append, env={"APPY_BACKDROP": "0"}))
-        self.assertIs(backdrop.build(self.told.append, env={"APPY_BACKDROP": "light"}).light, True)
-        self.assertIsNone(backdrop.build(self.told.append, env={}).light)
+        self.keep_somewhere()
+        self.assertIs(self.build("light").light, True)
+        self.assertIsNone(self.build().light)
+        off = self.build("0")
+        off.placed({"monitor": "eDP-1", "body": BODY})
+        off.look()
+        self.assertEqual(self.told, [])
+
+    def test_asked_for_he_changes_at_once_and_takes_no_picture(self):
+        b = self.make()
+        b.placed({"monitor": "HDMI-A-3", "body": [60, 30, 50, 40]})
+        b.look()
+        b.choose("light")
+        b.window_changed()
+        b.look()
+        b.choose("dark")
+        self.assertEqual(self.told, [True, False, False, True])
+        self.assertEqual(len(self.shots), 1)
+
+    def test_back_to_auto_looks_right_away(self):
+        b = self.make()
+        b.placed({"monitor": "eDP-1", "body": BODY})
+        b.choose("dark")
+        b.look()
+        b.choose("auto")
+        self.assertEqual(b._due, self.now)
+        b.look()
+        self.assertEqual(self.told[-1], False)
+        self.assertEqual(len(self.shots), 1)
+
+    def test_asked_during_a_picture_the_picture_doesnt_win(self):
+        b = self.make()
+        take = b._capture
+
+        def asked_meanwhile(flag, path):
+            b.choose("light")
+            take(flag, path)
+        b._capture = asked_meanwhile
+        b.placed({"monitor": "HDMI-A-3", "body": [60, 30, 50, 40]})
+        b.look()
+        self.assertEqual(self.told, [False])
+
+    def test_the_choice_is_kept_and_wins_over_the_setting(self):
+        self.keep_somewhere()
+        self.build("0").choose("dark")
+        self.assertIs(self.build("dark").light, True)
+        self.build().choose("auto")
+        self.assertIsNone(self.build("light").light)
+        for nonsense in ("", "[]", '{"colors": ["dark"]}', '{"colors": "pink"}'):
+            self.store.write_text(nonsense)
+            self.assertIsNone(self.build().light)
+
+
+class AskedTests(unittest.TestCase):
+    def setUp(self):
+        self.chosen = []
+        tools.set_backdrop(type("B", (), {"choose": lambda _, colors: self.chosen.append(colors)})())
+        self.addCleanup(tools.set_backdrop, None)
+
+    def test_clear_requests_are_made_at_once(self):
+        for colors, texts in {
+                "dark": ("dark mode", "Appy, dark mode please.", "switch to dark mode", "can you turn dark mode on?",
+                         "turn on dark mode", "go dark", "make yourself black", "Happy, go into dark mode",
+                         "turn your colors dark", "switch to dark", "I want you in dark mode from now on",
+                         "be black"),
+                "light": ("Light mode.", "go back to light mode", "make yourself light", "turn yourself white",
+                          "put it on light mode", "switch to light", "stay light"),
+                "auto": ("auto mode", "go back to auto", "back to automatic", "set your colours to auto",
+                         "automatic colors", "pick your color by yourself again", "match whatever is behind you again",
+                         "go by what's behind you")}.items():
+            for text in texts:
+                with self.subTest(text=text):
+                    self.assertEqual(tools.forced_call(text, frozenset()), tools.ForcedCall("set_colors", {"colors": colors}))
+
+    def test_lamps_apps_and_talk_are_not_his_colors(self):
+        for text in ("turn on the light", "turn the light off", "lights on", "turn on the white light", "make it white",
+                     "make it light", "dark mode in VS Code", "is there a dark mode?", "it's getting dark", "go to bed",
+                     "I like dark mode", "put it on auto", "turn light", "play back in black", "back in black",
+                     "play dark mode", "turn off dark mode", "I want you to be quiet", "what's behind you?",
+                     "put VS Code in dark mode", "stay", "pick a color for the LEDs", "the LEDs are too dark", "go light on me"):
+            with self.subTest(text=text):
+                forced = tools.forced_call(text, frozenset())
+                self.assertFalse(forced and forced.name == "set_colors", forced)
+
+    def test_not_while_his_colors_cant_change(self):
+        tools.set_backdrop(None)
+        self.assertIsNone(tools.forced_call("dark mode", frozenset()))
+        self.assertIn("error", json.loads(tools.run_tool("set_colors", '{"colors": "dark"}')))
+
+    def test_the_tool_and_what_he_says(self):
+        result = tools.run_tool("set_colors", '{"colors": "Dark"}')
+        self.assertEqual((self.chosen, json.loads(result)), (["dark"], {"colors": "dark"}))
+        self.assertIn(quick_say.line("set_colors", '{"colors": "dark"}', result, "dark mode", "focus"),
+                      ("Dark it is.", "I'm dark now."))
+        self.assertIn("error", json.loads(tools.run_tool("set_colors", '{"colors": "pink"}')))
+        self.assertEqual(self.chosen, ["dark"])
 
 
 class BridgeTests(unittest.TestCase):

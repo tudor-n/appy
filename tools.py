@@ -634,6 +634,26 @@ CLAUDE_TOOL_SCHEMAS = [
     },
 ]
 
+# Sent to the model always, not to the lite one (the board has its own look): backdrop.py
+COLORS_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "set_colors",
+            "description": (
+                "How you yourself look on Tudor's screen, your body and cards: dark, light, or auto "
+                "(you pick, by what's behind you). Only when he means you. Not for the lamp or the "
+                "LEDs, and not for another app's dark mode (\"VS Code in dark mode\"): you can't change that."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"colors": {"type": "string", "enum": ["dark", "light", "auto"]}},
+                "required": ["colors"],
+            },
+        },
+    },
+]
+
 # Sent to the model only while whiteboard capture is on (main.py, APPY_WHITEBOARD; whiteboard/)
 WHITEBOARD_TOOL_SCHEMAS = [
     {
@@ -1324,6 +1344,24 @@ _look = None  # look.Look, set by main() unless APPY_LOOK=0
 _apps = None  # apps.Apps, set by main()
 
 
+_backdrop = None
+
+
+def set_backdrop(backdrop) -> None:
+    global _backdrop
+    _backdrop = backdrop
+
+
+def set_colors(colors: str) -> str:
+    colors = str(colors).strip().lower()
+    if colors not in ("dark", "light", "auto"):
+        return json.dumps({"error": f"Unknown colours: {colors}. Use dark, light or auto."})
+    if _backdrop is None:
+        return json.dumps({"error": "Your colours can't be changed right now."})
+    _backdrop.choose(colors)
+    return json.dumps({"colors": colors})
+
+
 def set_look(looker) -> None:
     global _look
     _look = looker
@@ -1553,6 +1591,7 @@ TOOL_MAP = {
     "desk_add": desk_add,
     "desk": desk,
     "set_mode": set_mode,
+    "set_colors": set_colors,
     "take_break": take_break,
     "play_music": play_music,
     "music_control": music_control,
@@ -1823,6 +1862,35 @@ _MUSIC_PREFIX = re.compile(
     r"(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)?",
     re.IGNORECASE,
 )
+# "dark mode", "switch to light mode", "make yourself dark", "go dark", "back to auto". The whole
+# message, and a bare "light" or "white" only where it can't be a lamp: "turn on the light", "make it
+# white", "dark mode in VS Code" and "is there a dark mode?" aren't this
+_COLOR_WORDS = {"dark": "dark", "black": "dark", "light": "light", "white": "light", "auto": "auto",
+                "automatic": "auto"}
+_COLOR = "dark|light|black|white|auto(?:matic)?"
+_ITS_COLORS = r"(?:yourself|your\s+colou?rs?)"
+_COLORS = re.compile(
+    _MUSIC_PREFIX.pattern + r"(?:"
+    rf"(?:(?:go|turn|switch|change|set|put|get)\s+(?:{_ITS_COLORS}\s+|it\s+)?)?(?:back\s+)?(?:(?:in)?to\s+|on\s+)?"
+    r"(?:the\s+)?(?P<mode>dark|light|auto(?:matic)?)\s+(?:mode|colou?rs)(?:\s+on)?"
+    rf"|(?:make|turn|set|change|switch|put)\s+{_ITS_COLORS}\s+(?:back\s+)?(?:(?:in)?to\s+|on\s+)?(?P<him>{_COLOR})"
+    r"|(?:go|turn)\s+(?P<dark>dark|black)"
+    r"|(?:(?:go|switch|change)\s+)?back\s+to\s+(?P<back>dark|light|auto(?:matic)?)"
+    r"|(?:switch|change)\s+to\s+(?P<to>dark|light|auto(?:matic)?)"
+    r"|(?:i\s+want\s+you\s+(?:to\s+be\s+|in\s+)?|be\s+|stay\s+)(?P<be>dark|light|black|white)(?:\s+mode)?(?:\s+from\s+now\s+on)?"
+    r"|(?P<pick>(?:pick|choose)\s+your\s+(?:own\s+)?colou?rs?(?:\s+(?:by\s+)?yourself)?(?:\s+again)?"
+    r"|(?:match|go\s+by)\s+(?:what(?:'s|\s+is|ever(?:'s|\s+is)?)\s+)?behind\s+you(?:\s+again)?)"
+    r")" + _MODE_FILLER + r"[\s.!?]*$", re.IGNORECASE)
+
+
+def colors_call(text: str) -> ForcedCall | None:
+    """set_colors for a clear request to be dark, light or automatic."""
+    if _backdrop is None or not (m := _COLORS.match(text)):
+        return None
+    colors = "auto" if m["pick"] else _COLOR_WORDS[m[m.lastgroup].lower()]
+    return ForcedCall("set_colors", {"colors": colors})
+
+
 # Small talk in front of a play request: "yeah that's nice. play chevelle the red" (live 23 Dec:
 # nothing was forced, and he said it was playing with no call). The whole lead must be these words
 # ("turn on the lamp. play X" is two asks), with punctuation or a yes/nah right before "play"
@@ -3045,6 +3113,8 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
             return other
         if target != _mode["value"]:
             return ForcedCall("set_mode", {"mode": target})
+    if colors := colors_call(text):
+        return colors
     if robot := robot_call(text):
         return robot
     if strip := strip_call(text) or led_call(text, recent_tools):
