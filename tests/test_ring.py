@@ -147,8 +147,8 @@ class RingCase(unittest.TestCase):
         self.finds += 1
         return self.present
 
-    def start(self, find=None) -> Ring:
-        led_ring = Ring(find=find or self.find)
+    def start(self, find=None, **kw) -> Ring:
+        led_ring = Ring(find=find or self.find, **kw)
         led_ring._release = lambda dev: setattr(dev, "released", dev.released + 1)
         self.addCleanup(led_ring.stop)
         led_ring.start()
@@ -175,6 +175,18 @@ class RingTests(RingCase):
         self.assertTrue(until(lambda: self.board.looks > looks + 5))
         self.assertEqual(self.board.rings(), [colours(), colours(0)])
         self.assertEqual({cmd for cmd, _ in self.board.writes}, {RING, EFFECT})
+
+    def test_typing_does_not_light_it(self):
+        # live, 1 Jan: the board calls typing and knocks speech too; the ear knows a voice
+        voice = []
+        self.start(talking=lambda: bool(voice))
+        self.board.angle, self.board.speech = angle_of(11), 1
+        self.assertTrue(until(lambda: self.board.looks > 8))
+        self.assertEqual(self.board.rings(), [colours()])
+        self.board.angle = angle_of(4)
+        voice.append(1)
+        self.assertTrue(until(lambda: colours(4) in self.board.rings()))
+        self.assertNotIn(colours(11), self.board.rings())
 
     def test_a_busy_board_is_asked_again(self):
         self.board.busy = 3
@@ -292,6 +304,7 @@ class WiringTests(unittest.TestCase):
         src = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
         self.assertLess(src.index("ear.start()"), src.index("led_ring.start()"))
         self.assertIn("atexit.register(led_ring.stop)", src)
+        self.assertIn("Ring(talking=lambda: ear.speaking)", src)
         final = src[src.rindex("    finally:\n"):]
         self.assertLess(final.index("led_ring.stop()"), final.index("log.end("))
 
