@@ -55,7 +55,7 @@ from agent import Agent, model_client
 from claims import REDO, ClaimCheck
 from compaction import COMPACT_AT, CONTEXT_TOKENS, SUMMARY_MAX, TAIL_BUDGET
 from dj import DJ, Ducker
-from echo import EchoCancel, Said, own_voice, stop_in, without_his
+from echo import EchoCancel, Said, own_voice, rest_of_his, stop_in, without_his
 from player import BackgroundPlayer
 from hearing import Ear, Heard
 from memory_client import MemoryClient
@@ -205,6 +205,7 @@ def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
     here (`heard_now`, Robots.heard_now), and is never taken for his voice; one said among his words is
     all that's queued of the line. A line that begins with his words is queued without them. An error
     here never ends the ear's thread: the line is queued as it was heard."""
+    before, own_words.before = own_words.before, ""
     try:
         if heard_now(spoken, "voice"):
             return spoken
@@ -216,14 +217,18 @@ def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
             return stop
         if (voice := getattr(spoken, "whose", None)) in ("appy", "speakers"):
             print(f"[hearing] by the sound, that was {'me' if voice == 'appy' else 'the music'}", flush=True)
+            own_words.before = spoken if voice == "appy" else ""
             return None
         # "tudor" is asked too, until the sound has proved itself on the real board (whose.py)
-        if own_voice(spoken, said):
+        if own_voice(spoken, said) or rest_of_his(before, spoken, said):
             print("[hearing] that was me", flush=True)
+            own_words.before = spoken
             return None
         if (rest := without_his(spoken, said)) != spoken:
             print(f"[hearing] it began with me: {spoken!r}", flush=True)
             return Heard(rest, began, getattr(spoken, "utterance", None), voice)
+        if said:  # for when it was him after all
+            print(f"[hearing] over me, and by the sound {'Tudor' if voice == 'tudor' else 'I am not sure who'}", flush=True)
     except Exception as e:
         print(f"[hearing] sorting {spoken!r} failed: {type(e).__name__}: {e}", flush=True)
     return spoken
