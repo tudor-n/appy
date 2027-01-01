@@ -240,7 +240,7 @@ class MainWiringTests(unittest.TestCase):
         self.assertLess(body.index("speaker.wait()"), said)
         self.assertLess(body.index("finally:"), said)
         self.assertLess(said, body.index("agent.maybe_compact()"))
-        check = body[body.index("turn_done()"):said]
+        check = body[body.index("over_him.turn_over()"):said]
         for needed in ("not dummys_ear", 'verdict == "ok"', "agent.last_turn_ok", "agent.last_reply()",
                        "farewell.is_farewell(user_input)", "his_next_waits("):
             self.assertIn(needed, check)

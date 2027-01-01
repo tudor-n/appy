@@ -56,6 +56,11 @@ class SessionLogger:
             extra["truncated"] = True
         self._write("tool_result", call_id=call_id, name=name, result=result, **extra)
 
+    def launch(self, first_word_s: float, fixed: str, facts: str) -> None:
+        """How long his first word took, and which prompt he had (prompt_parts.py fingerprints:
+        one that changed since the last launch says why it was slow)."""
+        self._write("launch", first_word_s=round(first_word_s, 2), fixed=fixed, facts=facts)
+
     def compaction(self, summary: str) -> None:
         self._write("compaction", summary=summary)
 
@@ -76,10 +81,11 @@ class SessionLogger:
         self._write("written_call", name=name, retried=retried, ran=ran,
                     output=output[:MAX_TOOL_RESULT_CHARS])
 
-    def claim(self, user: str, reply: str, unbacked: bool | None, claim: str, why: str) -> None:
+    def claim(self, user: str, reply: str, unbacked: bool | None, claim: str, why: str,
+              tool: str = "") -> None:
         """claims.py's verdict on a reply from a turn without a call: `unbacked`, it says he did or
-        will do something (`claim`); None, it wasn't judged (`why` says). Written after the reply, maybe during the next turn."""
-        self._write("claim", user=user, reply=reply, unbacked=unbacked, claim=claim, why=why)
+        will do something (`claim`); None, it wasn't judged (`why` says). `tool`: the one that makes it true, called next. Written after the reply, maybe during the next turn."""
+        self._write("claim", user=user, reply=reply, unbacked=unbacked, claim=claim, why=why, tool=tool)
 
     def turn_error(self, error: str, reply: str) -> None:
         """The turn failed and was rolled back from the history; `reply` is the
@@ -137,9 +143,11 @@ class NullLogger:
     def assistant(self, text: str, expression: str) -> None: ...
     def tool_call(self, call_id: str, name: str, args: str, pinned_from: dict | None = None) -> None: ...
     def tool_result(self, call_id: str, name: str, result: str) -> None: ...
+    def launch(self, first_word_s: float, fixed: str, facts: str) -> None: ...
     def compaction(self, summary: str) -> None: ...
     def forced_cut_off(self, name: str, reason: str, output: str) -> None: ...
     def written_call(self, name: str, retried: bool, output: str, ran: bool = False) -> None: ...
-    def claim(self, user: str, reply: str, unbacked: bool | None, claim: str, why: str) -> None: ...
+    def claim(self, user: str, reply: str, unbacked: bool | None, claim: str, why: str,
+              tool: str = "") -> None: ...
     def turn_error(self, error: str, reply: str) -> None: ...
     def end(self, reason: str) -> None: ...

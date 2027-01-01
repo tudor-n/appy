@@ -65,6 +65,15 @@ _TODO = re.compile(r"\b(needs? to|must|should|todo|to do|planned|plan to|investi
 _WIN = re.compile(r"\b(success\w*|passed|works?|worked|fixed|finished|complete[d]?|done|solved|"
                   r"great|improved|printed|built)\b", re.I)
 _ABOUT_APPY = re.compile(r"\b(appy|jv\d|remind)", re.I)
+# Never brought up unasked, as talk or in a hello. Asked about them, Appy still knows
+_LOVE = r"girlfriend|boyfriend|wife|husband|fianc[e\u00e9]e?|partner|spouse|dating|relationship|break-?up|broke up|in love"
+_PRIVATE = re.compile(rf"\b({_LOVE}|divorc\w*|health|illness|diagnos\w*|therap\w*|depress\w*|anxi\w*"
+                      r"|medication|surgery|hospital|died|passed away|funeral|debts?|salary)\b", re.I)
+_LOVED = re.compile(rf"\b(?:{_LOVE})\b", re.I)
+_NAME = re.compile(r"\b[A-Z][\w-]{2,}")
+_NO_NAME = frozenset("tudor appy dummy fifi his her the she and they january february march april may june july august "
+                     "september october november december monday tuesday wednesday thursday friday saturday "
+                     "sunday".split())
 # A whole message of these is a greeting ("hey bud", "Morning, Appy! How's it going?"); one
 # other word ("hey, what's the weather?") and it's a request that gets no seed
 _HELLO_WORDS = {"hi", "hey", "heya", "hello", "hiya", "howdy", "yo", "sup", "morning", "afternoon",
@@ -186,14 +195,21 @@ def memory_seeds(context: dict | None) -> list[Seed]:
     if not context:
         return []
     seeds = []
+    both = f"{context.get('core') or ''}\n{context.get('index') or ''}"
+    # whoever is named on a line about love is private on every other line too
+    names = {n.lower() for line in both.splitlines() if _LOVED.search(line)
+             for n in _NAME.findall(line) if n.lower() not in _NO_NAME and not _LOVED.fullmatch(n)}
+
+    def private(text: str) -> bool:
+        return bool(_PRIVATE.search(text)) or any(re.search(rf"\b{re.escape(n)}\b", text, re.I) for n in names)
     for line in str(context.get("core") or "").splitlines():
         fact = line[2:].strip() if line.startswith("- ") else ""
-        if fact and not _ABOUT_APPY.search(fact):
+        if fact and not _ABOUT_APPY.search(fact) and not private(fact):
             seeds.append(Seed(f"memory:{fact.lower()}", _short(f"something you know: {fact}"),
                               MEMORY_WEIGHT))
     for line in str(context.get("index") or "").splitlines():
         parts = [p.strip() for p in line.split("|")]
-        if len(parts) < 3 or not parts[2] or parts[0] in SKIP_NOTES or _ABOUT_APPY.search(line):
+        if len(parts) < 3 or not parts[2] or parts[0] in SKIP_NOTES or _ABOUT_APPY.search(line) or private(line):
             continue
         seeds.append(Seed(f"note:{parts[0]}", _short(f"from your note on {parts[1]}: {parts[2]}"),
                           MEMORY_WEIGHT))

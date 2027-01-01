@@ -117,6 +117,19 @@ class SourceTests(unittest.TestCase):
         journal = gs.journal_seeds(Desk(), TODAY)[0]
         self.assertGreater(journal.weight, seeds[0].weight)  # progress before open to-dos
 
+    def test_his_private_life_is_never_small_talk(self):
+        found = gs.memory_seeds({"core": "- Tudor's girlfriend, Maria, has been with him for two years.\n"
+                                         "- Maria likes sushi.\n- He drives a W124.\n- His father had surgery.",
+                                 "index": "maria | Maria | birthday ideas | 2026\ncar | Car | a W124 | 2026"})
+        self.assertEqual([s.key for s in found], ["memory:he drives a w124.", "note:car"])
+
+    def test_whoever_he_loves_is_private_on_every_line(self):
+        for line in ("Maria is Tudor's girlfriend.", "Girlfriend: Maria", "His girlfriend's name is Maria"):
+            found = gs.memory_seeds({"core": f"- {line}\n- maria likes sushi.\n- He drives a W124.", "index": ""})
+            self.assertEqual([s.key for s in found], ["memory:he drives a w124."], line)
+        found = gs.memory_seeds({"core": "- He is in love.\n- Went to the hospital.\n- His grandpa passed away.", "index": ""})
+        self.assertEqual(found, [])
+
     def test_memory_facts_not_about_appy(self):
         got = " | ".join(texts(gs.memory_seeds(CONTEXT)))
         self.assertIn("not a heavy coffee drinker", got)
@@ -175,10 +188,10 @@ class PickTests(unittest.TestCase):
         self.assertIn(self.seeds(static(A, B)).pick(), (A.text, B.text))
 
     def test_the_state_file_keeps_no_text(self):
-        secret = gs.Seed("memory:tudor's girlfriend alexandra", "Alexandra, 2.5 years", 1)
+        secret = gs.Seed("memory:tudor's girlfriend maria", "Maria, 2.5 years", 1)
         self.seeds(static(secret)).pick()
         saved = self.state.read_text()
-        self.assertNotIn("alexandra", saved.lower())
+        self.assertNotIn("maria", saved.lower())
         self.assertEqual(len(json.loads(saved)), 1)
         self.assertEqual([p.name for p in self.dir.iterdir()], ["greeting_seeds.json"])  # no temp left
 
@@ -504,6 +517,22 @@ class AgentHintTests(unittest.TestCase):
         run_quietly(agent, "journal for fifi: reflowed two joints")
         sent = [m["content"] for m in client.calls[1]["messages"] if m["role"] == "user"]
         self.assertFalse(any("Fifi journal" in c for c in sent))
+
+    def test_a_question_back_after_a_weather_greeting_calls_get_weather(self):
+        import tools
+        from tests.test_agent import make_agent, run_quietly
+        from tests.fakes import text_chunk
+
+        for said, calls in (("what's it reading?", ["get_weather"]), ("pretty good, you?", [])):
+            ran = []
+            agent, _, _, _ = make_agent([[text_chunk("Evening, sir. Light snow out there.")]]
+                                        + [[text_chunk("Two degrees.")] for _ in range(3)],
+                                        run_tool=lambda name, args: ran.append(name) or "{}")
+            seed = gs.weather_seeds(lambda: json.dumps(SNOWY), TODAY)[0]
+            run_quietly(agent, "hey bud", hint=gs.note(seed.render(TODAY)))
+            run_quietly(agent, said, force=tools.forced_call(said, agent.recent_tools,
+                                                             last_reply=agent.last_reply()))
+            self.assertEqual(ran, calls, said)
 
     def test_a_rolled_back_turn_with_a_hint_leaves_nothing(self):
         from tests.test_agent import make_agent, run_quietly

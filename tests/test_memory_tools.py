@@ -135,7 +135,7 @@ class ForcedRememberTests(unittest.TestCase):
     def test_remember_with_the_fact_falls_back_to_it(self):
         cases = {
             "remember that my bench PSU is a Riden RD6024": "my bench PSU is a Riden RD6024",
-            "Appy, remember my girlfriend's name is Alexandra.": "my girlfriend's name is Alexandra",
+            "Appy, remember my girlfriend's name is Maria.": "my girlfriend's name is Maria",
             "can you please remember that I use KiCad 9": "I use KiCad 9",
             "note that the printer nozzle is 0.4": "the printer nozzle is 0.4",
         }

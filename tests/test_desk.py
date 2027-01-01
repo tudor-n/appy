@@ -71,6 +71,17 @@ class DeskTests(unittest.TestCase):
             r = self.desk.add("task", "b", project=slug, now=NOW)
             self.assertEqual(r["project"], "dummy"); self.assertFalse(r["created_project"])
 
+    def test_dashes_do_not_make_another_project(self):
+        self.desk.add("task", "a", project="mark-2---ninurta", now=NOW)  # the folder as it is today
+        for name in ("mark-2-ninurta", "Mark 2 Ninurta", "mark-2---ninurta"):
+            r = self.desk.add("journal", "b", project=name, now=NOW)
+            self.assertEqual((r["project"], r["created_project"]), ("mark-2---ninurta", False), name)
+
+    def test_a_dash_in_a_new_name_is_one_dash_in_the_slug(self):
+        self.desk.add("task", "a", project="mark-2-concept", now=NOW)
+        r = self.desk.rename("mark-2-concept", "Mark 2 - Ninurta")
+        self.assertEqual((r["project"], r["title"]), ("mark-2-ninurta", "Mark 2 - Ninurta"))
+
     def test_a_versioned_sibling_is_a_new_project(self):
         self.desk.add("task", "a", project="fifi", now=NOW)
         for name in ("fifi-v2", "Fifi V2"):

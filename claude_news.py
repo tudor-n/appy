@@ -36,7 +36,9 @@ SETTLE_S = 5.0       # a "needs you" waits this long first: answered by then, no
 MERGE_S = 3.0        # lines this close together are one
 MERGE_MAX_S = 15.0   # ...but nothing waits longer than this for the merging to stop
 REPEAT_S = 600.0     # still waiting this long after it was said: once more
-FINISH_MIN_S = 60.0  # a shorter turn finishing isn't news
+# a shorter turn finishing isn't news. It was 60 s: 107 of December's 142 finishes were under 5 min,
+# the same line again and again; APPY_CLAUDE_FINISH_MIN (minutes) changes it
+FINISH_MIN_S = 600.0
 HELLO_WAIT_S = 10.0  # back in the room: the hello has this long to take the kept lines
 IN_FLIGHT_S = 120.0  # a queued line never reported back is free again after this
 BUSY_S = 120.0       # a turn that never ends stops blocking after this
@@ -116,7 +118,9 @@ class ClaudeNews:
     def __init__(self, queue: Callable[[str, str], None], mode: Callable[[], str],
                  present: Callable[[], bool], sessions, usage=None,
                  looking: Callable[[object], bool] = lambda s: False,
-                 clock: Callable[[], float] = time.monotonic, quiet_s: float = 5.0):
+                 clock: Callable[[], float] = time.monotonic, quiet_s: float = 5.0,
+                 finish_min_s: float | None = None):
+        self._finish_min_s = FINISH_MIN_S if finish_min_s is None else finish_min_s
         self._queue, self._mode, self._present = queue, mode, present
         self._sessions, self._usage, self._looking = sessions, usage, looking
         self._clock, self._quiet_s = clock, quiet_s
@@ -155,7 +159,7 @@ class ClaudeNews:
                         session.kind or "permission_prompt", session.state, session.since)
         elif session.state == "finished" and session.turn_started is not None:
             ran = session.since - session.turn_started
-            if ran >= FINISH_MIN_S and not self._is_looking(session):
+            if ran >= self._finish_min_s and not self._is_looking(session):
                 item = Item("finished", sid, now, now, session.project, session.branch,
                             state="finished", since=session.since, minutes=int(round(ran / 60)))
         with self._lock:

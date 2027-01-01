@@ -1,15 +1,43 @@
 """What Appy is told to say when Tudor walks into or out of the room (Appy 4.2, PR 2a)."""
 from __future__ import annotations
 
+import os
 import random
 import re
 import threading
+import time
 from dataclasses import dataclass
 from typing import Callable
 
 # Back in under this: "a quick trip" rather than "after 0 min". Every return gets a hello
 # (Tudor, 2026-12-04: the 10-minute rule went; "we can tune it later on if it gets annoying")
 QUICK_TRIP_S = 90
+
+
+# A bye, or a hello after a short trip, at most this often (Tudor, 23 Dec 2026: "put a time limit on
+# hellos/goodbyes"). In December he got 177 byes and 156 hellos, most of them for a minute away
+LIMIT_MIN = 30.0
+SHORT_TRIP_S = 600.0  # away longer than this, he's always greeted
+
+
+class TimeLimit:
+    """Something said at most once in a while. APPY_GREET_EVERY_MIN=0: every time, as before."""
+
+    def __init__(self, env=os.environ, clock: Callable[[], float] = time.monotonic):
+        try:
+            minutes = float(env.get("APPY_GREET_EVERY_MIN", ""))
+        except ValueError:
+            minutes = LIMIT_MIN
+        self._every_s, self._clock = max(0.0, minutes) * 60, clock
+        self._last: float | None = None
+
+    def take(self, anyway: bool = False) -> bool:
+        """Whether to say it now; if so, it counts."""
+        now = self._clock()
+        if not anyway and self._last is not None and now - self._last < self._every_s:
+            return False
+        self._last = now
+        return True
 
 
 def _duration(seconds: float) -> str:
@@ -64,9 +92,13 @@ def hello_turn(away_s: float | None, place: str, mode: str,
 
 
 def hello_with_news(away_s: float | None, place: str, mode: str, hour: int,
-                    kept_news: Callable[[], str | None] | None) -> str | None:
+                    kept_news: Callable[[], str | None] | None,
+                    limit: TimeLimit | None = None) -> str | None:
     """The hello, also telling him the printer news kept while he was out. The news is taken
     only when there is a hello: otherwise it stays kept, and printer_news says it on its own."""
+    if limit is not None and mode == "banter" and away_s is not None \
+            and not limit.take(anyway=away_s >= SHORT_TRIP_S):
+        return None  # greeted lately, and only briefly gone
     if kept_news is None or hello_turn(away_s, place, mode, hour) is None:
         return hello_turn(away_s, place, mode, hour)
     return hello_turn(away_s, place, mode, hour, printer=kept_news())
@@ -330,6 +362,14 @@ def _offering(place: str, state: dict, offer: bool, skip=frozenset(), extra: str
     return "Make no offer, and ask no question."
 
 
+def worth_a_remark(place: str, state: dict, offer: bool, skip=frozenset()) -> bool:
+    """Whether there's something in it for him: an offer, a print under way or done, or tasks due
+    today. The rest came out as "It's a bit of a mood with the music and the lights" (Dec 2026)."""
+    return bool((offer and offer_keys(place, state, skip))
+                or (place == "corner" and printer_busy(state.get("printer")))
+                or (place == "desk" and state.get("tasks")))
+
+
 def remark_turn(place: str, hour: int, state: dict,
                 back: tuple[str, int] | None = None, offer: bool = True,
                 angles: Angles | None = None, skip=frozenset()) -> str:
@@ -515,9 +555,10 @@ def break_turn(place: str, minutes: int, hour: int) -> str:
 
 # The 3D printer (docs/superpowers/specs/2026-12-05-printer-design.md): what Appy says on its own
 # when a print starts, finishes, pauses or fails, anywhere in the lab (Tudor)
-def printer_turn(event, hour: int, projects: list[str] | None, ask_for: bool) -> str:
+def printer_turn(event, hour: int, projects: list[str] | None, ask_for: bool, also: list[str] | None = None) -> str:
     """What Appy is told about a print event (printer.Event). `ask_for`: it may ask what the
-    print is for (once per print, at the start); a finish may offer to note it in its project."""
+    print is for (once per print, at the start); a finish may offer to note it in its project.
+    `also`: other prints that finished, for the same line."""
     name = event.file or "the print"
     reason = f": {event.reason}" if event.reason else ""
     if event.kind == "started":
@@ -525,6 +566,9 @@ def printer_turn(event, hour: int, projects: list[str] | None, ask_for: bool) ->
         what = f"The 3D printer just started printing {name}{left}."
     elif event.kind == "finished":
         what = f"The 3D printer just finished {name}; it's waiting on the bed."
+        if also:
+            others = ", ".join(also[:4]) + (f" and {len(also) - 4} more" if len(also) > 4 else "")
+            what = f"The 3D printer finished these since he last heard: {name}, {others}."
     elif event.kind == "paused" and event.reason:
         what = f"The 3D printer paused {name}{reason}. It needs him."
     elif event.kind == "paused":  # no error: he paused it himself (Tudor, live 2026-12-06)

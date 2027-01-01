@@ -14,7 +14,7 @@ import openai
 import agent as agent_mod
 import tools
 import compaction
-from agent import NEVER_ANSWERED, RECORD_MAX, RECORD_REPLY, Agent, prune_old_tool_outputs
+from agent import FACTS_ACK, FACTS_HEAD, NEVER_ANSWERED, RECORD_MAX, RECORD_REPLY, Agent, prune_old_tool_outputs
 from status import SpeechActivity, StatusTracker
 from compaction import estimate_tokens
 from tools import ForcedCall
@@ -46,6 +46,191 @@ def make_agent(scripts, run_tool=None, log=None, client=None, **agent_kwargs):
 def run_quietly(agent: Agent, text: str, **kwargs):
     with contextlib.redirect_stdout(io.StringIO()):
         agent.run_turn(text, **kwargs)
+
+
+class FactsAfterToolsTests(unittest.TestCase):
+    PAIR = [{"role": "user", "content": FACTS_HEAD + "LIKES-TEA"}, {"role": "assistant", "content": FACTS_ACK}]
+
+    def test_the_facts_go_right_after_the_system_message_and_not_in_the_history(self):
+        agent, *_ = make_agent([[text_chunk("Hi.")]], facts="LIKES-TEA")
+        run_quietly(agent, "hey")
+        self.assertEqual(agent.request_messages()[1:3], self.PAIR)
+        self.assertNotIn("LIKES-TEA", str(agent.messages))
+        agent.set_facts("")
+        self.assertEqual(agent.request_messages(), agent.messages)
+
+    def test_every_request_of_a_turn_has_them_once(self):
+        agent, client, *_ = make_agent([[tool_chunk(0, "c1", "x", "{}")], [text_chunk("Done.")]], facts="LIKES-TEA")
+        run_quietly(agent, "hey")
+        self.assertEqual([str(c["messages"]).count("LIKES-TEA") for c in client.calls], [1, 1])
+
+    def test_the_preheat_starts_like_the_first_turn(self):
+        agent, client, *_ = make_agent([RuntimeError("only the request matters"), [text_chunk("Hi.")]], facts="LIKES-TEA")
+        agent.preheat()
+        run_quietly(agent, "hey")
+        warm, turn = client.calls
+        self.assertEqual(warm["messages"][:-1], turn["messages"][:3])
+        self.assertEqual(warm["tools"], turn["tools"])
+
+    def test_they_survive_a_summary_and_never_reach_it(self):
+        agent, client, *_ = make_agent([[text_chunk("One.")], [text_chunk("Two.")], completion("GOAL: x"),
+                                        [text_chunk("Three.")]], facts="LIKES-TEA")
+        run_quietly(agent, "a")
+        run_quietly(agent, "b")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(agent.maybe_compact(force=True))
+        self.assertNotIn("LIKES-TEA", str(client.calls[2]["messages"]))
+        run_quietly(agent, "c")
+        self.assertEqual(client.calls[3]["messages"][1:3], self.PAIR)
+
+    def test_the_ring_counts_them_as_fixed(self):
+        plain, *_ = make_agent([])
+        full, *_ = make_agent([], facts="FACT " * 200)
+        self.assertGreater(full.fixed_tokens(), plain.fixed_tokens())
+        self.assertEqual(full.conversation_tokens(), plain.conversation_tokens())
+
+
+class LaunchTests(unittest.TestCase):
+    def test_told_once_the_model_has_read_it_and_only_if_it_did(self):
+        for reply, told in ((completion("x"), 1), (RuntimeError("away"), 0)):
+            agent, *_ = make_agent([reply])
+            calls = []
+            agent.on_preheated = lambda: calls.append(1)
+            agent.preheat()
+            self.assertEqual(len(calls), told)
+
+    def test_the_first_word_is_told_once_with_the_wait_for_the_preheat(self):
+        agent, *_ = make_agent([[text_chunk("One. ")], [text_chunk("Two. ")]])
+        waits = []
+        agent.on_first_word = waits.append
+        agent._preheated = SimpleNamespace(wait=lambda s: time.sleep(0.05))
+        run_quietly(agent, "a", speak_aloud=True)
+        run_quietly(agent, "b", speak_aloud=True)
+        self.assertEqual(len(waits), 1)
+        self.assertGreaterEqual(waits[0], 0.05)
+
+    def test_a_callback_that_fails_costs_nothing(self):
+        agent, _, speaker, *_ = make_agent([completion("x"), [text_chunk("Hi there. ")]])
+        agent.on_preheated = agent.on_first_word = mock.Mock(side_effect=RuntimeError("no"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            agent.preheat()
+        run_quietly(agent, "a", speak_aloud=True)
+        self.assertTrue(agent.last_turn_ok)
+
+
+class ShortenWhenQuietTests(unittest.TestCase):
+    """A long talk is shortened while Tudor's quiet; he never waits for it unless it's nearly full."""
+
+    def setUp(self):
+        self.bodies, self.during = [], lambda body, cancelled: None
+        self.agent, self.client, _, self.ui = make_agent(
+            [[text_chunk("One.")], [text_chunk("Two."), usage_chunk(9000, 10)], [text_chunk("Three.")]],
+            compact_at=9500, log=(log := RecordingLogger()), facts="LIKES-TEA")
+        self.log = log
+        run_quietly(self.agent, "a")
+        run_quietly(self.agent, "b")
+        self.agent.tail_budget = 0
+        self.agent.quiet_model = self.quiet
+        self.before = list(self.agent.messages)
+        patch = mock.patch.object(agent_mod, "QUIET_S", 0.0)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def quiet(self, body, cancelled):
+        self.bodies.append(body)
+        self.during(body, cancelled)
+        if cancelled.is_set():
+            raise agent_mod.Cancelled()
+        return "GOAL: x"
+
+    def shorten(self):
+        started = []
+        real = Agent.shorten_when_quiet
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(
+                Agent, "shorten_when_quiet", lambda agent: started.append(real(agent))):
+            self.assertFalse(self.agent.maybe_compact())
+            for thread in started:
+                thread.join(3)
+        return started
+
+    def test_it_happens_in_the_background_and_the_model_reads_the_result(self):
+        self.assertTrue(self.shorten())  # 9000 of 9500: early, there's a pause now
+        self.assertEqual(self.agent.messages[1]["content"], compaction.SUMMARY_PREFIX + "GOAL: x")
+        self.assertEqual(self.log.events[-1], ("compaction", {"summary": "GOAL: x"}))
+        self.assertNotIn("LIKES-TEA", str(self.bodies[0]))
+        warm = self.bodies[1]
+        self.assertEqual(warm["messages"][:-1], self.agent.request_messages())
+        self.assertEqual((warm["max_tokens"], warm["tools"]), (1, self.agent.tools))
+        self.assertNotIn("compacting", statuses(self.ui))
+
+    def test_a_turn_drops_it_and_nothing_is_lost(self):
+        self.during = lambda body, cancelled: self.agent._not_quiet()  # what every turn does first
+        self.shorten()
+        self.assertEqual(self.agent.messages, self.before)
+        self.assertEqual(len(self.bodies), 1)
+        self.during = lambda body, cancelled: None
+        self.shorten()
+        self.assertTrue(self.agent.messages[1]["content"].startswith(compaction.SUMMARY_PREFIX))
+
+    def test_every_change_of_the_history_drops_it(self):
+        for change in (lambda: run_quietly(self.agent, "c"),
+                       lambda: self.agent.record_said("bye", "Bye.", "neutral"),
+                       lambda: self.agent.take_over([{"who": "you", "at": 0, "text": "hi"}])):
+            cancel = self.agent._quiet_cancel = threading.Event()
+            change()
+            self.assertTrue(cancel.is_set())
+
+    def test_he_speaks_before_the_quiet_is_over(self):
+        with mock.patch.object(agent_mod, "QUIET_S", 30.0):
+            thread = self.agent.shorten_when_quiet()
+            run_quietly(self.agent, "c")
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.bodies, [])
+
+    def test_a_failure_keeps_the_talk(self):
+        def fail(body, cancelled): raise RuntimeError("HTTP 500")
+        self.during = fail
+        self.shorten()
+        self.assertEqual(self.agent.messages, self.before)
+
+    def test_a_short_talk_is_left_alone_and_a_nearly_full_one_isnt_put_off(self):
+        self.agent.last_usage = 7000
+        self.assertEqual(self.shorten(), [])
+        self.agent.last_usage = self.agent.context_limit - compaction.TURN_RESERVE + 500
+        self.client.scripts = [completion("GOAL: y")]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(self.agent.maybe_compact())
+        self.assertEqual(self.bodies, [])
+
+
+class MeanwhileTests(unittest.TestCase):
+    """A slow tool isn't six seconds of silence."""
+
+    def run_it(self, after, slow_s=0.0, first=(), aloud=True, call="look"):
+        def tool(name, args):
+            time.sleep(slow_s)
+            return '{"seen": "an error"}'
+        agent, client, speaker, _ = make_agent(
+            [[*first, tool_chunk(0, "c1", call, "{}")], [text_chunk("It's an error. ")]], run_tool=tool)
+        agent.meanwhile = lambda name: (after, "Let me look.") if name == "look" else None
+        run_quietly(agent, "what's this?", speak_aloud=aloud)
+        return speaker.spoken, client.calls[1]["messages"][-1]["content"], agent
+
+    def test_said_at_once_and_the_model_knows(self):
+        spoken, result, agent = self.run_it(0.0)
+        self.assertEqual(spoken, ["Let me look.", "It's an error."])
+        self.assertIn("Let me look.", result)
+        self.assertEqual(agent.last_reply(), "It's an error.")
+
+    def test_only_if_it_takes_that_long(self):
+        self.assertEqual(self.run_it(0.2)[0], ["It's an error."])
+        self.assertEqual(self.run_it(0.05, slow_s=0.3)[0], ["Let me look.", "It's an error."])
+
+    def test_not_after_he_said_something_or_silently_or_for_other_tools(self):
+        self.assertEqual(self.run_it(0.0, first=[text_chunk("On it. ")])[0], ["On it.", "It's an error."])
+        self.assertEqual(self.run_it(0.0, aloud=False)[0], [])
+        self.assertEqual(self.run_it(0.0, call="desk")[0], ["It's an error."])
 
 
 class TakeOverTests(unittest.TestCase):

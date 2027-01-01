@@ -2,6 +2,7 @@ import datetime
 import json
 import time
 import unittest
+from unittest import mock
 
 import tools
 from status import SpeechActivity, StatusTracker
@@ -247,6 +248,65 @@ class WeatherToolTests(unittest.TestCase):
         self.assertIn('"day":1', tools.run_tool("get_weather", '{"day": "1"}'))
 
 
+class WeatherClockTests(unittest.TestCase):
+    """What of today is over: the hours in next_12_hours, and the day's high and low."""
+
+    @staticmethod
+    def data(high_at=14, low_at=5):
+        """Two days by the hour, from today's midnight."""
+        temps = [8.0] * 48
+        temps[high_at], temps[low_at] = 12.5, 3.0
+        return {**FAKE_OPEN_METEO, "utc_offset_seconds": 7200,
+                "hourly": {"time": [f"2026-11-{26 + h // 24}T{h % 24:02}:00" for h in range(48)],
+                           "temperature_2m": temps, "weather_code": [3] * 48,
+                           "precipitation_probability": [0] * 48},
+                "daily": {**FAKE_OPEN_METEO["daily"], "temperature_2m_max": [12.5] * 7,
+                          "temperature_2m_min": [3.0] * 7}}
+
+    def weather(self, hour, minute, **data):
+        local = datetime.datetime(2026, 11, 26, hour, minute,
+                                  tzinfo=datetime.timezone(datetime.timedelta(hours=2)))
+
+        class Clock(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return local.astimezone(tz) if tz else local.replace(tzinfo=None)
+
+        with mock.patch.dict(tools._weather_cache, data=self.data(**data), ts=time.monotonic()), \
+                mock.patch.object(datetime, "datetime", Clock):
+            return json.loads(tools.get_weather())
+
+    def test_the_hourly_list_has_no_past_hours(self):
+        for hour, minute, first, last in ((14, 5, "15:00", "02:00"), (14, 0, "14:00", "01:00"),
+                                          (23, 40, "00:00", "11:00")):
+            with self.subTest(f"{hour}:{minute}"):
+                hours = [h["time"] for h in self.weather(hour, minute)["next_12_hours"]]
+                self.assertEqual((len(hours), hours[0], hours[-1]), (12, first, last))
+
+    def test_a_past_high_is_marked_as_past(self):
+        today = self.weather(21, 30)["today"]
+        self.assertEqual(today["high_c"], 12.5)
+        self.assertEqual(today["high_when"], "already past, was around 14:00")
+        self.assertEqual(today["low_when"], "already past, was around 05:00")
+
+    def test_a_coming_high_and_one_right_now(self):
+        self.assertEqual(self.weather(9, 10)["today"]["high_when"], "still to come, around 14:00")
+        self.assertEqual(self.weather(14, 20)["today"]["high_when"], "about now")
+        self.assertEqual(self.weather(21, 30, low_at=23)["today"]["low_when"], "still to come, around 23:00")
+
+    def test_no_hours_of_today_no_claim(self):
+        data = self.data()
+        data["hourly"] = {k: v[24:] for k, v in data["hourly"].items()}
+        with mock.patch.object(self, "data", lambda: data):
+            self.assertNotIn("high_when", self.weather(21, 30)["today"])
+
+    def test_the_request_asks_for_the_whole_day_by_the_hour(self):
+        # forecast_hours would leave out the hours before now, and with them when the high was
+        with mock.patch.object(tools, "_http") as http, mock.patch.dict(tools._weather_cache):
+            tools._fetch_weather()
+        self.assertNotIn("forecast_hours", http.get.call_args[0][0])
+
+
 class ForcedCallTests(unittest.TestCase):
     def test_weather_words_force_the_tool(self):
         for text in ["what's the weather", "will it rain later", "hi there. what's the weather btw",
@@ -269,6 +329,13 @@ class ForcedCallTests(unittest.TestCase):
                          "what's the 3D printer printing right now?", "check the printer",
                          "how long left on the print", "hows the printer doing"]:
                 self.assertEqual(tools.forced_call(text, frozenset()).name, "printer_status", text)
+            # his answer to "which print?": said without a look, it was made up
+            which = "Which print are we talking about, the bracket or something else?"
+            for text in ("the 3d printer bud", "the print", "on the printer"):
+                self.assertEqual(tools.forced_call(text, frozenset(), last_reply=which).name, "printer_status", text)
+                self.assertIsNone(tools.forced_call(text, frozenset(), last_reply="Playing Hero."), text)
+            for text in ("the bracket", "never mind", "i'll print it later when i'm home"):
+                self.assertIsNone(tools.forced_call(text, frozenset(), last_reply=which), text)
             recent = frozenset({"printer_status"})
             for text in ["check", "and now?", "done yet?", "how long left?"]:
                 self.assertEqual(tools.forced_call(text, recent).name, "printer_status", text)
@@ -940,6 +1007,7 @@ class ModeTests(unittest.TestCase):
                          "[10:32 PM \u00b7 Thu 3 Dec 2026 \u00b7 FOCUS]")
 
     def test_turn_text_is_the_message_that_started_the_turn(self):
+        tools.new_turn()  # whatever a test before this one said
         self.assertEqual(tools.turn_text(), "")
         tools.new_turn("remind me x")
         self.assertEqual(tools.turn_text(), "remind me x")

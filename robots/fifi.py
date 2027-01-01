@@ -25,8 +25,10 @@ class Fifi:
     def state(self) -> dict:
         return self.link.state() if self.link else {"error": OFFLINE}
 
-    def say(self, text: str, need_wake: bool = False) -> dict:
-        return self.link.say(text, need_wake=need_wake) if self.link else {"error": OFFLINE}
+    def say(self, text: str, need_wake: bool = False, follow_up: bool = False) -> dict:
+        if self.link is None:
+            return {"error": OFFLINE}
+        return self.link.say(text, need_wake=need_wake, follow_up=follow_up)
 
     def stop(self) -> dict:
         return self.link.stop() if self.link else {"error": OFFLINE}

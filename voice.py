@@ -26,13 +26,15 @@ def provider_warning(requested: str | None, active: list[str]) -> str | None:
 
 
 class Speaker:
-    def __init__(self, on_audio=None):
+    def __init__(self, on_audio=None, on_text=None):
         """on_audio(state) reports "queued", "playing" (the audio has actually started)
-        and "silent" (everything queued has played or failed); see SpeechActivity."""
+        and "silent" (everything queued has played or failed); see SpeechActivity.
+        on_text(text) gets every line he's given to say, before it's heard."""
         ort.set_default_logger_severity(3)
         ort.preload_dlls()
 
         self._activity = SpeechActivity(on_audio)
+        self.on_text = on_text
 
         model = os.getenv("KOKORO_MODEL", "kokoro-v1.0.onnx")
         voices = os.getenv("KOKORO_VOICES", "voices-v1.0.bin")
@@ -97,15 +99,19 @@ class Speaker:
         samples, _ = self.kokoro.create(clean, voice=self.voice, speed=self.speed, lang="en-us")
         return samples.astype(np.float32)
 
-    def play(self, samples) -> None:
-        """Audio from render(), straight to the speakers."""
+    def play(self, samples, text: str = "") -> None:
+        """Audio from render() (of `text`), straight to the speakers."""
         self._activity.add()
+        if text and self.on_text:
+            self.on_text(text)
         self.audio_queue.put(samples)
 
     def speak(self, text: str):
         clean = speakable(text.strip())
         if clean:
             self._activity.add()
+            if self.on_text:
+                self.on_text(clean)
             self.speech_queue.put(clean)
 
     def wait(self):

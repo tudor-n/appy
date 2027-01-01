@@ -64,6 +64,84 @@ class NewsTests(unittest.TestCase):
         self.news.take_over(raw)
         self.assertEqual(self.news.untold(), [])
 
+    def test_the_same_pause_again_at_once_waits_and_is_said_once_more_if_it_lasts(self):
+        self.now = {"job": "J1", "state": "paused"}
+        self.news.event(PAUSED)
+        self.run_for(10)
+        self.news.result(True)
+        self.news.event(PAUSED)  # he tried to resume it, and it stopped again
+        self.run_for(560)
+        self.assertEqual(len(self.queued), 1)
+        self.run_for(60)
+        self.assertEqual(len(self.queued), 2)
+
+    def test_the_same_pause_again_is_over_by_then(self):
+        self.now = {"job": "J1", "state": "paused"}
+        self.news.event(PAUSED)
+        self.run_for(10)
+        self.news.result(True)
+        self.news.event(PAUSED)
+        self.now = {"job": "J1", "state": "printing"}
+        self.run_for(700)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_another_reason_or_a_later_pause_is_said(self):
+        for reason, wait in (("the printer reports an error", 10), ("out of filament", 200)):
+            self.now = {"job": "J1", "state": "paused"}
+            self.news.event(PAUSED)
+            self.run_for(10)
+            self.news.result(True)
+            self.run_for(wait)
+            said = len(self.queued)
+            self.news.event(Event("paused", "J1", "dummy_gripper_v3", 40, reason))
+            self.run_for(10)
+            self.assertEqual(len(self.queued), said + 1, reason)
+            self.news.result(True)
+            self.run_for(1000)
+
+    def test_a_pause_told_by_the_hello_isnt_said_again(self):
+        self.now = {"job": "J1", "state": "paused"}
+        self.here = False
+        self.news.event(PAUSED)
+        self.run_for(5)
+        self.here = True
+        self.assertIn("out of filament", self.news.take_kept())
+        self.news.hello_result(True)
+        self.news.event(PAUSED)
+        self.run_for(100)
+        self.assertEqual(self.queued, [])
+
+    def test_several_finishes_are_one_line(self):
+        jobs = [Event("finished", f"J{n}", f"part_{n}", 0, None) for n in range(3)]
+        for event in jobs:
+            self.news.event(event)
+        self.run_for(10)
+        self.assertEqual(len(self.queued), 1)
+        for n in range(3):
+            self.assertIn(f"part_{n}", self.queued[0][1])
+        self.news.result(False)  # he spoke: all of them come again
+        self.run_for(10)
+        self.assertEqual(len(self.queued), 2)
+        self.news.result(True)
+        self.assertTrue(all(self.told.has(f"J{n}", "finished") for n in range(3)))
+        self.run_for(300)
+        self.assertEqual(len(self.queued), 2)
+
+    def test_a_finish_in_the_queued_line_is_told_once(self):
+        for n in range(3):
+            self.news.event(Event("finished", f"J{n}", f"part_{n}", 0, None))
+        self.run_for(10)
+        self.news.take_over({"kind": "finished", "job": "J2", "file": "part_2", "reason": None, "at": 5.0})
+        self.assertEqual(self.news.untold(), [])  # it's in the line that's about to be said
+        self.news.told("J2", "finished")          # the board's Appy said that one meanwhile
+        line = self.news.recheck()
+        self.assertIn("part_1", line)
+        self.assertNotIn("part_2", line)
+        self.news.result(True)
+        self.assertIsNone(self.news.recheck())
+        self.run_for(300)
+        self.assertEqual(len(self.queued), 1)
+
     def test_a_malformed_one_is_ignored(self):
         for raw in ({}, {"kind": "started", "job": "J", "file": "f", "at": 1}, {"kind": "failed", "job": 3, "file": "f", "at": 1},
                     {"kind": "failed", "job": "J", "file": "f", "at": True}):

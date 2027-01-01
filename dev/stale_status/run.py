@@ -59,7 +59,8 @@ HISTORY = 6  # messages before the turn, as in the dataset
 DESK_TRUTH_CHARS = 3000
 # The version each part of him came with: a rebuilt moment claims nothing that wasn't there yet
 SINCE = {"board": (4, 5, 7), "lite_ready": (4, 7, 0), "handwriting": (4, 7, 21),
-         "openers": (4, 4, 2), "alarms": (4, 4, 1), "claude": (4, 5, 2)}
+         "openers": (4, 4, 2), "alarms": (4, 4, 1), "claude": (4, 5, 2),
+         "tablet": (4, 5, 0), "whiteboard": (4, 5, 3)}
 # How an opener's prompt asks, by kind (the logs don't name the kind)
 KINDS = {"loose_end": "could close it", "idea": "share an idea or opinion",
          "follow_up": "how it's holding up", "moment": "shared memory",
@@ -309,7 +310,7 @@ class Runner:
         """What the results depend on: run again with any of it changed, they'd be a mix."""
         def sha(*paths: Path) -> str:
             return hashlib.sha256(b"\0".join(p.read_bytes() for p in paths)).hexdigest()[:16]
-        return {"arm": self.args.arm, "commit": commit_of(self.args.checkout), "features": self.features,
+        return {"arm": self.args.arm, **({"facts_last": True} if self.args.facts_last else {}), "commit": commit_of(self.args.checkout), "features": self.features,
                 "prompt": sha(self.args.prompt), "model": self.model, "temperature": self.temperature,
                 "effort": self.effort, "dataset": sha(self.args.data / "dataset.jsonl", QUESTIONS)}
 
@@ -366,8 +367,26 @@ class Runner:
                 (Path(tmp) / "threads.json").replace(kept)
         state.app.state.threads = build(kept, None)
 
+    def split_prompt(self, state, view, lite: bool) -> tuple[str, str]:
+        """(system message, facts after the tools) in the order of --facts-last (prompt_parts.py)."""
+        import desk_client
+        import prompt_parts
+        import startup
+        from lite import lite_prompt
+        had = startup.parse_version(state.version) or ()
+        on = {name: had >= since for name, since in SINCE.items()} | {"presence": True, "printer": True}
+        if lite:
+            on |= {"presence": False, "openers": False, "claude": False}
+        news = (view.news(state.today),) if "news" in self.features else ()
+        made = prompt_parts.build(
+            self.base_prompt, memory_on=True, context=state.context, version_line=startup.version_line(state.version),
+            self_block=self.self_block(lite=lite, **on) if self.self_block else "",
+            projects=desk_client.projects_block(view.projects(), *news),
+            changing=lite_prompt(True, voice=True) if lite else "")
+        return made.fixed, made.facts
+
     def system(self, state, view, lite: bool) -> str:
-        """The system prompt, as main.py and lite.py put it together."""
+        """The system prompt with everything in it, as before prompt_parts.py."""
         import desk_client
         import startup
         from memory_client import system_prompt
@@ -484,7 +503,8 @@ class Runner:
                 place = next((p for p, words in PLACE_WORDS.items() if words in row["prompt"]), "desk")
                 now.place = PLACE_WORDS[place]
                 now.text = opener_turn(kind, text, place, state.at.hour)
-        now.system = self.system(state, view, lite)
+        now.system, now.facts = (self.split_prompt(state, view, lite) if self.args.facts_last
+                                 else (self.system(state, view, lite), ""))
         now.tools = self.tools(state, view, lite)
         return now
 
@@ -577,7 +597,8 @@ class Runner:
         quiet = Quiet()
         agent = Agent(client, self.model, self.temperature, now.system, quiet, quiet,
                       quiet, tools=now.tools, run_tool=run_tool, stale_tools=tools.STALE_TOOLS, log=log,
-                      note_attacher=attacher, keep_latest_tools=frozenset({"look"}))
+                      note_attacher=attacher, keep_latest_tools=frozenset({"look"}),
+                      **({"facts": now.facts} if now.facts else {}))  # an older checkout has no facts=
         log.agent = agent
         before, called = self.history(now.row, attacher)
         agent.messages += before
@@ -676,6 +697,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--cache", type=lambda p: Path(p).resolve(), required=True,
                         help="rebuilt desks and memories, and the idle passes; all arms can share it")
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--facts-last", action="store_true",
+                        help="what changes between launches after the tools (the checkout needs prompt_parts.py)")
     parser.add_argument("--part", action="append", choices=PARTS, help="may be repeated; all if left out")
     args = parser.parse_args(argv)
     parts = args.part or PARTS

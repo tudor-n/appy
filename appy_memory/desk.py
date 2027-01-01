@@ -237,9 +237,12 @@ class Desk:
         existing = self._project_slugs()
         if slug in existing:
             return slug
-        by_title = {"-".join(self._title(s).lower().split()): s for s in existing}
-        if slug in by_title:
-            return by_title[slug]
+        # Dashes and punctuation aside: "mark-2-ninurta" is "mark-2---ninurta" ("Mark 2 - Ninurta")
+        def plain(text: str) -> str:
+            return "-".join(re.findall(r"[^\W_]+", text.lower()))
+        for named in ({plain(self._title(s)): s for s in existing}, {plain(s): s for s in existing}):
+            if plain(slug) in named:
+                return named[plain(slug)]
         prefixed = [s for s in existing if slug.startswith(s + "-") and all(
             w in _GENERIC_SUFFIX for w in slug[len(s) + 1:].split("-"))]
         return max(prefixed, key=len) if prefixed else None
@@ -282,7 +285,7 @@ class Desk:
         plain = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s-]", "", plain)).strip(" -")
         if not plain:
             raise VaultError(400, "a name needs a letter or a digit")
-        new = self._normalise(plain)
+        new = re.sub(r"-{2,}", "-", self._normalise(plain))
         if new == GENERAL:
             raise VaultError(400, "General is taken: pick another name")
         if new != old and new in self._project_slugs():

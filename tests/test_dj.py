@@ -100,6 +100,11 @@ class FakeSpotify:
         self.calls.append(("search", query, kind))
         return self._search.get(kind, [])
 
+    albums = ()
+
+    def my_albums(self):  # not in `calls`: most plays look here first
+        return [dict(a) for a in self.albums]
+
     def my_playlists(self):
         self.calls.append(("my_playlists",))
         return self._playlists
@@ -438,6 +443,55 @@ class WrongSongTests(DJTestCase):
         dj = self.dj(riff=FakeRiff(now={"title": "Hero", "artist": "Skillet"}), spotify=sp)
         self.run_tool(dj.play_music, "Kiss by Prince", "track")
         self.assertEqual(len(self.spotify_calls("search")), 1)
+
+
+class SavedAlbumTests(DJTestCase):
+    """21 Dec 2026: "Iron Man 2" played Iron Man 3, a song by a band called Iron Man, and a vibe."""
+
+    def play(self, query, kind, results=None, albums=(("Iron Man 2", "AC/DC"), ("Prince", "Prince"))):
+        sp = QuerySpotify(results or {})
+        sp.albums = [{"name": n, "artist": a, "uri": f"spotify:album:{i}"} for i, (n, a) in enumerate(albums)]
+        sp.search = lambda q, k, limit=5: list((results or {}).get(q, []))
+        raw = self.run_tool(self.dj(spotify=sp).play_music, query, kind)
+        plays = [c for c in sp.calls if c[0] == "play"]
+        return raw, plays[-1][2] if plays else None
+
+    def test_his_own_album_comes_first(self):
+        third = {"Iron Man 2 soundtrack": [{"name": "Iron Man 3", "artist": "Brian Tyler", "uri": "spotify:album:x"}]}
+        for query in ("Iron Man 2 soundtrack", "iron man 2", "Iron Man 2 AC/DC", "iron man 2 by ac dc"):
+            self.assertEqual(self.play(query, "album", third)[1], "spotify:album:0", query)
+
+    def test_sent_as_a_song_or_a_vibe(self):
+        band = {"Iron Man 2 by AC/DC": [song("Highway To Hell (Made Famous By AC/DC)", "Iron Man", "x")]}
+        self.assertEqual(self.play("Iron Man 2 by AC/DC", "track", band)[1], "spotify:album:0")
+        self.assertEqual(self.play("iron man 2 ac dc", "vibe")[1], "spotify:album:0")
+
+    def test_a_song_of_that_name_stays_a_song_and_an_artist_isnt_an_album(self):
+        found = {"Iron Man 2 AC/DC": [song("Iron Man 2", "AC/DC", "s")], "Prince": [song("Kiss", "Prince", "kiss")]}
+        self.assertIsNone(self.play("Iron Man 2 AC/DC", "track", found)[1])
+        self.assertIsNone(self.play("Prince", "track", found)[1])
+
+    def test_another_number_isnt_it(self):
+        other = {"Iron Man 3": [{"name": "Iron Man 3", "artist": "Brian Tyler", "uri": "spotify:album:x"}]}
+        self.assertEqual(self.play("Iron Man 3", "album", other)[1], "spotify:album:x")
+
+
+class AsRecordedTests(DJTestCase):
+    played = WrongSongTests.played
+
+    def played_for(self, query, *hits):
+        self.run_tool(self.dj(spotify=QuerySpotify({query: list(hits)})).play_music, query, "track")
+        return self.played()
+
+    def test_not_a_live_one_unless_asked(self):
+        live, studio = song("Hero - Live From Nashville", "Nickelback", "live"), song("Hero", "Nickelback", "studio")
+        self.assertEqual(self.played_for("Hero Nickelback", live, studio), "spotify:track:studio")
+        self.assertEqual(self.played_for("Hero live Nickelback", live, studio), "spotify:track:live")
+        self.assertEqual(self.played_for("Hero Nickelback", live, song("Hero", "Skillet", "other")), "spotify:track:live")
+
+    def test_a_title_with_the_word_in_it_is_no_version(self):
+        self.assertEqual(self.played_for("Live Forever Oasis", song("Live Forever", "Oasis", "a"),
+                                         song("Live Forever - Remastered", "Oasis", "b")), "spotify:track:a")
 
 
 class SameAlbumTests(DJTestCase):

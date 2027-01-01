@@ -1,0 +1,61 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+      - run: sudo apt-get update && sudo apt-get install -y libportaudio2 dbus
+      - run: pip install -r requirements-ci.txt --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: |  # some tests make small git repos
+          git config --global user.name tests
+          git config --global user.email tests@example.invalid
+      - run: python -m unittest discover -s tests -t .
+
+  # The memory service runs on the Mac's Python 3.9
+  mac-service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - run: pip install -r appy_memory/requirements.txt
+      - run: |
+          git config --global user.name tests
+          git config --global user.email tests@example.invalid
+      - run: |
+          python -m unittest tests.test_memory_vault tests.test_memory_server tests.test_transcript \
+            tests.test_consolidator tests.test_desk_files tests.test_desk tests.test_threads tests.test_warm
+
+  overlay:
+    runs-on: ubuntu-24.04
+    container: debian:trixie  # Ubuntu 24.04 has no gtk4-layer-shell
+    timeout-minutes: 30
+    steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config \
+            libgtk-4-dev libgtk4-layer-shell-dev
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal && echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: cargo test --manifest-path appy-ui/Cargo.toml

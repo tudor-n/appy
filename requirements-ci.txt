@@ -1,0 +1,24 @@
+# What the tests need on a machine with no GPU, microphone or speakers (.github/workflows/tests.yml).
+# torch and torchaudio are the CPU builds: install with
+#   --extra-index-url https://download.pytorch.org/whl/cpu
+openai
+python-dotenv
+fastapi
+uvicorn
+httpx
+jeepney
+rapidfuzz
+jellyfish
+numpy
+onnxruntime
+sounddevice
+kokoro-onnx
+pyusb
+opencv-python-headless>=4.8
+paho-mqtt>=2.0
+torch
+torchaudio
+silero-vad
+faster-whisper
+transformers
+huggingface_hub

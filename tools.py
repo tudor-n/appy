@@ -9,8 +9,10 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable
 import time
+from collections import deque
 import httpx
 
+import desk_names
 from claude_usage import MENTIONS as claude_usage_named
 from dj import CONTROL_ACTIONS, PLAY_KINDS, PLAYLIST_ACTIONS
 from taste import note as music_note
@@ -230,7 +232,7 @@ def _condition(code) -> str:
 
 
 def _fetch_weather() -> dict:
-    """Fetch (and cache) current conditions, 12 hours and 7 days from Open-Meteo."""
+    """Fetch (and cache) current conditions and 7 days, by the day and the hour, from Open-Meteo."""
     lat = os.getenv("WEATHER_LAT", "45.7983")
     lon = os.getenv("WEATHER_LON", "24.1256")
     url = (
@@ -239,7 +241,7 @@ def _fetch_weather() -> dict:
         f"&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day"
         f"&hourly=temperature_2m,weather_code,precipitation_probability"
         f"&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-        f"&forecast_hours=12&forecast_days={MAX_FORECAST_DAY + 1}&timezone=auto"
+        f"&forecast_days={MAX_FORECAST_DAY + 1}&timezone=auto"
     )
     r = _http.get(url)
     r.raise_for_status()
@@ -267,6 +269,33 @@ def _day(daily: dict, i: int) -> dict:
     }
 
 
+def _local_now(data: dict) -> datetime.datetime:
+    """The time where the weather is, as Open-Meteo writes its hours (no timezone on it)."""
+    offset = data.get("utc_offset_seconds")
+    if offset is None:
+        return datetime.datetime.now()
+    zone = datetime.timezone(datetime.timedelta(seconds=offset))
+    return datetime.datetime.now(zone).replace(tzinfo=None)
+
+
+def _today(data: dict, now: datetime.datetime) -> dict:
+    """Today's forecast, with whether its high and low are past: from the figures alone the model
+    told of a past high as one still to come."""
+    today, hourly = _day(data["daily"], 0), data["hourly"]
+    temps = {t: c for t, c in zip(hourly["time"], hourly["temperature_2m"])
+             if t.startswith(today["date"]) and c is not None}
+    this_hour = now.strftime("%Y-%m-%dT%H:00")
+    for key, extreme in (("high_when", max), ("low_when", min)):
+        if not temps:
+            break
+        peak = extreme(temps.values())
+        at = max(t for t, c in temps.items() if c == peak)  # reached twice: the later one counts
+        clock = at.split("T")[1]
+        today[key] = ("about now" if at == this_hour else f"still to come, around {clock}" if at > this_hour
+                      else f"already past, was around {clock}")
+    return today
+
+
 def get_weather(day: int = 0) -> str:
     """Only the requested day, so asking about another day means calling again (which
     is what brings up the UI's weather card)."""
@@ -287,7 +316,10 @@ def get_weather(day: int = 0) -> str:
         return json.dumps({"city": city, "day": day, "forecast": _day(daily, day)},
                           separators=(",", ":"))
 
-    cur, hourly = data["current"], data["hourly"]
+    cur, hourly, now = data["current"], data["hourly"], _local_now(data)
+    # from the next full hour on: `current` is this one, and the cache can be from the hour before
+    coming = [i for i, t in enumerate(hourly["time"]) if datetime.datetime.fromisoformat(t)
+              >= now.replace(second=0, microsecond=0)][:12]
     return json.dumps({
         "city": city,
         "day": 0,
@@ -299,7 +331,7 @@ def get_weather(day: int = 0) -> str:
             "is_day": bool(cur["is_day"]),
             "code": cur["weather_code"],
         },
-        "today": _day(daily, 0),
+        "today": _today(data, now),
         "next_12_hours": [
             {
                 "time": hourly["time"][i].split("T")[1],
@@ -307,7 +339,7 @@ def get_weather(day: int = 0) -> str:
                 "condition": _condition(hourly["weather_code"][i]),
                 "rain_chance_pct": hourly["precipitation_probability"][i],
             }
-            for i in range(len(hourly["time"]))
+            for i in coming
         ],
     }, separators=(",", ":"))
 
@@ -704,10 +736,13 @@ def set_desk(view) -> None:
     _desk = view
 
 
+_desk_projects: list[dict] = []  # {slug, title} of each, for desk_names
+
+
 def set_desk_projects(projects: list[dict]) -> None:
     """Rebuild what known_project matches against (DeskView calls this when projects change)."""
     from note_attach import _keywords
-    global _desk_matcher, _desk_slugs
+    global _desk_matcher, _desk_slugs, _desk_projects
     slugs = {str(p.get("slug") or "") for p in projects if p.get("slug")}
     matcher = {}
     for p in projects:
@@ -715,7 +750,7 @@ def set_desk_projects(projects: list[dict]) -> None:
         if slug and (words := _keywords(slug, str(p.get("title") or ""))):
             matcher[slug] = words
     # New objects, swapped in: forced_call may be reading the old ones on another thread
-    _desk_matcher, _desk_slugs = matcher, slugs
+    _desk_matcher, _desk_slugs, _desk_projects = matcher, slugs, [dict(p) for p in projects]
 
 
 def known_project(words: str) -> str | None:
@@ -795,6 +830,50 @@ def _no_time(raw: str) -> str:
     return json.dumps({**data, "note": NO_TIME_SAID}, ensure_ascii=False)
 
 
+def _means_project(slug: str) -> bool:
+    """Whether he named `slug` this turn, or it's the one open on the desk: "rename this project"
+    with neither renamed Appy (live 26 Dec)."""
+    if getattr(_desk, "open_project", lambda: None)() == slug:
+        return True
+    project = next((p for p in _desk_projects if p.get("slug") == slug), {"slug": slug})
+    said = set(desk_names.words(_VOCATIVE.sub("", turn_text(), count=1)))
+    # the new name may hold its words too: "rename this project into mark 2 ninurta"
+    said_old = set(desk_names.words(re.split(r"\b(?:to|into|as)\b", turn_text(), maxsplit=1, flags=re.I)[0])) & said
+    return any(w in said_old for name in (slug, project.get("title")) for w in desk_names.words(name)
+               if not w.isdigit())
+
+
+_MAKE_PROJECT = re.compile(
+    r"\b(?:new|create|start|make|open|set\s+up)\b[^.?!]*\bproject\b|\bas\s+a\s+(?:new\s+)?project\b", re.I)
+
+
+def _spoken_name(slug) -> str:
+    return " ".join(re.sub(r"[-_]+", " ", str(slug)).split())
+
+
+def _desk_project(name, tool: str, call: dict, key: str = "project",
+                  may_make: bool = False) -> tuple[str, str | None]:
+    """(the slug `name` means, None), or (name, a question for Tudor) when it's none of his
+    projects: a miss used to make a new one without a word. The question's yes makes `call`."""
+    if not _desk_projects:  # not known yet (the Mac is down), or none: the desk decides
+        return name, None
+    slug, maybe = desk_names.resolve(name, _desk_projects)
+    if slug:
+        return slug, None
+    if may_make and (_said_yes_to(tool, call) or _MAKE_PROJECT.search(turn_text())):
+        return name, None
+    if len(maybe) == 1:
+        title = maybe[0].get("title") or maybe[0]["slug"]
+        return name, _ask_first(tool, {**call, key: maybe[0]["slug"]},
+                                f"There's no project called {_spoken_name(name)}. Did you mean {title}?")
+    if maybe:
+        titles = " or ".join(str(p.get("title") or p["slug"]) for p in maybe[:3])
+        return name, json.dumps({"say": f"Which project: {titles}?", "note": NOTHING_DONE})
+    if may_make:
+        return name, _ask_first(tool, call, f"There's no project called {_spoken_name(name)}. Want me to make one?")
+    return name, None  # the desk's own "no project" error
+
+
 def desk_add(kind: str, text: str, project: str | None = None, due: str | None = None,
              remind: str | None = None, prio: str | None = None,
              section: str | None = None) -> str:
@@ -802,6 +881,12 @@ def desk_add(kind: str, text: str, project: str | None = None, due: str | None =
     if not _desk:
         return _NO_DESK
     said = turn_text()
+    if project not in (None, "", "general"):
+        call = {k: v for k, v in (("kind", kind), ("text", text), ("project", project), ("due", due),
+                                  ("remind", remind), ("prio", prio)) if v is not None}
+        project, ask = _desk_project(project, "desk_add", call, may_make=True)
+        if ask:
+            return ask
     dropped = remind is not None and _invented_remind(remind, _said_for_remind(),
                                                       turn_time())
     if dropped:
@@ -820,9 +905,27 @@ def desk_add(kind: str, text: str, project: str | None = None, due: str | None =
 
 
 def desk(action: str, project=None, query=None, part=None, id=None, due=None, remind=None,
-         prio=None, text=None, move_to=None) -> str:
+         prio=None, text=None, move_to=None, new_name=None) -> str:
     if not _desk:
         return _NO_DESK
+    if action == "rename" and not text:
+        text = new_name  # the model's own name for it (live 25 and 26 Dec)
+    call = {k: v for k, v in (("action", action), ("project", project), ("query", query), ("part", part),
+                              ("id", id), ("due", due), ("remind", remind), ("prio", prio),
+                              ("text", text), ("move_to", move_to)) if v is not None}
+    for key in ("project", "move_to"):
+        if call.get(key) not in (None, "", "general"):
+            call[key], ask = _desk_project(call[key], "desk", call, key, may_make=key == "move_to")
+            if ask:
+                return ask
+    project, move_to = call.get("project"), call.get("move_to")
+    if action == "delete_project" and project and not _said_yes_to("desk", call):
+        title = next((p.get("title") for p in _desk_projects if p.get("slug") == project), None) or project
+        return _ask_first("desk", call, f"Delete the whole {title} project, with everything in it?")
+    if action == "rename" and project and text and not _said_yes_to("desk", call) \
+            and not _means_project(project):
+        title = next((p.get("title") for p in _desk_projects if p.get("slug") == project), None) or project
+        return _ask_first("desk", call, f"Rename {title} to {text}?")
     if action == "read" and not part:  # left out, it would silently be the spec
         part = named_part(turn_text())
     return _desk.run(action, project=project, query=query, part=part, id=id, due=due,
@@ -839,7 +942,23 @@ def set_dj(dj) -> None:
 
 
 def play_music(query: str = "", kind: str = "track", queue: bool = False) -> str:
-    return _dj.play_music(query=query, kind=kind, queue=queue) if _dj else _NO_DJ
+    if not _dj:
+        return _NO_DJ
+    looped = kind == "track" and not queue and _AND_LOOP.search(turn_text())
+    raw = _dj.play_music(query=_AND_LOOP.sub("", str(query or "")) if looped else query, kind=kind, queue=queue)
+    if not looped or "error" in (played := json.loads(raw)):
+        return raw
+    # one forced round makes one call: the loop was dropped, and he said it was on (27 Dec)
+    loop = json.loads(_dj.music_control("repeat_song"))
+    return json.dumps({**played, **({"loop_error": loop["error"]} if "error" in loop else {"repeat": "song"})},
+                      ensure_ascii=False)
+
+
+# "play hells bells and loop it", "play X, put it on repeat"
+_AND_LOOP = re.compile(
+    r"\s*(?:,|\band\b|\bthen\b)+\s*(?:then\s+)?(?:(?:loop|repeat)\s+(?:it|this|that)"
+    r"|(?:put|play|keep|have|leave)\s+(?:it|this|that)\s+(?:playing\s+)?on\s+(?:a\s+)?(?:loop|repeat))\b[\s.!]*"
+    r"(?:(?:please|pls|for\s+me|bro|bud|man|appy)[\s.!]*)*$", re.IGNORECASE)
 
 
 def music_control(action: str = "", value: float | None = None) -> str:
@@ -1092,15 +1211,41 @@ def _send_selected(to: str) -> str | None:
     return json.dumps(result)
 
 
+# "now look at this and send it over" right after one to the smartboard goes there too (24 Dec:
+# refused, and he said it was already there)
+SEND_AGAIN_S = 600.0
+_SEND_IT = re.compile(r"\b(?:send|put|throw|move|push|stick|pop|drop|beam|toss|get)\s+(?:it|this|that|them|these|those"
+                      r"|(?:this|that|the\s+(?:next|new|other))\s+(?:one|view|angle))\b"
+                      r"(?:\s+(?:over|up|there|too|also|as\s+well|again|please|bro|bud|now)\b)+", re.IGNORECASE)
+_last_send: dict | None = None  # {"to", "at"}
+
+
+def _sent_there_just_now(to: str, said: str) -> bool:
+    """Whether he says to send another one ("send it over too") and names no place, soon after
+    one went `to` there."""
+    if not _last_send or _last_send["to"] != to or time.monotonic() - _last_send["at"] > SEND_AGAIN_S:
+        return False
+    return bool(_SEND_IT.search(_said_for_now(said))) and not any(p.search(said) for p in _PLACE_NAMED.values())
+
+
 def send_screenshot(to: str = "") -> str:
+    global _last_send
+    raw = _send_screenshot(to)
+    if "error" not in json.loads(raw):
+        _last_send = {"to": to, "at": time.monotonic()}
+    return raw
+
+
+def _send_screenshot(to: str = "") -> str:
     if _screenshots is None:
         return _NO_SCREENSHOTS
     if to not in ("smartboard", "tablet"):
         return json.dumps({"error": "to must be smartboard or tablet"})
     said = _turn["text"].replace("\u2019", "'")
-    if not _PLACE_NAMED[to].search(said):
+    again = _sent_there_just_now(to, said)
+    if not again and not _PLACE_NAMED[to].search(said):
         return json.dumps({"error": f"He didn't ask to send anything to the {to}: nothing was sent."})
-    if not _PLACE_NAMED[to].search(_said_for_now(said)):
+    if not again and not _PLACE_NAMED[to].search(_said_for_now(said)):
         return json.dumps({"error": "He asked to send it later, not now: nothing was sent."})
     if (selected := _send_selected(to)) is not None:
         return selected
@@ -1231,6 +1376,7 @@ def look(at: str = "screen") -> str:
 # start pose, parking). QA 12 Dec: "Dummy's app froze, restart it" made Gemma close it with apps,
 # then say it was back up. Closing it by itself could drop an arm that's holding itself up
 _DUMMY_APP_NAMES = re.compile(r"\b(?:dumm(?:y|ie)|dumby|(?:robot(?:ic)?\s+)?arm)\b", re.IGNORECASE)
+_SAYS_CLOSE = re.compile(r"\b(?:clos|quit|exit|kill|shut|get\s+rid)", re.IGNORECASE)
 DUMMY_APP_CLOSE_ERROR = (
     "Nothing was closed: Dummy's app is the robots' to open and close. Use dummy_power (on=false "
     "parks him and closes it, on=true opens it and wakes him). If it froze, Tudor restarts it "
@@ -1248,7 +1394,16 @@ def apps(action: str = "", name: str = "") -> str:
     if (str(action or "").strip().lower() == "close" and _robots is not None
             and _robots.dummy is not None and _dummy_app(str(name or ""))):
         return json.dumps({"error": DUMMY_APP_CLOSE_ERROR})
-    return _apps.run(action, name) if _apps else json.dumps({"error": "Apps aren't set up."})
+    if not _apps:
+        return json.dumps({"error": "Apps aren't set up."})
+    if _turn.get("redo") and str(action).lower() == "close" and not _SAYS_CLOSE.search(turn_text()):
+        return json.dumps({"error": "He didn't ask to close anything: nothing was closed."})
+    if _yes_to and _yes_to["tool"] == "apps" and _yes_to["args"]["action"] == action:
+        name = _yes_to["args"]["name"]  # he said yes to this one; the model may repeat the misheard name
+    raw = _apps.run(action, name)
+    if meant := json.loads(raw).get("did_you_mean"):  # "yes" then opens (or closes) it, in code
+        return _ask_first("apps", {"action": action, "name": meant}, f"Did you mean {meant}?")
+    return raw
 
 
 _whiteboard = None  # the whiteboard job (whiteboard.job.Whiteboard), set by main()
@@ -1458,11 +1613,41 @@ _BENCH_HEAT = re.compile(
     r".*\b(?:bed|nozzle|hot\s*end|hotend|printer|print|filament|chamber|cpu|gpu|oven|soldering|iron"
     r"|resin|room|lab|in\s+here|enclosure)\b", re.IGNORECASE)
 # Not the weather, whatever weather word is in it: a light ("set the leds to a snow white") or a
-# sound to play ("put on some rain sounds"). Forcing the weather threw the right call away
-_NOT_WEATHER = re.compile(r"\b(?:leds?|lights?|lamp|(?:led|power)\s+strip|sounds?|playlist)\b", re.IGNORECASE)
+# sound to play ("put on some rain sounds"). Forcing the weather threw the right call away. "Light
+# snow" is weather
+_NOT_WEATHER = re.compile(
+    r"\b(?:leds?|lights|light(?!\s+(?:snow(?!\s+white)|rain|drizzle|freezing|showers|hail|fog|wind)\b)|lamp"
+    r"|(?:led|power)\s+strip|sounds?|playlist)\b", re.IGNORECASE)
 # A bare follow-up after a weather answer, question mark or not ("and saturday", "wb in 2 days")
 _WEATHER_FOLLOW_UP_LEAD = re.compile(r"^\s*(and|wb|what\s+about|how\s+about|same\s+for)\b",
                                      re.IGNORECASE)
+# Appy's own last reply spoke about the weather (a greeting's seed: no get_weather call), and not
+# about something else with a reading ("it's snowing, and the print's at 60%")
+_SPOKE_WEATHER = re.compile(
+    _WEATHER_WORDS.pattern + r"|\d\s*\u00b0|\b(?:chilly|freezing|frosty|(?:cold|warm|hot)\s+(?:one|out|outside"
+    r"|day|night|morning|evening))\b", re.IGNORECASE)
+_OTHER_READING = re.compile(r"\b(?:print\w*|nozzle|bed|filament|battery|cpu|gpu|usage)\b", re.IGNORECASE)
+# Right after that, a message that is only a question back about it, with no weather word of its own
+# ("what's it reading?", "is it that cold?", "and tomorrow?"), or that says it isn't so ("actually
+# it's quite warm"): the model made up a temperature and a sky for these. Agreeing ("yeah it's
+# cold") is small talk, and so is "how about tomorrow", an answer to something he offered
+_HEAT = r"(?:cold|warm|hot|chilly|freezing|mild|cool)"
+_WEATHER_ASK_BACK = re.compile(
+    r"^\W*(?:(?:so|and|but|ok(?:ay)?|oh|hm+|wait|hey|well|really|actually|h?appy|bro)\b\W*)*(?:"
+    r"what(?:'s|s|\s+is)\s+(?:it\s+(?:reading|showing|at|like)|the\s+(?:temp|reading))"
+    r"|what\s+does\s+it\s+feel\s+like"
+    rf"|how\s+(?:{_HEAT}|bad)(?:\s+(?:is\s+it|it\s+is|does\s+it\s+feel))?"
+    rf"|is\s+it\s+(?:(?:still|really|actually|that|very|so|quite|pretty)\s+)*{_HEAT}"
+    r"|is\s+it\s+(?:(?:still|really|actually)\s+)*that\s+bad"
+    r"|(?:and|what\s+about|wb)\s+(?:(?:on|for)\s+)?(?:the\s+)?(?:later|tonight|tomorrow|weekend"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
+    r")(?:\s+(?:out|outside|out\s+there|right|now|today|exactly|then|actually))*\W*$", re.IGNORECASE)
+_WEATHER_DISPUTE = re.compile(
+    r"^(?=.*\b(?:actually|no|nah|not|isn't)\b|.*\b(?:warm|cold|hott|cool|mild)er\b)"
+    r"\W*(?:(?:no|nah|but|well|hm+|oh|really|actually|bro)\b\W*)*(?:it's|its|it\s+is|it\s+isn't|it\s+feels)\s+"
+    r"(?:(?:actually|not|really|that|quite|pretty|very|so|kinda|a\s+bit|much)\s+)*"
+    rf"(?:{_HEAT}|(?:warm|cold|hott|cool|mild)er)"
+    r"(?:\s+(?:out|outside|out\s+there|now|today|though|actually))*\W*$", re.IGNORECASE)
 # Music words veto a time follow-up ("what's playin now?" after the weather) and a message with
 # no weather word at all; a weather word wins ("show me the weather and the current song")
 _MUSIC_TALK = re.compile(r"\b(play|playing|playin|song|songs|track|tracks|music|album)\b",
@@ -1480,6 +1665,9 @@ _PRINT_QUESTION = re.compile(
     r"(?=.*\b(print|printer|printing)\b)"
     r"(?:.*\?\s*$|\s*(how|how's|hows|what|what's|whats|is|are|has|did|when|check|status|any)\b)",
     re.IGNORECASE)
+# "Which print are we talking about?" "the 3d printer bud": he answered "It's finished", made up
+_WHICH_PRINT = re.compile(r"\bprint(?:er|s)?\b[^.!?]*\?", re.I)
+_THE_PRINTER = re.compile(r"^\W*(?:(?:appy|on|the|my|3-?d|bambu|that|one)\b\W*)*(?:print|printer)\b(?:\W+\w+){0,2}\W*$", re.I)
 _PRINT_FOLLOW_UP = re.compile(
     r"^\s*(and\s+)?(check( it| again)?|now|still|done( yet)?|is it done( yet)?|finished( yet)?|"
     r"how long( left)?|progress)\W*$", re.IGNORECASE)
@@ -1612,9 +1800,9 @@ _TO_BANTER = (r"relax|chill(?:\s+out)?|chillax|at\s+ease|loosen\s+up"
               r"|(?:go|switch|get|come)\s+(?:back\s+)?(?:to|into)\s+(?:banter|normal)(?:\s+mode)?")
 _TO_FOCUS = (r"focus(?:\s+up|\s+mode)?|lock\s+(?:it\s+)?in|get\s+serious|back\s+to\s+focus"
              r"|(?:go|switch|get)\s+(?:back\s+)?(?:to|into)\s+focus(?:\s+mode)?")
-_MODE_FILLER = r"(?:\s+(?:bud|buddy|man|dude|bro|appy|please|pls|now|mode))*"
+_MODE_FILLER = r"(?:\s+(?:bud|buddy|man|dude|bro|appy|please|pls|now|mode|by\s+the\s+way))*"
 _MODE = re.compile(
-    _LEAD + rf"(?:(?P<banter>{_TO_BANTER})|(?P<focus>{_TO_FOCUS}))" + _MODE_FILLER
+    _LEAD + rf"(?:you\s+(?:can|may)\s+)?(?:(?P<banter>{_TO_BANTER})|(?P<focus>{_TO_FOCUS}))" + _MODE_FILLER
     + r"\s*(?:[.!?]*\s*$|[,;.!]\s*(?P<rest>.*?)\s*$)",
     re.IGNORECASE,
 )
@@ -2444,10 +2632,16 @@ _DESK_AGENDA = re.compile(
     r"|what\s+(?:do\s+i|should\s+i)\s+(?:need|have)\s+to\s+(?:look\s+into|do)" + _AGENDA_END + ")",
     re.IGNORECASE,
 )
+_DESK_LEFT = re.compile(
+    _LEAD + r"what(?:'s|\s+is|\s+else\s+is|\s+do\s+(?:you|we|i))\s+(?:still\s+)?(?:have\s+)?(?:still\s+)?"
+    r"(?:left|to\s+do|unfinished)(?:\s+to\s+(?:do|fix|finish|build))?\s+(?:on|for|with|in)\s+(?:the\s+|my\s+)?"
+    r"(?P<what>\w[\w' -]{0,40}?)(?:\s+(?:project|then|now|appy|bud|bro))*\s*[?.!]*\s*$", re.IGNORECASE)
 _DESK_PROJECTS = re.compile(_LEAD + _SHOW + r"(?:my|the)\s+projects\b", re.IGNORECASE)
 _DESK_OPEN = re.compile(_LEAD + _SHOW + r"(?P<what>\w.*)", re.IGNORECASE)
 _DESK_CLOSE = re.compile(
-    _LEAD + r"(?:(?:close|hide|dismiss)\s+(?:it|this|that|the\s+(?:list|card|desk|tasks|project))"
+    # "you can close projects", "closed the project tabs" (Whisper) got "I'll keep that in mind" (25 Dec)
+    _LEAD + r"(?:you\s+can\s+)?(?:(?:closed?|hide|dismiss)\s+(?:it|this|that|the\s+(?:list|card|desk|tasks|project)"
+    r"|(?:(?:the|my|all|those|these)\s+)*(?:projects|project\s+(?:tabs?|cards?|windows?)))"
     r"|put\s+(?:it|that)\s+away)(?:\s+(?:please|pls|bud|appy))?[.!]*\s*$",
     re.IGNORECASE,
 )
@@ -2480,6 +2674,9 @@ def _open_call(what: str) -> ForcedCall | None:
         return ForcedCall("desk", {"action": "open", "project": "general", **({"part": part} if part else {})})
     slug = known_project(" ".join(words))
     if not words or slug is None or not set(words) <= _desk_matcher.get(slug, set()):
+        # "the Mark II project": the name matcher knows its other spellings
+        slug = desk_names.resolve(what, _desk_projects)[0] if re.search(r"\bproject\b", what, re.IGNORECASE) else None
+    if not words or slug is None:
         return None
     return ForcedCall("desk", {"action": "open", "project": slug, **({"part": part} if part else {})})
 
@@ -2594,6 +2791,12 @@ def desk_call(text: str, now: datetime.datetime | None = None) -> ForcedCall | N
         return reminder
     if _DESK_AGENDA.match(text):
         return ForcedCall("desk", {"action": "agenda"})
+    if left := _DESK_LEFT.match(text):  # his tasks say, not his memory: it called finished work open
+        name = left["what"].lower()
+        slug = "appy" if name in ("you", "yourself") else desk_names.resolve(name, _desk_projects)[0]
+        if slug and (slug in _desk_slugs or slug in {p.get("slug") for p in _desk_projects}):
+            return ForcedCall("desk", {"action": "open", "project": slug, "part": "tasks"},
+                              pinned=("action", "project", "part"))
     if _DESK_PROJECTS.match(text):
         return ForcedCall("desk", {"action": "projects"})
     note = _DESK_NOTE.match(text)
@@ -2760,7 +2963,8 @@ def _names_open_spec_line(text: str) -> bool:
 
 def forced_call(user_text: str, recent_tools: frozenset[str],
                 strict_music: bool = False,
-                now: datetime.datetime | None = None) -> ForcedCall | None:
+                now: datetime.datetime | None = None,
+                last_reply: str = "") -> ForcedCall | None:
     """The call the next turn must make: memory_forget / memory_remember for a clear
     request to forget / remember something (only while memory is on), set_mode for a clear
     request to switch to the other mode, a music tool for a clear music command (only
@@ -2776,10 +2980,13 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
     hint too (ignored in ~40% of forced turns), so the agent falls back to making the
     call itself. `recent_tools` is Agent.recent_tools (the last few turns), so a
     "thanks!" in between doesn't break the follow-up. `now` is the turn's time, for reminder
-    times and "tomorrow" after midnight: turn_time() (see new_turn) if left out.
+    times and "tomorrow" after midnight: turn_time() (see new_turn) if left out. `last_reply` is
+    what Appy said right before (Agent.last_reply), for a question back about its weather.
     """
     now = now or turn_time() or datetime.datetime.now()
     text = user_text.replace("\u2019", "'")
+    if answered := yes_call(text):
+        return answered
     if _SEND_AIMED.search(_said_for_now(text)):  # "...and put this on the smartboard": the model's
         return None
     if _screenshots is not None and _PANEL_NAMED.search(_said_for_now(text, _PANEL_VERB)):
@@ -2802,7 +3009,7 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
         rest = mode and mode.group("rest")
         # A forced round offers one tool: what the rest asks for ("chill, play some lofi")
         # mustn't be lost to the switch
-        if rest and (other := forced_call(rest, recent_tools, strict_music, now)):
+        if rest and (other := forced_call(rest, recent_tools, strict_music, now, last_reply)):
             return other
         if target != _mode["value"]:
             return ForcedCall("set_mode", {"mode": target})
@@ -2820,13 +3027,58 @@ def forced_call(user_text: str, recent_tools: frozenset[str],
                                                                        lambda words: False))):
         return music
     if _printer is not None and (_PRINT_QUESTION.search(text) or (
-            "printer_status" in recent_tools and _PRINT_FOLLOW_UP.match(text))):
+            "printer_status" in recent_tools and _PRINT_FOLLOW_UP.match(text)) or (
+            _WHICH_PRINT.search(last_reply) and _THE_PRINTER.match(text))):
         return ForcedCall("printer_status", {})
     if (looking := look_call(text, recent_tools)) or (looking := apps_call(text)):
         return looking
-    if weather := weather_call(text, recent_tools, now):
+    if weather := weather_call(text, recent_tools, now, last_reply):
         return weather
     return desk_spec_call(text)
+
+
+# A remark about the song playing that doesn't name it ("that's my jam", "this slaps", "love this
+# song"). The auto-DJ's songs never reach the conversation, so without song_note the model names an
+# older one or makes one up. "Track" and a bare "jam" only in praise: a PCB has tracks, a printer
+# jams. "That song by ..." / "that song you ..." is another song
+_PRAISE_END = r"(?=\s*(?:[,.!?\u2026]|$|(?:h?appy|man|bro|dude|though|right|lol)\b))"
+_SONG_REMARK = re.compile(
+    r"\b(?:this|the)\s+(?:song|tune)\b(?!\s+(?:by|from|called|named|you|i|we)\b)"
+    r"|\bthat\s+(?:song|tune)\b(?!\s+(?:by|from|called|named|you|i|we)\b)"
+    r"|\bthis\s+(?:band|singer|artist|album|solo|chorus|riff)\b|\bthat\s+(?:solo|chorus|riff)\b"
+    r"|\b(?:this|that|it)(?:'?s|\s+is)\s+(?:(?:such|really|totally|absolutely|still)\s+)*"
+    r"(?:my\s+(?:(?:absolute|favou?rite)\s+)?(?:jam|song|tune|track|anthem)"
+    r"|an?\s+(?:(?:absolute|total|real|certified|great|good|nice)\s+)*(?:banger|bop|tune|song|anthem))" + _PRAISE_END +
+    r"|\bthis\s+(?:one\s+)?(?:(?:really|always|absolutely|still)\s+)?"
+    r"(?:slaps|bangs|goes\s+(?:so\s+)?hard)" + _PRAISE_END +
+    r"|\b(?:what\s+an?\s+(?:\w+\s+)?|(?:great|good|nice|awesome|sick|love\s+this|like\s+this)\s+)"
+    r"(?:song|tune|track|banger)" + _PRAISE_END +
+    r"|\bwho(?:'?s|\s+is)\s+(?:this|that)\s+by\b|\bwho\s+sings\s+(?:this|that|it)\b",
+    re.IGNORECASE)
+# Forced, these act on the song playing or name it in their result
+MUSIC_CALLS = frozenset({"play_music", "music_control", "music_dislike", "music_playlist"})
+
+
+def song_note(user_text: str, force: ForcedCall | None = None) -> str:
+    """The hint for a turn that talks about the song playing without naming it: its title and
+    artist, looked up now. "" for any other turn, with nothing playing, and when `force` is a
+    music tool. Given along rather than a forced music_control: it can only look, never change
+    the music. Agent.run_turn takes a hint out of the history again: the song goes stale."""
+    if _dj is None or (force and force.name in MUSIC_CALLS):
+        return ""
+    if not _SONG_REMARK.search(user_text.replace("\u2019", "'")):
+        return ""
+    try:
+        now = json.loads(_dj.music_control("now_playing"))
+    except Exception as exc:  # never lets the music break a turn
+        print(f"[music] couldn't look at the song playing: {type(exc).__name__}: {exc}", flush=True)
+        return ""
+    if now.get("state") != "playing" or not now.get("title"):
+        return ""
+    song = f"{now['title']} by {now['artist']}" if now.get("artist") else now["title"]
+    return (f"[Playing right now, looked up for you (Tudor didn't say it): {song}. If he means the song "
+            "that's on, it's this one, not an earlier one. A remark about it is no request: leave the "
+            "music as it is unless he asks.]")
 
 
 # "leds off", "can you turn the lamp on?": the whole message, on or off and nothing else. With the
@@ -3132,9 +3384,11 @@ def apps_call(text: str) -> ForcedCall | None:
     return None
 
 
-def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime) -> ForcedCall | None:
-    """get_weather for a weather question or request, or a time follow-up ("and saturday?")
-    after a weather answer that isn't about the music. After midnight a "tomorrow" pins the
+def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime,
+                 last_reply: str = "") -> ForcedCall | None:
+    """get_weather for a weather question or request, a time follow-up ("and saturday?") after a
+    weather answer that isn't about the music, or a question back ("what's it reading?") right
+    after Appy himself spoke about the weather (`last_reply`). After midnight a "tomorrow" pins the
     day: the model would count it from the calendar date."""
     said = normalise_days(text)
     if _BENCH_HEAT.search(said) or _NOT_WEATHER.search(said) or claude_usage_named.search(said):  # "my cloud usage"
@@ -3143,7 +3397,11 @@ def weather_call(text: str, recent_tools: frozenset[str], now: datetime.datetime
     follow_up = ("get_weather" in recent_tools and _TIME_FOLLOW_UP.search(said)
                  and not _MUSIC_TALK.search(said)
                  and (asked or _WEATHER_FOLLOW_UP_LEAD.match(said)))
-    if not (follow_up or (asked and _WEATHER_WORDS.search(said))):
+    ask_back = ((_WEATHER_ASK_BACK.match(said) or _WEATHER_DISPUTE.match(said))
+                and not _OTHER_READING.search(last_reply)
+                and any(_SPOKE_WEATHER.search(s) and not _NOT_WEATHER.search(s)
+                        for s in re.split(r"[.!?]\s", last_reply)))
+    if not (follow_up or ask_back or (asked and _WEATHER_WORDS.search(said))):
         return None
     after_midnight = effective_today(now) != now.date()
     pinned = ("day",) if after_midnight and re.search(r"\btomorrow\b", said, re.IGNORECASE) else ()
@@ -3161,23 +3419,119 @@ STALE_TOOLS = frozenset({"get_weather", "music_control", "power_strip_status", "
 # minute" ... "yes please"), what desk_add filed this turn with its remind time dropped, and
 # the tools called this turn and the turn before, in order (a look follow-up: look_call), and
 # those of the last turn before this one that called any (a light follow-up: led_call)
+# A question a tool sent back instead of acting ("delete the whole project?"). His very next
+# message, if it's a yes, makes the call in code: the model answered "Opening it now" and called
+# nothing (live 24 and 26 Dec). {"tool", "args"}
+_asked: dict | None = None
+ASKED_S = 90.0  # after that a "yeah" is about something else
+_yes_to: dict | None = None  # what he said yes to this turn: that call goes through
+NOTHING_DONE = "Nothing was done yet: he was asked this first."
+
+_YES_LEAD = re.compile(r"^\W*(?:(?:hey|ok(?:ay)?|h?appy|bro|man|dude|uh|um|well|oh|please)\b\W*)+", re.I)
+_YES_WORD = re.compile(r"^(?:yes|yeah|yep|yup|yea|sure(?:\s+thing)?|ok(?:ay)?|obviously|duh|correct|right|exactly"
+                       r"|absolutely|definitely|affirmative|go\s+ahead|go\s+for\s+it|do\s+(?:it|that)|please\s+do"
+                       r"|that(?:'s|\s+is)?\s+(?:the\s+)?(?:one|right|it))\b\W*", re.I)
+_YES_BARE_ACT = re.compile(r"^(?:open|close|delete|remove|make|create|add)\s+(?:it|that|one)\b\W*", re.I)
+_YES_SURELY = re.compile(r"^(?:of\s+course(?!\s+not)|what\s+(?:(?:the\s+\w+|else)\s+)*(?:do|did)\s+you\s+think"
+                         r"(?:\s+i\s+(?:meant?|said|want(?:ed)?))?\W*$)", re.I)
+_YES_FILLER = re.compile(r"^(?:(?:please|pls|thanks|thank\s+you|bud|buddy|bro|man|h?appy|sir|that|this|one|it|the|i|did|do"
+                         r"|is|was|meant|mean|ahead|go|now|then|right|new|project|open|close|delete|remove|make|create|add"
+                         r"|yes|yeah|yep|sure)\b\W*)*$", re.I)
+
+
+_YES_I_DID = re.compile(r"^(?:i\s+(?:did|do|meant?)|it\s+(?:is|was)|that's\s+it)\b(?!\s+not\b)", re.I)
+_YES_VERB = re.compile(r"\b(open|close|delete|remove|make|create|add)\b", re.I)
+# The verbs a yes may repeat, by the first word of the action he was asked about
+_VERBS_FOR = {"open": ("open",), "close": ("close",), "delete": ("delete", "remove"), "remove": ("delete", "remove"),
+              "rename": ("make",), "": ("make", "create", "add")}  # "": filing something, maybe in a new project
+
+
+def says_yes(text: str, action: str | None = None) -> bool:
+    """Whether his whole message is a yes to what he was just asked ("yeah", "of course I did",
+    "what do you think I meant?"), and asks for nothing else. `action`: what he was asked about ("open",
+    "delete_project"...): "close it" is no yes to deleting something."""
+    said = text.replace("\u2019", "'").strip()
+    bare = _YES_LEAD.sub("", said) or said  # "ok" alone is the yes itself
+    if m := _YES_SURELY.match(bare):
+        rest = bare[m.end():].lstrip(" ,.!")
+        if not rest or (_YES_FILLER.match(rest) and not rest.endswith("?")):
+            return True
+        # "of course I did, I'm not a panda"; never enough to delete something
+        return not (action or "").startswith("delete") and bool(_YES_I_DID.match(rest)) \
+            and not re.search(r"\b(?:but|wait|stop|don't)\b", rest, re.I)
+    if said.endswith("?"):  # "right now?", "yeah?"
+        return False
+    if any(verb.lower() not in _VERBS_FOR.get((action or "").split("_")[0], ()) for verb in _YES_VERB.findall(said)):
+        return False
+    m = _YES_WORD.match(bare) or _YES_BARE_ACT.match(bare)
+    if m is None and bare != said:  # "ok do it", "please"
+        plain = re.sub(r"^\W+", "", said)
+        m = _YES_WORD.match(plain)
+        bare = plain if m else bare
+    return bool(m) and bool(_YES_FILLER.match(bare[m.end():]))
+
+
+def _same_call(a: dict | None, tool: str, args: dict) -> bool:
+    """The model may reword a filed text between the question and the call, never what it's about."""
+    keys = ("action", "project", "move_to", "name", "kind")
+    return bool(a) and a["tool"] == tool and all(
+        str(a["args"].get(k) or "").lower() == str(args.get(k) or "").lower() for k in keys)
+
+
+def _said_yes_to(tool: str, args: dict) -> bool:
+    return _same_call(_yes_to, tool, args)
+
+
+def _ask_first(tool: str, args: dict, question: str) -> str:
+    """The tool's answer when Tudor must say yes first; his next message can (yes_call)."""
+    global _asked
+    _asked = {"tool": tool, "args": dict(args), "at": time.monotonic()}
+    return json.dumps({"say": question, "note": NOTHING_DONE})
+
+
+def forget_question() -> None:
+    """Whatever he was asked isn't answered any more."""
+    global _asked
+    _asked = None
+
+
+def yes_call(text: str) -> "ForcedCall | None":
+    """The call his yes to the last question makes, else None."""
+    if _yes_to is None or not says_yes(text, _yes_to["args"].get("action")):
+        return None
+    return ForcedCall(_yes_to["tool"], dict(_yes_to["args"]), pinned=tuple(_yes_to["args"]))
+
+
+_worked: deque[tuple[str, float]] = deque(maxlen=8)  # the last calls that went through, and when
+WORKED_S = 180.0  # "yeah, I added it" is about one this recent
 _turn = {"text": "", "at": None, "before": "", "before_at": None, "no_time": {},
          "tools": [], "tools_before": (), "last_tools": (), "tablet_look": None, "look_failed": None}
 
 
-def new_turn(user_text: str = "", now: datetime.datetime | None = None) -> None:
+def new_turn(user_text: str = "", now: datetime.datetime | None = None, redo: bool = False) -> None:
     """A message from Tudor (voice or typed) starts a turn; main calls this once per message,
     just before it stamps the message with the time (`now`: that time, for tests)."""
+    global _asked, _yes_to
+    # only his very next message answers a question, soon, and with nothing said by Appy in between:
+    # "yeah" to a later "want some music?" must never delete the project he was asked about before
+    lately = _asked is not None and time.monotonic() - _asked["at"] <= ASKED_S
+    _yes_to = _asked if user_text and lately and not redo and says_yes(user_text, _asked["args"].get("action")) else None
+    _asked = None
     if _turn["text"]:  # a presence turn has no words: his last message stays the one before
         _turn["before"], _turn["before_at"] = _turn["text"], _turn["at"]
     _turn["text"], _turn["at"] = user_text, now or datetime.datetime.now()
-    _turn["no_time"] = {}
+    _turn["no_time"], _turn["redo"] = {}, redo
     _turn["tools_before"], _turn["tools"] = tuple(_turn["tools"]), []
     _turn["last_tools"] = _turn["tools_before"] or _turn["last_tools"]
     _turn["tablet_look"] = None  # the look show_on_tablet took this turn, its result
     _turn["look_failed"] = None  # why this turn's last look kept no new screenshot
     if new := getattr(_dj, "new_turn", None):
         new()
+
+
+def worked_lately(tool: str) -> bool:
+    """Whether `tool` did its work in the last minutes: "yeah, I added it" is about that."""
+    return any(name == tool and time.monotonic() - at <= WORKED_S for name, at in _worked)
 
 
 def turn_text() -> str:
@@ -3205,7 +3559,10 @@ def run_tool(name: str, arguments: str) -> str:
     if name != "music_playlist" and (clear := getattr(_dj, "clear_pending", None)):
         clear()  # a remove question is only answered by the very next playlist call
     try:
-        return fn(**args)
+        result = fn(**args)
+        if not str(result).lstrip().startswith('{"error"') and NOTHING_DONE not in str(result):
+            _worked.append((name, time.monotonic()))
+        return result
     except Exception as e:
         return json.dumps({"error": f"{name} failed: {type(e).__name__}: {e}"})
 

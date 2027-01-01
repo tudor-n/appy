@@ -14,18 +14,19 @@ one lock, so there's only ever one writer.
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from .desk import Desk
@@ -33,6 +34,7 @@ from .consolidator import Consolidator, Worker
 from .llm import LLM
 from .threads import Threads, parse_releases, parse_version
 from .vault import NoteFormatError, Vault, VaultError, check_note
+from .warm import MAX_BYTES, LMStudio, Warmer
 
 RELEASES_MAX = 200_000  # characters of release notes a request may bring, all of them kept
 
@@ -114,6 +116,15 @@ class ReleasesBody(BaseModel):
     text: Any = ""  # WHATS_NEW.md
 
 
+class WarmBody(BaseModel):
+    """What's the same at every launch (warm.py). Nothing else is taken: his memory isn't kept here."""
+    model_config = ConfigDict(extra="forbid")
+
+    model: str
+    system: str
+    tools: List[Dict[str, Any]]
+
+
 class DeskUndoBody(BaseModel):
     expect: Optional[str] = None
     session: str = ""
@@ -128,10 +139,10 @@ def _short(text: str, n: int = 60) -> str:
 
 
 def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = None,
-               threads: Optional[Threads] = None) -> FastAPI:
+               threads: Optional[Threads] = None, warmer: Optional[Warmer] = None) -> FastAPI:
     """`worker` (a consolidator Worker, also settable later as app.state.worker) is kicked
     whenever a new session log arrives. `threads`: the loose-end pass (4.4 PR 4), also
-    settable later as app.state.threads."""
+    settable later as app.state.threads. `warmer` (warm.py), the same."""
     # no /docs, /redoc or /openapi.json: they would be served without the token
     app = FastAPI(title="Appy memory", docs_url=None, redoc_url=None, openapi_url=None)
     lock = threading.Lock()
@@ -140,6 +151,7 @@ def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = Non
     app.state.worker = worker
     app.state.desk = desk
     app.state.threads = threads
+    app.state.warmer = warmer
     desk_lock = threading.Lock()  # the desk is its own git repo: its own single writer
     app.state.last_activity = 0.0  # time.time() of the laptop's last turn start
     expected = f"Bearer {token}".encode()
@@ -212,7 +224,22 @@ def create_app(vault: Vault, token: str, worker=None, desk: Optional[Desk] = Non
     @app.post("/activity", dependencies=guarded)
     def activity():
         app.state.last_activity = time.time()  # the consolidator yields to live chat
+        if app.state.warmer:
+            app.state.warmer.cancel()
         return {"ok": True}
+
+    @app.post("/warm", dependencies=guarded)
+    def warm(body: WarmBody):
+        found = app.state.warmer
+        if found is None:
+            raise VaultError(404, "no warm-up on this service")
+        kept = {"model": body.model, "system": body.system, "tools": body.tools}
+        if len(json.dumps(kept, ensure_ascii=False).encode("utf-8")) > MAX_BYTES:
+            raise VaultError(413, "the prompt is too long")
+        new = found.keep(kept)
+        if new:
+            _say(f"warm: a new prompt ({len(body.system)} characters, {len(body.tools)} tools)")
+        return {"kept": new}
 
     @app.get("/proposals", dependencies=guarded)
     def proposals():
@@ -437,14 +464,23 @@ def main() -> None:
             window_tokens=int(os.getenv("CONSOLIDATOR_WINDOW_TOKENS") or "2500"),
             idle_seconds=float(os.getenv("CONSOLIDATOR_IDLE_SECONDS") or "120"),
             last_activity=lambda: app.state.last_activity, dump_dir=dumps)
-        app.state.worker = Worker(consolidator)
+        idle = float(os.getenv("CONSOLIDATOR_IDLE_SECONDS") or "120")
+        warmer = None
+        if os.getenv("APPY_WARM", "1") != "0":  # his prompt stays in the model's cache
+            lm = LMStudio(base_url, model, api_key=os.getenv("API_KEY", "").strip())
+            warmer = app.state.warmer = Warmer(root / "warm.json", lm.send, lm.loaded, idle_seconds=idle,
+                                               last_activity=lambda: app.state.last_activity)
+            warmer.start()
+            print("[warm] on: Appy's prompt is kept in the model's cache", flush=True)
+        app.state.worker = Worker(consolidator, on_done=warmer.ask if warmer else None)
         app.state.worker.start()
         app.state.worker.kick()  # sessions uploaded while the service was down
         if os.getenv("APPY_THREADS", "1") != "0":  # loose ends (4.4 PR 4)
             app.state.threads = Threads(
                 desk, llm, root / "threads.json",
                 idle_seconds=float(os.getenv("CONSOLIDATOR_IDLE_SECONDS") or "120"),
-                last_activity=lambda: app.state.last_activity)
+                last_activity=lambda: app.state.last_activity,
+                on_done=warmer.ask if warmer else None)
             app.state.threads.start()
             print("[threads] on: a loose-end pass when the desk changes or every 3 h",
                   flush=True)

@@ -35,6 +35,7 @@ DESKTOP_DIRS = [HOME / ".local/share/applications", HOME / ".local/share/flatpak
                 Path("/usr/share/applications"), Path("/var/lib/snapd/desktop/applications")]
 MATCH = 0.75  # below this a name isn't that app
 CONFIDENT = 0.85  # acted on only this sure: a whole name, alias, desktop id or WM class
+MISHEARD = 0.85  # so like the whole name that opening it needs no question ("Bamboo Studio")
 PART = 0.8  # a word of the name ("spec", "editor"): offered as "did you mean", never acted on
 # Desktop ids or id tails that are plain words, not the app's name (org.kde.kdeconnect.app,
 # dev.dummy.desktop, TeXInfo's "info")
@@ -175,6 +176,13 @@ class AppIndex:
         names = {e["name"].lower(): e["name"] for e in self.entries.values()}
         return None, top, [names[c] for c in close]
 
+    def misheard(self, name: str) -> bool:
+        """Whether `name` is one app's whole name, misspelled, and like no other app's."""
+        qc = _compact(_norm(name))
+        like = sorted((difflib.SequenceMatcher(None, qc, _compact(_norm(e["name"]) or "")).ratio()
+                       for e in self.entries.values()), reverse=True)
+        return len(qc) >= 6 and bool(like) and like[0] >= MISHEARD and (len(like) == 1 or like[1] < like[0] - 0.1)
+
     def confident(self, name: str) -> bool:
         entry, score, _ = self.find(name, strong=True)
         return entry is not None and score >= CONFIDENT
@@ -246,7 +254,7 @@ class Apps:
             if close:
                 result["closest"] = close
             return result
-        if score < CONFIDENT:
+        if score < CONFIDENT and not self.index.misheard(name):
             return {"did_you_mean": entry["name"],
                     "note": f"Not sure {name!r} means {entry['name']}: ask Tudor before opening it."}
         if self._watching() and self.kwin is not None:

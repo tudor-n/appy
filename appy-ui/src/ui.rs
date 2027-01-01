@@ -18,6 +18,7 @@ use crate::memory::MemoryPanel;
 use crate::input::{ChatInput, set_class};
 use crate::layout::{self, HSide, Rect, Shell};
 use crate::mascot;
+use crate::theme;
 use crate::card::{CardKind, CardShell, CARD_SIZE};
 use crate::desk::DeskCardUi;
 use crate::music::MusicCard;
@@ -64,11 +65,13 @@ pub struct Ui {
     shot_targets_pos: Rc<Cell<(i32, i32)>>,
     /// Rewritten every frame while wobbling; layered above the static stylesheet.
     pub wobble_css: CssProvider,
+    /// The stylesheet itself: turned over on a light desktop (theme.rs).
+    css: CssProvider,
 }
 
 impl Ui {
     pub fn build(app: &Application) -> Self {
-        let wobble_css = install_styles();
+        let (css, wobble_css) = install_styles();
 
         let window = ApplicationWindow::builder()
             .application(app)
@@ -216,11 +219,45 @@ impl Ui {
             memory_pos,
             shot_targets_pos,
             wobble_css,
+            css,
         }
     }
 
     pub fn window_size(&self) -> (f64, f64) {
         (self.window.width() as f64, self.window.height() as f64)
+    }
+
+    /// Dark on a light desktop, light on a dark one. The mascot fades over (tick.rs).
+    pub fn set_inverted(&self, on: bool) {
+        if theme::set_inverted(on) {
+            if on {
+                self.css.load_from_data(&(theme::invert_css(STYLE) + theme::ON_LIGHT));
+            } else {
+                self.css.load_from_data(STYLE);
+            }
+        }
+    }
+
+    /// Everything drawn by hand rather than styled, but the mascot (tick.rs redraws him).
+    pub fn redraw_drawn(&self) {
+        fn redraw(widget: &gtk4::Widget) {
+            if widget.is::<DrawingArea>() {
+                widget.queue_draw();
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                redraw(&c);
+                child = c.next_sibling();
+            }
+        }
+        redraw(self.stage.upcast_ref());
+    }
+
+    /// The output the overlay is on, as KDE names it ("HDMI-A-3").
+    pub fn monitor_name(&self) -> Option<String> {
+        let surface = self.window.surface()?;
+        let monitor = surface.display().monitor_at_surface(&surface)?;
+        monitor.connector().map(|name| name.to_string())
     }
 
     pub fn move_shell(&self, (x, y): (f64, f64)) {
@@ -531,7 +568,7 @@ fn natural_height_size(widget: &gtk4::Widget) -> (i32, i32) {
 }
 
 /// Installs the static stylesheet and returns the (initially empty) wobble provider.
-fn install_styles() -> CssProvider {
+fn install_styles() -> (CssProvider, CssProvider) {
     let display = Display::default().expect("no default display");
 
     let css = CssProvider::new();
@@ -548,7 +585,7 @@ fn install_styles() -> CssProvider {
         &wobble_css,
         STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
     );
-    wobble_css
+    (css, wobble_css)
 }
 
 /// A transparent fullscreen overlay above normal windows, taking keyboard focus only

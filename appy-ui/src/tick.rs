@@ -15,7 +15,8 @@ use crate::chat::format_live_dots;
 use crate::input::set_class;
 use crate::layout::{self, Rect};
 use crate::mascot::BUSY_PHASE_WRAP;
-use crate::protocol::AppyState;
+use crate::protocol::{AppyState, ClientEvent};
+use crate::theme;
 use crate::state::{FRAME_SECS, SharedState, per_frame};
 use crate::card::{CardKind, CARD_SIZE};
 
@@ -56,6 +57,7 @@ impl App {
             .filter(|&kind| self.step_card(&mut s, kind, now, frames))
             .collect();
         self.sync_input_region(&mut s);
+        self.tell_where(&mut s, now);
 
         let wobbling = s.wobble.step(frames);
         self.apply_wobble_css(&mut s, wobbling);
@@ -68,6 +70,10 @@ impl App {
         let blink_enabled = !s.is_busy() && s.state != AppyState::Listening;
         let mut redraw = wobbling;
         redraw |= s.blink.step(now, blink_enabled);
+        if theme::step(frames) {
+            self.ui.redraw_drawn();
+            redraw = true;
+        }
         redraw |= self.update_chat_visibility(&mut s, now);
         redraw |= self.advance_face(&mut s, now, frames);
 
@@ -135,6 +141,29 @@ impl App {
             s.wobble.kick(0.0, -9.0);
             ui.stage.remove_css_class("moving");
         }
+    }
+
+    /// Tell the brain where he is once he has settled there (it looks how light it is around him).
+    fn tell_where(&self, s: &mut SharedState, now: Instant) {
+        let ints = |r: Rect| [r.x, r.y, r.w, r.h].map(|v| v.round() as i32);
+        let body = ints(self.body_on_screen(s));
+        // In glass mode his own panel is behind him: looked at once it's closed, as after a move
+        let away = s.locked || s.is_moving() || s.monitor_move.is_some() || !s.placement.is_initialized();
+        if !s.spot.settled(body, away, now) {
+            return;
+        }
+        let Some(monitor) = self.ui.monitor_name() else {
+            return;
+        };
+        let cards = CardKind::ALL.into_iter().filter_map(|kind| {
+            s.cards[kind.index()].as_ref().map(|card| {
+                let (w, h) = self.ui.card_size(kind);
+                Rect { x: card.pos.0, y: card.pos.1, w, h }
+            })
+        });
+        let chat = self.ui.chat_bounds().filter(|_| s.chat_open);
+        let avoid = cards.chain(chat).map(ints).collect();
+        let _ = self.sender().send(ClientEvent::Placed { monitor, body, avoid });
     }
 
     /// The mascot body in window coordinates.

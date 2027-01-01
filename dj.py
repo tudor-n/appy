@@ -12,6 +12,7 @@ contain Spotify URIs or device IDs.
 """
 import json
 import random
+import re
 from collections import deque
 import queue
 import threading
@@ -64,6 +65,11 @@ ARTIST_SONGS = 3  # an artist play: this many of their songs first, then the aut
 QUEUED_KEPT = 20  # songs Appy queued, remembered so an artist's next song isn't one of them
 # Whisper mishears names over music; a track or artist is looked for in Tudor's library
 # too (scores 0-100 from taste.match, which also say how a name sounds):
+# A version of a song nobody asked for, in its suffix or brackets ("Hero - Live From Nashville")
+_VERSIONS = re.compile(r"\b(live|remix|cover|karaoke|instrumental|acoustic|demo|tribute|made famous|sped up"
+                       r"|slowed|nightcore|re-?recorded|unplugged)\b", re.IGNORECASE)
+# What he calls an album besides its name
+_ALBUM_WORDS = re.compile(r"\b(?:the|my|saved|movie|film|albums?|soundtrack|ost|from|in)\b", re.IGNORECASE)
 LIBRARY_SURE = 95  # his library has (nearly) exactly this: play his, skip the search
 SPOTIFY_SURE = 90  # else Spotify's top hit is what was asked for: a real request
 LIBRARY_MISHEARD = 80  # else his closest-sounding song or artist: it was misheard
@@ -237,9 +243,14 @@ class DJ:
                 return self._play_liked(device)
             if kind == "same_album":
                 return self._play_same_album(device)
+            if kind == "vibe" and not queue and (album := self._saved_album(query, asked=False, with_artist=True)):
+                return self._play_found("album", album, device)
             if kind == "vibe":
                 return self._queue_vibe(query, device) if queue else self._play_vibe(query, device)
             target = self._find(query, kind)
+            if kind == "track" and not queue and not self._is_what_he_said(query, target) \
+                    and (album := self._saved_album(query, asked=False)):  # "iron man 2 by ac/dc", sent as a song
+                kind, target = "album", album
             if target is None:
                 return _error(f"I couldn't find {query} on Spotify.")
             return self._play_found(kind, target, device, queue)
@@ -594,6 +605,8 @@ class DJ:
                 next((p for p in mine if q in p["name"].lower()), None)
             if match:
                 return match["name"], match["uri"], None, match["name"]
+        if kind == "album" and (saved := self._saved_album(query)):
+            return saved
         mine = self._library_match(query, kind)
         if mine and mine[1] >= LIBRARY_SURE:
             if found := self._from_library(kind, mine[0]):
@@ -608,7 +621,44 @@ class DJ:
         hit = hits[0] if hits else None
         if kind == "track" and not asked_for:
             hit = self._sure_hit(query, hits) or self._track_searched_again(query) or hit
+        if kind == "track" and hit:
+            hit = self._as_recorded(query, hit, hits)
         return self._from_hit(hit, kind) if hit else None
+
+    def _saved_album(self, query: str, asked: bool = True, with_artist: bool = False) -> tuple | None:
+        """His saved album of (nearly) exactly this name, as a _find result: his own come before
+        Spotify's (21 Dec 2026: "Iron Man 2" played Iron Man 3, then a song by a band called Iron
+        Man). `asked` False: he didn't say album, so an artist's name alone isn't their album of
+        that name. `with_artist`: only if both were named, not a title mood words could make."""
+        try:
+            albums = self.spotify.my_albums()
+        except (SpotifyError, SpotifyAuthError) as e:
+            print(f"[music] no saved albums ({e})", flush=True)
+            return None
+        said = " ".join(_ALBUM_WORDS.sub(" ", query).split()) or query
+
+        def score(a: dict) -> float:
+            if not asked and normalize(said) == normalize(a["artist"]):
+                return 0.0
+            if with_artist and not set(normalize(a["artist"]).split()) <= set(normalize(said).split()):
+                return 0.0
+            return max(self._hit_score(query, a), self._hit_score(said, a))
+        best = max(albums, key=score, default=None)
+        return self._from_hit(best, "album") if best and score(best) >= LIBRARY_SURE else None
+
+    def _is_what_he_said(self, query: str, target: tuple | None) -> bool:
+        return bool(target and target[2]) and self._hit_score(query, target[2]) >= SPOTIFY_SURE
+
+    @staticmethod
+    def _as_recorded(query: str, hit: dict, hits: list[dict]) -> dict:
+        """The song as it was recorded rather than live or remixed, if the search found that too
+        and he didn't ask for the other one."""
+        def other(name: str) -> bool:
+            return bool(_VERSIONS.search(name)) and not _VERSIONS.search(normalize(name))
+        if _VERSIONS.search(query) or not other(hit["name"]):
+            return hit
+        return next((h for h in hits if not other(h["name"]) and normalize(h["name"]) == normalize(hit["name"])
+                     and normalize(h.get("artist") or "") == normalize(hit.get("artist") or "")), hit)
 
     def _sure_hit(self, query: str, hits: list[dict]) -> dict | None:
         """The first hit that is what was asked for (SPOTIFY_SURE), not always the top one:

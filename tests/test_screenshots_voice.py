@@ -27,6 +27,7 @@ from tests.test_tablet_wiring import StoreLook
 
 class VoiceCase(unittest.TestCase):
     def setUp(self):
+        tools._last_send = None
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.mine = root / "mine"
@@ -420,6 +421,17 @@ class SendTests(VoiceCase):
         self.assertEqual(self.board.pushed, [])
         self.assertEqual(self.looker.calls, [])
         self.assertEqual(self.tablet.store.shown(), [])
+
+    def test_send_it_over_too_goes_where_the_last_one_went(self):
+        self.assertNotIn("error", self.send("look at this and send it to the smartboard"))
+        self.assertNotIn("error", self.send("now look at this and send it over too"))
+        self.assertEqual(len(self.board.pushed), 2)
+        for said in ("send it over later", "what do you think of this?", "play some music"):
+            self.assertIn("error", self.send(said), said)
+        self.assertIn("error", self.send("send it over too", to="tablet"))  # the last went elsewhere
+        tools._last_send["at"] -= tools.SEND_AGAIN_S + 1
+        self.assertIn("error", self.send("send it over too"))
+        self.assertEqual(len(self.board.pushed), 2)
 
     def test_a_send_for_later_isnt_sent_now(self):
         """A model that calls send_screenshot for a reminder anyway sends nothing."""

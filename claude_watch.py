@@ -139,6 +139,15 @@ class ClaudeWatch:
             self.server.server_close()
 
 
+def finish_min_s(env) -> float | None:
+    """APPY_CLAUDE_FINISH_MIN: how many minutes a turn runs before its finish is said."""
+    try:
+        minutes = float(env.get("APPY_CLAUDE_FINISH_MIN", ""))
+    except ValueError:
+        return None
+    return minutes * 60 if minutes >= 0 else None
+
+
 def build(env=os.environ, *, ui, tablet, presence, activity, mode: Callable[[], str],
           queue: Callable[[str, str], None], usage_path: Path = DATA,
           port: int | None = None, pid_alive=None) -> ClaudeWatch:
@@ -149,7 +158,7 @@ def build(env=os.environ, *, ui, tablet, presence, activity, mode: Callable[[], 
     news = None
     if env.get("APPY_CLAUDE_WATCH", "1").strip() != "0":
         news = ClaudeNews(queue, mode, presence.is_present, sessions, usage=usage,
-                          looking=looking_at(activity, presence))
+                          looking=looking_at(activity, presence), finish_min_s=finish_min_s(env))
     watch = ClaudeWatch(sessions, usage, news, ui, tablet)
     sessions.on_change = watch.changed
     if port is None:

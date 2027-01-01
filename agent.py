@@ -2,22 +2,32 @@
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from collections import deque
 from datetime import datetime
 
 import openai
 
+import quick_say
+from appy_memory.hangup import Cancelled
 from compaction import (
     COMPACT_AT, CONTEXT_TOKENS, PRUNED_TOOL_OUTPUT, SUMMARY_MAX, TAIL_BUDGET, TURN_RESERVE,
     compact, estimate_tokens, split,
 )
 from session_log import NullLogger
-from streaming import ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_repeats
+from streaming import ExpressionTagParser, HiddenChannelFilter, SpeechChunker, drop_promises, drop_repeats, is_empty_promise
 from tools import (TOOL_SCHEMAS, ForcedCall, parse_written_call, run_tool as default_run_tool,
                    written_call_start)
 
 KEEP_RECENT_TOOL_OUTPUTS = 6
+# Around the facts (Agent.set_facts): a user message, as the template wants, and its answer
+FACTS_HEAD = "[Background for you, not something Tudor said]\n"
+FACTS_ACK = "Noted."
+# Shortening the talk in the background: after this much quiet, and from this many tokens before
+# compact_at, so there's time for a pause before it has to be done while he waits
+QUIET_S = 20.0
+QUIET_EARLY = 2000
 # A model that keeps calling tools would otherwise loop forever. After this many tool
 # rounds the next request disables tools so the model has to answer.
 MAX_TOOL_ROUNDS = 4
@@ -180,6 +190,14 @@ def _accumulate_tool_calls(acc: dict[int, dict], deltas) -> None:
             entry["function"]["arguments"] += tc.function.arguments
 
 
+def _is_error(result: str) -> bool:
+    try:
+        got = json.loads(result)
+    except ValueError:
+        return False
+    return isinstance(got, dict) and bool(got.get("error")) and "state" not in got  # (a printer's report has an error field)
+
+
 class Agent:
     def __init__(
         self,
@@ -204,6 +222,8 @@ class Agent:
         pinned_expression=lambda: None,
         keep_latest_tools: frozenset[str] = frozenset(),
         on_no_call=None,
+        quick_say=None,
+        facts: str = "",
     ):
         """`on_tool_result(name, result)` is called after each tool runs, e.g. so the
         UI can show a card for it. Its errors are logged, never fatal to the turn.
@@ -217,8 +237,12 @@ class Agent:
         means their UI card shows up again).
 
         `on_no_call(user_text, reply, before)` is called after a turn of Tudor's that made no
-        call, with what Appy said and his last line before it (claims.py)."""
+        call, with what Appy said and his last line before it (claims.py).
+
+        `quick_say(name, arguments, result)` is asked after a turn's only call: the line to say
+        at once, in code, or None (the model says it; quick_say.py)."""
         self.on_no_call = on_no_call
+        self.quick_say = quick_say
         self.client = client
         self.model = model
         self.temperature = temperature
@@ -247,7 +271,17 @@ class Agent:
         # be recognised a couple of messages later
         self._recent_turn_tools: deque[frozenset[str]] = deque(maxlen=RECENT_TURNS)
         self._synthetic_calls = 0
+        # The history. What changes between launches (memory, projects) isn't in it: it's added to
+        # each request after the tools (request_messages), so no summary or trim ever sees it
         self.messages: list[dict] = [{"role": "system", "content": system_prompt}]
+        self.set_facts(facts)
+        # Told once each, for the launch line and the Mac's warm-up (main.py)
+        # `meanwhile(tool)` -> (seconds, line) or None: said aloud if the tool isn't done by then and
+        # he has said nothing yet (quick_say.meanwhile)
+        self.meanwhile = None
+        self.on_preheated = None   # (): the model has read the fixed part
+        self.on_first_word = None  # (seconds since that turn began)
+        self._turn_began = 0.0
         # The server's prompt_tokens for the last request that reported one, and our own
         # estimate of what that request sent (completion_tokens is not used: it includes
         # reasoning tokens that never enter the history). context_tokens() adds the
@@ -262,6 +296,11 @@ class Agent:
         # preheat runs on its own thread: the count's fields change, and the count is
         # reported, under this lock, so a late report can't overwrite a newer one
         self._count_lock = threading.RLock()
+        # Shortening the talk while he's quiet (shorten_when_quiet). `quiet_model`
+        # (quiet_model.QuietModel) makes its requests; None: it's only ever done between turns
+        self.quiet_model = None
+        self._quiet_lock = threading.Lock()  # the history is only changed under it
+        self._quiet_cancel: threading.Event | None = None
         self._preheated = threading.Event()  # cleared while preheat_async's preheat runs
         self._preheated.set()
         # Memory changes since the last turn (approved, edited, undone, auto-saved). The
@@ -287,6 +326,7 @@ class Agent:
     def record_said(self, user_text: str, reply: str, expression: str, stamp: str = "") -> None:
         """A line Appy said without asking the model (presence's ready-made bye): into the
         history, the overlay and the log, so Appy knows it said it. The caller plays it."""
+        self._not_quiet()
         content = f"{stamp} {user_text}" if stamp else user_text
         self.messages.append({"role": "user", "content": content})
         self.messages.append({"role": "assistant", "content": reply})
@@ -309,6 +349,7 @@ class Agent:
             return
         if entries[-1]["who"] == "you":
             lines.append(NEVER_ANSWERED)
+        self._not_quiet()
         head = f"[Earlier, {where}: {RECORD_NOTE}]"
         last = self.messages[-2]["content"] if len(self.messages) > 2 else None
         if (isinstance(last, str) and last.startswith(head) and self.messages[-1].get("content") == RECORD_REPLY
@@ -341,6 +382,24 @@ class Agent:
         """Tools called in the last turn (none if it failed: it was rolled back)."""
         return self._recent_turn_tools[-1] if self._recent_turn_tools else frozenset()
 
+    def set_facts(self, facts: str) -> None:
+        """The background sent right after the tools on every request ("": none)."""
+        self._facts = [{"role": "user", "content": FACTS_HEAD + facts},
+                       {"role": "assistant", "content": FACTS_ACK}] if facts else []
+
+    def _say(self, text: str) -> None:
+        if self.on_first_word:
+            told, self.on_first_word = self.on_first_word, None
+            try:
+                told(time.monotonic() - self._turn_began)
+            except Exception as exc:  # a log line must never cost him his voice
+                print(f"[start] {type(exc).__name__}: {exc}")
+        self.speaker.speak(text)
+
+    def request_messages(self) -> list[dict]:
+        """What the model is sent: the system message, the facts, then the talk."""
+        return self.messages[:1] + self._facts + self.messages[1:]
+
     def preheat_async(self) -> None:
         """preheat on its own thread; turns wait for it (up to PREHEAT_WAIT_S)."""
         self._preheated.clear()
@@ -355,7 +414,7 @@ class Agent:
     def preheat(self):
         """Send a 1-token request so the server caches the system prompt + tool schemas.
         Its count measures that fixed part (and the ratio, if no turn has yet)."""
-        messages = [self.messages[0], {"role": "user", "content": "."}]
+        messages = [self.messages[0], *self._facts, {"role": "user", "content": "."}]
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
@@ -366,6 +425,11 @@ class Agent:
             )
         except Exception:
             return
+        if self.on_preheated:
+            try:
+                self.on_preheated()
+            except Exception as exc:
+                print(f"[start] {type(exc).__name__}: {exc}")
         usage = getattr(response, "usage", None)
         if not usage:
             return
@@ -378,7 +442,7 @@ class Agent:
 
     def _estimate_now(self) -> int:
         """Estimate of what the next normal request would send: the history and every tool."""
-        return estimate_tokens(self.messages) + estimate_tokens(self.tools)
+        return estimate_tokens(self.request_messages()) + estimate_tokens(self.tools)
 
     def _learn_ratio(self, real: int, estimated: int) -> None:
         if estimated > 0:
@@ -398,7 +462,7 @@ class Agent:
         """The system prompt + tool schemas: measured by preheat, else estimated."""
         if self.base_tokens is not None:
             return self.base_tokens
-        return round(self.token_ratio * (estimate_tokens(self.messages[:1])
+        return round(self.token_ratio * (estimate_tokens(self.messages[:1] + self._facts)
                                          + estimate_tokens(self.tools)))
 
     def conversation_tokens(self) -> int:
@@ -452,6 +516,8 @@ class Agent:
         `force` (a tools.ForcedCall) makes the first round call that tool: the model
         picks the arguments, and if it skips the call anyway the agent makes it itself
         with `force.fallback_args` (see tools.forced_call for why)."""
+        self._not_quiet()
+        self._turn_began = time.monotonic()  # waiting for the preheat is part of his wait
         self._preheated.wait(PREHEAT_WAIT_S)
         checkpoint = len(self.messages)
         before = self.last_reply() if self.on_no_call else ""
@@ -531,7 +597,12 @@ class Agent:
 
         Old tool results are already pruned at the end of every turn, so this goes
         straight to summarising."""
+        self._not_quiet()
         tokens = self.context_tokens()
+        if self.quiet_model and not force and tokens < self.context_limit - TURN_RESERVE:
+            if tokens >= self.compact_at - QUIET_EARLY:
+                self.shorten_when_quiet()
+            return False
         if tokens < self.compact_at and not force:
             return False
         tail_budget = 0 if force else self.tail_budget  # 0: keep just the last turn
@@ -556,11 +627,61 @@ class Agent:
             self.status.set_phase("idle")
         return True
 
+    def _not_quiet(self) -> None:
+        """Something is about to change the history or needs the model: drop the quiet work. Once
+        this returns, it changes nothing any more."""
+        with self._quiet_lock:
+            if self._quiet_cancel:
+                self._quiet_cancel.set()
+                self._quiet_cancel = None
+
+    def shorten_when_quiet(self) -> threading.Thread:
+        """maybe_compact's work in the background, once he's been quiet for QUIET_S: he used to wait
+        20 to 30 s for it (Dec 2026). If he speaks first it's dropped, and tried again after that turn;
+        only a talk close to the model's limit is still shortened while he waits."""
+        cancelled = threading.Event()
+        with self._quiet_lock:
+            self._quiet_cancel = cancelled
+
+        def run():
+            if cancelled.wait(QUIET_S):
+                return
+            try:
+                self._shorten(cancelled)
+            except Cancelled:
+                print("[compacting] dropped: a turn came first")
+            except Exception as exc:  # never costs a turn: tried again after the next one
+                print(f"[compacting] failed: {type(exc).__name__}: {exc}")
+        thread = threading.Thread(target=run, name="shorten", daemon=True)
+        thread.start()
+        return thread
+
+    def _shorten(self, cancelled: threading.Event) -> None:
+        shorter = list(self.messages)
+        self._compactions += 1
+        dump = Path(f"{self.compaction_dump}.compaction-{self._compactions}.txt") if self.compaction_dump else None
+        print("[compacting] while it's quiet")
+        summary = compact(None, self.model, shorter, self.tail_budget, self.summary_max, dump_path=dump,
+                          ask=lambda body: self.quiet_model(body, cancelled))
+        if not summary:
+            return
+        with self._quiet_lock:
+            if cancelled.is_set():
+                raise Cancelled()
+            self.messages[:] = shorter
+        self.log.compaction(summary=summary)
+        self.report_context()
+        # the model reads the shorter talk now, not when he next speaks
+        self.quiet_model({"messages": self.request_messages() + [{"role": "user", "content": "."}],
+                          "tools": self.tools, "max_tokens": 1, "reasoning_effort": "none"}, cancelled)
+
     def _run_rounds(self, effort: str, speak_aloud: bool, force=None, use_tools: bool = True,
                     act: bool = True):
         retried = False  # a call written out as text is retried once, forced
         said = ""  # what Appy already said this turn, before tool calls: never said again
         made: set[tuple[str, str]] = set()  # calls written as text and made this turn
+        failed = False  # every call so far this turn failed: the reply mustn't say it worked
+        failures: list[str] = []  # what those calls answered
         for round_no in range(MAX_TOOL_ROUNDS + 1):
             allow_tools = use_tools and round_no < MAX_TOOL_ROUNDS
             forced = force if round_no == 0 else None
@@ -568,9 +689,23 @@ class Agent:
             # actually called the tool: LM Studio's tool_choice="required" is only a
             # hint, and a skipped call means an answer made up from stale context.
             reply, expression, tool_calls, finish = self._stream_round(
-                effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced),
+                effort, speak_aloud, allow_tools, forced and forced.name, hold=bool(forced) or failed,
                 said=said,
             )
+            if failed and not forced and (tool_calls or self.last_written_call):
+                # held back, and another call comes: what he says before it is said now
+                before_it = self.last_written_prose if self.last_written_call else reply
+                if quick_say.hides_failure(before_it, failures):
+                    before_it = self.last_written_prose = ""
+                    reply = "" if tool_calls else reply
+                if before_it:
+                    self._deliver(before_it, expression, speak_aloud)
+            elif failed and not forced:
+                if quick_say.hides_failure(reply, failures):
+                    print(f"[said it worked, but it failed: {reply!r}] ", end="", flush=True)
+                    reply, expression = quick_say.FAILED, "skeptical"
+                if reply:
+                    self._deliver(reply, expression, speak_aloud)
             again = False  # a written call it already made this turn
             written = self.last_written_call and not tool_calls and not forced
             # What it said before a written call: spoken already, so whatever replaces the call
@@ -673,6 +808,7 @@ class Agent:
                 if shown:
                     self.ui.response(shown, expression)
                     self.log.assistant(text=shown, expression=expression)
+                filler = ""  # what he heard while a slow tool ran
                 self.status.set_phase("thinking")
                 self.messages.append(
                     {"role": "assistant", "content": shown or None, "tool_calls": tool_calls}
@@ -684,7 +820,9 @@ class Agent:
                     extra = {"pinned_from": pinned_from[call["id"]]} if call["id"] in pinned_from else {}
                     self.log.tool_call(call_id=call["id"], name=name, args=args, **extra)
                     if act:
-                        result = self.run_tool(name, args)
+                        quiet = speak_aloud and not (shown or said or filler)
+                        result, line = self._run_aloud(name, args) if quiet else (self.run_tool(name, args), "")
+                        filler = filler or line
                     else:
                         print("[not run: Appy started this turn] ", end="", flush=True)
                         result = NOT_ASKED_RESULT
@@ -694,8 +832,20 @@ class Agent:
                     )
                     if act:
                         self._notify_tool_result(name, result)
-                if shown:
-                    self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=shown)
+                results = [m["content"] for m in self.messages[-len(tool_calls):]]
+                failed = act and all(_is_error(r) for r in results) and (round_no == 0 or failed)
+                failures += results
+                if act and len(tool_calls) == 1 and round_no == 0 and not shown and (
+                        line := self._quick_line(tool_calls[0]["function"], results[0])):
+                    expression = self.pinned_expression() or "neutral"
+                    self._deliver(line, expression, speak_aloud)
+                    print("\n")
+                    self.ui.response(line, expression)
+                    self.log.assistant(text=line, expression=expression)
+                    self.messages.append({"role": "assistant", "content": line})
+                    return
+                if shown or filler:
+                    self.messages[-1]["content"] += ALREADY_SAID_NOTE.format(said=shown or filler)
                     said = f"{said} {reply}".strip()
                 continue  # Loop back so Appy speaks the tool result
 
@@ -715,6 +865,45 @@ class Agent:
             elif said:  # all of it was a repeat: end the exchange on what he did say
                 self.messages.append({"role": "assistant", "content": said})
             return
+
+    def _run_aloud(self, name: str, args: str) -> tuple[str, str]:
+        """The tool's result, and the line he heard while it ran ("": it was quick, or has none)."""
+        try:
+            after, line = (self.meanwhile and self.meanwhile(name)) or (0.0, "")
+        except Exception as exc:
+            print(f"[meanwhile] {type(exc).__name__}: {exc}")
+            line = ""
+        if not line:
+            return self.run_tool(name, args), ""
+        said, lock, done = [], threading.Lock(), threading.Event()
+
+        def speak():
+            with lock:  # never after the result, which has its own line
+                if not done.is_set():
+                    said.append(line)
+                    self._say(line)
+        timer = threading.Timer(after, speak)
+        timer.daemon = True
+        if after:
+            timer.start()
+        else:
+            speak()
+        try:
+            result = self.run_tool(name, args)
+        finally:
+            with lock:
+                done.set()
+            timer.cancel()
+        return result, "".join(said)
+
+    def _quick_line(self, call: dict, result: str) -> str | None:
+        if self.quick_say is None:
+            return None
+        try:
+            return self.quick_say(call["name"], call["arguments"], result)
+        except Exception as exc:  # the model says it, as before
+            print(f"[quick] {type(exc).__name__}: {exc}")
+            return None
 
     def _synthetic_call(self, name: str, args: dict) -> dict:
         self._synthetic_calls += 1
@@ -774,9 +963,9 @@ class Agent:
         if speak_aloud:
             chunker = SpeechChunker()
             for chunk in chunker.feed(reply):
-                self.speaker.speak(chunk)
+                self._say(chunk)
             if tail := chunker.flush():
-                self.speaker.speak(tail)
+                self._say(tail)
 
     def _notify_tool_result(self, name: str, result: str):
         if not self.on_tool_result:
@@ -815,7 +1004,7 @@ class Agent:
             tools = [t for t in tools if t["function"]["name"] == force_tool]
         request = dict(
             model=self.model,
-            messages=self.messages,
+            messages=self.request_messages(),
             tools=tools,
             temperature=self.temperature,
             presence_penalty=0.3,
@@ -832,7 +1021,7 @@ class Agent:
         # With tool_choice "none" the server leaves the schemas out of the prompt (LM Studio:
         # 26 tokens instead of 1175), so they aren't counted as sent; context_tokens() adds
         # them back, and such a prompt doesn't teach the ratio (it's mostly schemas' JSON)
-        sending = estimate_tokens(self.messages) + (estimate_tokens(tools) if allow_tools else 0)
+        sending = estimate_tokens(self.request_messages()) + (estimate_tokens(tools) if allow_tools else 0)
 
         hidden = HiddenChannelFilter()  # before the tag parser: the tag can follow it
         tags = ExpressionTagParser()
@@ -843,7 +1032,10 @@ class Agent:
         self.last_written_call = None
         self.last_written_prose = ""  # what was said before a written call, after a line of talk
         # the start of a line of an unheld reply, until it's clear it isn't a call
-        probe, started = "", hold
+        # (a forced round's is the caller's to judge; one held after a failed call is looked at too)
+        unread = hold and bool(force_tool)
+        probe, started = "", unread
+        talked = False  # a sentence of this reply was said
 
         def gate(text: str):
             """A line that starts like a call (`desk_add(`, Gemma's own `desk_add{`, or
@@ -857,7 +1049,7 @@ class Agent:
                     reply += text
                     return
                 if started:
-                    end = -1 if hold else text.find("\n")
+                    end = -1 if unread else text.find("\n")
                     if end < 0:
                         return on_text(text)
                     on_text(text[:end + 1])
@@ -889,6 +1081,15 @@ class Agent:
             self.last_written_prose = drop_repeats(reply.strip(), said)
             reply = head
 
+        def spoken(chunk: str) -> str:
+            """What of a finished sentence is said aloud: the same as the reply below keeps."""
+            nonlocal talked
+            chunk = drop_repeats(chunk, said)
+            if talked and is_empty_promise(chunk):
+                return ""
+            talked = talked or bool(chunk)
+            return chunk
+
         def on_text(text: str):
             nonlocal reply
             if not reply:
@@ -907,8 +1108,8 @@ class Agent:
             reply += text
             if speak_aloud:
                 for chunk in chunker.feed(text):
-                    if chunk := drop_repeats(chunk, said):
-                        self.speaker.speak(chunk)
+                    if chunk := spoken(chunk):
+                        self._say(chunk)
 
         finish = None
         try:
@@ -961,15 +1162,15 @@ class Agent:
                 started = True
                 on_text(probe)
 
-        tail = drop_repeats(chunker.flush(), said)
+        tail = spoken(chunker.flush())
         if speak_aloud and tail:
-            self.speaker.speak(tail)
+            self._say(tail)
 
         expression = self.pinned_expression() or tags.expression
         calls = [tool_calls[i] for i in sorted(tool_calls)]
         if self.last_written_call and calls:
             reply = self.last_written_prose  # a real call came too: the written one is never shown
-        return drop_repeats(reply.strip(), said), expression, calls, finish
+        return drop_promises(drop_repeats(reply.strip(), said)), expression, calls, finish
 
 
 # An expression tag that starts a later line of a reply (the tag parser takes only the first),

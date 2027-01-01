@@ -20,9 +20,9 @@ from presence.models import FILES, MODELS_DIR
 from presence.openers import Kinds, OpenerClock
 from presence.remarks import CHATTY_IDLE_S, LIVELY, Remarks, Timings
 from presence.state import read_state
-from presence.turns import (READS, _room_facts, backoff_turn, break_turn, bye_turn, event_turn,
+from presence.turns import (READS, TimeLimit, _room_facts, backoff_turn, break_turn, bye_turn, event_turn,
                             hello_turn, hello_with_news, offer_keys, opener_turn, printer_busy,
-                            printer_now, remark_turn, room_turn, screen_turn)
+                            printer_now, remark_turn, room_turn, screen_turn, worth_a_remark)
 
 __all__ = ["Hub", "build", "hello_turn", "bye_turn", "remark_turn", "break_turn",
            "remarks_for"]
@@ -93,6 +93,9 @@ def remarks_for(queue: Callable[[str, str | None], None], mode: Callable[[], str
                 back = (came_from, minutes) if kind == "back" else None  # back at the desk
                 now = read_state(state(place) if state else {})
                 offer, skip = remarks.offers.plan()  # about one in three, nothing twice an hour
+                if not worth_a_remark(place, now, offer, skip):
+                    remarks.nothing_to_say()
+                    return
                 text = remark_turn(place, hour, now, back, offer=offer, skip=skip)
                 remarks.offering(offer_keys(place, now, skip) if offer else [])
                 printer = now.get("printer")
@@ -226,9 +229,11 @@ def _start(queue, mode, state, env, data, models_dir, sysfs, without, kept_news=
     door = config.load_door(data / "presence.json")
     remarks = remarks_for(queue, mode, state, env, on_printer_said)
 
+    hellos = TimeLimit(env)
+
     def on_arrive(away, first, place):  # `first` (of the day): the start greets him now (4.4)
         remarks.arrived()  # no remark where he arrives: the hello is the line (Tudor)
-        queue("presence", hello_with_news(away, place, mode(), datetime.now().hour, kept_news))
+        queue("presence", hello_with_news(away, place, mode(), datetime.now().hour, kept_news, hellos))
 
     places = Places(
         door,

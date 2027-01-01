@@ -49,6 +49,27 @@ def drop_repeats(text: str, said: str) -> str:
     return " ".join(s for s in kept if s.strip())
 
 
+# (not "Keep an eye on the first layer.": that's for him to do)
+# "Task added. I'll keep an eye on those bugs.": nothing does (49 of December's 3,895 lines)
+_WATCHING = re.compile(
+    r"^\W*(?:(?:and|but|so|for\s+now|meanwhile|don't\s+worry)\W+)*(?=i'|i\s+will|will\b|just\s+(?:keep|monitor)ing|keeping|monitoring)"
+    r"(?:(?:i(?:'ll|\s+will|'m)|will)\s+)?(?:just\s+)?(?:be\s+)?"
+    r"(?:(?:make\s+sure\s+to\s+)?keep(?:ing)?\s+(?:an|my)\s+(?:close\s+)?eyes?\s+on"
+    r"|keep(?:ing)?\s+(?:tabs|watch)\s+on|monitor(?:ing)?)\b[^?]*$", re.IGNORECASE)
+
+
+def is_empty_promise(sentence: str) -> bool:
+    return bool(_WATCHING.match(sentence.replace("\u2019", "'")))
+
+
+def drop_promises(text: str) -> str:
+    """`text` without the sentences that promise to keep an eye on something, but the first: a
+    reply that is only that is small talk ("I'll keep an eye on things. See you.")."""
+    parts = _SENTENCE_END.split(text.strip())
+    kept = parts[:1] + [s for s in parts[1:] if not is_empty_promise(s)]
+    return text if len(kept) == len(parts) else " ".join(s for s in kept if s.strip())
+
+
 def pop_ready_chunk(buf: str) -> tuple[str | None, str]:
     """Split the first complete sentence off `buf`, returning (sentence, rest).
 

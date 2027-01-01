@@ -12,6 +12,7 @@ jellyfish  # ...by how they sound (Metaphone)
 kokoro-onnx
 onnxruntime-gpu
 sounddevice
+pyusb  # the ReSpeaker's LED ring (ring.py)
 numpy
 
 # Speech in (VAD, turn detection, STT)

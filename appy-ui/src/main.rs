@@ -32,6 +32,7 @@ mod net;
 mod protocol;
 mod shots;
 mod state;
+mod theme;
 mod tick;
 mod usage;
 mod ui;

@@ -378,7 +378,8 @@ class Threads:
 
     def __init__(self, desk, llm, path: Path, idle_seconds: float,
                  last_activity: Callable[[], float], clock: Callable[[], float] = time.time,
-                 every_s: float = EVERY_S):
+                 every_s: float = EVERY_S, on_done: Optional[Callable[[], None]] = None):
+        self.on_done = on_done  # called after a pass, which used the model (warm.py)
         self.desk, self.llm, self.path = desk, llm, Path(path)
         self.idle_seconds, self.last_activity = idle_seconds, last_activity
         self.clock, self.every_s = clock, every_s
@@ -424,6 +425,8 @@ class Threads:
             return True
         finally:
             self._running.release()
+            if self.on_done:
+                self.on_done()
 
     def _pass(self, head: Optional[str], now: float) -> None:
         with self._lock:

@@ -24,7 +24,7 @@ from power_strip import PowerStrip
 from printer import Event, Told
 from printer_news import PrinterNews
 from self_block import self_block
-from tests.fakes import FakeClient, capture_stdout, text_chunk
+from tests.fakes import prompt_sent, FakeClient, capture_stdout, text_chunk
 
 FINISHED = Event("finished", "J1", "gripper_v3", 0, None)
 ROOT = Path(__file__).resolve().parents[1]
@@ -227,9 +227,9 @@ class ActiveTests(LiteCase):
         self.run_for(1)
         self.assertEqual(self.said[-1], "Sure thing.")
         sent = self.client.calls[0]["messages"]
-        self.assertIn("He likes tea.", sent[0]["content"])
-        self.assertIn(lite_mod.lite_prompt(False), sent[0]["content"])
-        self.assertIn("[Earlier, on the workstation or here: a record", sent[1]["content"])
+        self.assertIn("He likes tea.", prompt_sent(self.client.calls[0]))
+        self.assertIn(lite_mod.lite_prompt(False), prompt_sent(self.client.calls[0]))
+        self.assertIn("[Earlier, on the workstation or here: a record", sent[3]["content"])
         self.assertEqual(tools.current_mode(), "focus")  # as the workstation's was left
         names = {t["function"]["name"] for t in self.client.calls[0]["tools"]}
         self.assertIn("desk_add", names)
@@ -247,6 +247,27 @@ class ActiveTests(LiteCase):
                 self.type("go on")
                 self.run_for(1)
             self.assertEqual(self.client.calls[before].get("tool_choice") == "required", forced, name)
+
+    def test_a_question_back_about_his_own_weather_is_forced(self):
+        self.role()
+        for reply, forced in (("Evening, sir. Snowing out there.", True), ("Evening, sir.", False)):
+            self.lite.agent.record_said("hey", reply, "neutral")
+            before = len(self.client.calls)
+            self.type("what's it reading?")
+            with mock.patch.dict(tools.TOOL_MAP, get_weather=lambda day=0: '{"error":"offline"}'):
+                self.run_for(1)
+            self.assertEqual(self.client.calls[before].get("tool_choice") == "required", forced, reply)
+
+    def test_a_remark_about_the_song_playing_gets_the_song(self):
+        self.role()
+        now = {"state": "playing", "title": "Paper Comets", "artist": "Mira Vale"}
+        tools.set_dj(SimpleNamespace(music_control=lambda action: json.dumps(now), riff_state=lambda: "playing"))
+        for text, told in (("that's my jam", True), ("how tall is a giraffe", False)):
+            self.type(text)
+            self.run_for(1)
+            sent = self.client.calls[-1]
+            self.assertEqual("Paper Comets by Mira Vale" in sent["messages"][-1]["content"], told, text)
+            self.assertNotEqual(sent.get("tool_choice"), "required")
 
     def test_he_never_pretends_to_play_music(self):
         self.role()
@@ -512,7 +533,7 @@ class StintTests(LiteCase):
         self.run_for(1)
         self.type("hi")
         self.run_for(1)
-        system = self.client.calls[0]["messages"][0]["content"]
+        system = prompt_sent(self.client.calls[0])
         said = self_block(lite=True, board=True, presence=False, openers=False, alarms=True, printer=True,
                           claude=False, handwriting=True, lite_ready=False)
         self.assertIn(said, system)
@@ -535,7 +556,7 @@ class StintTests(LiteCase):
         self.type("hi")
         self.run_for(1)
         self.assertIn("arm | Robot arm\n  latest: 21 Dec: Pump replaced.\n",
-                      self.client.calls[0]["messages"][0]["content"])
+                      prompt_sent(self.client.calls[0]))
         self.run_for(200)  # not read again while the stint lasts
         self.assertEqual(reads.count("/desk/read"), 1)
 
@@ -547,7 +568,7 @@ class StintTests(LiteCase):
         self.run_for(70)
         self.type("hi")
         self.run_for(1)
-        self.assertIn("He likes tea.", self.client.calls[0]["messages"][0]["content"])
+        self.assertIn("He likes tea.", prompt_sent(self.client.calls[0]))
         calls = len(self.http.calls)
         self.run_for(200)
         self.assertNotIn(("GET", "/context"), self.http.calls[calls:])
@@ -607,7 +628,7 @@ class StintTests(LiteCase):
         self.http.down, notes = True, self.lite.notes
         notes._attached.add("cat")
         self.lite._compact()
-        self.assertIn("He likes tea.", self.lite.agent.messages[0]["content"])
+        self.assertIn("He likes tea.", self.lite.agent.request_messages()[1]["content"])
         self.assertIs(self.lite.notes, notes)
         self.assertEqual(notes._attached, set())
 
@@ -675,7 +696,7 @@ class StintTests(LiteCase):
         self.role(machine=True)
         self.type("why are you the lite one?")
         self.lite.step()
-        prompt = lambda: self.client.calls[-1]["messages"][0]["content"]
+        prompt = lambda: prompt_sent(self.client.calls[-1])
         self.assertIn(lite_mod.CLOSED, prompt())
         self.assertIn("is on, but", self.lite._run_tool("look", "{}"))
         self.role(machine=False)  # then the workstation shut down

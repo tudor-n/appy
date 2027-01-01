@@ -56,7 +56,8 @@ from handwriting import Reader, artist_hints
 from led_strip import LedStrip
 from lite_music import LiteMusic
 from lite_voice import LiteVoice, NoVoice
-from memory_client import MemoryClient, system_prompt
+import prompt_parts
+from memory_client import MemoryClient
 from memory_review import MemoryReview
 from note_attach import NoteAttacher, combine
 from power_strip import ALL, PowerStrip
@@ -214,7 +215,8 @@ class Lite:
         self.role = Role(clock)
         self.turns: queue.Queue[tuple] = queue.Queue()
         self.away = self._said_away = OFF
-        self._prompt = ""              # the system prompt without the part about being the lite one
+        self._parts = None             # the prompt, given why the workstation is away
+        self._facts_last = prompt_parts.facts_last(env)
         self.review: MemoryReview | None = None  # one per stint: it asks the Mac now and then
         self._away_at = -math.inf      # when the last stint ended
         self._was_active = False       # on the worker's side: what it last prepared for
@@ -498,17 +500,19 @@ class Lite:
         projects = self.desk.refresh_projects() if self.desk else True
         self._loaded = projects and (context is not None or not self.memory)
         self._load_at = self.clock()
-        prompt = system_prompt(self.base_prompt, context)
-        if line := startup.version_line(self.version):
-            prompt += "\n\n" + line
-        prompt += "\n\n" + self_block(  # what he is and where he runs, from his own parts
+        block = self_block(  # what he is and where he runs, from his own parts
             lite=True, board=True, presence=False, openers=False, claude=False, lite_ready=False,
             alarms=self.alarms is not None, printer=self.printer is not None,
             handwriting=self.hub.reader is not None)
+        listed = ""
         if self.desk:
             news = self.desk.news(self.now().date()) if projects else {}  # the Mac away: not asked
-            prompt += "\n\n" + projects_block(self.desk.projects(), news)
-        self._prompt = prompt
+            listed = projects_block(self.desk.projects(), news)
+        # what changes goes after the tools, as the workstation's does (prompt_parts.py)
+        self._parts = lambda why: prompt_parts.build(
+            self.base_prompt, memory_on=self.memory is not None, context=context,
+            version_line=startup.version_line(self.version), self_block=block, projects=listed,
+            changing=why, last=self._facts_last)
         self._say_why()
         # new ones each time: what was attached in an earlier stint may have changed since
         self.notes = NoteAttacher(self.memory, context["index"]) if context else None
@@ -520,8 +524,9 @@ class Lite:
     def _say_why(self) -> None:
         """The prompt, with why the workstation's Appy is away."""
         self._said_away = self.away
-        self.agent.messages[0]["content"] = self._prompt + "\n\n" + lite_prompt(bool(self.music), self._said_away,
-                                                                                    bool(self.voice))
+        prompt = self._parts(lite_prompt(bool(self.music), self._said_away, bool(self.voice)))
+        self.agent.messages[0]["content"] = prompt.fixed
+        self.agent.set_facts(prompt.facts)
 
     def _trim(self) -> None:
         """Only the recent chat stays (and the summary, if there is one). No model call: he hears
@@ -570,14 +575,14 @@ class Lite:
         self.agent.take_over(self.handover.take_unanswered(), where=THERE)
         # looked at only when he asks: a shutdown closes Appy first, then the machine goes, and a new
         # prompt costs the model its cache
-        if self._prompt and self.away != self._said_away:
+        if self._parts and self.away != self._said_away:
             self._say_why()
         self.agent.log.user(text=text, source="text")
         if self.memory:  # the Mac's consolidator yields to live chat
             threading.Thread(target=self.memory.activity, daemon=True).start()
         self.status.begin_turn(queued=True)
         self.voice.begin()
-        force = tools.forced_call(text, self.agent.recent_tools)
+        force = tools.forced_call(text, self.agent.recent_tools, last_reply=self.agent.last_reply())
         if force and force.name not in self.offered:
             force = None
         hint = self.titles.pick(tools.current_mode())
@@ -594,6 +599,8 @@ class Lite:
                 return
             if music or ABOUT_MUSIC.search(text):
                 hint = "\n".join(part for part in (hint, NO_MUSIC_HINT) if part)
+        if song := tools.song_note(text, force):  # "that's my jam": which one is on
+            hint = "\n".join(part for part in (hint, song) if part)
         self.agent.run_turn(text, hint=hint, stamp=self._stamp(), effort=self.effort, force=force)
         self._goodbye(text)  # before the compaction: that can take a while
         self._compact()

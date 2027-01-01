@@ -10,7 +10,7 @@ use crate::app::App;
 use crate::chat::format_live_dots;
 use crate::desk::DeskChange;
 use crate::protocol::{AppyState, BackendEvent, ClientEvent, Widget};
-use crate::state::{ActiveStatus, Card, SharedState};
+use crate::state::{ActiveStatus, Card, SharedState, Spot};
 use crate::card::CardKind;
 
 /// Lets the card render scaled-down for a couple of frames so its CSS pop-in runs.
@@ -40,6 +40,8 @@ impl App {
                 s.finish_active_status();
                 s.state = AppyState::Listening;
             }
+            BackendEvent::Backdrop { light: Some(light) } => self.ui.set_inverted(light),
+            BackendEvent::Backdrop { light: None } => s.spot = Spot::default(),
             BackendEvent::Transcript { text, is_final } => {
                 s.state = AppyState::Listening;
                 if is_final {

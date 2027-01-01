@@ -8,8 +8,9 @@ prompt's Actions rule makes this rarer, not gone, and nothing compared his words
 `sounds_like_claim` is a free first look, so plain chat costs nothing; `Judge` then asks the model
 in a short request of its own, on a background thread: the reply is already said.
 
-ONLY LOGS for now (`claim` in the session log, every verdict): how often it's right and what it
-costs come first. Acting on it (redoing the turn with the call) is the next step.
+Every verdict is logged (`claim` in the session log). An unbacked claim that a tool can make true
+goes to `redo`: main.py queues one more turn that makes that call (23-27 Dec: 10 flagged, 7 of
+them something he said he did and didn't; the other 3 were promises no tool keeps).
 """
 from __future__ import annotations
 
@@ -36,7 +37,7 @@ _CLAIM = re.compile(
     rf"|(?:^|[.!?,;:\u2026\u2013\u2014]\s*)(?:done|noted|{_DONE})\b"
     rf"|\b(?:sure|ok(?:ay)?|right)\s+{_DOING}\b|\blet\s+me\s+(?:check|look|see|find|get|pull)\b"
     rf"|\b(?:has|have|\w+'s)\s+been\s+{_DONE}\b|\b(?:reminder|timer|alarm)\s+set\b"
-    r"|\b(?:is|are|\w+'s)\s+(?:now\s+|back\s+)?(?:off|playing|paused|set|done|added|saved|open"
+    r"|\b(?:is|are|\w+'s)\s+(?:now\s+|back\s+|already\s+)?(?:off|playing|paused|set|done|added|saved|open"
     r"|on(?!\s+(?:your|my|the|a)\b)|up(?!\s+to\b))\b"
     r"|\b(?:just\s+a|one|give\s+me\s+a)\s+(?:moment|second|sec|minute)\b|\bcoming\s+(?:right\s+)?up\b|\bon\s+it\b",
     re.IGNORECASE)
@@ -69,10 +70,14 @@ Calls this turn: none
 Reply: "{reply}"
 
 Answer in JSON, "why" first: one short sentence; "unbacked"; "claim": the unbacked words from the \
-reply, or an empty string."""
-SCHEMA = {"type": "object", "additionalProperties": False, "required": ["why", "unbacked", "claim"],
+reply, or an empty string; "tool": the name of the one tool that does what was claimed, or an empty \
+string if it isn't unbacked or no tool does it (a promise to keep an eye on something has none)."""
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["why", "unbacked", "claim", "tool"],
           "properties": {"why": {"type": "string"}, "unbacked": {"type": "boolean"},
-                         "claim": {"type": "string"}}}
+                         "claim": {"type": "string"}, "tool": {"type": "string"}}}
+
+REDO = ('[You just told Tudor "{claim}", but you called no tool, so it did not happen. He had said: '
+        '"{user}". Make that call now, then say in a few words that it\'s done now, or what went wrong.]')
 
 
 def tool_lines(schemas: list[dict]) -> str:
@@ -86,11 +91,12 @@ def tool_lines(schemas: list[dict]) -> str:
 
 
 class Judge:
-    """`judge(user, reply, before)` -> {"why", "unbacked", "claim"}, or None when the model didn't
+    """`judge(user, reply, before)` -> {"why", "unbacked", "claim", "tool"}, or None when the model didn't
     answer. `llm` is a taste.llm.JsonLLM; `before` is what Appy said last ("yes" to what?)."""
 
     def __init__(self, llm, schemas: list[dict], timeout: float = TIMEOUT_S):
         self.llm, self.timeout, self.tools = llm, timeout, tool_lines(schemas)
+        self.names = {s["function"]["name"] for s in schemas}
 
     def __call__(self, user: str, reply: str, before: str = "") -> dict | None:
         prompt = PROMPT.format(tools=self.tools, user=user, reply=reply,
@@ -103,15 +109,24 @@ class Judge:
         if not isinstance(got.get("unbacked"), bool):
             print(f"[claims] judge answered off the schema: {got!r}")
             return None
-        return {"why": str(got.get("why") or ""), "unbacked": got["unbacked"], "claim": str(got.get("claim") or "")}
+        tool = str(got.get("tool") or "")
+        return {"why": str(got.get("why") or ""), "unbacked": got["unbacked"], "claim": str(got.get("claim") or ""),
+                "tool": tool if got["unbacked"] and tool in self.names else ""}
 
 
 def _in_background(fn: Callable[[], None]) -> None:
     threading.Thread(target=fn, name="claims", daemon=True).start()
 
 
+_WRITES = frozenset({"desk_add", "memory_remember", "memory_forget"})
+_PROMISE = re.compile(r"\bi(?:'|\u2019)?(?:ll| will)\b|\bgoing\s+to\b", re.IGNORECASE)
+
+
 class ClaimCheck:
-    """Agent's on_no_call: judges a reply that sounds like a claim and logs the verdict."""
+    """Agent's on_no_call: judges a reply that sounds like a claim and logs the verdict.
+    `redo(user, claim, tool)` is called for one a tool can still make true."""
+
+    redo: Callable[[str, str, str], None] | None = None
 
     def __init__(self, judge: Judge, log, start: Callable[[Callable[[], None]], None] = _in_background):
         self.judge, self.log, self.start = judge, log, start
@@ -152,3 +167,7 @@ class ClaimCheck:
         if got["unbacked"]:
             print(f"[claims] said without a call: {got['claim']!r} ({got['why']})")
         self.log.claim(user=user, reply=reply, **got)
+        # "I'll file that under features": a joke would write a note he never asked for
+        joke = got["tool"] in _WRITES and _PROMISE.search(got["claim"] or reply)
+        if got["tool"] and self.redo and not joke:
+            self.redo(user, got["claim"] or reply, got["tool"])

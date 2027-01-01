@@ -359,7 +359,8 @@ class FreshLookTests(unittest.TestCase):
             self.assertEqual(self.on_top(), self.old["id"], said)
             self.assertTrue(result["stale"], said)
             self.assertEqual(result["age_min"], 89, said)
-            self.assertIn(f"the {self.old['created'][11:16]} screenshot (the laptop screen), 89 min old, "
+            # (with its day too, just after midnight)
+            self.assertIn(f"{self.old['created'][11:16]} screenshot (the laptop screen), 89 min old, "
                           "not a new one", result["note"], said)
         self.assertEqual(self.looker.calls, [])
 

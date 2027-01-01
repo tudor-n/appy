@@ -33,10 +33,13 @@ def system_prompt(base: str, context: dict | None) -> str:
     """prompt.txt plus core.md and the note index. Built once per run (KV cache)."""
     if context is None:
         return base
+    return f"{base}\n\n{memory_text(context)}\n\n{MEMORY_RULES}"
+
+
+def memory_text(context: dict) -> str:
     core = (context.get("core") or "").strip() or "(empty)"
     index = (context.get("index") or "").strip() or "(none yet)"
-    return (f"{base}\n\n[Long-term memory]\n{core}\n\n[Notes you can read]\n{index}"
-            f"\n\n{MEMORY_RULES}")
+    return f"[Long-term memory]\n{core}\n\n[Notes you can read]\n{index}"
 
 
 def _in_use(path: Path) -> bool:
@@ -87,6 +90,15 @@ class MemoryClient:
             self.http.post("/activity", timeout=2.0)
         except Exception:
             pass
+
+    def keep_warm(self, model: str, system: str, tools: list[dict]) -> bool:
+        """Hands the Mac what's the same at every launch, to keep in the model's cache
+        (appy_memory/warm.py). False: it can't, or it's an older service without it."""
+        try:
+            r = self.http.post("/warm", json={"model": model, "system": system, "tools": tools})
+            return r.status_code == 200
+        except Exception:
+            return False
 
     # -- tools: each returns a JSON string for the model ----------------------------
 

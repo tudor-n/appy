@@ -1261,6 +1261,20 @@ class JournalNewsTests(unittest.TestCase):
         self.assertEqual(self.news("[21:00] U: hi"), {})
         self.assertEqual(self.news(journaled(self.NEWS), existing=("other",)), {})
 
+    def test_a_ticked_task_is_news_to_its_project_s_note(self):
+        def tick(action, text, **answer):
+            word = {"done": "Done", "undone": "Reopened"}[action]
+            return ('[21:01] A called desk({"action":"%s","query":"clamp"})' % action
+                    + result(ok=True, **answer, summary=f"{word}: {text}"))
+        done = 'Tudor finished this task: "Reprint the clamp"'
+        self.assertEqual(self.news(tick("done", "Reprint the clamp", project="rover")), {"rover": [done]})
+        self.assertEqual(self.news(tick("done", "Reprint the clamp")), {})  # no project, or an older Appy
+        self.assertEqual(self.news(tick("done", "Reprint the clamp", project="rover"),
+                                   tick("undone", "Reprint the clamp", project="rover")), {})
+        self.assertEqual(self.news(journaled(self.NEWS), tick("done", "Reprint the clamp", project="rover")),
+                         {"rover": [self.NEWS, done]})
+        self.assertEqual(self.news('[21:01] A called desk({"action":"done"})' + result(error="no item")), {})
+
     def test_only_what_the_desk_took_is_news(self):
         for kind in ("spec", "task", "reminder", "note"):
             with self.subTest(kind=kind):

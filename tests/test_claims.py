@@ -25,7 +25,7 @@ LIVE = ("Playing The Red by Chevelle. That's a much more intense vibe for the af
         "Sure thing \u2014 playing it now.", "Lamp's off.", "I'm going to check.",
         "I've gone ahead and turned it off.", "You're all set.",
         "Putting on The Red.", "Sure playing it now.", "Let me check that for you.", "The lamp has been turned off.",
-        "It's been added to the list.", "Changing it to blue.", "I've cleared your list.", "Reminder set for 5.")
+        "It's been added to the list.", "Changing it to blue.", "I've cleared your list.", "Reminder set for 5.", "It's already open.")
 CHAT = ("That's a solid choice for audio processing. Is it going into one of the current projects?",
         "Hell yeah indeed. That's the spirit we need for the lab, sir.",
         "Hello again, sir. Ready to get back into it?",
@@ -67,7 +67,7 @@ class JudgeTests(unittest.TestCase):
     def test_what_the_model_is_asked(self):
         llm = FakeLLM({"why": "no call", "unbacked": True, "claim": "Playing The Red"})
         got = Judge(llm, TOOLS)("play the red", "Playing The Red.", "Hi, sir.")
-        self.assertEqual(got, {"why": "no call", "unbacked": True, "claim": "Playing The Red"})
+        self.assertEqual(got, {"why": "no call", "unbacked": True, "claim": "Playing The Red", "tool": ""})
         for part in ("- play_music: Play music (kind: track|vibe)", 'Tudor said: "play the red"',
                      'Reply: "Playing The Red."', 'Before that, Appy said: "Hi, sir."'):
             self.assertIn(part, llm.prompts[0])
@@ -91,8 +91,27 @@ class CheckTests(unittest.TestCase):
         for unbacked in (True, False):
             check, log, _ = self.check({"why": "w", "unbacked": unbacked, "claim": "c"})
             self.run_it(check, "play it", LIVE[0], "")
-            self.assertEqual(log.named("claim"), [{"unbacked": unbacked, "claim": "c", "why": "w",
+            self.assertEqual(log.named("claim"), [{"unbacked": unbacked, "claim": "c", "why": "w", "tool": "",
                                                    "user": "play it", "reply": LIVE[0]}])
+
+    def test_a_claim_a_tool_can_make_true_is_redone(self):
+        for unbacked, tool, redone in ((True, "play_music", 1), (True, "", 0), (True, "no_such_tool", 0),
+                                       (False, "play_music", 0)):
+            check, log, _ = self.check({"why": "w", "unbacked": unbacked, "claim": "Playing it", "tool": tool})
+            asked = []
+            check.redo = lambda *a: asked.append(a)
+            self.run_it(check, "play it", LIVE[0], "")
+            self.assertEqual(asked, [("play it", "Playing it", "play_music")] * redone, (unbacked, tool))
+            self.assertEqual(log.named("claim")[0]["tool"], "play_music" if redone else "")
+
+    def test_a_promise_to_write_something_down_is_not_redone(self):
+        tools = [*TOOLS, {"type": "function", "function": {"name": "desk_add"}}]
+        for claim, redone in (("I'll be sure to file that under features", 0), ("I've added that to the notes", 1)):
+            llm = FakeLLM({"why": "w", "unbacked": True, "claim": claim, "tool": "desk_add"})
+            asked, check = [], ClaimCheck(Judge(llm, tools), RecordingLogger(), start=now)
+            check.redo = lambda *a: asked.append(a)
+            self.run_it(check, "x", claim, "")
+            self.assertEqual(len(asked), redone, claim)
 
     def test_chat_is_not_judged(self):
         check, log, llm = self.check()

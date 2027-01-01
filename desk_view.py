@@ -379,7 +379,9 @@ class DeskView:
         result = self._item(id, action, fields)
         if "error" in result:
             return json.dumps(result)
-        return json.dumps({"ok": True, "summary": result["summary"]})
+        # the project: a ticked task corrects its note in memory (appy_memory/consolidator.py)
+        named = {"project": result["project"]} if action in ("done", "undone") and result.get("project") else {}
+        return json.dumps({"ok": True, **named, "summary": result["summary"]})
 
     def _spec_change(self, args: dict) -> str:
         """A `change` to a spec line: desk_add kind spec (the same key replaces the old line),
@@ -392,6 +394,11 @@ class DeskView:
                         "'Key: value'")
         text = str(args["text"]).strip().removeprefix("- ").strip()
         return self._add(kind="spec", text=text, project=project)
+
+    def open_project(self) -> Optional[str]:
+        """The project the card shows, else None."""
+        with self._lock:
+            return self._slug if self._open and self._view == "project" else None
 
     def open_spec(self) -> Optional[tuple]:
         """(slug, keys) when the card shows a project's spec or overview, else None."""
@@ -436,6 +443,7 @@ class DeskView:
         if "error" in result:
             return _error(result)
         summary = str(result.get("summary") or "")
+        project = (result.get("item") or {}).get("project")
         if result.get("commit"):  # (a pill with no commit would Undo something else)
             item = result.get("item") or {}
             self.ui.desk_committed(action, summary, str(result["commit"]),
@@ -444,7 +452,7 @@ class DeskView:
         if fields.get("move_to"):  # may have made a project
             self.refresh_projects()
         self._refresh_open()
-        return {"summary": summary}
+        return {"summary": summary, "project": project}
 
     # -- UI side: queued -------------------------------------------------------------
 

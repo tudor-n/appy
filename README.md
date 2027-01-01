@@ -63,6 +63,11 @@ runs `~/.local/bin/appy --no-build` (so the symlink above is needed, and the ove
 have been built once), logging to `~/.cache/appy/appy.log`. Appy pops out showing a
 loading bar until he's ready; after that a click shows or hides him.
 
+**Black or white** (`backdrop.py`): on a light window or wallpaper Appy turns dark, on a dark one light. When
+you put him somewhere new, or the window under him changes (at most every 10 s), Spectacle takes a picture
+in the background; only the brightness right around him is read, and the picture is deleted at once.
+`APPY_BACKDROP=light` or `dark` says what's behind him instead, `0` turns it off.
+
 To work on the UI without the audio stack or an LLM, run `dev/mock_backend.py` instead
 of `main.py`.
 
@@ -72,6 +77,9 @@ of `main.py`.
 .venv/bin/python -m unittest discover -s tests -t .
 cd appy-ui && cargo test
 ```
+
+GitHub runs both on every PR, and the memory service's tests on the Mac's Python 3.9
+(`.github/workflows/tests.yml`; its packages are in `requirements-ci.txt`: no GPU, mic or models).
 
 ## Version and startup
 
@@ -92,9 +100,27 @@ running a dev copy doesn't use up the news. `APPY_OWN_STARTS=1` / `0` overrides 
 `APPY_STARTS_FILE` moves the state file (test runs). `dev/check_startup.py` checks the greeting
 against the real model.
 
+### A quick first word
+
+The Mac reuses what it has read of a prompt up to the first difference. So what's the same at every
+launch comes first (`prompt.txt`, the memory rules, then the tools), and what isn't (memory, note
+index, version, projects) goes in a message of its own after the tools (`prompt_parts.py`,
+`Agent.set_facts`), with the block below after the memory, so an old note doesn't win over it. A change to those costs a few seconds at most, where it used
+to make the Mac read everything again. `APPY_FACTS_LAST=0` brings the old order back.
+
+The Mac also keeps the fixed part in the model's cache (`appy_memory/warm.py`): Appy hands it over
+after his own start-up read (never his memory), and it's sent again after a memory or loose-ends
+pass, a model reload, or half an hour, only while nobody is talking to him. `APPY_WARM=0` in the
+Mac's `.env` turns it off; `[warm]` lines in `service.log` say when it ran and how long it took.
+
+Each launch prints and logs `[start] first word 1.2 s, fixed 1a2b3c4d, facts 5e6f7a8b`: a
+fingerprint that changed since the last launch says why it was slow. Still slow: the first launch
+after an update that changes the tools or `prompt.txt` (about 20 s, once), and a launch right as
+the model is loading.
+
 ## What he knows about himself
 
-`self_block.py` adds a short `[You, right now]` block to the system prompt, after the version: the
+`self_block.py` adds a short `[You, right now]` block to the prompt: the
 places he runs, what he does without being asked, and that all of it is finished. It's built once
 at start from what's switched on, so a part that's off isn't mentioned (`APPY_LAB_HUB`,
 `APPY_TABLET`, the cameras running, `APPY_OPENERS`, `APPY_ALARMS`, the printer,
@@ -108,6 +134,20 @@ screen). Replace that whole line with:
 ```
 - You have no body: never claim a song is stuck in your head, that you're tired, cold or hungry, or that you smelled something. You do see through the lab's cameras and his screen, but only say you saw something when a tool or a note this turn told you.
 ```
+
+He also knows where your last conversation ended (`last_time.py`): the last few lines of the newest log
+you spoke in, if that was within a week, so "put that back" or "where were we?" works after a restart.
+`APPY_LAST_TIME=0` leaves it out.
+
+## Doing what he says
+
+- **Short confirmations are said by code** (`quick_say.py`): "lamp on" gets "Lamp's on." as soon as it is,
+  without asking the model for the words (about 1.7 s sooner). A failed action, a long one or two at once is
+  still the model's to tell. `APPY_QUICK_SAY=0` turns it off.
+- **"Let me look"** comes right away when he looks at your screen, and after 3.5 s when a song takes long to
+  find. `APPY_MEANWHILE=0` turns it off.
+- **A claim with nothing behind it is done over** (`claims.py`): "I've added it" with no action behind it
+  makes him take the turn again, this time with the action. `APPY_CLAIM_REDO=0` only logs it.
 
 ## Spoken reminders
 
@@ -131,6 +171,20 @@ older turns are folded into a summary between turns and the UI shows "compacting
 LM Studio: the Mac's `~/start-mind.sh`, and the model's saved default in
 `~/.lmstudio/.internal/user-concrete-model-default-config/` (used when LM Studio loads it on
 demand, e.g. after a crash; without it that load gets 8192).
+The older part is folded into a summary while you're quiet (`Agent.shorten_when_quiet`: after 20 s,
+from about 14k tokens), in a request that's dropped the moment a turn starts, so you don't wait for it.
+Only a talk close to the model's limit (about 18k) is still shortened while you wait.
+`APPY_QUIET_COMPACT=0` always does it between turns, as the lite Appy does.
+
+**How he did each week:** `.venv/bin/python dev/weekly.py` counts it from these logs: how long you waited,
+claims with nothing behind them, failed actions, how often he spoke up by himself and how often you answered,
+goodbyes and hellos. It prints no words of the conversations.
+
+**"That was a bug"** (also "log that as a bug", with or without what went wrong: `bug_report.py`) keeps
+the last ten minutes of the log, the version and the mode in `~/.local/share/appy/bugs/`, readable only by
+you, with a replay case started from your last request. Fill in what should have happened and
+`dev/replay.py` tries it again on the real model.
+
 Set `APPY_DUMP_COMPACTION=1` to also write each compaction's exact prompt and the summary that
 came back to `<session>.compaction-N.txt` next to the log; `COMPACT_AT=7000` makes it happen
 sooner when testing (keep it above the ~5k-token system prompt + tools, or every turn compacts).
@@ -143,7 +197,8 @@ liked songs", "queue Paranoid Android", "skip", "pause", "turn it up", "what's p
 - **Playing by name** goes to Appy's own background player,
   [spotifyd](https://github.com/Spotifyd/spotifyd), which shows up in Spotify as the device
   **Appy**. It starts with Appy and stops when he quits. (Riff, the GTK Spotify client,
-  can't be told to play a specific song.)
+  can't be told to play a specific song.) Your own songs, playlists and saved albums come before
+  Spotify's search, and a live version or remix only plays if you ask for one or there's no other.
 - **Pause, skip, volume and "what's playing"** go over MPRIS to whichever player is
   playing: Appy's, or [Riff](https://flathub.org/apps/dev.diegovsky.Riff) when you've put
   something on yourself. To move Appy's music into Riff, pick "This Device" in Riff's
@@ -245,8 +300,55 @@ Music: for anything about music use play_music, music_control, music_playlist or
 ```
 
 While the mic can hear the speakers, music leaks into what Appy hears. A temporary
-workaround (stricter rules while music plays) is described in
-[docs/hearing-workaround.md](docs/hearing-workaround.md).
+workaround (stricter rules while music plays, `APPY_MIC_HEARS_MUSIC=1`) is described in
+[docs/hearing-workaround.md](docs/hearing-workaround.md). It's off while the ReSpeaker cancels
+the music (below).
+
+## Hearing
+
+Appy is the one ear for himself and the robots: each line is transcribed once and sent to whoever
+it's for (see "Robots"). Design: `docs/superpowers/specs/2026-12-23-one-ear-design.md`.
+
+**Which mic.** `MIC_DEVICE` if it's set and plugged in, else the ReSpeaker XVF3800 (the lab's mic
+array), else a Bluetooth mic, else the system default. Unplug the one in use and Appy moves to the
+next; plug the ReSpeaker (or `MIC_DEVICE`) back in and he returns to it. A mic that's plugged in but
+sends nothing for 5 s is opened again. If Whisper fails three times in a row, Appy counts as not
+hearing until it works again, so Dummy's own mic takes over. The ReSpeaker records two
+channels that carry different audio, so Whisper gets one of them: `MIC_CHANNEL`, 0 (default) or 1.
+
+**Talking over him** (`APPY_ECHO_CANCEL`, for when the Pebble V3s arrive; not tried on real audio
+yet). The ReSpeaker can take out of what it hears only what it's given to play:
+
+- `off` (default): nothing is cancelled, and Appy doesn't listen while he talks;
+- `copy`: the speakers stay on the PC, and the ReSpeaker gets a silent copy of what they play
+  (`APPY_ECHO_LATENCY_MS`, default 20, is how far the copy runs behind);
+- `board`: the speakers are on the ReSpeaker's own jack, which is made the default output (16 kHz
+  sound only).
+
+While it works, Appy keeps listening as he talks and the music workaround is off. A line that only
+repeats what he's saying is dropped, and a "stop" among his words still goes out. He doesn't fall
+silent when you talk over him: he takes your line next. If the ReSpeaker or the copy goes, or the
+ReSpeaker's output is muted (Appy doesn't unmute it), the usual rules come back by themselves; the
+log's `[echo]` lines say which it is.
+
+Quitting undoes it. If Appy is killed hard, in `board` mode the ReSpeaker stays the default output
+(`pactl set-default-sink <your speakers>` puts it back), and in `copy` mode the copy stays until
+Appy next starts with `copy`, or `pactl unload-module <id>` (the id: `pactl list modules short`, the
+line with `appy-echo`).
+
+**The ring.** The ReSpeaker's 12 LEDs stay dim white while Appy runs, and the 3 towards whoever is
+talking are bright. He leaves the ring dim when he quits. Appy saves nothing on the board; the solid
+dim white was saved on this board by hand with Seeed's `xvf_host.py` (`LED_EFFECT --values 5`,
+`LED_RING_COLOR --values` with 0x606060 twelve times, `SAVE_CONFIGURATION --values 1`), so it's
+there with Appy closed too.
+`APPY_RING=off` leaves it alone. It needs USB access to the board (`pyusb`, in `requirements.txt`),
+given by a udev rule in `/etc/udev/rules.d/99-respeaker.rules`:
+
+```
+SUBSYSTEM=="usb", ATTR{idVendor}=="2886", ATTR{idProduct}=="001a", MODE="0660", GROUP="plugdev"
+```
+
+Apply it with `sudo udevadm control --reload`, then replug the board.
 
 ## Lab power strip
 
@@ -292,13 +394,28 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
 - **Banter: Appy routes.** Everything said goes through Appy; he passes requests on with the
   `dummy` tool (forced in code for clear ones: `robots/intents.py`), and says how it went when
   Dummy's job finishes (a talk-only "robot" turn). Picks he asks for need no "yes".
-- **Focus: the robots answer to their own names.** "Dummy, ..." goes straight to Dummy's own
-  matcher, "fifi, ..." to fifi; everything else is Appy's, as without the robots, except a line
-  naming nobody within 8 s of one to a robot ("a bit more"); typed text is always his.
+- **Focus: everyone answers to their own name.** "Dummy, ..." goes straight to Dummy's own
+  matcher, "fifi, ..." to fifi, "Appy, ..." to Appy, and a line naming nobody is ignored. A name
+  counts among the first three words or as the last one ("skip it, Appy"); of two, the first wins,
+  except in a stop: one that names both robots, or "everyone", stops them all. A pick you ask Dummy
+  for starts at once here too, with no "say yes" (through his own ear, without the ReSpeaker, that's
+  "Confirm picks" in his settings). If a line that named a robot comes back refused or failed because
+  he can't do it, Appy says why in one ready-made sentence ("Dummy's Live is off."), no model call,
+  the same reason at most every 30 s (`robots/refusals.py`).
+- **No name needed just after.** Within 8 s of the last exchange a line is for whoever that was with:
+  "yes please" after anything Appy says, "a bit more" after a line to Dummy (who takes only steps,
+  again, undo, faster, slower and stop that way, and only within 15 s of his last step). Just "Appy"
+  and he listens for 8 s; just "Dummy" and the next line gets the name put in front. Typed text is
+  always Appy's, and in focus a spoken "quit" needs his name, unless it follows him.
 - **Stop never waits for the model**: a named stop ("Dummy, stop") goes out at once and is
-  nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music).
-- **Two ears.** While Appy is there, Dummy's webcam mic forwards what it hears; a line both mics
-  brought counts once, and what it hears while Appy talks is Appy (`robots/router.py`).
+  nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music;
+  in focus only right after an exchange with Appy). What you asked a robot for before the stop and is
+  still waiting is dropped, in banter too, also when only Dummy heard the stop or it was his page's.
+  So is a line for a robot that waited over 4 s behind a turn of Appy's. The log says so.
+- **Two ears.** While the ReSpeaker is Appy's mic, Dummy's webcam mic (with a RobotArmControl that
+  knows it) only acts on a stop and forwards nothing. Otherwise, while Appy is there, it forwards
+  what it hears; a line both mics brought counts once, and what it hears while Appy talks is Appy
+  (`robots/router.py`).
 - **A fresh Appy never acts on what was heard before it started.** Dummy keeps his recent events
   (up to 300); a starting Appy skips them, apart from finished jobs (`done`), so lines said to the
   Appy before it aren't carried out again. When Dummy's app restarts while Appy runs, its new
@@ -342,7 +459,8 @@ code is never printed or logged.
   its own, anywhere in the lab, a few quiet seconds after any turn, never over him. A cancel he
   made himself says nothing. Out of the room, the news waits for the hello ("Also tell him:
   ..."); back with no hello, it's said on its own after 10 s. In focus, only a pause or a
-  failure is said.
+  failure is said. The same pause again within 3 minutes of being told (it stopped again as you
+  resumed it) waits: still paused 10 minutes after the first line, it's said once more.
 - The corner remark follows it: a busy print gets its file, percent and time left (and maybe
   "what's it for?", once per print); idle or off, the corner is the whiteboard, with the light
   offered when the printer is on and its light off.
@@ -429,10 +547,12 @@ whether one is Tudor, and a tracker keeps that name while his back is turned. St
 ignored.
 
 **Hello and bye:** in banter mode Appy says hello every time he comes back into the room (the
-first sighting after a start says nothing: the start greets him, see "Version and startup"). It says a short bye every time he
+first sighting after a start says nothing: the start greets him, see "Version and startup"). It says a short bye when he
 walks out: a ready-made line (`presence/byes.py`) whose audio is made at startup, so it plays the
 moment he steps through the door. Focus mode tracks but says nothing. Every turn's stamp
-says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`).
+says where he is (`[10:32 PM · BANTER · at the workbench for 12 min]`). At most one bye per half hour, and
+one hello after a trip of under 10 minutes; away longer, he's always greeted
+(`APPY_GREET_EVERY_MIN`, 0 for every time).
 
 **Remarks and the break nudge** (`presence/remarks.py`, banter only): when he settles at a new
 place in the room (3 s), Appy says one line about it with offers that fit the spot, only of
@@ -440,7 +560,8 @@ what's off: at the desk the LED strip, music, today's tasks and opening one of h
 name); at the workbench music, Dummy and the USB ports, the
 soldering iron's power supply; at the corner (the printer) the lamp and
 music (`presence/state.py` checks what's on, 3 s limit per part). Not where he arrives (the
-hello is that line), once per place per hour, and never within 5 s of a turn. Coming back to the
+hello is that line), once per place per hour, never within 5 s of a turn, and only with something in
+it for you: an offer, a print, or tasks due today. Coming back to the
 desk after 10+ s at the workbench or the corner gets its own line ("Back to the code, sir?"),
 whatever the desk's hour says. After an hour in the room without a break, it tells him to take
 one; leaving the room or saying so ("I'm taking a break", then "I'm back": the `take_break`
@@ -448,6 +569,10 @@ tool) resets the hour, and nothing is said while he's on a break. These quick ti
 the live test and stayed (Tudor, v4.3.1: "it makes it feel quite alive"); `APPY_PRESENCE_CALM=1`
 switches to the calmer ones from the design (settle a minute, the corner two, quiet a minute,
 back at the desk after 10 min).
+
+**When he doesn't answer:** each remark or "back" line in a row he says nothing to makes the next one
+wait longer (10, 30, then 60 minutes), until he speaks. "Leave me alone", "not now", "I'm busy" and
+the like: an hour with nothing but the break nudge and real news (printer, reminders, Claude).
 
 **Openers** (`presence/openers.py`, `presence/topics.py`, 4.4; design in
 `docs/superpowers/specs/2026-12-12-proactivity-design.md`): in banter mode, while the cameras
@@ -673,7 +798,7 @@ Appy hears Claude Code's hooks and status line (design: piece 3 of
     wait with its own line. One case still slips through: a tool you approve within those 5 s
     that then runs longer (a long Bash command) is announced once, since its PostToolUse only
     comes when it's done.
-  - "Finished": only for a turn that ran over a minute, and only when you're not looking at that
+  - "Finished": only for a turn that ran over 10 minutes (`APPY_CLAUDE_FINISH_MIN`), and only when you're not looking at that
     session (its terminal or editor in front, from the window watcher, and presence has you at the
     desk). In focus mode it waits for banter.
   - Lines a few seconds apart become one ("appy-44 and Dummy both finished"). While you're out of
@@ -929,7 +1054,7 @@ curl -X POST -H "Authorization: Bearer $MEMORY_TOKEN" $MEMORY_URL/undo   # undo 
 .venv/bin/python dev/check_memory_tools.py          # live check that the model calls the tools
 ```
 
-Set `APPY_DUMP_PROMPT=1` to write the exact system prompt of a run to `<session>.prompt.txt` next
+Set `APPY_DUMP_PROMPT=1` to write the exact system prompt and facts of a run to `<session>.prompt.txt` next
 to its log.
 
 ### The lite Appy's voice
@@ -966,7 +1091,7 @@ talk), and rewrites those notes with the new facts folded in. Code checks every 
 gist kept, bullets only, under the size cap, actually changed). What Appy filed in the desk stays
 there, but journal news can correct a note: a separate, small model call names the lines the news
 shows are no longer true ("the pump is finished" once it broke), and code replaces or removes just
-those, never adding one. The result waits as a proposal in
+those, never adding one. A task you tick by asking him counts as such news too. The result waits as a proposal in
 `~/appy-data/pending/<note>.json`, one per note, for you to approve in the overlay; nothing reaches
 memory without that (unless auto-approve is on, below). While you're talking to Appy the consolidator waits (the laptop pings
 `/activity` at each turn), so it never competes with live chat for the model.

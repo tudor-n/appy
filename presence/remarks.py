@@ -22,6 +22,9 @@ docs/superpowers/specs/2026-12-04-remarks-design.md.
   bench), "backoff" (two of those lines went unanswered) and "opener" (a random quiet stretch,
   at a spot he has settled at). In focus they aren't due at all: nothing is used up. The
   back-off silences only them; remarks, "back" lines and breaks go on as before.
+- Patience (Dec 2026): each remark or "back" line in a row he says nothing to makes the next
+  wait longer (patience_s: 10, 30, 60 min), until he speaks. "Leave me alone" and the like: an hour of quiet.
+  The break nudge is the only one that still comes.
 - Screen events (4.5 PR 5, presence/screen.py): with a ScreenWatch in `screen`, one more event,
   "screen" (a long stretch in one app, a notable app opened, back on a project after days away),
   only while he's settled at the desk, so the cameras and the window agree. The ScreenEvent is
@@ -30,6 +33,7 @@ docs/superpowers/specs/2026-12-04-remarks-design.md.
 from __future__ import annotations
 
 import dataclasses
+import math
 import random
 import re
 import threading
@@ -59,6 +63,9 @@ class Timings:
     # the late line comes up to this long after 21:00 (two thirds of it after midnight), drawn
     # each night: not at 21:00:0x every evening (4.4 PR 3 review; spec anti-goal: fixed times)
     late_jitter_s: float = 2700.0
+    # how long he's left alone after so many remarks in a row he said nothing to (0, 1, 2 ... or
+    # more). A turn of his starts it over
+    patience_s: tuple = (0.0,)
 
 
 # What Appy runs with. Made for the live test (Tudor: "make it immediate", v4.3.1), then calmed
@@ -71,7 +78,8 @@ class Timings:
 # this long before the idle line (instead of an hour)
 CHATTY_IDLE_S = 90.0
 LIVELY = Timings(settle_s=20.0, corner_settle_s=30.0, repeat_s=3600.0, break_s=3600.0,
-                 quiet_s=30.0, pending_s=30.0, away_s=180.0, back_repeat_s=1800.0)
+                 quiet_s=30.0, pending_s=30.0, away_s=180.0, back_repeat_s=1800.0,
+                 patience_s=(0.0, 600.0, 1800.0, 3600.0))
 
 
 # His answer to a remark is a no: a no word, then only filler ("nah, I'm good", "no thanks
@@ -114,6 +122,22 @@ def is_accept(text: str) -> bool:
         and all(w in _YES_FILLER for w in words)
 
 
+# He's had enough: nothing unasked but a break or a real event for HUSH_S
+HUSH_S = 3600.0
+BACK_FRESH_S = 120.0  # at the desk longer than this, "back at the desk" is old news
+_HUSH = re.compile(r"\b(shut up|be quiet|stop (talking|bothering me|bugging me|nagging)|leave me alone"
+                   r"|quit (talking|nagging|bugging me)|you'?re (being )?annoying|you talk too much"
+                   r"|i'?m busy(?!\s+(tomorrow|tonight|later|next|this|at|on|from|until|with))|not now|don'?t (bother|disturb) me"
+                   r"|let me (work|focus|concentrate)(?!\s+(out|on|with|through|it)))\b")
+_NOT_HIM = re.compile(r"\b(dummy|fifi|tell|told|remind(er)?|play|queue|put on)\b|\?\s*$")  # said about or to others
+
+
+def wants_quiet(text: str) -> bool:
+    """He asked to be left alone, in so many words (a short line: not a story about somebody else)."""
+    text = text.lower().replace("\u2019", "'")
+    return len(text.split()) <= 10 and not _NOT_HIM.search(text) and bool(_HUSH.search(text))
+
+
 class Offers:
     """Which remarks may offer things, and what not to offer again (presence/__init__.py asks
     plan() for each remark, and tells said() what the said one offered)."""
@@ -148,6 +172,11 @@ class Offers:
                 self._made[key] = now
             self._last_offered = bool(offered)
             self._said_at = now
+
+    def kept_quiet(self) -> None:
+        """A remark was due and nothing was said, for want of anything to offer: the next may again."""
+        with self._lock:
+            self._last_offered = False
 
     def superseded(self) -> None:
         """Appy said something else since the last remark: a yes isn't to its offer any more."""
@@ -223,6 +252,9 @@ class Remarks:
         self._back_after: float | None = None
         self._last_back: float | None = None   # when the last "back" line was said
         self.offers = Offers(timings, clock)
+        self._unanswered = 0                    # remarks in a row he said nothing to
+        self._alone_until = -math.inf           # no remark or "back" line before this
+        self._hushed_until = -math.inf         # he asked for quiet: nothing but a break
         self._offering: list[str] | None = None  # what the pending line offers (offering())
         # the event lines (4.4 PR 3)
         self._event: str | None = None          # which event the pending line is about
@@ -306,8 +338,13 @@ class Remarks:
         # the nudge doesn't wait for a place to settle (it can come anywhere in the room)
         if self._room_since is not None and now - self._room_since >= self._t.break_s:
             return ("break", place, int((now - self._room_since) // 60))
-        if self._arriving:
+        if self._back_after is not None and settled and place == "desk" and (
+                now < max(self._hushed_until, self._alone_until) or now - self._since > settle + BACK_FRESH_S):
+            self._forget_trip()  # he's been back a while by the time it could be said
+        if self._arriving or now < self._hushed_until:
             return None
+        if now < self._alone_until:  # the openers and events have a back-off of their own
+            return self._proactive(now, place, settled)
         if place == "desk" and settled and self._back_after is not None \
                 and self._back_after >= self._t.away_s:
             if self._last_back is not None and now - self._last_back < self._t.back_repeat_s:
@@ -415,6 +452,9 @@ class Remarks:
                         self._told(self._event)
                 else:
                     self._mark(kind, self._pending[1], self._clock())
+                if kind in ("remark", "back"):
+                    self._unanswered = min(self._unanswered + 1, len(self._t.patience_s) - 1)
+                    self._alone_until = self._clock() + self._t.patience_s[self._unanswered]
                 if self.openers is not None:  # no opener right after it (review)
                     self.openers.pushed()
                 # the lines that offer things: remarks and "back" lines, and a room opener or
@@ -427,6 +467,15 @@ class Remarks:
             self._screen_ev, self._opener_kind = None, None
         if self._on_result is not None:
             self._on_result(said, line)
+
+    def nothing_to_say(self) -> None:
+        """The due remark had nothing in it for him (turns.worth_a_remark): it counts as made, in
+        silence."""
+        with self._lock:
+            if self._pending is not None and self._pending[0] in ("remark", "back"):
+                self._mark(self._pending[0], self._pending[1], self._clock())
+        self.offers.kept_quiet()
+        self.result(False)
 
     def skip_opener(self) -> None:
         """The due opener had nothing to talk about (presence/__init__.py): nothing is said, and
@@ -457,6 +506,10 @@ class Remarks:
         """Something Tudor said (main.py), for the offers: a no to a remark, or a yes (what it
         offered, and its line). It's a turn of his, for the opener clock too."""
         self.his_turn()
+        with self._lock:  # he answered, or spoke up: patience starts over
+            self._unanswered, self._alone_until = 0, -math.inf
+            if wants_quiet(text):
+                self._hushed_until = self._clock() + HUSH_S
         return self.offers.replied(text)
 
     def his_turn(self) -> None:

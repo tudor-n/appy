@@ -19,7 +19,7 @@ from lite_music import AWAY_S, RESUME_S, LiteMusic, PrivateBus, tv_output
 from player import BackgroundPlayer
 from spotify import SpotifyError
 from taste.llm import LLMError
-from tests.fakes import FakeClient, capture_stdout
+from tests.fakes import prompt_sent, FakeClient, capture_stdout
 from tests.test_dj import FakeRiff, FakeSpotify
 from tests.test_lite import LiteCase
 
@@ -278,7 +278,7 @@ class InLiteTests(LiteCase):
         self.assertEqual(self.own.calls, [("pause",)])
         names = {t["function"]["name"] for t in self.client.calls[0]["tools"]}
         self.assertTrue({"play_music", "music_control", "music_dislike", "music_playlist"} <= names)
-        self.assertIn(lite_mod.lite_prompt(True), self.client.calls[0]["messages"][0]["content"])
+        self.assertIn(lite_mod.lite_prompt(True), prompt_sent(self.client.calls[0]))
         self.assertNotIn("play music, see", lite_mod.lite_prompt(True))
         self.assertNotIn(lite_mod.NO_MUSIC, self.said)
 
