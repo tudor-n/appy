@@ -2,6 +2,10 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.4
+- While Tudor talks or you do, the music fades to about a quarter as loud and comes back up gently afterwards. It used to drop almost to silence at once.
+- The microphone's ring of lights only reacts to voices now: typing and knocks no longer light it up.
+
 ## jv4.8.3
 - You answer yourself less often: what the microphone still picks up of your own voice is recognised when a version number comes back as one number, when a sentence of yours is heard in two pieces, or when one word of it sounds a little different.
 
