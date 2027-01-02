@@ -1041,6 +1041,10 @@ def fifi(say: str = "") -> str:
     return _robots.tool_fifi(say) if _robots else _NO_ROBOTS
 
 
+def fifi_load(put_in=None, took_out=None) -> str:
+    return _robots.tool_fifi_load(put_in, took_out) if _robots else _NO_ROBOTS
+
+
 def robot_chatty(level: str = "max") -> str:
     return _robots.tool_robot_chatty(level) if _robots else _NO_ROBOTS
 
@@ -1615,6 +1619,7 @@ TOOL_MAP = {
     "robot_status": robot_status,
     "robot_chatty": robot_chatty,
     "fifi": fifi,
+    "fifi_load": fifi_load,
 }
 
 # Words that make a message about the weather. "cold"/"hot"/"warm" only about outside ("is it

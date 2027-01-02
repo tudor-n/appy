@@ -94,6 +94,10 @@ class RobotLink:
     def stop(self) -> dict:
         return self._call("POST", "/appy/stop", timeout=1.5)
 
+    def load(self, put_in: list[str], took_out: list[str]) -> dict:
+        """Fifi's: what went in her and came out (robots/fifi.py)."""
+        return self._call("POST", "/appy/load", {"in": put_in, "out": took_out})
+
     def presence(self, body: dict) -> dict:
         return self._call("POST", "/appy/presence", body, timeout=1.0)
 
