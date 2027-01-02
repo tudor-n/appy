@@ -2,6 +2,12 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.9.1
+- What you say about Fifi is how she is at that moment: every time Tudor talks about her, you get her state along with it. Before, you looked once and then said "75 percent" and "she isn't charging" from memory, while she was charging.
+- When it can't be seen yet whether she's charging, you say you can't tell.
+- "Charging" stays on while she's on the charger, also when Tudor taps her for a while or unplugs her for a moment.
+- A new battery or new wheels for Fifi are no longer noted as something she carries.
+
 ## jv4.9.0
 - You know Fifi, the small desk robot, once her address is set (`FIFI_URL`). Tudor tells you what he put in her or took out, also "I took everything out", and you note it on her list. If the WiFi drops halfway and nobody can know whether it was noted, you say so.
 - Asked how she is, you look: standing or driving, what she carries, her battery.
