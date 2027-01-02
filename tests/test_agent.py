@@ -2094,7 +2094,7 @@ class CacheFriendlyRequestTests(unittest.TestCase):
         # the history and could stop his "push it to 4" on the next turn; a robot report only talks
         self.assertEqual(set(main.TALK_ONLY), {"presence", "remark", "printer", "startup", "alarm",
                                                 "proactive", "tablet", "claude",
-                                                "whiteboard", "robot"})
+                                                "whiteboard", "robot", "fifi"})
         self.assertTrue(set(main.TALK_ONLY) <= set(main.SELF_STARTED))
         # main() is one long loop with no seam to drive a turn through, so its wiring is
         # checked in the source

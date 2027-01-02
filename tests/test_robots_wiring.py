@@ -371,6 +371,7 @@ class SaidBeforeAStopTests(unittest.TestCase):
         self.now = 100.0
         self.r.clock = self.r.router.clock = lambda: self.now
         self.fifi_said = []
+        self.r.fifi.takes_orders = True  # as she will with /appy/say
         self.r.fifi.link = type("L", (), {
             "say": lambda _, text, **kw: self.fifi_said.append(text) or {"ok": True},
             "stop": lambda _: {"ok": True}})()
@@ -1129,6 +1130,7 @@ class EventTests(unittest.TestCase):
     def test_fifi_always_gets_follow_ups(self):
         r, _, _, _, _ = make("focus")
         said = []
+        r.fifi.takes_orders = True  # as she will with /appy/say
         r.fifi.link = type("L", (), {"say": lambda self, text, **kw: said.append((text, kw)) or {"ok": True}})()
         r.route("fifi, come here", "voice")
         r.to_robot(r.route("closer", "voice"), "closer")

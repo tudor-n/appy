@@ -9,11 +9,11 @@ from pathlib import Path
 
 def self_block(*, lite: bool, board: bool, presence: bool, openers: bool, alarms: bool, printer: bool,
                claude: bool, handwriting: bool, lite_ready: bool, tablet: bool = False,
-               whiteboard: bool = False) -> str:
+               whiteboard: bool = False, fifi: bool = False) -> str:
     """The block. `lite`: the board's stand-in, which has no cameras, starts no talk, watches no
     Claude Code and has nothing to hand over to, whatever those switches say."""
     if lite:
-        presence = openers = claude = lite_ready = tablet = whiteboard = False
+        presence = openers = claude = lite_ready = tablet = whiteboard = fifi = False
         places = ["You're the lite you: you run on the lab board's laptop, on the 60\" TV, and your brain "
                   "is on Tudor's Mac mini. The full you is on his workstation."]
     else:
@@ -30,7 +30,8 @@ def self_block(*, lite: bool, board: bool, presence: bool, openers: bool, alarms
         (presence, "see where Tudor is in the lab through the cameras"),
         (openers, "start conversations"),
         (alarms, "say reminders when they're due"),
-        (news, f"tell him about {news}")) if on]
+        (news, f"tell him about {news}"),
+        (fifi, "say when Fifi needs charging")) if on]
     doing = []
     if unasked:
         *first, last = unasked
@@ -69,4 +70,5 @@ def at_start(env, *, presence, printer, desk, mark: Path) -> str:
         openers=remarks is not None and remarks.openers is not None,
         alarms=desk is not None and on("APPY_ALARMS"), printer=printer is not None,
         claude=on("APPY_CLAUDE_WATCH"), handwriting=board, lite_ready=mark.exists(),
-        tablet=on("APPY_TABLET"), whiteboard=on("APPY_WHITEBOARD"))
+        tablet=on("APPY_TABLET"), whiteboard=on("APPY_WHITEBOARD"),
+        fifi=bool(env.get("FIFI_URL", "").strip()))

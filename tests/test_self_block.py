@@ -45,6 +45,19 @@ def unasked(*items, last=", and "):
     return f"Without being asked, {', '.join(items[:-1])}{last}{items[-1]}."
 
 
+class FifiTests(unittest.TestCase):
+    def test_he_says_when_fifi_needs_charging(self):
+        self.assertIn(f"{DUE}, {TELL}, and say when Fifi needs charging.", block(fifi=True))
+        self.assertNotIn("Fifi", block())
+        self.assertNotIn("Fifi", block(lite=True, fifi=True))  # the lite one only shows her card
+
+    def test_it_goes_by_her_address(self):
+        presence = SimpleNamespace(remarks=None)
+        for url, said in (("", False), ("http://fifi.local", True)):
+            got = at_start({"FIFI_URL": url}, presence=presence, printer=None, desk=None, mark=Path("/nope"))
+            self.assertEqual("Fifi" in got, said)
+
+
 class SwitchTests(unittest.TestCase):
     def test_everything_on(self):
         got = block()

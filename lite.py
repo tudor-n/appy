@@ -63,6 +63,9 @@ from note_attach import NoteAttacher, combine
 from power_strip import ALL, PowerStrip
 from printer import Printer
 from printer_news import PrinterNews
+from robots.fifi import Fifi
+from robots.fifi_battery import Battery
+from robots.fifi_watch import FifiWatch
 from self_block import self_block
 from session_log import NullLogger, SessionLogger
 from status import StatusTracker
@@ -205,7 +208,7 @@ class Lite:
     def __init__(self, *, client, model: str, prompt: str, memory: MemoryClient | None = None,
                  printer: Printer | None = None, power_strip=None, led_strip=None, music=None, voice=None, hosts=(),
                  env=os.environ, data: Path = DATA, clock: Callable[[], float] = time.monotonic,
-                 now: Callable[[], datetime] = datetime.now, preheat: bool = True):
+                 now: Callable[[], datetime] = datetime.now, preheat: bool = True, fifi: Fifi | None = None):
         self.base_prompt, self.model, self.memory = prompt, model, memory
         self.printer, self.data, self.clock, self.now = printer, Path(data), clock, now
         self.music = music  # lite_music.LiteMusic, or None: not set up
@@ -293,11 +296,15 @@ class Lite:
             context_limit=int(env.get("CONTEXT_TOKENS", str(CONTEXT_TOKENS))),
             pinned_expression=tools.pinned_expression)
 
+        # Fifi is on the WiFi by herself, so her card works without the workstation. Only the card: no
+        # tool and no word about her battery
+        self.fifi_watch = FifiWatch(fifi, Battery(self.data / "fifi_battery.json"),
+                                    active=lambda: self.role.active) if fifi and fifi.online else None
         self.tablet = tablet_pkg.build(env={}, root=self.data)
         self.hub = lab_hub_pkg.build({}, version=self.version, tablet=self.tablet, printer=printer,
                                      dj=music.dj if music else None,
                                      desk=self.desk_client, led_strip=led_strip,
-                                     power_strip=self.power, hosts=list(hosts))
+                                     power_strip=self.power, hosts=list(hosts), fifi_watch=self.fifi_watch)
         self.hub.reader = Reader(client, model, lambda: artist_hints(getattr(self.music, "library", None)))
         self.hub.drop_source("dummy")  # his server is on the workstation: unknown, not down
         self.hub.gate = lambda name: self.role.active or name in STANDBY_CARDS
@@ -348,6 +355,9 @@ class Lite:
             for name, value in cards.items():
                 if name not in STANDBY_CARDS and name != "music":  # that song ended with him
                     self.hub.seed(name, value)
+            fifi = cards.get("fifi")
+            if self.fifi_watch and isinstance(fifi, dict) and fifi.get("charging") is True:
+                self.fifi_watch.battery.carry_on_charging()
         return {"ok": True, "active": self.role.active}
 
     def _follow_role(self) -> None:  # with self._role_lock held
@@ -687,6 +697,8 @@ class Lite:
             self.desk.start()
         if self.printer:
             self.printer.start()
+        if self.fifi_watch:
+            self.fifi_watch.start()
         if self.music:
             self.music.start()
         self.voice.start()
@@ -722,6 +734,8 @@ class Lite:
         self.voice.stop()
         if self.music:
             self.music.stop()
+        if self.fifi_watch:
+            self.fifi_watch.stop()
         if self.printer:
             self.printer.stop()
         if self.desk:
@@ -765,7 +779,7 @@ def main() -> None:
         voice=LiteVoice.from_env(),
         memory=MemoryClient.from_env("0000-00-00_000000"), data=data, hosts=lab_pollers(os.environ),
         printer=Printer.from_env(data=data, client_id="appy-lite"),
-        power_strip=PowerStrip.from_env(), led_strip=LedStrip.from_env())
+        power_strip=PowerStrip.from_env(), led_strip=LedStrip.from_env(), fifi=Fifi.from_env())
     port = int(os.getenv("LITE_PORT", str(PORT)))
     if not lite.start(HOST, port):
         raise SystemExit(1)

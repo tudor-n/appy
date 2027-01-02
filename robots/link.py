@@ -50,10 +50,22 @@ class RobotLink:
         # (changes_state); the hub asks again only when it's a minute old. None once he's gone
         self.last_state: tuple[dict, float] | None = None
 
+    def _base(self) -> str | None:
+        """Where it is; None: not found, so nothing can be sent (fifi_link.py)."""
+        return self.url
+
+    def _lost(self, base: str) -> None:
+        """It didn't answer at `base`."""
+
     def _call(self, method: str, path: str, body: dict | None = None,
-              timeout: float | None = None) -> dict | list:
+              timeout: float | None = None, tell_unsent: bool = False) -> dict | list:
+        """`tell_unsent`: no answer says "unsent" too when it surely never got the request."""
+        silent = {"error": f"{self.name} isn't answering"}
+        unsent = {**silent, "unsent": True} if tell_unsent else silent
+        if (base := self._base()) is None:
+            return unsent
         data = json.dumps(body or {}).encode() if method == "POST" else None
-        req = urllib.request.Request(self.url + path, data=data, method=method,
+        req = urllib.request.Request(base + path, data=data, method=method,
                                      headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
@@ -64,8 +76,12 @@ class RobotLink:
             except ValueError:
                 answer = {}
             return {"error": answer.get("result") or f"{self.name} answered {e.code}"}
-        except Exception:  # refused, timed out, cut short (IncompleteRead), not JSON
-            return {"error": f"{self.name} isn't answering"}
+        except urllib.error.URLError:  # no connection, so it never got the request
+            self._lost(base)
+            return unsent
+        except Exception:  # timed out, cut short (IncompleteRead), not JSON
+            self._lost(base)
+            return silent
 
     def state(self) -> dict:
         st = self._call("GET", "/appy/state")
@@ -93,6 +109,10 @@ class RobotLink:
 
     def stop(self) -> dict:
         return self._call("POST", "/appy/stop", timeout=1.5)
+
+    def load(self, put_in: list[str], took_out: list[str]) -> dict:
+        """Fifi's: what went in her and came out (robots/fifi.py)."""
+        return self._call("POST", "/appy/load", {"in": put_in, "out": took_out}, tell_unsent=True)
 
     def presence(self, body: dict) -> dict:
         return self._call("POST", "/appy/presence", body, timeout=1.0)

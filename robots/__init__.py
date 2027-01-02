@@ -2,7 +2,8 @@
 
 - `link.py`: the HTTP link to a robot's /appy API, and the event pump.
 - `dummy.py`: waking Dummy up (power, app, Live) and putting him to bed.
-- `fifi.py`: fifi, offline until her head serves the same API (FIFI_URL).
+- `fifi.py`: fifi, offline until FIFI_URL is set; `fifi_lines.py`: what he put in her, said in focus;
+  `fifi_watch.py`: how she is, for the board and the model; `fifi_battery.py`: her battery's rules.
 - `router.py`: what happens to a heard line before the model (stop, focus names, two ears).
 - `intents.py`: clear requests about Dummy, for tools.forced_call.
 - `refusals.py`: what Appy says when a robot can't do a line that named him (focus).
@@ -20,11 +21,15 @@ import re
 import threading
 import time
 from collections import Counter, deque
+from pathlib import Path
 from typing import Callable
 
 from names import ROBOT
 from robots.dummy import BUSY as DUMMY_BUSY, Dummy
-from robots.fifi import Fifi
+from robots.fifi import NO_ANSWER, OFFLINE, UNSURE, Fifi, carried
+from robots.fifi_battery import Battery
+from robots.fifi_lines import load_line, load_problem, maybe_load
+from robots.fifi_watch import FifiWatch
 from robots.intents import is_cheer, robot_request, said_to_dummy, says_parked
 from robots.link import TIMEOUT_S, EventPump
 from robots.refusals import sentence as refusal
@@ -32,6 +37,7 @@ from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, HINT, Banter
 from robots.tone import ABOUT, PRAISE, TEASE
 from robots.router import Route, Router, names_robot, stop_target
 
+FIFI_BATTERY = Path.home() / ".local/share/appy/fifi_battery.json"  # her last reading, and what was said of it
 QUICK_ANSWER_S = 2.5  # a wake-up or bedtime that fails at once is answered in the tool result
 UNCLAIMED_S = 30.0  # a "done" that beat its job's registration waits this long to be claimed
 # focus: a robot's line that waited longer than this in the turn queue (behind a turn of Appy's) is old,
@@ -101,6 +107,29 @@ def _schema(name: str, description: str, properties: dict, required: list[str]) 
     return {"type": "function", "function": {
         "name": name, "description": description,
         "parameters": {"type": "object", "properties": properties, "required": required}}}
+
+
+STATUS_SCHEMA = _schema("robot_status", (
+    "Is Dummy or Fifi on and busy, and what is he holding or is she carrying? Fifi's battery too. "
+    "Call it every time you're asked: earlier answers are out of date."),
+    {"robot": {"type": "string", "enum": ["dummy", "fifi"]}}, ["robot"])
+LOAD_SCHEMA = _schema("fifi_load", (
+    "The list of what Fifi carries (the small desk robot). Tudor telling you he put something in her "
+    "or took something out IS the request to note it: call this straight away, every time, before you "
+    "answer. 'I put my water in Fifi' -> put_in ['water']; 'took the cola out of Fifi' -> took_out "
+    "['cola']. Without the call her list is wrong. Not for what he only plans, and never for parts he "
+    "builds into her (a battery, a motor, wheels). It doesn't move her. One short name per thing, in "
+    "his words, without 'my' or 'the'. Then confirm in one short line, and say so if something wasn't "
+    "in her or she's full. Asked what's in her: robot_status, not this."),
+    {"put_in": {"type": "array", "items": {"type": "string"}, "description": "What he put in her."},
+     "took_out": {"type": "array", "items": {"type": "string"}, "description": (
+         "What he took out of her. ['everything'] only when he says he emptied her.")}}, [])
+
+
+def _names(things) -> list[str]:
+    """A tool's list of names, tidied: a lone string is one name."""
+    things = [things] if isinstance(things, str) else things if isinstance(things, list) else []
+    return [t.strip() for t in things if isinstance(t, str) and t.strip()]
 
 
 def _num(v, default: float = 0.0) -> float:
@@ -179,8 +208,9 @@ class Robots:
     def __init__(self, dummy: Dummy | None, fifi: Fifi, mode: Callable[[], str],
                  queue_turn: Callable[[str], None], put_heard: Callable[[str], None] | None = None,
                  clock: Callable[[], float] = time.monotonic, run=None, chatty: bool | str = False,
-                 classify: Callable[[str, str], str | None] | None = None):
+                 classify: Callable[[str, str], str | None] | None = None, fifi_battery: Path | None = None):
         self.dummy, self.fifi = dummy, fifi
+        self.fifi_watch = FifiWatch(fifi, Battery(fifi_battery)) if fifi.online else None
         # APPY_ROBOTS_CHATTY, or Tudor asking (robot_chatty): shorter gaps for testing, the same rules
         self.chatty_level = "test" if chatty is True else chatty or "off"
         self.report_gap = REPORT_GAPS[self.chatty_level]
@@ -233,7 +263,7 @@ class Robots:
 
     @classmethod
     def build(cls, power_strip, mode, queue_turn, put_heard=None, env=os.environ,
-              classify=None) -> "Robots":
+              classify=None, fifi_battery: Path | None = FIFI_BATTERY) -> "Robots":
         dummy = Dummy.from_env(power_strip, env)
         fifi = Fifi.from_env(env)
         print(f"[robots] Dummy {'at ' + dummy.link.url if dummy else 'off'}; "
@@ -248,7 +278,8 @@ class Robots:
         elif level == "max":
             print(f"[robots] chatty test mode on at max ({CHATTY_ENV}=max): no gaps; the safety rules "
                   f"are unchanged")
-        return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=level, classify=classify)
+        return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=level, classify=classify,
+                   fifi_battery=fifi_battery)
 
     @property
     def chatty(self) -> bool:
@@ -272,9 +303,13 @@ class Robots:
             self.pump.start()
             threading.Thread(target=self._heartbeat, daemon=True, name="dummy-presence").start()
             threading.Thread(target=self._spar_loop, daemon=True, name="dummy-spar").start()
+        if self.fifi_watch:
+            self.fifi_watch.start()
 
     def close(self) -> None:
         self._stop_beat.set()
+        if self.fifi_watch:
+            self.fifi_watch.stop()
         if self.pump:
             self.pump.stop()
 
@@ -594,6 +629,8 @@ class Robots:
         robot = self.dummy if route.robot == "dummy" else self.fifi
         if robot is None:
             return
+        if robot is self.fifi and not self.fifi.takes_orders:
+            return self._for_fifi(route)
         said_at = heard_at if began is None else began
         if said_at is not None and self._stopped_since(route.robot, said_at):
             print(f"[robots] not sent to {robot.name}, said before the stop: {text!r}")
@@ -625,6 +662,28 @@ class Robots:
         line = refusal(robot.name, r)
         if line and self.clock() - self.refusals.get(line, -REFUSAL_GAP_S) >= REFUSAL_GAP_S:
             return line
+
+    def _for_fifi(self, route: Route) -> str | None:
+        """Focus: a line for Fifi while she takes no orders. What he put in or took out is noted
+        (a stop or a wait doesn't matter: it moves nothing), the rest she can't do yet."""
+        if load := load_line(route.line):
+            line = load_problem(self._load_fifi(*load))
+        elif route.follow_up or all(ROBOT["fifi"].fullmatch(w) for w in re.findall(r"\w+", route.line)):
+            return None
+        elif not self.fifi.online:
+            line = refusal(self.fifi.name, {"error": OFFLINE})
+        elif maybe_load(route.line):
+            line = "I didn't get that, so nothing is noted for Fifi."
+        else:
+            line = "Fifi doesn't take orders by voice yet."
+        if line and self.clock() - self.refusals.get(line, -REFUSAL_GAP_S) >= REFUSAL_GAP_S:
+            return line
+        return None
+
+    def _load_fifi(self, put_in: list[str], took_out: list[str]) -> dict:
+        r = self.fifi.load(put_in, took_out)
+        print(f"[robots] fifi <- in {put_in}, out {took_out}: {r.get('error') or ('ok' if r.get('ok') else r)}")
+        return r
 
     def refusal_said(self, line: str) -> None:
         """main is saying what to_robot returned: not again for REFUSAL_GAP_S."""
@@ -844,17 +903,18 @@ class Robots:
                          "Only with on=false, and only if Tudor himself just said Dummy is parked "
                          "or limp: cuts his power even with his app closed. Never on your own guess.")}},
                     ["on"]),
-                _schema("robot_status", (
-                    "Is Dummy (or fifi) on, awake, busy, holding something? Call it every time you're "
-                    "asked: earlier answers are out of date."),
-                    {"robot": {"type": "string", "enum": ["dummy", "fifi"]}}, ["robot"]),
+                STATUS_SCHEMA,
                 _schema("robot_chatty", (
                     "Chatty test mode, for debugging you and Dummy together: 'max' (no gaps: you "
                     "spar with him on every turn and answer every reaction of his), 'test' (short "
                     "gaps) or 'off' (normal). Only when Tudor asks to change it."),
                     {"level": {"type": "string", "enum": list(CHATTY_LEVELS)}}, ["level"]),
             ]
+        elif self.fifi.online:
+            out.append(STATUS_SCHEMA)
         if self.fifi.online:
+            out.append(LOAD_SCHEMA)
+        if self.fifi.online and self.fifi.takes_orders:
             out.append(_schema("fifi", (
                 "Pass on to fifi (the small desk robot) what Tudor wants: 'bring it to desk 2', "
                 "'come to desk 1', 'go home'. Only when Tudor asks."),
@@ -994,8 +1054,7 @@ class Robots:
     def tool_robot_status(self, robot: str = "dummy") -> str:
         robot = str(robot or "dummy").strip().lower()
         if robot == "fifi":
-            st = self.fifi.state()
-            return _json({"fifi": st.get("error") or st})
+            return _json({"fifi": self.fifi_watch.status() if self.fifi_watch else OFFLINE})
         if self.dummy is None:
             return _json({"error": "Dummy isn't set up."})
         st = self.dummy.state()
@@ -1021,6 +1080,26 @@ class Robots:
         if notes:
             out["note"] = " ".join(([out["note"]] if "note" in out else []) + notes)
         return _json({"dummy": out})
+
+    def tool_fifi_load(self, put_in=None, took_out=None) -> str:
+        put_in, took_out = _names(put_in), _names(took_out)
+        if not put_in and not took_out:
+            return _json({"error": "Nothing named: what did he put in or take out?"})
+        r = self._load_fifi(put_in, took_out)
+        if r.get("error") == UNSURE:
+            return _json({"error": "Lost Fifi halfway, so nobody knows whether this is noted. Tell Tudor to check "
+                                   "her screen before he says it again."})
+        if "error" in r:
+            return _json({"error": "Fifi is off or out of reach, so this is NOT noted. Tell Tudor."
+                          if r["error"] == NO_ANSWER else r["error"]})
+        out = {"ok": bool(r.get("ok")), "carrying": carried(r)}
+        if r.get("not_found"):
+            out["not_in_her"] = r["not_found"]
+        if r.get("no_room"):
+            out["no_room_for"] = r["no_room"]
+        if not out["ok"] and len(out) == 2:
+            out["note"] = "Not all of it was noted: compare with what she's carrying."
+        return _json(out)
 
     def tool_fifi(self, say: str) -> str:
         if self.mode() == "focus":

@@ -2,6 +2,12 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.9.0
+- You know Fifi, the small desk robot, once her address is set (`FIFI_URL`). Tudor tells you what he put in her or took out, also "I took everything out", and you note it on her list. If the WiFi drops halfway and nobody can know whether it was noted, you say so.
+- Asked how she is, you look: standing or driving, what she carries, her battery.
+- You say it by yourself when her battery is low, and see when she's charging. How full she is can't be read while she charges.
+- Her card on the lab board is live, also with the workstation off. You can't send her anywhere yet: orders, routes and talking with her come later.
+
 ## jv4.8.9
 - While you talk, only stop words count: "stop", "wait", "hold up", "shut up", "never mind" and the like, and a stop for the robots. Anything else Tudor says over you is ignored, so he says it again once you're quiet. Your own voice passed for his too often, and then you answered yourself, over and over.
 
