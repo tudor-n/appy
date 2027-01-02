@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -39,6 +40,7 @@ def drives(state: dict) -> bool:
 class Battery:
     def __init__(self, path: Path | None, wall: Callable[[], float] = time.time):
         self._path, self._wall = Path(path) if path else None, wall
+        self._lock = threading.RLock()     # the watch, the news and a turn all use it
         self.pct: int | None = None        # right now; None: not known, or she's gone
         self.charging = False
         self.charged = False               # she came back fuller than she went, and hasn't driven since
@@ -54,6 +56,13 @@ class Battery:
 
     def take(self, state: dict | None) -> None:
         """Her /appy/state, or None: she's gone."""
+        with self._lock:
+            self._take(state)
+
+    def now(self) -> float:
+        return self._wall()
+
+    def _take(self, state: dict | None) -> None:
         now = self._wall()
         if state is None:
             self.pct, self._here, self._driving, self.charging = None, False, False, False
@@ -96,6 +105,10 @@ class Battery:
     def due(self, here: bool, banter: bool, desk_since: float | None) -> str | None:
         """Which line is due: "very_low" (in focus too), "low", "was_low" (she was low when she was
         switched off; `desk_since`: since when he's been at the desk, epoch s), or None."""
+        with self._lock:
+            return self._due(here, banter, desk_since)
+
+    def _due(self, here: bool, banter: bool, desk_since: float | None) -> str | None:
         if not here or self.charging or self._driving:
             return None
         if self._here:
@@ -111,8 +124,9 @@ class Battery:
         return None
 
     def told(self, step: str) -> None:
-        self._told.add(step)
-        self._save()
+        with self._lock:
+            self._told.add(step)
+            self._save()
 
     def _load(self) -> None:
         try:

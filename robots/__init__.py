@@ -2,7 +2,8 @@
 
 - `link.py`: the HTTP link to a robot's /appy API, and the event pump.
 - `dummy.py`: waking Dummy up (power, app, Live) and putting him to bed.
-- `fifi.py`: fifi, offline until FIFI_URL is set; `fifi_lines.py`: what he put in her, said in focus.
+- `fifi.py`: fifi, offline until FIFI_URL is set; `fifi_lines.py`: what he put in her, said in focus;
+  `fifi_watch.py`: how she is, for the board and the model; `fifi_battery.py`: her battery's rules.
 - `router.py`: what happens to a heard line before the model (stop, focus names, two ears).
 - `intents.py`: clear requests about Dummy, for tools.forced_call.
 - `refusals.py`: what Appy says when a robot can't do a line that named him (focus).
@@ -20,12 +21,15 @@ import re
 import threading
 import time
 from collections import Counter, deque
+from pathlib import Path
 from typing import Callable
 
 from names import ROBOT
 from robots.dummy import BUSY as DUMMY_BUSY, Dummy
 from robots.fifi import NO_ANSWER, OFFLINE, Fifi, carried
+from robots.fifi_battery import Battery
 from robots.fifi_lines import load_line, load_problem
+from robots.fifi_watch import FifiWatch
 from robots.intents import is_cheer, robot_request, said_to_dummy, says_parked
 from robots.link import TIMEOUT_S, EventPump
 from robots.refusals import sentence as refusal
@@ -33,6 +37,7 @@ from robots.banter import CHATTY_OWN_GAP_S, CHATTY_TEASE_GAP_S, HINT, Banter
 from robots.tone import ABOUT, PRAISE, TEASE
 from robots.router import Route, Router, names_robot, stop_target
 
+FIFI_BATTERY = Path.home() / ".local/share/appy/fifi_battery.json"  # her last reading, and what was said of it
 QUICK_ANSWER_S = 2.5  # a wake-up or bedtime that fails at once is answered in the tool result
 UNCLAIMED_S = 30.0  # a "done" that beat its job's registration waits this long to be claimed
 # focus: a robot's line that waited longer than this in the turn queue (behind a turn of Appy's) is old,
@@ -200,8 +205,9 @@ class Robots:
     def __init__(self, dummy: Dummy | None, fifi: Fifi, mode: Callable[[], str],
                  queue_turn: Callable[[str], None], put_heard: Callable[[str], None] | None = None,
                  clock: Callable[[], float] = time.monotonic, run=None, chatty: bool | str = False,
-                 classify: Callable[[str, str], str | None] | None = None):
+                 classify: Callable[[str, str], str | None] | None = None, fifi_battery: Path | None = None):
         self.dummy, self.fifi = dummy, fifi
+        self.fifi_watch = FifiWatch(fifi, Battery(fifi_battery)) if fifi.online else None
         # APPY_ROBOTS_CHATTY, or Tudor asking (robot_chatty): shorter gaps for testing, the same rules
         self.chatty_level = "test" if chatty is True else chatty or "off"
         self.report_gap = REPORT_GAPS[self.chatty_level]
@@ -254,7 +260,7 @@ class Robots:
 
     @classmethod
     def build(cls, power_strip, mode, queue_turn, put_heard=None, env=os.environ,
-              classify=None) -> "Robots":
+              classify=None, fifi_battery: Path | None = FIFI_BATTERY) -> "Robots":
         dummy = Dummy.from_env(power_strip, env)
         fifi = Fifi.from_env(env)
         print(f"[robots] Dummy {'at ' + dummy.link.url if dummy else 'off'}; "
@@ -269,7 +275,8 @@ class Robots:
         elif level == "max":
             print(f"[robots] chatty test mode on at max ({CHATTY_ENV}=max): no gaps; the safety rules "
                   f"are unchanged")
-        return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=level, classify=classify)
+        return cls(dummy, fifi, mode, queue_turn, put_heard, chatty=level, classify=classify,
+                   fifi_battery=fifi_battery)
 
     @property
     def chatty(self) -> bool:
@@ -293,9 +300,13 @@ class Robots:
             self.pump.start()
             threading.Thread(target=self._heartbeat, daemon=True, name="dummy-presence").start()
             threading.Thread(target=self._spar_loop, daemon=True, name="dummy-spar").start()
+        if self.fifi_watch:
+            self.fifi_watch.start()
 
     def close(self) -> None:
         self._stop_beat.set()
+        if self.fifi_watch:
+            self.fifi_watch.stop()
         if self.pump:
             self.pump.stop()
 
@@ -1038,8 +1049,7 @@ class Robots:
     def tool_robot_status(self, robot: str = "dummy") -> str:
         robot = str(robot or "dummy").strip().lower()
         if robot == "fifi":
-            st = self.fifi.state()
-            return _json({"fifi": st.get("error") or st})
+            return _json({"fifi": self.fifi_watch.status() if self.fifi_watch else OFFLINE})
         if self.dummy is None:
             return _json({"error": "Dummy isn't set up."})
         st = self.dummy.state()

@@ -1,0 +1,218 @@
+"""How Fifi is, for the board and the model (robots/fifi_watch.py, Robots.tool_robot_status)."""
+import json
+import time
+import unittest
+from datetime import datetime
+from types import SimpleNamespace
+
+import lab_hub
+from robots import Robots
+from robots.fifi import OFFLINE, Fifi
+from robots.fifi_battery import Battery
+from robots.fifi_watch import FifiWatch, when
+from tests.test_fifi_load import FifiCase
+from tests.test_lab_hub import BuildTests, FakeTablet
+
+NOON = datetime(2027, 1, 2, 12, 0).timestamp()
+OFF = {"up": False, "doing": None, "battery_pct": None, "charging": False, "docked": None,
+       "carrying": None, "last_said": None}
+
+
+def no_answer(path, body):
+    raise ConnectionError("off")
+
+
+class WatchCase(FifiCase):
+    def setUp(self):
+        super().setUp()
+        self.wall = NOON
+        self.battery = Battery(None, wall=lambda: self.wall)
+        self.watch = FifiWatch(self.fifi, self.battery)
+        self.r = self.robots()
+        self.r.fifi_watch = self.watch
+
+    def poll(self, times=1, every=15.0):
+        for _ in range(times):
+            self.wall += every
+            self.watch.poll()
+
+    def off(self, off=True):
+        self.robot.answers["/appy/state"] = no_answer if off else (lambda path, body: self.robot._state())
+
+    def charge(self, to=60):
+        self.robot.battery = 50
+        self.poll(10)
+        self.robot.battery = to
+        self.poll()
+
+    def status(self):
+        return json.loads(self.r.tool_robot_status("fifi"))["fifi"]
+
+
+class CardTests(WatchCase):
+    def test_card(self):
+        self.robot.put("Cola")
+        self.robot.put("Tool")
+        self.poll()
+        self.assertEqual(self.watch.card(), {
+            "up": True, "doing": "standing", "battery_pct": 82, "charging": False, "docked": None,
+            "carrying": ["Cola", "Tool"], "last_said": None})
+
+    def test_driving(self):
+        self.robot.moving = True
+        self.poll()
+        self.assertEqual(self.watch.card()["doing"], "driving")
+
+    def test_the_percent_isnt_shown_while_charging(self):
+        self.charge()
+        card = self.watch.card()
+        self.assertEqual((card["charging"], card["battery_pct"], card["doing"]), (True, None, "standing"))
+
+    def test_without_her_body(self):
+        self.robot.arm = "lost"
+        self.poll()
+        card = self.watch.card()
+        self.assertEqual((card["up"], card["doing"], card["battery_pct"]), (True, None, None))
+
+    def test_one_miss_isnt_off(self):
+        self.robot.put("Cola")
+        self.poll()
+        before = self.watch.card()
+        self.off()
+        self.poll()
+        self.assertEqual(self.watch.card(), before)
+        self.poll()
+        self.assertEqual(self.watch.card(), OFF)
+        self.off(False)
+        self.poll()
+        self.assertEqual(self.watch.card(), before)
+
+    def test_nothing_known_yet_is_no_card(self):
+        self.assertRaises(RuntimeError, self.watch.card)
+        self.off()
+        self.poll()
+        self.assertRaises(RuntimeError, self.watch.card)
+        self.poll()
+        self.assertEqual(self.watch.card(), OFF)
+
+    def test_an_odd_state_doesnt_break_it(self):
+        self.robot.answers["/appy/state"] = lambda path, body: {"carrying": "x", "arm": 3, "battery_pct": "y"}
+        self.poll()
+        self.assertEqual(self.watch.card()["carrying"], [])
+        self.robot.answers["/appy/state"] = lambda path, body: ["not", "a", "state"]
+        self.poll(2)
+        self.assertEqual(self.watch.card(), OFF)
+
+    def test_the_thread_asks_at_once_and_stops(self):
+        watch = FifiWatch(self.fifi, self.battery, every_s=60)
+        watch.start()
+        self.addCleanup(watch.stop)
+        for _ in range(100):
+            if watch.up is not None:
+                break
+            time.sleep(0.02)
+        self.assertTrue(watch.up)
+
+
+class StatusTests(WatchCase):
+    def test_it_is_asked_now(self):
+        self.poll()
+        self.robot.put("Cola")
+        asked = len(self.robot.sent("/appy/state"))
+        self.assertEqual(self.status(), {"on": True, "doing": "standing", "carrying": ["Cola"], "battery": "82 %"})
+        self.assertEqual(len(self.robot.sent("/appy/state")), asked + 1)
+
+    def test_battery_words(self):
+        self.robot.battery = 0
+        self.assertEqual(self.status()["battery"], "0 %, too empty to drive")
+        self.robot.battery = None
+        self.assertEqual(self.status()["battery"], "not known right now")
+
+    def test_charging(self):
+        self.charge()
+        self.assertEqual(self.status()["battery"], "she's charging (how full she is can't be read until she's unplugged)")
+
+    def test_charged_while_off(self):
+        self.robot.battery = 20
+        self.poll()
+        self.off()
+        self.poll(2)
+        self.off(False)
+        self.robot.battery = 85
+        self.wall += 7200
+        self.assertEqual(self.status()["battery"], "85 %, she has been charged")
+
+    def test_her_body_isnt_answering(self):
+        self.robot.arm = "lost"
+        got = self.status()
+        self.assertEqual(got["note"], "Her display answers, but her body doesn't: she can't move.")
+        self.assertNotIn("doing", got)
+
+    def test_off(self):
+        self.robot.battery = 18
+        self.wall = datetime(2027, 1, 1, 22, 40).timestamp() - 15
+        self.poll()
+        self.off()
+        self.wall = NOON
+        self.assertEqual(self.status(), {"on": False, "note": "She's off or out of reach.",
+                                         "battery_last_seen": "18 %, yesterday 22:40"})
+
+    def test_off_after_charging(self):
+        self.charge()
+        self.off()
+        self.assertTrue(self.status()["battery_last_seen"].startswith("on the charger, today 12:"))
+
+    def test_off_and_never_seen(self):
+        self.off()
+        self.assertEqual(self.status(), {"on": False, "note": "She's off or out of reach."})
+
+    def test_not_set_up(self):
+        r = self.robots(fifi=Fifi(None))
+        self.assertIsNone(r.fifi_watch)
+        self.assertEqual(json.loads(r.tool_robot_status("fifi")), {"fifi": OFFLINE})
+
+    def test_when(self):
+        for at, want in ((datetime(2027, 1, 2, 9, 5), "today 09:05"), (datetime(2027, 1, 1, 22, 40), "yesterday 22:40"),
+                         (datetime(2026, 12, 31, 22, 40), "31 Dec 22:40")):
+            self.assertEqual(when(at.timestamp(), NOON), want)
+
+
+class WiringTests(WatchCase):
+    def test_a_stop_goes_to_her(self):
+        for targets in (["fifi"], ["all"]):
+            self.r.stop(targets)
+        self.assertEqual(len(self.robot.sent("/appy/stop")), 2)
+
+    def test_build(self):
+        r = Robots.build(None, lambda: "banter", lambda t: None,
+                         env={"DUMMY_URL": "", "FIFI_URL": self.robot.url}, fifi_battery=None)
+        self.assertIsInstance(r.fifi_watch, FifiWatch)
+        r.start()
+        self.addCleanup(r.close)
+        for _ in range(100):
+            if r.fifi_watch.up:
+                break
+            time.sleep(0.02)
+        self.assertTrue(r.fifi_watch.up)
+
+    def hub(self, robots):
+        h = lab_hub.build({}, version="jv", tablet=FakeTablet(), robots=robots, parse=BuildTests.parse)
+        h.refresh(force=True)
+        return h.snapshot()["cards"]
+
+    def test_the_board_gets_her_card_and_she_isnt_asked_again(self):
+        self.poll()
+        asked = len(self.robot.requests)
+        self.assertEqual(self.hub(self.r)["fifi"], self.watch.card())
+        self.assertEqual(len(self.robot.requests), asked)
+
+    def test_no_card_when_she_isnt_set_up(self):
+        for robots in (None, self.robots(fifi=Fifi(None)), SimpleNamespace(dummy=None)):
+            self.assertNotIn("fifi", self.hub(robots))
+
+    def test_no_card_before_her_first_answer(self):
+        self.assertIsNone(self.hub(self.r).get("fifi"))
+
+
+if __name__ == "__main__":
+    unittest.main()

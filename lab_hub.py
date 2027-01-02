@@ -797,6 +797,8 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
             dummy_state.nudge()  # a minute-old state is asked for again, off this thread
         return dummy_card(up, dummy_link)
     sources["dummy"] = (dummy, 15.0)
+    if (fifi := getattr(robots, "fifi_watch", None)) is not None:
+        sources["fifi"] = (fifi.card, 5.0)  # what her watch last got: nothing is asked here
     store = getattr(tablet, "store", None)
     if store is not None:
         sources["drops"] = (lambda: drops_card(store.shown()), 5.0)

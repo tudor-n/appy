@@ -16,8 +16,9 @@ LOADS_APART_S = 1.0
 
 def carried(answer: dict) -> list[str]:
     """What's in her, from her state or her answer to a load: each thing's name, or its kind."""
-    return [str(t.get("name") or t.get("kind") or "something") for t in answer.get("carrying") or []
-            if isinstance(t, dict)]
+    things = answer.get("carrying")
+    return [str(t.get("name") or t.get("kind") or "something") for t in things
+            if isinstance(t, dict)] if isinstance(things, list) else []
 
 
 class Fifi:
