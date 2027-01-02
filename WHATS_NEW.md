@@ -2,6 +2,9 @@
 
 Newest first. One section per version, a few plain lines Appy can retell in his own words.
 
+## jv4.8.9
+- While you talk, only stop words count: "stop", "wait", "hold up", "shut up", "never mind" and the like, and a stop for the robots. Anything else Tudor says over you is ignored, so he says it again once you're quiet. Your own voice passed for his too often, and then you answered yourself, over and over.
+
 ## jv4.8.8
 - When your own voice stops you in the middle of a sentence, you know it was you and go on with it. Before, you heard your own "Sounds like" and answered it. You may still pause for a moment.
 

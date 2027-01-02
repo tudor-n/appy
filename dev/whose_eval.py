@@ -100,7 +100,7 @@ class EarOnTake(hearing.Ear):
         self.open_while = lambda: True
         self.on_over_him = lambda utterance: self.calls.append(self.now)
         self.running, self._deaf_until, self._utterance = True, 0.0, 0
-        self._starts, self._labels, self.queue = {}, {}, None
+        self._starts, self._labels, self._ends, self.queue = {}, {}, {}, None
         self.calls, self.sure_at, self.lines, self.spent = [], [], [], 0.0
         self._was_sure, self._ref_at = False, 0
         self._first = not take.voices  # else the detectors' answers are known

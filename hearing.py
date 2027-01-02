@@ -172,13 +172,15 @@ def over_cap(chunks: int, cap_s: float | None) -> bool:
 class Heard(str):
     """A transcript, plus when its own speech began (time.monotonic, None if unknown), its
     utterance number, and whose voice it was by the sound (whose.py): "tudor", or only "appy" or
-    "speakers" (a song), "appy?" if it can't tell but hears nobody else, None if unknown."""
+    "speakers" (a song), "appy?" if it can't tell but hears nobody else, None if unknown. `ended`: when
+    the last of its speech was."""
     whose: str | None = None
+    ended: float | None = None
 
     def __new__(cls, text: str, began: float | None = None, utterance: int | None = None,
-                whose: str | None = None):
+                whose: str | None = None, ended: float | None = None):
         heard = super().__new__(cls, text)
-        heard.began, heard.utterance, heard.whose = began, utterance, whose
+        heard.began, heard.utterance, heard.whose, heard.ended = began, utterance, whose, ended
         return heard
 
 
@@ -203,6 +205,7 @@ class Ear:
     _gate = threading.Lock()  # pause, resume and an open turn's shutting
     whose = None  # whose.Whose: tells Tudor's voice from what the speakers play (main sets it)
     _told_over = None  # the last utterance it was called for
+    _voice_at = None  # monotonic time of the last chunk with speech in it
     _in_his_turn = False  # this utterance began in a turn of Appy's
 
     _projects: list[str] | tuple = ()  # set_projects
@@ -228,6 +231,7 @@ class Ear:
         self.queue = queue.Queue()
         self._starts: dict[int, float] = {}  # utterance -> began
         self._labels: dict[int, str | None] = {}  # utterance -> Heard.whose
+        self._ends: dict[int, float | None] = {}  # utterance -> Heard.ended
         # Bumped at each speech start, so a slow transcription of an earlier utterance
         # can tell that the user has started talking again
         self._utterance = 0
@@ -371,6 +375,8 @@ class Ear:
         """Whose the utterance that just ended was, for its Heard."""
         for old in [u for u in list(self._labels) if u < self._utterance - 20]:
             self._labels.pop(old, None)  # ones never transcribed
+            self._ends.pop(old, None)
+        self._ends[self._utterance] = self._voice_at
         talking = self._in_his_turn or self.left_open
         label = self._labels[self._utterance] = self._ask_whose("label", talking)
         if talking and label in (None, "appy?") and (why := getattr(self.whose, "why", None)):
@@ -439,6 +445,7 @@ class Ear:
 
                 seen = self._sees_tudor()
                 if speech_prob > 0.45 or seen:
+                    self._voice_at = self._heard_at
                     if not self.speaking:
                         speech_chunks += 3 if seen else 1  # `seen` is over several chunks already
                         if speech_chunks >= 3:  # ~96ms sustained speech
@@ -541,8 +548,9 @@ class Ear:
                 print(f"[hearing] that's {ASR_FAILS} in a row: not hearing until one works", flush=True)
         began = getattr(self, "_starts", {}).pop(utterance, None)
         whose = getattr(self, "_labels", {}).pop(utterance, None)
+        ended = getattr(self, "_ends", {}).pop(utterance, None)
         if text is not None:
-            self.queue.put(Heard(text, began, utterance, whose))
+            self.queue.put(Heard(text, began, utterance, whose, ended))
             return
         self._nothing(utterance)
         # Only reset the UI if nobody has started speaking since this utterance;

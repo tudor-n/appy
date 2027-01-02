@@ -347,7 +347,15 @@ that a line with no sign of anybody else in it is his while he talks (the log sa
 and `[whose] not sure` gives the numbers). Say it again if it was you. A "stop" among his words still
 goes out, whatever it sounds like.
 
-Talk over him and he falls silent (`talked_over.py`), once the ear is sure it's you:
+**While he talks, only stop words count** (`APPY_TALK_OVER=stop`, the default): "stop", "wait", "hold
+up", "shut up", "never mind" and the like, also within a longer line. He falls silent once the word has
+been understood: usually about a second later, two or three when his own voice leaves no gap after it.
+Anything else said over him is thrown away (the log says `over me, and no stop word`), so say it once
+he's quiet; an answer that only runs into the end of his voice still counts. His own voice passed for
+yours too often, and then he answered himself, over and over. The robots' stops work as always.
+
+With `APPY_TALK_OVER=all` you can talk over him with anything, and he falls silent (`talked_over.py`)
+once the ear is sure it's you:
 
 - something for him: the rest of his reply is dropped, and he answers that instead. He knows how far he
   got, and a reminder or printer news he hadn't got out yet comes again;

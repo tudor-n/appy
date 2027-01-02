@@ -201,18 +201,20 @@ def listen_for_him(show, end, begun, seconds: float) -> threading.Timer:
     return timer
 
 
-def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
+def sort_heard(spoken: str, own_words: Said, heard_now, only_stop: bool = False) -> str | None:
     """A line from Appy's mic, the moment it's heard: what to queue, or None if it was only his own
     voice, by the sound (Heard.whose, also for a song) or by the words. A stop for the robots goes out
     here (`heard_now`, Robots.heard_now), and is never taken for his voice; one said among his words is
     all that's queued of the line. A line that begins with his words is queued without them. An error
     here never ends the ear's thread: the line is queued as it was heard. While he talks, a line with
-    nobody else in it by the sound ("appy?") is his too, unless it's a hush: one too many does no harm."""
+    nobody else in it by the sound ("appy?") is his too, unless it's a hush: one too many does no harm.
+    `only_stop`: of a line begun while he talks, only a hush is queued, whoever it sounds like, or what
+    Tudor says after his last words."""
     before, own_words.before = own_words.before, ""
     try:
         if heard_now(spoken, "voice"):
             return spoken
-        began = getattr(spoken, "began", None)
+        began, ended = getattr(spoken, "began", None), getattr(spoken, "ended", None)
         said = own_words.near(began, spoken)
         if stop := stop_in(spoken, said, stop_target):
             stop = Heard(stop, began, getattr(spoken, "utterance", None), getattr(spoken, "whose", None))
@@ -230,7 +232,17 @@ def sort_heard(spoken: str, own_words: Said, heard_now) -> str | None:
             return None
         if (rest := without_his(spoken, said)) != spoken:
             print(f"[hearing] it began with me: {spoken!r}", flush=True)
-            return Heard(rest, began, getattr(spoken, "utterance", None), voice)
+            spoken = Heard(rest, began, getattr(spoken, "utterance", None), voice)
+            # Tudor's answer, in one line with the end of his voice: it went on well after he was done
+            after_him = voice == "tudor" and ended is not None and not own_words.near(ended)
+            if after_him or not (only_stop and own_words.talking(began)):
+                return spoken
+        if only_stop and own_words.talking(began):
+            if hush := talked_over_pkg.hush_in(spoken, lambda part: own_voice(part, said)):
+                return Heard(hush, began, getattr(spoken, "utterance", None), voice)
+            print("[hearing] over me, and no stop word: dropped", flush=True)
+            own_words.before = spoken
+            return None
         if said and voice == "appy?" and not talked_over_pkg.is_hush(spoken):
             print("[hearing] nobody else in that, so it was me", flush=True)
             own_words.before = spoken
@@ -611,6 +623,9 @@ def main():
 
     # Talked over, he falls silent (talked_over.py); APPY_FALL_SILENT=0: he finishes first
     fall_silent = os.getenv("APPY_FALL_SILENT", "1").strip() != "0"
+    # Over him only stop words count, as his own voice passes for Tudor's too often; APPY_TALK_OVER=all:
+    # anything Tudor says does
+    only_stop = fall_silent and os.getenv("APPY_TALK_OVER", "stop").strip().lower() != "all"
     speaker = Speaker(on_audio=on_audio, on_text=own_words.add, on_part=own_words.part, quick=fall_silent)
     # A wake flips the UI to "listening"; if that speech is then discarded as noise,
     # re-send the real state so the mascot doesn't stay stuck listening.
@@ -738,10 +753,10 @@ def main():
     talked_over = talked_over_pkg.TalkedOver(
         speaker, lambda: ear.speaking, on_pause=on_paused, on_carry_on=status.carry_on,
         on_cut=status.cut_off, on_hushed=on_hushed, on_lost=over_him.settled,
-        on_taken_back=lambda utterances: take_back(turn_queue, utterances))
+        on_taken_back=lambda utterances: take_back(turn_queue, utterances), only_stop=only_stop)
     speaker.on_held = talked_over.tick
     ear.on_nothing = talked_over.nothing
-    if fall_silent:
+    if fall_silent and not only_stop:
         ear.on_over_him = talked_over.over_him
     robots.one_ear = ear.on_respeaker  # while it hears the room, Dummy's own mic can rest
     ear.start()
@@ -1107,7 +1122,7 @@ def main():
             if spoken:
                 # a stop for the robots goes out now, not behind a turn or the music filter
                 count = getattr(spoken, "utterance", None)
-                if (spoken := sort_heard(spoken, own_words, robots.heard_now)) is None:
+                if (spoken := sort_heard(spoken, own_words, robots.heard_now, only_stop)) is None:
                     if count == ear.utterance:  # nobody has started talking since
                         on_speech_discarded()
                     talked_over.nothing(count)

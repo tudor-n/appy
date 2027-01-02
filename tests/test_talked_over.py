@@ -110,7 +110,8 @@ class HushTests(unittest.TestCase):
                      "That\u2019s enough, Appy.", "Alright, that's enough.", "Enough!", "Shut up.",
                      "Oh, shut up, Appy.", "Never mind.", "Nevermind.", "Appy, never mind.", "Stop talking.",
                      "Please stop talking now.", "No, no, stop.", "Wait.", "Wait, wait.", "Hold on a second.",
-                     "Hang on.", "Hush.", "Silence!", "Okay, stop it.", "Happy, stop.", "Everyone, stop!", "Freeze!"]:
+                     "Hang on.", "Hush.", "Silence!", "Okay, stop it.", "Happy, stop.", "Everyone, stop!", "Freeze!",
+                     "Hold up.", "Hold up, hold up, hold up."]:
             self.assertTrue(is_hush(line), line)
 
     def test_a_line_that_says_more_is_a_turn(self):
@@ -118,7 +119,7 @@ class HushTests(unittest.TestCase):
                      "Stop, what's the weather?", "Yes, stop.", "Yeah, stop it.", "Never mind the lamp.",
                      "Quiet the fan.", "Is that enough?", "Stop?", "Wait, what time is it?", "Don't stop.",
                      "That's enough light.", "Thank you.", "No.", "Skip it.", "Be quieter.", "Enough about Dummy.",
-                     "Stop the robot arm!", "Play Quiet by Lights."]:
+                     "Stop the robot arm!", "Play Quiet by Lights.", "Hold up the lamp."]:
             self.assertFalse(is_hush(line), line)
 
 
@@ -178,7 +179,7 @@ class Rig:
     """The real speaker, status and TalkedOver, wired as main.py wires them; the ear, the clock and
     the sound card are made up."""
 
-    def __init__(self, case, words="one two three four"):
+    def __init__(self, case, words="one two three four", **how):
         quietly(case)
         self.shown, self.lost, self.hushes, self.withdrawn = [], [], 0, []
         self.status = StatusTracker(self.shown.append)
@@ -190,7 +191,7 @@ class Rig:
         self.over = TalkedOver(self.speaker, lambda: self.talking, on_pause=self.paused,
                                on_carry_on=self.status.carry_on, on_cut=self.status.cut_off,
                                on_hushed=self.hushed, on_lost=self.lost.append,
-                               on_taken_back=self.withdrawn.extend, clock=lambda: self.now)
+                               on_taken_back=self.withdrawn.extend, clock=lambda: self.now, **how)
         self.speaker.on_held = self.over.tick
         self.words = words
 
@@ -321,6 +322,42 @@ class TalkedOverTests(unittest.TestCase):
         self.assertFalse(rig.end())
         self.assertEqual(rig.queued, ["x"])
         self.assertEqual(rig.shown, ["thinking", "speaking", "idle"])
+
+    def test_only_stop_words_and_one_ends_his_turn_with_no_pause_before_it(self):
+        rig = Rig(self, only_stop=True)
+        rig.over.turn_started()
+        rig.status.begin_turn(queued=False)
+        rig.status.set_phase("replying")
+        rig.over.speech(1)  # anything the ear hears: his own voice too
+        heard = []
+        rig.stream.when(rig.stream.total + 1500, lambda: (heard.append(rig.shown[-1]), rig.hear(1, HUSH, "Stop.")))
+        rig.speaker.speak(rig.words)
+        rig.status.set_phase("idle")
+        self.assertTrue(rig.end())
+        self.assertLess(rig.stream.total, 1800)
+        self.assertEqual((heard, rig.queued, rig.hushes), (["speaking"], [], 1))
+        self.assertEqual(rig.shown[-1], "idle")
+
+    def test_only_stop_words_and_any_other_line_waits_for_his_turn_to_end(self):
+        rig = Rig(self, only_stop=True)
+        rig.over.turn_started()
+        rig.over.speech(1)  # said while he was thinking
+        rig.speaker.speak(rig.words)
+        rig.hear(1, HIM, "Play some music.")
+        self.assertFalse(rig.end())
+        self.assertGreaterEqual(rig.stream.total, 4000)
+        self.assertEqual(rig.queued, ["Play some music."])
+
+    def test_only_stop_words_and_one_that_comes_once_hes_done_isnt_the_musics(self):
+        rig = Rig(self, only_stop=True)
+        rig.start()
+        rig.over.speech(1)
+        rig.end()
+        rig.hear(1, HUSH, "Stop.")
+        self.assertEqual((rig.queued, rig.hushes), ([], 1))
+        rig.over.speech(2)  # again, with him quiet: a turn like any other
+        rig.hear(2, HUSH, "Stop.")
+        self.assertEqual((rig.queued, rig.hushes), (["Stop."], 1))
 
     def test_no_word_from_the_ear_and_he_goes_on(self):
         rig = self.rig
@@ -741,9 +778,15 @@ class WiringTests(unittest.TestCase):
 
     def test_one_switch_turns_it_off(self):
         self.assertIn('fall_silent = os.getenv("APPY_FALL_SILENT", "1").strip() != "0"', self.src)
-        for line in ("        ear.on_over_him = ", "        agent.cut = "):
+        for line, switch in (("        ear.on_over_him = ", "if fall_silent and not only_stop:"),
+                             ("        agent.cut = ", "if fall_silent:")):
             before = self.src[:self.src.index(line)].rstrip().splitlines()[-1]
-            self.assertIn("if fall_silent:", before)
+            self.assertIn(switch, before)
+
+    def test_only_stop_words_unless_asked_for_all(self):
+        self.assertIn('only_stop = fall_silent and os.getenv("APPY_TALK_OVER", "stop").strip().lower() != "all"', self.src)
+        self.assertIn("sort_heard(spoken, own_words, robots.heard_now, only_stop)", self.src)
+        self.assertIn("only_stop=only_stop", self.src[self.src.index("talked_over = "):self.src.index("speaker.on_held")])
 
     def test_paused_the_music_stays_down(self):
         audio = self.src[self.src.index("def on_audio("):self.src.index("speaker = Speaker(")]

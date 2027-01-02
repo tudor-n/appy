@@ -710,7 +710,7 @@ class MicSwitchTests(unittest.TestCase):
 
         import numpy as np
         ear, self.sources = self.ear, sources or self.sources
-        ear.whose, ear.queue, ear._starts, ear._labels = whose, queue.Queue(), {}, {}
+        ear.whose, ear.queue, ear._starts, ear._labels, ear._ends = whose, queue.Queue(), {}, {}, {}
         ear.left_open = ear.stayed_open = left_open
         ear.open_while = lambda: True
         ear.on_over_him = lambda utterance: over.append(utterance)
@@ -730,9 +730,10 @@ class MicSwitchTests(unittest.TestCase):
                 mock.patch("hearing.threading.Thread", Now), mock.patch.dict("os.environ", {"MIC_CHANNEL": ""}):
             self.run_ear()
         self.assertIs(hearing_threading().Thread, real)
-        lines = []
+        lines, self.lines = [], []
         while not ear.queue.empty():
-            lines.append(ear.queue.get_nowait().whose)
+            self.lines.append(ear.queue.get_nowait())
+            lines.append(self.lines[-1].whose)
         return over, lines
 
     def test_the_detector_gets_both_channels_and_every_chunk(self):
@@ -760,6 +761,14 @@ class MicSwitchTests(unittest.TestCase):
         self.assertEqual(over, [1, 2])
         self.assertEqual(lines, ["tudor", "tudor"])
         self.assertEqual(whose.labels, [True, True])
+
+    def test_a_line_says_when_its_voice_ended(self):
+        # not when the silence after it was long enough
+        at = []
+        whose = FakeWhose()
+        whose.heard = lambda right, left, voice, when: at.append(when)
+        self.judged(whose, [0.9] * 8 + [0.1] * 8 + [0.9] * 5 + [0.1] * 8)
+        self.assertEqual([line.ended for line in self.lines], [at[7], at[20]])
 
     def test_nobody_is_told_when_he_isnt_talking(self):
         over, lines = self.judged(FakeWhose(sure_after=5), [0.9] * 8 + [0.1] * 8, left_open=False)
