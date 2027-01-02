@@ -51,6 +51,7 @@ class Battery:
         self._still_since: float | None = None
         self._lowest: int | None = None    # since she stands
         self._highest = 0                  # since she charges
+        self._carried_at = -math.inf
         self._saved_at = -math.inf
         self._load()
 
@@ -58,6 +59,11 @@ class Battery:
         """Her /appy/state, or None: she's gone."""
         with self._lock:
             self._take(state)
+
+    def carry_on_charging(self) -> None:
+        """The other Appy just saw her charging (the board's switch): her next % is the charger's."""
+        with self._lock:
+            self._carried_at = self._wall()
 
     def now(self) -> float:
         return self._wall()
@@ -78,7 +84,9 @@ class Battery:
         if self.pct is None:
             return
         before = self.last
-        if back and before and not self._driving:
+        if back and not self._driving and now - self._carried_at < SAME_CHARGE_S:
+            self.charging, self._highest = True, self.pct
+        elif back and before and not self._driving:
             if before["charging"] and now - before["at"] < SAME_CHARGE_S and self.pct > before["pct"] - CHARGE_DOWN:
                 self.charging, self._highest = True, before["pct"]
             elif self.pct >= before["pct"] + CHARGE_UP:

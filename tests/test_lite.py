@@ -87,7 +87,7 @@ class LiteCase(unittest.TestCase):
         self.strip_calls = []
         self.make()
 
-    def make(self, items=(), scripts=None, memory=True):
+    def make(self, items=(), scripts=None, memory=True, fifi=None):
         from memory_client import MemoryClient
         self.http = FakeHttp(items)
         self.client = FakeClient(scripts or [], responder=None if scripts else
@@ -102,7 +102,7 @@ class LiteCase(unittest.TestCase):
         self.lite = Lite(client=self.client, model="m", prompt="You are Appy.",
                          memory=MemoryClient(self.http, "x") if memory else None, printer=self.printer,
                          power_strip=strip, env={}, data=self.data, clock=lambda: self.t,
-                         now=lambda: datetime(2026, 12, 22, 14, 0), preheat=False)
+                         now=lambda: datetime(2026, 12, 22, 14, 0), preheat=False, fifi=fifi)
         self.said = []
         self.lite.ui.add_tap(lambda m: m.get("type") == "response" and self.said.append(m["text"]))
 
@@ -122,6 +122,59 @@ class LiteCase(unittest.TestCase):
 
     def type(self, text):
         self.lite.hub.feed.act({"type": "user_text", "text": text})
+
+
+class FifiCardTests(LiteCase):
+    """Fifi's card with the workstation off: the lite one asks her himself, and only looks."""
+
+    def setUp(self):
+        super().setUp()
+        from robots.fifi import Fifi
+        from robots.link import RobotLink
+        from tests.fake_fifi import FakeFifi
+        self.fifi = FakeFifi()
+        self.addCleanup(self.fifi.close)
+        self.make(fifi=Fifi(RobotLink("fifi", self.fifi.url)))
+
+    def card(self):
+        self.lite.fifi_watch.poll()
+        self.lite.hub.refresh(force=True)
+        return self.lite.hub.snapshot()["cards"].get("fifi")
+
+    def test_on_standby_she_isnt_asked(self):
+        self.assertIsNone(self.card())
+        self.assertEqual(self.fifi.requests, [])
+
+    def test_her_card(self):
+        self.role(True)
+        card = self.card()
+        self.assertEqual((card["up"], card["doing"], card["battery_pct"]), (True, "standing", 82))
+
+    def test_she_was_charging_as_the_workstation_went_off(self):
+        self.fifi.battery = 97
+        self.role(True, cards={"fifi": {"up": True, "charging": True, "battery_pct": None}})
+        self.assertEqual((self.card()["charging"], self.card()["battery_pct"]), (True, None))
+
+    def test_odd_cards_from_the_other_one(self):
+        for odd in (None, 3, "x", []):
+            self.role(False)
+            self.role(True, cards={"fifi": odd})
+        self.assertFalse(self.card()["charging"])
+
+    def test_he_only_looks(self):
+        self.fifi.battery = 5
+        self.role(True)
+        self.card()
+        self.run_for(10)
+        self.assertEqual(self.said, [])
+        self.assertNotIn("fifi", json.dumps([t["function"]["name"] for t in self.lite.agent.tools]))
+
+    def test_without_her_address(self):
+        self.make()
+        self.role(True)
+        self.assertIsNone(self.lite.fifi_watch)
+        self.lite.hub.refresh(force=True)
+        self.assertNotIn("fifi", self.lite.hub.snapshot()["cards"])
 
 
 class LabPollersTests(unittest.TestCase):

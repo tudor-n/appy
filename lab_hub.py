@@ -750,12 +750,13 @@ def strip_switch(led_strip, power_strip, name: str, on: bool) -> str | None:
 
 def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None, sessions=None,
           led_strip=None, power_strip=None, robots=None, hosts=None, models=None,
-          parse=None) -> LabHub | None:
+          parse=None, fifi_watch=None) -> LabHub | None:
     """The hub with a source for each part that's there, or None without the tablet (it's
     served by the tablet's server) or with APPY_LAB_HUB=0. `parse`: (led_on, outlet_on), the
     strip readers from presence/state.py (tests pass their own). `hosts`: the NAS and the Mac's
     pollers (lab_hosts.from_env), each card read from what its own thread last got. `models`: the
-    `model` card (bambu_model.from_env), read the same way. Dummy's
+    `model` card (bambu_model.from_env), read the same way. `fifi_watch`: her card's
+    (robots/fifi_watch.py), when there are no `robots` (the lite Appy). Dummy's
     wake-up (`robots`, it moves the arm) only with APPY_HUB_WAKE=1: off until Tudor decides the
     board may."""
     if tablet is None or env.get("APPY_LAB_HUB", "1").strip() == "0":
@@ -797,7 +798,7 @@ def build(env, *, version: str | None, tablet, printer=None, dj=None, desk=None,
             dummy_state.nudge()  # a minute-old state is asked for again, off this thread
         return dummy_card(up, dummy_link)
     sources["dummy"] = (dummy, 15.0)
-    if (fifi := getattr(robots, "fifi_watch", None)) is not None:
+    if (fifi := fifi_watch or getattr(robots, "fifi_watch", None)) is not None:
         sources["fifi"] = (fifi.card, 5.0)  # what her watch last got: nothing is asked here
     store = getattr(tablet, "store", None)
     if store is not None:

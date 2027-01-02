@@ -1,17 +1,20 @@
 """How Fifi is: one thread asks her display for /appy/state every 15 s and everything else reads
 what it brought (the board's card, her battery's rules, fifi_news.py), so her little web server,
 which answers one request at a time and also has the phone's Stop, gets no more than that.
+The lite Appy (lite.py) has one too, for the card only, that asks while the board is his (`active`).
 """
 from __future__ import annotations
 
 import threading
 import time
 from datetime import datetime, timedelta
+from typing import Callable
 
 from robots.fifi import Fifi, carried
 from robots.fifi_battery import Battery, drives
 
 EVERY_S = 15.0
+STANDBY_S = 1.0  # on standby: how soon it notices that the board is his
 MISSES = 2  # no answer this many times running: she's off. One is the WiFi
 
 
@@ -30,8 +33,9 @@ def _doing(state: dict) -> str | None:
 
 
 class FifiWatch:
-    def __init__(self, fifi: Fifi, battery: Battery, every_s: float = EVERY_S):
-        self.fifi, self.battery, self.every_s = fifi, battery, every_s
+    def __init__(self, fifi: Fifi, battery: Battery, every_s: float = EVERY_S,
+                 active: Callable[[], bool] = lambda: True):
+        self.fifi, self.battery, self.every_s, self.active = fifi, battery, every_s, active
         self.up: bool | None = None  # None: not known yet
         self._state: dict = {}
         self._missed = 0
@@ -50,11 +54,16 @@ class FifiWatch:
                 self.poll()
             except Exception as exc:
                 print(f"[fifi] watch: {type(exc).__name__}: {exc}")
-            self._stop.wait(self.every_s)
+            self._stop.wait(self.every_s if self.active() else STANDBY_S)
 
     def poll(self) -> None:
-        state = self.fifi.state()
-        if self._heard(state):
+        if not self.active():
+            with self._lock:
+                if self.up is not None:  # what she was isn't what she is by the time it's his again
+                    self.up, self._state, self._missed = None, {}, 0
+                    self.battery.take(None)
+            return
+        if self._heard(self.fifi.state()):
             return
         with self._lock:
             self._missed += 1

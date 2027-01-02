@@ -177,6 +177,60 @@ class StatusTests(WatchCase):
             self.assertEqual(when(at.timestamp(), NOON), want)
 
 
+class StandbyTests(WatchCase):
+    """The lite Appy's watch: it asks only while the board is his."""
+
+    def setUp(self):
+        super().setUp()
+        self.his = False
+        self.watch = FifiWatch(self.fifi, self.battery, active=lambda: self.his)
+
+    def test_on_standby_she_isnt_asked(self):
+        self.poll(3)
+        self.assertEqual(self.robot.requests, [])
+        self.his = True
+        self.poll()
+        self.assertEqual(self.watch.card()["battery_pct"], 82)
+
+    def test_what_was_before_standby_isnt_now(self):
+        self.his = True
+        self.poll()
+        self.his = False
+        self.poll()
+        self.assertRaises(RuntimeError, self.watch.card)
+        self.his = True
+        self.assertRaises(RuntimeError, self.watch.card)
+        self.off()
+        self.poll(2)
+        self.assertEqual(self.watch.card(), OFF)
+
+    def test_a_rise_over_a_standby_isnt_charging_now(self):
+        self.his = True
+        self.robot.battery = 30
+        self.poll(10)
+        self.his = False
+        self.poll()
+        self.his, self.robot.battery = True, 70
+        self.wall += 7200
+        self.poll()
+        self.assertFalse(self.battery.charging)
+
+    def test_charging_comes_along_from_the_other_appy(self):
+        self.his, self.robot.battery = True, 95
+        self.battery.carry_on_charging()
+        self.poll()
+        self.assertTrue(self.watch.card()["charging"])
+        self.robot.battery = 90
+        self.poll()
+        self.assertEqual(self.watch.card()["battery_pct"], 90)
+
+    def test_charging_that_came_along_too_long_ago(self):
+        self.battery.carry_on_charging()
+        self.his = True
+        self.poll(every=7200)
+        self.assertFalse(self.battery.charging)
+
+
 class WiringTests(WatchCase):
     def test_a_stop_goes_to_her(self):
         for targets in (["fifi"], ["all"]):
