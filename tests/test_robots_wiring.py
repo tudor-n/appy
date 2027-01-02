@@ -722,10 +722,10 @@ class MainWiringSourceTests(unittest.TestCase):
         import inspect
         import main
         src = inspect.getsource(main.main)
-        self.assertIn('sort_heard(spoken, own_words, robots.heard_now)', src)
+        self.assertIn('sort_heard(spoken, own_words, robots.heard_now, only_stop)', src)
         self.assertIn('robots.heard_now(text, "dummy_ear")', src)
         self.assertFalse(main.says_quit("quit", "dummy_ear", False))
-        self.assertLess(src.index('sort_heard(spoken, own_words, robots.heard_now)'), src.index('turn_queue.put(("voice"'))
+        self.assertLess(src.index('sort_heard(spoken, own_words, robots.heard_now, only_stop)'), src.index('turn_queue.put(("voice"'))
 
     def test_a_spoken_quit(self):
         from main import says_quit
