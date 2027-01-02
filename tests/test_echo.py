@@ -908,7 +908,7 @@ class WiringTests(unittest.TestCase):
 class ForwarderTests(unittest.TestCase):
     """main.sort_heard: what the ear's line becomes before it's queued."""
 
-    def sort(self, text, reply, began=102.0, spoke=(100.0, 105.0), open_ear=True, whose=None):
+    def sort(self, text, reply, began=102.0, spoke=(100.0, 105.0), open_ear=True, whose=None, ended=None, **how):
         import main
         from hearing import Heard
         from robots.router import stop_target
@@ -928,7 +928,54 @@ class ForwarderTests(unittest.TestCase):
                 self.stops.append(line)
             return bool(stop_target(line))
         with contextlib.redirect_stdout(io.StringIO()):
-            return main.sort_heard(Heard(text, began, 7, whose), said, heard_now)
+            return main.sort_heard(Heard(text, began, 7, whose, ended), said, heard_now, **how)
+
+    def test_only_stop_words_count_while_he_talks(self):
+        # live, 2 Jan: the sound was sure each of these was Tudor, and he answered himself in a loop
+        reply = "I'll keep the terminal clean for you, sir."
+        for text in ("I'll keep the terminal clean for you.", "I'll keep the terminal key.", "Back to our...",
+                     "One just started on Prince Spoil.", "Yeah.", "Not that one. Play Hemorrhage by Fuel."):
+            for whose in ("tudor", None, "appy?"):
+                self.assertIsNone(self.sort(text, reply, whose=whose, only_stop=True), text)
+        for text, want in [("Stop.", "Stop."), ("Wait, wait, wait.", "Wait, wait, wait."), ("Hold up.", "Hold up."),
+                           ("I'll keep the terminal clean. Shut up.", "Shut up."),
+                           ("All keep determine all clean. Hold up, hold up.", "Hold up, hold up."),
+                           ("Actually, never mind. Can you play Reflection?", "never mind."),
+                           ("Dummy, stop!", "Dummy, stop!")]:
+            line = self.sort(text, reply, whose="tudor", only_stop=True)
+            self.assertEqual((line, line.began, line.utterance), (want, 102.0, 7))
+
+    def test_a_stop_word_of_his_own_doesnt_stop_him(self):
+        for text in ("One moment.", "One moment. I'm looking."):
+            self.assertIsNone(self.sort(text, "One moment. I'm looking for it.", whose="tudor", only_stop=True), text)
+
+    def test_what_tudor_says_before_or_after_his_voice_still_counts(self):
+        for began in (99.0, 105.4):
+            self.assertEqual(self.sort("Play some music.", "Hello there, sir.", began=began, whose="tudor", only_stop=True),
+                             "Play some music.")
+        self.assertIsNone(self.sort("Hell of a stair.", "Hello there, sir.", began=105.1, only_stop=True))  # the room's echo
+
+    def test_tudors_answer_in_one_line_with_the_end_of_his_voice(self):
+        # live, 1 Jan: no pause between the two, so the line began while he was talking (until 105)
+        reply = "Just let me know when you're ready to continue."
+        line = f"{reply} Tell me that long sentence again."
+        for ended, want in [(107.0, "Tell me that long sentence again."), (105.4, None), (104.0, None), (None, None)]:
+            self.assertEqual(self.sort(line, reply, whose="tudor", ended=ended, only_stop=True), want, ended)
+        self.assertIsNone(self.sort("Tell me that long sentence again.", reply, whose="tudor", ended=107.0, only_stop=True))
+
+    def test_the_rest_of_a_dropped_line_is_his_too(self):
+        import main
+        from hearing import Heard
+        now = [100.0]
+        said = Said(lambda: True, lambda: now[0])
+        said.add("Journal entry added to the Feefee project.")
+        said.audio("playing")
+        now[0] = 103.0
+        said.audio("silent")
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = [main.sort_heard(Heard(text, began, n, "tudor"), said, lambda *_: False, only_stop=True)
+                   for n, (text, began) in enumerate([("journal entry added to the", 101.0), ("project.", 103.4)])]
+        self.assertEqual(got, [None, None])
 
     def test_only_the_speakers_by_the_sound_is_dropped_whatever_the_words(self):
         # live, 31 Dec: his "What's that one for?" came back like this

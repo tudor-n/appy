@@ -39,6 +39,7 @@ HIDDEN_VOLUME = "name='PCM Playback Volume',index=1"
 OWN_VOICE_MIN_WORDS = 3  # shorter ("stop", "Dummy, wave") is his only as a sentence he said
 OWN_VOICE_AFTER_S = 0.5  # a line begun this soon after his last sound may still be him; one begun
 # later is Tudor, answering an offer in its own words ("Stop the music.")
+OVER_HIM_S = 0.2  # his last sound takes this long to reach the ear and be noticed: begun by then is over him
 STOP_MAX_WORDS = 10  # a stop said among Appy's words is at most this long
 
 
@@ -592,6 +593,12 @@ class Said:
                 end = now + (OWN_VOICE_AFTER_S if hearing else 0)
                 self._spans = [(a, min(b, end)) for a, b in self._spans if b > now - 60]
                 self._lines = [(text, min(until, end), cut) for text, until, cut in self._lines if until > now - 60]
+
+    def talking(self, began: float | None) -> bool:
+        """Was he talking, with the ear open, when a line began (None: just now)?"""
+        began = self._clock() if began is None else began
+        with self._lock:
+            return any(a <= began <= b - OWN_VOICE_AFTER_S + OVER_HIM_S for a, b in self._spans)
 
     def near(self, began: float | None, heard: str = "") -> str:
         """All that a line begun at `began` (None: just now) may be repeating: "" if he wasn't

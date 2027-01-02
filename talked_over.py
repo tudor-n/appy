@@ -14,6 +14,10 @@ No word from the ear within GIVE_UP_S of the talking, or a pause of MAX_PAUSE_S:
 is looked at by the thread that's being held (Speaker.on_held), so no other one dying can leave him
 silent. Without the signal none of this happens.
 
+Unless APPY_TALK_OVER=all, all that is off and only stop words count (`only_stop`): no signal pauses him, what
+else is heard over him is thrown away (main.sort_heard), and a HUSH ends his turn once it's been
+transcribed. His own voice passed for Tudor's too often, and then he answered himself, over and over.
+
 A bare "stop" while he talks is for his voice: the robots have had it already (main.sort_heard), and
 the music plays on. Said again, with him quiet, it's a turn like any other, and the music's.
 """
@@ -37,7 +41,7 @@ _HUSH = "|".join((
     r"stop(?: (?:it|that|there|talking))?", r"sh+", r"hush", r"(?:be )?quiet", r"silence",
     r"shut (?:up|it)", r"zip it", r"freeze", r"halt",
     r"(?:that's |that is )?enough", r"that'll do", r"(?:ok|okay)(?: (?:ok|okay))+", r"never ?mind",
-    r"hold it", r"(?:wait|hold on|hang on)(?: a (?:second|sec|minute|moment))?", r"one (?:second|sec|moment)",
+    r"hold (?:it|up)", r"(?:wait|hold on|hang on)(?: a (?:second|sec|minute|moment))?", r"one (?:second|sec|moment)",
 ))
 # What may stand around it: Appy's name (as the ear hears it too) and small words. Not "yes": that
 # may answer something he was asking
@@ -61,6 +65,15 @@ def is_hush(text: str) -> bool:
     if "?" in text or not 0 < len(words) <= HUSH_MAX_WORDS:
         return False
     return _ONLY_HUSH.fullmatch(" ".join(words) + " ") is not None
+
+
+def hush_in(text: str, is_his: Callable[[str], bool]) -> str | None:
+    """`text` if it's a hush, else the first part of it that is one ("Actually, never mind. Can you..."), and
+    that Appy didn't say himself (`is_his`); or None."""
+    if is_hush(text):
+        return text
+    parts = re.split(r"(?<=[.!?\u2026])\s+", text) + re.split(r"(?<=[.!?,;:\u2014\u2026])\s+", text)  # sentences first
+    return next((part for part in parts if is_hush(part) and not is_his(part)), None)
 
 
 def takes_back(hush: str) -> bool:
@@ -100,14 +113,18 @@ def cut_bubbles(chat: collections.deque, is_his: Callable[[dict], bool], text: s
 class TalkedOver:
     def __init__(self, speaker, talking: Callable[[], bool], on_pause=lambda: None,
                  on_carry_on=lambda: None, on_cut=lambda: None, on_hushed=lambda line: None,
-                 on_lost=lambda utterance: None, on_taken_back=lambda utterances: None, clock: Callable[[], float] = time.monotonic):
+                 on_lost=lambda utterance: None, on_taken_back=lambda utterances: None, clock: Callable[[], float] = time.monotonic,
+                 only_stop: bool = False):
         """`speaker` is a voice.Speaker, whose on_held must be `tick`. `talking()`: is Tudor
         mid-utterance? `on_hushed(line)` comes once a hushed turn is over; `on_lost(utterance)` when the
         ear never said what became of it, nor of those before it; `on_taken_back(utterances)` when lines
-        for him that are queued aren't to be answered after all."""
+        for him that are queued aren't to be answered after all. `only_stop`: only a hush ends his turn,
+        whether or not he was paused for it."""
         self.speaker, self.talking, self.clock = speaker, talking, clock
         self.on_pause, self.on_carry_on, self.on_cut = on_pause, on_carry_on, on_cut
         self.on_hushed, self.on_lost, self.on_taken_back = on_hushed, on_lost, on_taken_back
+        self.only_stop = only_stop
+        self._in_turn: collections.deque[int] = collections.deque(maxlen=32)  # utterances begun in a turn of his
         self.cut = threading.Event()  # the running turn is cut off
         self.hush = ""  # by this hush, if it was one
         self._lock = threading.RLock()  # the ear's threads, the speaker's and the main loop
@@ -156,6 +173,8 @@ class TalkedOver:
         """Speech began. While he's paused or cut off he isn't talking, so nobody signals it: it's
         waited for as well."""
         with self._lock:
+            if self._running:
+                self._in_turn.append(utterance)
             if self._running and (self._paused_at is not None or self.cut.is_set()):
                 self._waiting.setdefault(utterance, self.clock())
 
@@ -170,7 +189,8 @@ class TalkedOver:
         """A line from the ear. `judge()` says who it's for (HIM, HUSH or OTHERS), asked only if it was
         said over him, and `take(verdict)` puts it on the queue (or not, a hush); None: it wasn't."""
         with self._lock:
-            over = utterance in self._waiting
+            over = utterance in self._waiting or (
+                self.only_stop and utterance in self._in_turn and is_hush(line))
         verdict = None
         if over:
             try:
