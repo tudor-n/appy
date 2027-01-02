@@ -4,10 +4,11 @@ model reads them (the fifi_load tool)."""
 import re
 
 from names import ROBOT
+from robots.fifi import UNSURE
 
 # what he builds into her isn't something she carries: "I put a new battery in Fifi"
 _PARTS = re.compile(r"\b(?:batter(?:y|ies)|motors?|wheels?|screens?|displays?|firmware|servos?|sensors?|"
-                    r"code|cables?|wir(?:es?|ing)|parts?)\b", re.IGNORECASE)
+                    r"code|cables?|wir(?:es?|ing)|parts?|speakers?|antennas?|tires?|chip)\b", re.IGNORECASE)
 _NAME = ROBOT["fifi"].pattern
 _GREETED = re.compile(rf"^\W*(?:(?:hey|hi|ok(?:ay)?|yo)[\s,.!]+)?{_NAME}[\s,.!:]+", re.IGNORECASE)
 _LAST = re.compile(rf"[\s,]+{_NAME}\W*$", re.IGNORECASE)
@@ -26,6 +27,14 @@ _LINE = re.compile(rf"^{_I}\s+{_clause(1)}(?:\s*,?\s*and\s+(?:{_I}\s+)?{_clause(
 _SPLIT = re.compile(r"\s*,\s*(?:and\s+)?|\s+and\s+", re.IGNORECASE)
 _ARTICLE = re.compile(r"^(?:my|the|an?|some|another|one)\s+", re.IGNORECASE)
 _WHAT = re.compile(r"^(?:it|this|that|them|these|those|something|stuff|things?)$", re.IGNORECASE)
+# ...and neither is an amount, his work, a second thing that wasn't split off ("the pen in and the
+# ruler in"), or "a new ...", which is built in
+_NOT_A_THING = re.compile(r"^(?:both|all|everything|nothing|none|one|two|three|a few|(?:it|them) all|all of .+|no\s.+|"
+                          r"a\s+new\s.+|.*\b(?:work|effort|hours?|minutes?|time|money|love|put|took|taken|in|on|into)\b.*)$",
+                          re.IGNORECASE)
+_ALL_OUT = re.compile(r"^(?:everything|(?:it|them) all|all of (?:it|them|that))$", re.IGNORECASE)
+_BACK = re.compile(r"\s+back$", re.IGNORECASE)
+_MAYBE = re.compile(r"\bI(?:'ve)?\b.*\b(?:put|took|taken)\b", re.IGNORECASE)
 _OUT_OF_REACH = re.compile(r"isn't answering")
 
 
@@ -42,12 +51,23 @@ def load_line(text: str) -> tuple[list[str], list[str]] | None:
     got = {"in": [], "out": []}
     for group, things in m.groupdict().items():
         for thing in _SPLIT.split(things or ""):
-            thing = _ARTICLE.sub("", thing.strip())
+            thing = _BACK.sub("", thing.strip())
+            if group.startswith("out") and _ALL_OUT.match(thing):
+                got["out"].append("everything")
+                continue
+            if _NOT_A_THING.match(thing):
+                return None
+            thing = _ARTICLE.sub("", thing)
             if _WHAT.match(thing) or ROBOT["fifi"].search(thing):
                 return None
             if thing:
                 got["in" if group.startswith("in") else "out"].append(thing)
     return (got["in"], got["out"]) if got["in"] or got["out"] else None
+
+
+def maybe_load(text: str) -> bool:
+    """A line that says he put in or took out something, which load_line may not have got."""
+    return "?" not in text and bool(_MAYBE.search(text.replace("’", "'")))
 
 
 def _listed(names: list) -> str:
@@ -60,6 +80,8 @@ def load_problem(answer: dict) -> str | None:
     if answer.get("ok"):
         return None
     if error := answer.get("error"):
+        if error == UNSURE:
+            return "I lost Fifi halfway, so check her screen before you say it again."
         return ("Fifi is off or out of reach, so that isn't noted." if _OUT_OF_REACH.search(str(error))
                 else "Fifi couldn't note that.")
     said = []

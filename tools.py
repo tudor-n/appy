@@ -1041,7 +1041,19 @@ def fifi(say: str = "") -> str:
     return _robots.tool_fifi(say) if _robots else _NO_ROBOTS
 
 
+# "everything" out of Fifi clears her list, so it takes his own words that she's empty now, and never
+# a question (the model did it on "what's in Fifi?", live 2 Jan)
+_EMPTIED = re.compile(r"\b(?:took|taken|emptied|empty|cleared|grabbed|got|removed|pulled|unloaded)\b", re.IGNORECASE)
+_ASKS_IF = re.compile(r"\bwhat\b|\b(?:did|have|has|had)\s+(?:I|we|she|you)\b|^\W*(?:(?:hey\s+)?(?:appy|fifi)\W+)?(?:is|isn't|was|how|does)\b",
+                      re.IGNORECASE)
+
+
 def fifi_load(put_in=None, took_out=None) -> str:
+    from robots.fifi import is_everything
+    if any(is_everything(n) for n in (took_out if isinstance(took_out, list) else [took_out])) \
+            and (not _EMPTIED.search(turn_text()) or _ASKS_IF.search(turn_text())):
+        return json.dumps({"error": "He didn't say he took everything out, so nothing is changed. "
+                                    "What's in her: robot_status."})
     return _robots.tool_fifi_load(put_in, took_out) if _robots else _NO_ROBOTS
 
 

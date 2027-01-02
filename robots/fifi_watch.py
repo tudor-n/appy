@@ -86,7 +86,8 @@ class FifiWatch:
         with self._lock:
             if self.up is None:
                 raise RuntimeError("she hasn't been asked yet")
-            up, state, charging = self.up, self._state, self.battery.charging
+            up, state = self.up, self._state
+            charging = self.battery.charging and self.battery.pct is not None  # no body, no telling
             return {"up": up, "doing": _doing(state) if up else None,
                     "battery_pct": None if charging or not up else self.battery.pct, "charging": charging,
                     "docked": None, "carrying": carried(state) if up else None, "last_said": None}
@@ -109,10 +110,10 @@ class FifiWatch:
 
     def _battery_words(self) -> str:
         b = self.battery
-        if b.charging:
-            return "she's charging (how full she is can't be read until she's unplugged)"
         if b.pct is None:
             return "not known right now"
+        if b.charging:
+            return "she's charging (how full she is can't be read until she's unplugged)"
         if b.pct == 0:
             return "0 %, too empty to drive"
         return f"{b.pct} %, she has been charged" if b.charged else f"{b.pct} %"

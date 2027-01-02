@@ -39,6 +39,8 @@ CASES = [
     ("just dropped a Cola and the small screwdriver into Fifi", load(["cola", "screwdriver"])),
     ("I took the cola out of Fifi", load((), ["cola"])),
     ("grabbed my hat from Fifi and put some chips in", load(["chips"], ["hat"])),
+    ("I took everything out of Fifi", load((), ["everything"])),
+    ("I emptied Fifi, so nothing's left in her", load((), ["everything"])),
     ("what's in Fifi?", STATUS),
     ("how's Fifi's battery?", STATUS),
     ("does Fifi need charging", STATUS),

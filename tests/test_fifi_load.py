@@ -12,6 +12,8 @@ from tests.fake_fifi import FakeFifi
 from tests.test_robots_link import free_port
 from tests.test_robots_wiring import FakeDummy
 
+UNSURE = ("Lost Fifi halfway, so nobody knows whether this is noted. Tell Tudor to check her screen before he "
+          "says it again.")
 NOT_NOTED = "Fifi is off or out of reach, so this is NOT noted. Tell Tudor."
 
 
@@ -83,6 +85,46 @@ class LoadTests(FifiCase):
         self.fifi.load(["Cola"], [])
         self.assertEqual(self.names(), ["Cola", "Cola"])
 
+    def test_one_lost_state_is_asked_again(self):
+        self.robot.lose_answer = self.robot.lose_state = 1
+        self.assertTrue(self.fifi.load(["Cola"], [])["ok"])
+        self.assertEqual(self.names(), ["Cola"])
+
+    def test_it_doesnt_say_not_noted_when_it_cant_know(self):
+        self.robot.lose_answer, self.robot.lose_state = 1, 2
+        self.assertEqual(json.loads(self.robots().tool_fifi_load(["Cola"]))["error"], UNSURE)
+        self.assertEqual(self.names(), ["Cola"])
+
+    def test_the_second_answer_lost_too(self):
+        self.robot.lose_request, self.robot.lose_answer = 1, 1
+        self.assertTrue(self.fifi.load(["Cola"], [])["ok"])
+        self.assertEqual(self.names(), ["Cola"])
+
+    def test_never_arrived_twice_isnt_noted(self):
+        self.robot.lose_request = 2
+        self.assertEqual(json.loads(self.robots().tool_fifi_load(["Cola"]))["error"], NOT_NOTED)
+        self.assertEqual((self.names(), len(self.robot.sent("/appy/load"))), ([], 2))
+
+    def test_the_load_before_isnt_taken_for_this_one(self):
+        self.fifi.load(["Cola"], [])
+        self.robot.lose_request = 1
+        state = self.robot.answers["/appy/state"]
+
+        def slow(path, body):
+            self.clock.now += 2
+            return state(path, body)
+        self.robot.answers["/appy/state"] = slow
+        self.assertTrue(self.fifi.load(["chips"], [])["ok"])
+        self.assertEqual(self.names(), ["Cola", "chips"])
+
+    def test_off_is_found_out_once(self):  # refused or no such name: nothing was sent, so nothing to look up
+        calls = []
+        link = RobotLink("fifi", f"http://127.0.0.1:{free_port()}")
+        call = link._call
+        link._call = lambda *args, **kw: calls.append(args[1]) or call(*args, **kw)
+        Fifi(link).load(["Cola"], [])
+        self.assertEqual(calls, ["/appy/load"])
+
     def test_off(self):
         gone = Fifi(RobotLink("fifi", f"http://127.0.0.1:{free_port()}"))
         self.assertEqual(json.loads(self.robots(fifi=gone).tool_fifi_load(["Cola"], []))["error"], NOT_NOTED)
@@ -97,6 +139,7 @@ class ToolTests(FifiCase):
         self.r = self.robots()
         tools.set_robots(self.r)
         self.addCleanup(tools.set_robots, None)
+        self.addCleanup(tools.new_turn)
 
     def test_the_model_can_call_it(self):
         out = json.loads(tools.run_tool("fifi_load", json.dumps({"put_in": ["Cola", "Tool"]})))
@@ -113,6 +156,34 @@ class ToolTests(FifiCase):
     def test_one_name_as_plain_text(self):
         tools.fifi_load(put_in="Cola")  # a model may send a string for a list
         self.assertEqual(self.names(), ["Cola"])
+
+    def test_a_question_never_empties_her(self):  # the model's slip, live, 2 Jan
+        self.robot.put("Cola")
+        for text in ("what's in Fifi?", "what's in Fifi", "is Fifi empty?", "did I take everything out of Fifi",
+                     "have I taken everything out of Fifi?", "how's Fifi", ""):
+            with self.subTest(text):
+                tools.new_turn(text)
+                self.assertIn("error", json.loads(tools.fifi_load(took_out=["everything"])))
+                self.assertEqual(self.names(), ["Cola"])
+        self.assertEqual(self.robot.requests, [])
+        for text in ("I took everything out of Fifi", "Fifi's empty now", "I emptied Fifi, so nothing's left in her",
+                     "can you note that I took it all out of Fifi?"):
+            with self.subTest(text):
+                self.robot.put("Cola")
+                tools.new_turn(text)
+                self.assertTrue(json.loads(tools.fifi_load(took_out=["everything"]))["ok"])
+                self.assertEqual(self.names(), [])
+
+    def test_everything_out(self):
+        tools.new_turn("I took it all out of Fifi")
+        for name in ("Cola", "Cola", "Tool"):
+            self.robot.put(name)
+        out = json.loads(tools.fifi_load(took_out=["everything"]))
+        self.assertEqual((out, self.names()), ({"ok": True, "carrying": []}, []))
+        self.assertEqual(json.loads(tools.fifi_load(took_out=["Everything"]))["ok"], True)  # empty already
+        self.robot.put("hat")
+        tools.fifi_load(put_in=["Fanta"], took_out="all of it")
+        self.assertEqual(self.names(), ["Fanta"])
 
     def test_empty_call_sends_nothing(self):
         for args in ({}, {"put_in": [], "took_out": []}, {"put_in": ["  ", None]}):
@@ -147,6 +218,22 @@ LINES = {
     "Fifi, I put it in": None,  # what?
     "Fifi, come here": None,
     "Fifi": None,
+    # the review, 2 Jan
+    "I took everything out of Fifi": ([], ["everything"]),
+    "Fifi, I took it all out": ([], ["everything"]),
+    "Fifi, I put my water back in": (["water"], []),
+    "Fifi, I put a bottle of water in": (["bottle of water"], []),
+    "I put some chips in Fifi": (["chips"], []),
+    "Fifi, I took both out": None,
+    "I put nothing in Fifi": None,
+    "I put a lot of work into Fifi": None,
+    "I put two hours into Fifi": None,
+    "I put a new speaker in Fifi": None,
+    "I put a chip in Fifi": None,
+    "I put an antenna in Fifi": None,
+    "Fifi, I put no water in": None,
+    "Fifi, I put the pen in and the ruler in": None,
+    "Fifi, I took out the cola and put the glass in the sink": None,
 }
 
 
@@ -184,6 +271,18 @@ class FocusTests(FifiCase):
         line = "Fifi, I put my water in"
         robots.to_robot(Route("robot", robot="fifi", line=line), line, heard_at=self.clock() - 30)
         self.assertEqual(self.names(), ["water"])
+
+    def test_everything_out_and_what_he_didnt_get(self):
+        self.robot.put("Cola")
+        self.assertEqual(self.say("Fifi, I took both out"), "I didn't get that, so nothing is noted for Fifi.")
+        self.assertEqual(self.names(), ["Cola"])
+        self.assertIsNone(self.say("I took everything out of Fifi"))
+        self.assertEqual(self.names(), [])
+
+    def test_unsure(self):
+        self.robot.lose_answer, self.robot.lose_state = 1, 2
+        self.assertEqual(self.say("Fifi, I put my water in"),
+                         "I lost Fifi halfway, so check her screen before you say it again.")
 
     def test_an_order_isnt_sent(self):
         self.assertEqual(self.say("Fifi, come here"), "Fifi doesn't take orders by voice yet.")

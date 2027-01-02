@@ -26,9 +26,9 @@ from typing import Callable
 
 from names import ROBOT
 from robots.dummy import BUSY as DUMMY_BUSY, Dummy
-from robots.fifi import NO_ANSWER, OFFLINE, Fifi, carried
+from robots.fifi import NO_ANSWER, OFFLINE, UNSURE, Fifi, carried
 from robots.fifi_battery import Battery
-from robots.fifi_lines import load_line, load_problem
+from robots.fifi_lines import load_line, load_problem, maybe_load
 from robots.fifi_watch import FifiWatch
 from robots.intents import is_cheer, robot_request, said_to_dummy, says_parked
 from robots.link import TIMEOUT_S, EventPump
@@ -120,9 +120,10 @@ LOAD_SCHEMA = _schema("fifi_load", (
     "['cola']. Without the call her list is wrong. Not for what he only plans, and never for parts he "
     "builds into her (a battery, a motor, wheels). It doesn't move her. One short name per thing, in "
     "his words, without 'my' or 'the'. Then confirm in one short line, and say so if something wasn't "
-    "in her or she's full."),
+    "in her or she's full. Asked what's in her: robot_status, not this."),
     {"put_in": {"type": "array", "items": {"type": "string"}, "description": "What he put in her."},
-     "took_out": {"type": "array", "items": {"type": "string"}, "description": "What he took out of her."}}, [])
+     "took_out": {"type": "array", "items": {"type": "string"}, "description": (
+         "What he took out of her. ['everything'] only when he says he emptied her.")}}, [])
 
 
 def _names(things) -> list[str]:
@@ -671,6 +672,8 @@ class Robots:
             return None
         elif not self.fifi.online:
             line = refusal(self.fifi.name, {"error": OFFLINE})
+        elif maybe_load(route.line):
+            line = "I didn't get that, so nothing is noted for Fifi."
         else:
             line = "Fifi doesn't take orders by voice yet."
         if line and self.clock() - self.refusals.get(line, -REFUSAL_GAP_S) >= REFUSAL_GAP_S:
@@ -1083,6 +1086,9 @@ class Robots:
         if not put_in and not took_out:
             return _json({"error": "Nothing named: what did he put in or take out?"})
         r = self._load_fifi(put_in, took_out)
+        if r.get("error") == UNSURE:
+            return _json({"error": "Lost Fifi halfway, so nobody knows whether this is noted. Tell Tudor to check "
+                                   "her screen before he says it again."})
         if "error" in r:
             return _json({"error": "Fifi is off or out of reach, so this is NOT noted. Tell Tudor."
                           if r["error"] == NO_ANSWER else r["error"]})

@@ -16,7 +16,8 @@ class FakeFifi(FakeRobot):
         self.changes: list[tuple[str, bool, str, float]] = []  # (what, in, by, when), newest first
         self.battery: int | None = 82
         self.moving, self.arm = False, "up"
-        self.lose_answer = self.lose_request = False  # the next load: applied but not answered, or never arrived
+        # how many of the next loads are applied but not answered, or never arrive; and lost states
+        self.lose_answer = self.lose_request = self.lose_state = 0
         self.server.handle_error = lambda *args: None  # a lost answer closes the socket, quietly
         self.answers["/appy/state"] = lambda path, body: self._state()
         self.answers["/appy/load"] = lambda path, body: self._load(body)
@@ -29,6 +30,9 @@ class FakeFifi(FakeRobot):
         return [dict(t) for t in self.things]
 
     def _state(self) -> dict:
+        if self.lose_state:
+            self.lose_state -= 1
+            raise ConnectionError("the state got lost")
         now = self.clock()
         up = self.arm == "up"
         return {"live": False, "awake": up, "limp": not self.moving, "arm": self.arm, "page_open": True,
@@ -43,7 +47,7 @@ class FakeFifi(FakeRobot):
         if len(self.things) >= ROOM:
             return False
         kind = next((k for k in KINDS if k.casefold() == name.casefold()), None)
-        self.things.append({"name": "" if kind else name[:16], "kind": kind or "Tool"})
+        self.things.append({"name": "" if kind else name[:16], "kind": kind or ""})
         self.changes.insert(0, (kind or name[:16], True, by, self.clock()))
         return True
 
@@ -58,12 +62,12 @@ class FakeFifi(FakeRobot):
 
     def _load(self, body: dict) -> dict:
         if self.lose_request:
-            self.lose_request = False
+            self.lose_request -= 1
             raise ConnectionError("never arrived")
         not_found = [n for n in body.get("out", []) if not self.take(n, "appy")]
         no_room = [n for n in body.get("in", []) if not self.put(n, "appy")]
         if self.lose_answer:
-            self.lose_answer = False
+            self.lose_answer -= 1
             raise ConnectionError("the answer got lost")
         return {"ok": not (not_found or no_room), "carrying": self._carrying(),
                 "not_found": not_found, "no_room": no_room}

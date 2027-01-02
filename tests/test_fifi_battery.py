@@ -143,6 +143,34 @@ class ChargingTests(BatteryCase):
         self.on(61)
         self.assertTrue(self.battery.charging)
 
+    def test_plugged_in_right_after_a_drive(self):  # the usual order: she drives home, he plugs her in
+        self.settled(50)
+        self.on(30, moving=True)
+        self.on(30)
+        self.on(49)
+        self.assertFalse(self.battery.charging)
+        self.on(50)
+        self.assertTrue(self.battery.charging)
+
+    def test_plugged_in_after_a_drive_slowly(self):
+        self.on(30, moving=True)
+        for pct in (30, 33, 36, 39, 41, 43, 45, 47, 49):
+            self.on(pct)
+        self.assertFalse(self.battery.charging)
+        self.on(50)
+        self.assertTrue(self.battery.charging)
+
+    def test_a_wiggle_on_the_cable_doesnt_end_it(self):  # she's tapped: an emote counts as moving
+        self.settled(50)
+        self.on(78)
+        self.on(78, moving=True)
+        self.on(77)
+        self.assertTrue(self.battery.charging)
+        self.on(77, moving=True)
+        self.on(77, moving=True)  # two readings running: that's a drive
+        self.on(77)
+        self.assertFalse(self.battery.charging)
+
     def test_charged_while_off(self):
         self.settled(20)
         self.gone()

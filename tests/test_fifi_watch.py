@@ -74,6 +74,13 @@ class CardTests(WatchCase):
         card = self.watch.card()
         self.assertEqual((card["up"], card["doing"], card["battery_pct"]), (True, None, None))
 
+    def test_without_her_body_she_isnt_charging(self):
+        self.charge()
+        self.robot.arm = "lost"
+        self.poll()
+        self.assertFalse(self.watch.card()["charging"])
+        self.assertEqual(self.status()["battery"], "not known right now")
+
     def test_one_miss_isnt_off(self):
         self.robot.put("Cola")
         self.poll()
