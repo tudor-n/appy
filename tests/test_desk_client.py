@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -257,7 +258,8 @@ class OneGetTests(unittest.TestCase):
         self.assertEqual(self.desk.settled(), [{"line": "2"}])
 
     def test_an_old_half_or_one_from_before_a_change_isnt_used(self):
-        with mock.patch("desk_client.time.monotonic", side_effect=[100.0, 200.0, 200.0]):
+        now = time.monotonic()      # the real clock goes on below, and it's small just after the computer started
+        with mock.patch("desk_client.time.monotonic", side_effect=[now - 200, now - 100, now - 100]):
             self.desk.settled()
             self.assertEqual(self.desk.threads(), [{"id": "2"}])
         self.desk.settled()
