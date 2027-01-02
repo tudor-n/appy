@@ -22,6 +22,9 @@ def no_answer(path, body):
     raise ConnectionError("off")
 
 
+NO_SIGN = "unknown, so say neither yes nor no: she can't feel a charger. It shows once her % has climbed"
+
+
 class WatchCase(FifiCase):
     def setUp(self):
         super().setUp()
@@ -182,6 +185,61 @@ class StatusTests(WatchCase):
         for at, want in ((datetime(2027, 1, 2, 9, 5), "today 09:05"), (datetime(2027, 1, 1, 22, 40), "yesterday 22:40"),
                          (datetime(2026, 12, 31, 22, 40), "31 Dec 22:40")):
             self.assertEqual(when(at.timestamp(), NOON), want)
+
+
+class NoteTests(WatchCase):
+    """What a turn about her gets along: live 2 Jan, he answered "75 percent" three times from his
+    first look and "she isn't on the charger", while she was charging."""
+
+    def note(self, text, source="voice"):
+        return self.r.fifi_note(text, source)
+
+    def test_the_live_case(self):
+        self.robot.battery = 75
+        self.poll(10)
+        self.assertIn('"battery":"75 %"', self.note("how's fifi's battery?"))
+        self.assertIn(NO_SIGN, self.note("is she charging?"))
+        self.robot.battery = 96
+        self.poll()
+        self.clock.now += 110
+        for text in ("check again", "is she charging?", "and now?"):
+            self.assertIn("Is she charging: yes.", self.note(text), text)
+
+    def test_it_asks_her_nothing(self):
+        self.poll()
+        asked = len(self.robot.requests)
+        self.assertTrue(self.note("how's Fifi?"))
+        self.assertEqual(len(self.robot.requests), asked)
+
+    def test_only_about_her(self):
+        self.poll()
+        self.assertEqual(self.note("is she charging?"), "")  # who? Nobody talked about Fifi
+        self.note("how's Fifi?")
+        self.assertEqual(self.note("play some Sabbath"), "")
+        self.assertEqual(self.note("how's Fifi?", "printer"), "")  # not a turn of his
+        self.clock.now += 200
+        self.assertEqual(self.note("check again"), "")
+
+    def test_after_a_look_or_a_load(self):  # the model's own call starts the talk about her too
+        self.poll()
+        self.r.tool_fifi_load(["Cola"])
+        self.assertIn("Cola", self.note("what is she carrying?"))
+
+    def test_not_known_or_not_set_up(self):
+        self.assertEqual(self.note("how's Fifi?"), "")
+        self.r.fifi_watch = None
+        self.assertEqual(self.note("how's Fifi?"), "")
+
+    def test_off(self):
+        self.poll()
+        self.off()
+        self.poll(2)
+        self.assertIn('"on":false', self.note("how's Fifi?"))
+
+    def test_nearly_full_it_cant_be_told(self):
+        self.robot.battery = 95
+        self.poll(10)
+        self.assertIn("can't be told when she's this full", self.note("is Fifi charging?"))
 
 
 class StandbyTests(WatchCase):

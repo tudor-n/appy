@@ -65,6 +65,12 @@ def load_line(text: str) -> tuple[list[str], list[str]] | None:
     return (got["in"], got["out"]) if got["in"] or got["out"] else None
 
 
+def built_in(text: str, names) -> bool:
+    """He told of a new part of hers ("I put a new battery in Fifi"), and that's what `names` has."""
+    names = names if isinstance(names, list) else [names]
+    return bool(re.search(r"\bnew\b", text, re.IGNORECASE)) and any(_PARTS.search(str(n)) for n in names)
+
+
 def maybe_load(text: str) -> bool:
     """A line that says he put in or took out something, which load_line may not have got."""
     return "?" not in text and bool(_MAYBE.search(text.replace("’", "'")))

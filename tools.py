@@ -1050,6 +1050,9 @@ _ASKS_IF = re.compile(r"\bwhat\b|\b(?:did|have|has|had)\s+(?:I|we|she|you)\b|^\W
 
 def fifi_load(put_in=None, took_out=None) -> str:
     from robots.fifi import is_everything
+    from robots.fifi_lines import built_in
+    if built_in(turn_text(), put_in):
+        return json.dumps({"error": "That's a new part of hers, not something she carries: nothing to note."})
     if any(is_everything(n) for n in (took_out if isinstance(took_out, list) else [took_out])) \
             and (not _EMPTIED.search(turn_text()) or _ASKS_IF.search(turn_text())):
         return json.dumps({"error": "He didn't say he took everything out, so nothing is changed. "

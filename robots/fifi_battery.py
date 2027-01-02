@@ -53,7 +53,9 @@ class Battery:
         self._lowest: int | None = None    # since she stands
         self._highest = 0                  # since she charges
         self._drove: int | None = None     # the last reading of the drive before she stood still
-        self._paused: int | None = None    # she charged and moves for one reading: her highest then
+        self._paused: int | None = None    # she charged and moves now: her highest then
+        self._moves_since = -math.inf
+        self._top: int | None = None       # the charger's reading before "unplugged": back there, she's on it again
         self._carried_at = -math.inf
         self._saved_at = -math.inf
         self._load()
@@ -75,13 +77,18 @@ class Battery:
         now = self._wall()
         if state is None:
             self.pct, self._here, self._driving, self.charging = None, False, False, False
-            self._still_since = self._lowest = self._drove = self._paused = None
+            self._still_since = self._lowest = self._drove = self._paused = self._top = None
             return
         back, self._here = not self._here, True
         drove, self.pct, self._driving = self._driving, reading(state), drives(state)
         if self._driving:
-            # one reading of moving may be a wiggle on the cable (a tap), two are a drive
-            self._paused = self._highest if self.charging and not drove else None
+            # taps and gestures on the cable count as moving too. Off the charger her % falls back to
+            # the battery's own at once, so the next reading tells; a long drive ends it anyway
+            if not drove:
+                self._paused, self._moves_since = self._highest if self.charging else None, now
+            elif now - self._moves_since >= REST_S:
+                self._paused = None
+            self._top = None
             self._drove = self.pct if self.pct is not None else self._drove
             self.charging = self.charged = False
             self._still_since = self._lowest = None
@@ -113,7 +120,9 @@ class Battery:
         if self.charging:
             self._highest = max(self._highest, self.pct)
             if self.pct <= self._highest - CHARGE_DOWN:
-                self.charging, self._lowest, self._drove = False, self.pct, None
+                self.charging, self._lowest, self._drove, self._top = False, self.pct, None, self._highest
+        elif self._top is not None and self.pct >= self._top - 1:  # out for a moment: a battery doesn't climb back
+            self.charging, self._top = True, None
         elif self._drove is not None and self.pct >= self._drove + CHARGE_JUMP:
             self.charging, self._highest = True, self.pct
         elif now - self._still_since >= REST_S:

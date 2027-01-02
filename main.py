@@ -1608,6 +1608,7 @@ def main():
                                       # his answer to a loose-end question: what it could close
                                       loose.replied(user_input) if loose else "",
                                       robots.hint(user_input, source),  # about Dummy: the framing
+                                      robots.fifi_note(user_input, source),  # about Fifi: how she is
                                       claude.hint(user_input),  # old usage numbers: say how old
                                       tools.song_note(user_input, force)),  # "that's my jam": which
                     stamp=tools.turn_stamp(now, day, presence.place_words()),
