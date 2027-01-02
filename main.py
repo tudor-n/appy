@@ -76,6 +76,7 @@ from printer_news import PrinterNews
 import bug_report
 import robots as robots_pkg
 from robots import Robots
+from robots.fifi_news import FifiNews
 from robots.router import FOLLOW_UP_S, stop_target
 from taste.note import NoteReader
 from riff import ActivePlayer, Riff, RiffError, SpotifydPlayer
@@ -110,13 +111,13 @@ QUIT_WORDS = {"quit", "exit", "shutdown"}
 
 # Turns Appy starts on its own (4.2): queued as (source, prompt, monotonic time queued)
 SELF_STARTED = ("presence", "remark", "printer", "alarm", "proactive", "startup", "tablet",
-                "claude", "whiteboard", "robot", "redo")  # "redo": he said it, but never did it (claims.py)
+                "claude", "whiteboard", "robot", "fifi", "redo")  # "redo": he said it, but never did it (claims.py)
 # The ones that only talk: offered every tool (the same prompt prefix as his turns, so the
 # cache holds), but no call is made; an offer waits for his "yes" (Agent.run_turn's act)
 # An alarm too (4.4 PR 2 review): its prompt can't say "no tools" (that stays in the history and
 # stopped his "push it to 4"), so the code holds it
 TALK_ONLY = ("presence", "remark", "printer", "startup", "alarm", "proactive", "tablet", "claude",
-             "whiteboard", "robot")
+             "whiteboard", "robot", "fifi")
 # Reported back to presence's remark rules, said or dropped: remarks, and the openers, event
 # lines and back-off of 4.4 PR 3 ("proactive")
 REMARK_LIKE = ("remark", "proactive")
@@ -125,7 +126,7 @@ DEVICES_EVERY_S = 300.0
 CHATTY_DEVICES_EVERY_S = 30.0  # APPY_ROBOTS_CHATTY=1: Dummy's idle line comes within a minute or two
 # Appy's own prompts, logged as "presence": the memory side leaves those out (not Tudor's words)
 LOGGED_AS_PRESENCE = ("remark", "printer", "startup", "proactive", "tablet", "claude",
-                      "whiteboard", "robot", "redo")
+                      "whiteboard", "robot", "fifi", "redo")
 # A self-started turn waiting longer than this is old news ("welcome back" a minute later)
 SELF_STARTED_FRESH_S = 30.0
 # A robot's result ("Dummy picked up the pliers") is still news after Tudor spoke meanwhile
@@ -531,6 +532,7 @@ def main():
     printer = Printer.from_env()
     tools.set_printer(printer)
     news: PrinterNews | None = None  # when printer news is said (printer_news.py), made below
+    fifi_news: FifiNews | None = None  # when her battery is low (robots/fifi_news.py), made below
     # Claude Code sessions and usage (claude_watch.py), made once the tablet and activity are
     claude_box: dict = {"news": None}
 
@@ -541,6 +543,8 @@ def main():
         presence.turn_started()
         if news:
             news.turn_started()
+        if fifi_news:
+            fifi_news.turn_started()
         if claude_box["news"]:
             claude_box["news"].turn_started()
 
@@ -548,6 +552,8 @@ def main():
         presence.turn_done()
         if news:
             news.turn_done()
+        if fifi_news:
+            fifi_news.turn_done()
         if claude_box["news"]:
             claude_box["news"].turn_done()
 
@@ -700,6 +706,10 @@ def main():
     robots.place = presence.place
     presence.on_place(robots.place_changed)
     robots.start()
+    if robots.fifi_watch:  # her battery: when it's low he says so by himself
+        fifi_news = FifiNews(queue_self_started, tools.current_mode, presence.is_present, presence.place,
+                             robots.fifi_watch.battery)
+        fifi_news.start()
     if printer:
         def desk_projects():
             return project_names(desk_box["client"].projects()) if desk_box["client"] else None
@@ -1253,6 +1263,8 @@ def main():
             news.hello_result(False)  # the printer news it took is kept again
         elif source == "alarm" and alarms:
             alarms.result(False)
+        elif source == "fifi" and fifi_news:
+            fifi_news.result(False)  # comes again in a minute
         if source == "claude" and claude_news:
             claude_news.result(False)  # needs-you comes again; finished is gone
         elif source == "presence" and claude_news:
@@ -1368,6 +1380,11 @@ def main():
                     if not user_input:
                         print("[printer] dropped: told meanwhile (by the board's lite Appy)")
                         return None
+                if source == "fifi" and fifi_news:
+                    user_input = fifi_news.recheck()
+                    if not user_input:
+                        print("[fifi] dropped: no longer so")
+                        return None
                 if source == "alarm" and alarms and not presence.is_present():
                     print("[alarm] held: he left the room; it comes again when he's back")
                     alarms.result(False)
@@ -1435,6 +1452,8 @@ def main():
                         presence.remark_result(said, agent.last_reply() if said and heard != "" else "")
                     elif source == "printer" and news:
                         news.result(said, cut=heard is not None, hushed=bool(talked_over.hush))
+                    elif source == "fifi" and fifi_news:
+                        fifi_news.result(said)
                     elif source == "presence" and news:
                         news.hello_result(said, hushed=bool(talked_over.hush))
                     elif source == "alarm" and alarms:  # not said: due again (review)
@@ -1639,6 +1658,8 @@ def main():
         presence.stop()  # after the log: stopping waits on the camera threads
         if news:
             news.stop()
+        if fifi_news:
+            fifi_news.stop()
         if printer:
             printer.stop()
         if review_box["review"]:
