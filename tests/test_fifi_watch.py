@@ -10,8 +10,8 @@ from robots import Robots
 from robots.fifi import OFFLINE, Fifi
 from robots.fifi_battery import Battery
 from robots.fifi_watch import FifiWatch, when
+from tests import test_lab_hub
 from tests.test_fifi_load import FifiCase
-from tests.test_lab_hub import BuildTests, FakeTablet
 
 NOON = datetime(2027, 1, 2, 12, 0).timestamp()
 OFF = {"up": False, "doing": None, "battery_pct": None, "charging": False, "docked": None,
@@ -250,7 +250,8 @@ class WiringTests(WatchCase):
         self.assertTrue(r.fifi_watch.up)
 
     def hub(self, robots):
-        h = lab_hub.build({}, version="jv", tablet=FakeTablet(), robots=robots, parse=BuildTests.parse)
+        h = lab_hub.build({}, version="jv", tablet=test_lab_hub.FakeTablet(), robots=robots,
+                          parse=test_lab_hub.BuildTests.parse)
         h.refresh(force=True)
         return h.snapshot()["cards"]
 
