@@ -412,8 +412,8 @@ config.toml); a colour, tint or brightness on its own keeps the rest.
 
 ## Robots
 
-Dummy (the arm on the workbench, repo RobotArmControl) and, once her head is built, fifi (repo
-fifi), through their `/appy` API: plain HTTP on the same computer, never a page of theirs, so
+Dummy (the arm on the workbench, repo RobotArmControl) and Fifi (the desk robot on the WiFi, repo
+fifi), through their `/appy` API: plain HTTP, never a page of theirs, so
 "a STOP button is on screen" stays true for them (Dummy: `docs/APPY.md`). Design:
 `docs/superpowers/specs/2026-12-12-robots-design.md`. Code: `robots/`.
 
@@ -442,6 +442,13 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
   again, undo, faster, slower and stop that way, and only within 15 s of his last step). Just "Appy"
   and he listens for 8 s; just "Dummy" and the next line gets the name put in front. Typed text is
   always Appy's, and in focus a spoken "quit" needs his name, unless it follows him.
+- **Fifi.** "I put my water in Fifi", "I took the cola out": Appy notes it on her (`fifi_load`) and says
+  so; in focus, with her name first or last, without a word unless it failed. It never moves her. "What's
+  in Fifi?" and "how's her battery?" are asked of her at that moment; off, he gives the last % and when.
+  By himself he says once that she's at 25 % or less, and at 10 % or less (in focus too), again only
+  after she's been above 40 %; never while she drives or charges. 10 points up while she stands is the
+  charger. Her card is on the lab board, also with the workstation off (the lite Appy asks her then).
+  Orders and her own voice come later.
 - **Stop never waits for the model**: a named stop ("Dummy, stop") goes out at once and is
   nothing else; a bare "stop" stops the robots and still goes on as a line (it may be the music;
   in focus only right after an exchange with Appy). What you asked a robot for before the stop and is
@@ -461,7 +468,7 @@ fifi), through their `/appy` API: plain HTTP on the same computer, never a page 
 
 `.env`: `DUMMY_URL` (default `http://127.0.0.1:8080`; empty: off; the tablet and the whiteboard
 use it too), `DUMMY_APP_CMD`,
-`DUMMY_CLOSE_CMD`, `FIFI_URL` (empty: fifi isn't online yet).
+`DUMMY_CLOSE_CMD`, `FIFI_URL` (`http://fifi.local`; empty: she isn't set up).
 
 **Chatty test mode** (`APPY_ROBOTS_CHATTY=1`, off by default): to watch Appy and Dummy interact
 without waiting. Appy is invited to tease every 45 s (not 15 min), his own gesture orders come

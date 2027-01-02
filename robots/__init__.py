@@ -114,11 +114,13 @@ STATUS_SCHEMA = _schema("robot_status", (
     "Call it every time you're asked: earlier answers are out of date."),
     {"robot": {"type": "string", "enum": ["dummy", "fifi"]}}, ["robot"])
 LOAD_SCHEMA = _schema("fifi_load", (
-    "Note what Tudor put into or took out of Fifi (the small desk robot that carries things). Only "
-    "when he says he did it, in this turn: 'I put my water in Fifi', 'I took the cola out of Fifi'. "
-    "Never for parts he builds into her (a battery, a motor, wheels). It doesn't move her. Names "
-    "short, in his words, without 'my' or 'the'. Then confirm in one short line, and say so if "
-    "something wasn't in her or she's full."),
+    "The list of what Fifi carries (the small desk robot). Tudor telling you he put something in her "
+    "or took something out IS the request to note it: call this straight away, every time, before you "
+    "answer. 'I put my water in Fifi' -> put_in ['water']; 'took the cola out of Fifi' -> took_out "
+    "['cola']. Without the call her list is wrong. Not for what he only plans, and never for parts he "
+    "builds into her (a battery, a motor, wheels). It doesn't move her. One short name per thing, in "
+    "his words, without 'my' or 'the'. Then confirm in one short line, and say so if something wasn't "
+    "in her or she's full."),
     {"put_in": {"type": "array", "items": {"type": "string"}, "description": "What he put in her."},
      "took_out": {"type": "array", "items": {"type": "string"}, "description": "What he took out of her."}}, [])
 
