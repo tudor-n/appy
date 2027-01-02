@@ -113,6 +113,9 @@ STATUS_SCHEMA = _schema("robot_status", (
     "Is Dummy or Fifi on and busy, and what is he holding or is she carrying? Fifi's battery too. "
     "Call it every time you're asked: earlier answers are out of date."),
     {"robot": {"type": "string", "enum": ["dummy", "fifi"]}}, ["robot"])
+FIFI_TALK_S = 180.0  # this long after she was talked about, "is she charging?" is about her
+ABOUT_HER = re.compile(r"\b(?:she|she's|her|again|still|now|check|look|charg\w*|batter\w*|percent|carr\w*|"
+                       r"(?:put|took|taken)\b.*\b(?:in|out))\b", re.IGNORECASE)
 LOAD_SCHEMA = _schema("fifi_load", (
     "The list of what Fifi carries (the small desk robot). Tudor telling you he put something in her "
     "or took something out IS the request to note it: call this straight away, every time, before you "
@@ -238,6 +241,7 @@ class Robots:
             dummy.breaks = lambda: self.pump.breaks
         # Appy's own lines to Dummy (robots/banter.py), judged by the model (robots/tone.py)
         self.banter = Banter(clock, self.chatty_level, classify)
+        self._fifi_talk = float("-inf")  # when Fifi was last talked about (fifi_note)
         self._turn = ("", "")  # the running turn's (text, source)
         self._turn_said = float("inf")  # when Tudor began saying it (Appy's own: when it began)
         self._stops: dict[str, float] = {}  # robot -> when the last stop for him was said
@@ -419,6 +423,23 @@ class Robots:
                 or self._live_off() or not self._dummy_turn(text, source)):
             return ""
         return self.banter.hint() + self._not_these()
+
+    def fifi_note(self, text: str, source: str) -> str:
+        """How Fifi is, for a turn of Tudor's about her, else "". Given along, as the model answers a
+        second question from its first look (live 2 Jan: "75 percent", "I checked again", while she
+        was charging). From the watch's last round, so it asks her nothing and takes no time."""
+        if not self.fifi_watch or source not in TUDOR_SOURCES:
+            return ""
+        if ROBOT["fifi"].search(text or ""):
+            self._fifi_talk = self.clock()
+        elif self.clock() - self._fifi_talk > FIFI_TALK_S or not ABOUT_HER.search(text or ""):
+            return ""
+        now = self.fifi_watch.glance()
+        return "" if now is None else (
+            f"[Fifi right now, just read from her (Tudor didn't say this): {_json(now)}. Is she charging: "
+            f"{self.fifi_watch.charging_words() if now['on'] else 'not known'}. If he asks how she is, "
+            "answer from this: what was said of her earlier is out of date. Something he put in or took out "
+            "still needs fifi_load.]")
 
     def _remember(self, reply: str) -> None:
         """A line Appy said to or about Dummy: the newest of SAID_KEEP, each once."""
@@ -682,6 +703,8 @@ class Robots:
 
     def _load_fifi(self, put_in: list[str], took_out: list[str]) -> dict:
         r = self.fifi.load(put_in, took_out)
+        if self.fifi_watch and isinstance(r.get("carrying"), list):
+            self.fifi_watch.loaded(r["carrying"])
         print(f"[robots] fifi <- in {put_in}, out {took_out}: {r.get('error') or ('ok' if r.get('ok') else r)}")
         return r
 
@@ -1054,6 +1077,7 @@ class Robots:
     def tool_robot_status(self, robot: str = "dummy") -> str:
         robot = str(robot or "dummy").strip().lower()
         if robot == "fifi":
+            self._fifi_talk = self.clock()
             return _json({"fifi": self.fifi_watch.status() if self.fifi_watch else OFFLINE})
         if self.dummy is None:
             return _json({"error": "Dummy isn't set up."})
@@ -1085,6 +1109,7 @@ class Robots:
         put_in, took_out = _names(put_in), _names(took_out)
         if not put_in and not took_out:
             return _json({"error": "Nothing named: what did he put in or take out?"})
+        self._fifi_talk = self.clock()
         r = self._load_fifi(put_in, took_out)
         if r.get("error") == UNSURE:
             return _json({"error": "Lost Fifi halfway, so nobody knows whether this is noted. Tell Tudor to check "
@@ -1095,6 +1120,7 @@ class Robots:
         out = {"ok": bool(r.get("ok")), "carrying": carried(r)}
         if r.get("not_found"):
             out["not_in_her"] = r["not_found"]
+            out["note"] = "Not on her list, so nothing changed for it. Tell Tudor that."
         if r.get("no_room"):
             out["no_room_for"] = r["no_room"]
         if not out["ok"] and len(out) == 2:

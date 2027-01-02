@@ -145,7 +145,8 @@ class ToolTests(FifiCase):
         out = json.loads(tools.run_tool("fifi_load", json.dumps({"put_in": ["Cola", "Tool"]})))
         self.assertEqual(out, {"ok": True, "carrying": ["Cola", "Tool"]})
         out = json.loads(tools.run_tool("fifi_load", json.dumps({"took_out": ["hat", "cola"]})))
-        self.assertEqual(out, {"ok": False, "carrying": ["Tool"], "not_in_her": ["hat"]})
+        self.assertEqual(out, {"ok": False, "carrying": ["Tool"], "not_in_her": ["hat"],
+                               "note": "Not on her list, so nothing changed for it. Tell Tudor that."})
 
     def test_full(self):
         for i in range(8):
@@ -173,6 +174,16 @@ class ToolTests(FifiCase):
                 tools.new_turn(text)
                 self.assertTrue(json.loads(tools.fifi_load(took_out=["everything"]))["ok"])
                 self.assertEqual(self.names(), [])
+
+    def test_a_new_part_of_hers_isnt_cargo(self):  # the model's slip, live, 2 Jan
+        for text, name in (("I put a new battery in Fifi", "new battery"), ("I put a new battery in Fifi", "battery"),
+                           ("put new wheels on Fifi", "wheels")):
+            with self.subTest(text):
+                tools.new_turn(text)
+                self.assertIn("error", json.loads(tools.fifi_load(put_in=[name])))
+        self.assertEqual(self.robot.requests, [])
+        tools.new_turn("I put some batteries in Fifi, take them to desk 2")
+        self.assertTrue(json.loads(tools.fifi_load(put_in=["batteries"]))["ok"])
 
     def test_everything_out(self):
         tools.new_turn("I took it all out of Fifi")

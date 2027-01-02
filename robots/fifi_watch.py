@@ -11,10 +11,12 @@ from datetime import datetime, timedelta
 from typing import Callable
 
 from robots.fifi import Fifi, carried
-from robots.fifi_battery import Battery, drives
+from robots.fifi_battery import CHARGE_UP, Battery, drives
 
 EVERY_S = 15.0
 STANDBY_S = 1.0  # on standby: how soon it notices that the board is his
+NO_SIGN = "unknown, so say neither yes nor no: she can't feel a charger. It shows once her % has climbed"
+TOO_FULL = "can't be told when she's this full"
 MISSES = 2  # no answer this many times running: she's off. One is the WiFi
 
 
@@ -80,6 +82,12 @@ class FifiWatch:
             self.battery.take(state)
         return True
 
+    def loaded(self, things: list) -> None:
+        """What's in her after a load, from her own answer: no need to wait for the next round."""
+        with self._lock:
+            if self.up:
+                self._state = {**self._state, "carrying": things}
+
     def card(self) -> dict:
         """The board's FIFI card (`cards.fifi`). Whether she's in her dock, and what she last said,
         she doesn't tell yet: null."""
@@ -95,7 +103,16 @@ class FifiWatch:
     def status(self) -> dict:
         """For the model: asked of her now, never from memory."""
         state = self.fifi.state()
-        if not self._heard(state):
+        return self._words(state if self._heard(state) else None)
+
+    def glance(self) -> dict | None:
+        """The same from the last round, at most `every_s` old; she isn't asked. None: not known yet."""
+        with self._lock:
+            up, state = self.up, self._state
+        return None if up is None else self._words(state if up else None)
+
+    def _words(self, state: dict | None) -> dict:
+        if state is None:
             out = {"on": False, "note": "She's off or out of reach."}
             if last := self.battery.last:
                 seen = "on the charger" if last["charging"] else f"{last['pct']} %"
@@ -107,6 +124,14 @@ class FifiWatch:
         else:
             out["note"] = "Her display answers, but her body doesn't: she can't move."
         return {**out, "carrying": carried(state), "battery": self._battery_words()}
+
+    def charging_words(self) -> str:
+        """For the note of one turn only: in a tool's result it would stay in the history, and "can't be
+        told" from ten minutes ago won over "she's charging" now."""
+        b = self.battery
+        if b.pct is None:
+            return "can't be told right now"
+        return "yes" if b.charging else TOO_FULL if b.pct > 100 - CHARGE_UP else NO_SIGN
 
     def _battery_words(self) -> str:
         b = self.battery

@@ -166,10 +166,43 @@ class ChargingTests(BatteryCase):
         self.on(78, moving=True)
         self.on(77)
         self.assertTrue(self.battery.charging)
-        self.on(77, moving=True)
-        self.on(77, moving=True)  # two readings running: that's a drive
-        self.on(77)
+
+    def test_tapped_for_a_while_on_the_cable(self):  # live 2 Jan: 75, then 100 with "charging" gone
+        self.settled(75)
+        self.on(100)
+        for _ in range(4):
+            self.on(100, moving=True)
+        self.assertFalse(self.battery.charging)  # she moves: nobody says she's charging meanwhile
+        self.on(99)
+        self.assertTrue(self.battery.charging)
+
+    def test_driven_off_the_charger(self):  # her % falls back to the battery's own at once
+        self.settled(75)
+        self.on(100)
+        self.on(79, moving=True)
+        self.on(78, moving=True)
+        self.on(80)
         self.assertFalse(self.battery.charging)
+        self.on(82)
+        self.assertFalse(self.battery.charging)
+
+    def test_a_long_drive_ends_it(self):  # a full battery stays near the charger's voltage
+        self.settled(75)
+        self.on(100)
+        for _ in range(10):
+            self.on(98, moving=True)
+        self.on(98)
+        self.assertFalse(self.battery.charging)
+
+    def test_unplugged_for_a_moment(self):  # a minute's average: it dips, and comes back to the top
+        self.settled(75)
+        self.on(100)
+        self.on(94)
+        self.assertFalse(self.battery.charging)
+        self.on(97)
+        self.assertFalse(self.battery.charging)
+        self.on(100)
+        self.assertTrue(self.battery.charging)
 
     def test_charged_while_off(self):
         self.settled(20)
